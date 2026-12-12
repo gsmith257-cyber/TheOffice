@@ -96,11 +96,13 @@ create table fix_merge (
 );
 create index fix_merge_ticket on fix_merge (ticket, release_commit);
 
--- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, open_ticket, no_rollback,
--- bad_revision and bad_rollback_revision that holds, or null. The rollback is the revision of the app's latest
--- release.deployed that is not rolled back, other than the release's own, when the app has one. The revision is derived as core's revisionOf does, <app>--<the commit's first 12
--- digits>: the rollback is not it, and a stored revision that differs is refused. Tickets carry their venture and no
--- narrower component, so the release's scope is its venture. A
+-- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, fix_predates_ticket,
+-- open_ticket, no_rollback, bad_revision and bad_rollback_revision that holds, or null. The revision is derived as
+-- core's revisionOf does, <app>--<the commit's first 12 digits>: the rollback is not it, a stored revision that differs
+-- is refused, and the preview check that counts is the latest of the commit on that revision, so a pass on another
+-- app's preview of the same commit does not. The rollback is the revision of the app's latest release.deployed that is
+-- not rolled back, other than the release's own, when the app has one. Tickets carry their venture and no narrower
+-- component, so the release's scope is its venture. A
 -- ticket the release fixes does not block it: named in its `fixes`, in review, its pull request the merge request
 -- !<iid>, and a fix_merge read of that merge request found it merged into the release commit after the ticket was filed;
 -- merged before, it is fix_predates_ticket. Security definer, so the executor,
@@ -108,7 +110,8 @@ create index fix_merge_ticket on fix_merge (ticket, release_commit);
 create function release_refusal(a jsonb) returns text language sql stable security definer set search_path = public, pg_temp as $$
 	select case
 		when coalesce((select c.green from ci_result c where c.business = a ->> 'business' and c.commit_sha = a ->> 'commit' order by c.id desc limit 1), false) is not true then 'ci_not_green'
-		when coalesce((select p.passed from preview_check p where p.business = a ->> 'business' and p.commit_sha = a ->> 'commit' order by p.id desc limit 1), false) is not true then 'no_preview_pass'
+		when coalesce((select p.passed from preview_check p where p.business = a ->> 'business' and p.commit_sha = a ->> 'commit'
+			and p.revision = (a ->> 'app') || '--' || left(a ->> 'commit', 12) order by p.id desc limit 1), false) is not true then 'no_preview_pass'
 		when exists (select from ticket t join fix_merge f on f.ticket = t.id and f.business = t.business where t.business = a ->> 'business' and t.severity in ('S1', 'S2') and t.state = 'in_review'
 			and a -> 'fixes' ? t.id and f.release_commit = a ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at <= t.filed_at) then 'fix_predates_ticket'
 		when exists (select from ticket t where t.business = a ->> 'business' and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')

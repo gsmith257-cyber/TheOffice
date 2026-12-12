@@ -157,7 +157,10 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		const out = { failed: [] as string[], rolled_back: [] as string[], tickets: [] as string[] };
 		const errors: string[] = [];
 		const horizon = String((await pool.query("select coalesce(max(seq), 0) as seq from event")).rows[0].seq);
-		for (const site of await x.sites(x.at)) {
+		// A venture listed twice is checked once, from its first listing, so a run rolls it back at most once.
+		const seen = new Set<string>();
+		const sites = (await x.sites(x.at)).filter((site) => !seen.has(site.business) && seen.add(site.business));
+		for (const site of sites) {
 			try {
 				await checkSite({ ...x, horizon }, site, out);
 			} catch (e) {

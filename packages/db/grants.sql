@@ -254,7 +254,6 @@ grant select on table posting to office_console;
 grant select, insert on table posting to office_control;
 grant select on table preview_check to office_console;
 grant select, insert on table preview_check to office_control;
-grant select on table preview_check to office_executor;
 grant select on table processor_event to office_audit;
 grant select on table processor_event to office_console;
 grant select on table processor_event to office_control;

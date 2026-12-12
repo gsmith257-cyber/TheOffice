@@ -62,11 +62,13 @@ export function checkLicenses(listed: Listed, allowed: readonly string[], except
 	return out.sort((a, b) => (a.dependency < b.dependency ? -1 : 1));
 }
 
-// The check's two inputs from the project variables the executor sets, as CI hands them to the job's environment.
-export const licenseInputs = (env: Readonly<Record<string, string | undefined>>): { allowed: string[]; exceptions: string[] } => ({
-	allowed: (env.OFFICE_LICENSES_ALLOWED ?? "").split(",").map((s) => s.trim()).filter(Boolean),
-	exceptions: JSON.parse(env.OFFICE_LICENSE_EXCEPTIONS || "[]"),
-});
+// The check's two inputs from the project variables the executor sets, as CI hands them to the job's environment. The
+// exceptions are a JSON list of name@version strings, as setExceptions writes them; anything else fails the check.
+export const licenseInputs = (env: Readonly<Record<string, string | undefined>>): { allowed: string[]; exceptions: string[] } => {
+	const exceptions: unknown = JSON.parse(env.OFFICE_LICENSE_EXCEPTIONS || "[]");
+	if (!Array.isArray(exceptions) || !exceptions.every((e) => typeof e === "string")) throw new Error(`OFFICE_LICENSE_EXCEPTIONS is not a JSON list of name@version strings: ${JSON.stringify(exceptions)}`);
+	return { allowed: (env.OFFICE_LICENSES_ALLOWED ?? "").split(",").map((s) => s.trim()).filter(Boolean), exceptions };
+};
 
 if (import.meta.main) {
 	const { allowed, exceptions } = licenseInputs(process.env);

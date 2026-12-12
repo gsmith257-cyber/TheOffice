@@ -15,7 +15,7 @@ import { type Call, Disallowed, type Request } from "../connector.ts";
 import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { ciCalls, ciStatus, exceptionsOf, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
 import { ciImage, type Ran } from "./fake.ts";
-import { allowedLicense, checkLicenses } from "./license.ts";
+import { allowedLicense, checkLicenses, licenseInputs } from "./license.ts";
 import { checkRunnerJob, type Template } from "./runner-job.ts";
 
 const ALLOWED: readonly string[] = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning.open_source_allowed;
@@ -46,6 +46,13 @@ test("the license check passes allowed licenses and SPDX expressions, and refuse
 	assert.deepEqual(checkLicenses(deps, ALLOWED, []), [{ dependency: "odd@0.1.0", license: "SEE LICENSE IN LICENSE" }, { dependency: "readline-gpl@2.0.0", license: "GPL-3.0-only" }]);
 	assert.deepEqual(checkLicenses(deps, ALLOWED, ["readline-gpl@2.0.0", "odd@0.1.0"]), []);
 	assert.deepEqual(checkLicenses(deps, ALLOWED, ["readline-gpl@2.0.1"]).length, 2, "an exception names the exact version");
+});
+
+test("the license check's inputs refuse an exceptions value that is not a list of names", () => {
+	for (const bad of [JSON.stringify("evil@1.0.0 x"), "{}", "[1]", '[["evil@1.0.0"]]', "null"])
+		assert.throws(() => licenseInputs({ OFFICE_LICENSES_ALLOWED: "MIT", OFFICE_LICENSE_EXCEPTIONS: bad }), /OFFICE_LICENSE_EXCEPTIONS/, bad);
+	assert.deepEqual(licenseInputs({ OFFICE_LICENSES_ALLOWED: "MIT", OFFICE_LICENSE_EXCEPTIONS: '["evil@1.0.0"]' }).exceptions, ["evil@1.0.0"]);
+	assert.deepEqual(licenseInputs({ OFFICE_LICENSES_ALLOWED: "MIT" }).exceptions, []);
 });
 
 test("only an allowing decision on a license_exception case of the business makes an exception, and a reopening ends it", () => {

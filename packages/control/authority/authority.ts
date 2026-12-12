@@ -334,7 +334,7 @@ export function authority(cfg: Config) {
 			[a.business, a.app, a.revision],
 		);
 		const ci = await one(c, "select pipeline, green from ci_result where business = $1 and commit_sha = $2 order by id desc limit 1", [a.business, a.commit]);
-		const preview = await one(c, "select id, passed from preview_check where business = $1 and commit_sha = $2 order by id desc limit 1", [a.business, a.commit]);
+		const preview = await one(c, "select id, passed from preview_check where business = $1 and commit_sha = $2 and revision = $3 order by id desc limit 1", [a.business, a.commit, revisionOf(a.app, a.commit)]);
 		const open = (
 			await c.query(
 				`select t.id from ticket t where t.business = $1 and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')

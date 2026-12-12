@@ -109,7 +109,7 @@
 		"simulation_run": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT", "UPDATE (state, code_version, inputs, result, cpu_ms, failure, finished_at)"], "office_console": ["SELECT"]},
 		"simulation_report": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"ci_result": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"]},
-		"preview_check": {"office_control": ["SELECT", "INSERT"], "office_executor": ["SELECT"], "office_console": ["SELECT"]},
+		"preview_check": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"synthetic_run": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"fix_merge": {"office_executor": ["SELECT", "INSERT"], "office_control": ["SELECT"], "office_console": ["SELECT"]}
 	},

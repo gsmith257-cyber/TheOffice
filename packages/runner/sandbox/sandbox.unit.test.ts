@@ -102,7 +102,7 @@ test("the designer image bakes impeccable at the pinned commit with its engine's
 	assert.match(bad((d) => void (d.env.IMPECCABLE_LIVE_COPY_AGENT = "on")).join(), /IMPECCABLE_LIVE_COPY_AGENT/);
 	assert.match(bad((d) => void (d.files["/work/.impeccable/config.json"] = '{"telemetry": true}')).join(), /telemetry/);
 	assert.match(bad((d) => void d.steps.push("npx impeccable@latest install")).join(), /fetches/);
-	for (const step of ["npm install -g impeccable", "npm i impeccable", "cd /opt && npm install", "npm ci", "pnpm install", "pnpm i -g x", "yarn add x", "yarn", "pip install x", "pip3 install x", "apt-get install -y x", "apt install x", "docker pull x"])
+	for (const step of ["npm install -g impeccable", "npm i impeccable", "cd /opt && npm install", "npm ci", "pnpm install", "pnpm i -g x", "yarn add x", "yarn", "pip install x", "pip3 install x", "apt-get install -y x", "apt install x", "docker pull x", "bun add x", "bun install", "apk add nodejs", "npm exec impeccable", "git fetch origin", "git pull", "python3 -c 'import urllib.request as u; u.urlretrieve(\"https://x\", \"y\")'", "go install example.com/x@latest", "go get example.com/x"])
 		assert.match(bad((d) => void d.steps.push(step)).join(), /fetches/, step);
 	assert.match(bad((d) => void d.network.push("impeccable.style")).join(), /reaches/);
 	const binary = Buffer.from("engine fixture");

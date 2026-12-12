@@ -132,7 +132,14 @@ export function deployer(cfg: {
 		const claim = { capability: v.value.capability, nonce: v.value.nonce };
 		const unclaimed = await cfg.called({ business: a.business, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });
 		if (unclaimed) return { ok: false, reason: unclaimed };
-		await cfg.arm(call);
+		// The claim keeps the switch at most once, so a call whose answer is lost is not sent again: when the release's
+		// revision serves after all, it is recorded; otherwise the error stands and the claim stays for the operator.
+		try {
+			await cfg.arm(call);
+		} catch (e) {
+			const after = await revisionsOf(r).catch(() => null);
+			if (after?.serving !== a.revision) throw e;
+		}
 		await cfg.record({ type: "release.deployed", business: a.business, payload: { action_request: v.value.request, capability: v.value.capability, business: a.business, app: a.app, commit: a.commit, revision: a.revision, rollback: a.rollback, at: iso() } });
 		return { ok: true, revision: a.revision };
 	}

@@ -254,10 +254,11 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 		[await direct({}), await direct({ commit: red }), await direct({ commit: unchecked }), await direct({ fixes: [] }), await direct({ rollback: null }), await direct({ rollback: fixRev })],
 		["approved", "23514 ci_not_green", "23514 no_preview_pass", "23514 open_ticket", "23514 no_rollback", "23514 no_rollback"],
 	);
-	// The database derives the revision from the app and the commit, whatever revision the row stores.
+	// The database derives the revision from the app and the commit, whatever revision the row stores. Another app's
+	// release of the commit has no preview pass on its own revision.
 	assert.deepEqual(
 		[await direct({ revision: "qha-web--elsewhere" }), await direct({ rollback: fixRev, revision: "qha-web--elsewhere" }), await direct({ app: "qha-other" })],
-		["23514 bad_revision", "23514 no_rollback", "23514 bad_revision"],
+		["23514 bad_revision", "23514 no_rollback", "23514 no_preview_pass"],
 	);
 
 	// The GM approves, control issues the capability, and the executor moves all traffic to the fix.
@@ -613,7 +614,8 @@ test("a synthetic check failing again while its ticket is verifying keeps that t
 });
 
 // The re-verifier's findings N1 to N4 and the nits on releases (build plan PR-12e, G-60).
-const ranAt = async (business: string, at: string) => Number((await s.admin.query("select count(*) from synthetic_run where business = $1 and ran_at = $2", [business, at])).rows[0].count);
+const armOf = (v: Awaited<ReturnType<typeof venture>>) => direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false });
+const ranAt =async (business: string, at: string) => Number((await s.admin.query("select count(*) from synthetic_run where business = $1 and ran_at = $2", [business, at])).rows[0].count);
 
 test("N1: a run whose rollback throws records no synthetic_run row, so the next run judges the release and rolls it back", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
@@ -751,4 +753,48 @@ test("N4: a merge request merged before its ticket was filed fixes nothing, and 
 		return c.operation === "repository.compare" ? { ...(got as object), compare_timeout: true } : got;
 	});
 	assert.equal((await timedOut.readFix({ business, ticket: t, merge_request: 1, commit: other })).fixed, false);
+});
+
+test("a release whose switch answer is lost after the claim is recorded when its revision serves; one that never switched claims nothing again", async () => {
+	const x = await broken(await fixed());
+	const { v, bad, r2 } = x;
+	const arm = armOf(v);
+	// The switch lands and its answer is lost: the executor reads the traffic, finds r2's revision serving and records it.
+	const lost = deployerOf(v, v.w.glSend, undefined, {
+		arm: async (c) => {
+			const got = await arm(c);
+			if (c.key === r2.cap.payload.idempotency_key) throw new Error("connection reset");
+			return got;
+		},
+	});
+	assert.deepEqual(await lost.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.deployed' and payload ->> 'action_request' = $1", [r2.request])).rows[0].count), 1);
+	v.w.clock.advance(20 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request], "a recorded release is judged and rolled back");
+
+	// A switch that never reached Container Apps: nothing is recorded, and the claim stays spent.
+	const y = await broken(await fixed());
+	const sent = y.v.switches();
+	const down = deployerOf(y.v, y.v.w.glSend, undefined, {
+		arm: async (c) => (c.key === y.r2.cap.payload.idempotency_key ? Promise.reject(new Error("connection refused")) : armOf(y.v)(c)),
+	});
+	await assert.rejects(down.release(y.r2.cap, y.r2.action), /connection refused/);
+	assert.equal(y.v.switches(), sent);
+	assert.deepEqual(await y.v.dep.release(y.r2.cap, y.r2.action), { ok: false, reason: "already_claimed" });
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.deployed' and payload ->> 'action_request' = $1", [y.r2.request])).rows[0].count), 0);
+});
+
+test("a release's preview is of its own app: QA's pass on another app's revision is no preview pass", async () => {
+	const x = await fixed();
+	const { v, fix, first } = x;
+	const draft = { app: "qha-api", commit: fix, image: "registry.office.internal/qha:fix", rollback: "qha-api--base", fixes: [first] };
+	assert.equal(reason(await v.a.submit({ requester: v.role.dev, task: v.task, draft: v.draft(draft), at: v.now() })), "no_preview_pass");
+	assert.equal((await s.control.query("select release_refusal($1::jsonb) as why", [{ ...v.draft(draft), revision: revisionOf("qha-api", fix) }])).rows[0].why, "no_preview_pass");
+});
+
+test("a venture the checks' port lists twice is checked once a run", async () => {
+	const v = await venture();
+	const results = await v.live();
+	await v.rel.hourly({ entity: v.entity, at: v.now(), sites: async () => [{ business: v.business, results }, { business: v.business, results }] });
+	assert.equal(await ranAt(v.business, v.now()), results.length);
 });
