@@ -253,15 +253,37 @@ async function eligible(e: World = w): Promise<BusinessId> {
 	}
 	return biz;
 }
-// The venture's option as the CEO filed it in a capital memo: the forecast control archives.
+// A capital memo the CEO filed, as fileCapitalMemo writes it in one transaction: each option's forecast with its
+// forecast.archived event, then the capital.memo event. Returns each option's forecast id.
 let made = 0;
-async function option(biz: BusinessId, commitment: number, low: number, e: World = w): Promise<string> {
-	const id = newId("forecast");
-	const cases = { low: { cash_cents: low, probability_bps: 2_500 }, base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 2_500 } };
+async function memo(options: [BusinessId, number, number][], e: World = w): Promise<string[]> {
 	const at = new Date(NOW - DAY_MS + ++made * 1000).toISOString();
-	await s.admin.query("insert into forecast (id, entity, subject, kind, prediction, made_by, made_at) values ($1, $2, $3, 'capital', $4, $5, $6)", [id, e.entity, biz, { subject: biz, commitment_cents: commitment, cases, max_cash_at_risk_cents: commitment, next_evidence_days: 30 }, roles.ceo, at]);
-	return id;
+	const c = await s.control.connect();
+	const event = (type: string, payload: object) => c.query("select append_event($1, $2, $3, null, $4, $5::jsonb, $6)", [newId("event"), type, e.entity, e.policyId, JSON.stringify(payload), roles.ceo]);
+	try {
+		await c.query("begin");
+		const ids: string[] = [];
+		for (const [biz, commitment, low] of options) {
+			const id = newId("forecast");
+			const cases = { low: { cash_cents: low, probability_bps: 2_500 }, base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 2_500 } };
+			await c.query("insert into forecast (id, entity, subject, kind, prediction, made_by, made_at) values ($1, $2, $3, 'capital', $4, $5, $6)", [id, e.entity, biz, { subject: biz, commitment_cents: commitment, cases, max_cash_at_risk_cents: commitment, next_evidence_days: 30 }, roles.ceo, at]);
+			await event("forecast.archived", { forecast: id, subject: biz, kind: "capital" });
+			ids.push(id);
+		}
+		await event("capital.memo", { at, options: options.map(([biz]) => biz) });
+		await c.query("commit");
+		return ids;
+	} finally {
+		c.release();
+	}
 }
+// A memo with the venture's option alone.
+const option = async (biz: BusinessId, commitment: number, low: number, e: World = w) => (await memo([[biz, commitment, low]], e))[0]!;
+const setState = async (biz: BusinessId, state: string) => {
+	await s.admin.query("alter table business disable trigger venture_state_rules");
+	await s.admin.query("update business set state = $2 where id = $1", [biz, state]);
+	await s.admin.query("alter table business enable trigger venture_state_rules");
+};
 const tranche = (biz: BusinessId, cents: number) => s.admin.query("insert into ceiling (id, business, kind, limit_cents) values ($1, $2, 'tranche', $3)", [newId("ceiling"), biz, cents]);
 const propose = (biz: BusinessId, by = roles.ceo as RoleId, e: World = w) => v.ownerCapital({ entity: e.entity, business: biz, by, use, at: new Date().toISOString() });
 const reasons = async (biz: BusinessId, e: World = w) => {
@@ -382,6 +404,30 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	ok(await byCeo({ field: "concentration_limit_bps", value: null }));
 	assert.equal(await sqlState(row({})), "none");
 	assert.equal(await sqlState(s.admin.query("delete from owner_capital_proposal")), "55000");
+});
+
+test("G-18: only an operating venture gets a proposal, and its option is the one in the entity's latest capital memo", async () => {
+	const { e, own } = await ownEntity();
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
+	const biz = await eligible(e);
+	const other = await eligible(e);
+	await tranche(biz, 10_000);
+	// Probe G: an older memo holds the venture's option, and the latest holds only another venture's.
+	await option(biz, 10_000, -1_000, e);
+	await option(other, 10_000, -1_000, e);
+	assert.deepEqual(await reasons(biz, e), ["no_memo_option"]);
+	// A memo of both: the venture's option in it is the one compared and recorded.
+	const [f] = await memo([[biz, 10_000, -1_000], [other, 5_000, 0]], e);
+	assert.ok((await propose(biz, roles.ceo as RoleId, e)).ok);
+	const [row] = await proposals(biz);
+	assert.equal(row.forecast, f);
+	// Probe F: once the venture winds down, neither control nor the database takes a proposal for it.
+	await setState(biz, "winding_down");
+	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "not_current" });
+	const { id: _, ...again } = row;
+	const insert = s.control.query(`insert into owner_capital_proposal (${Object.keys(again).join(", ")}) values (${Object.keys(again).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(again));
+	assert.equal(await sqlState(insert), "23514", "a proposal for a venture that is not operating");
+	assert.equal((await proposals(biz)).length, 1);
 });
 
 test("G-18: control reads an owner's row only when its document verifies, so a row the database took with a forged signature sets no limit", async () => {

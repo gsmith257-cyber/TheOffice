@@ -192,9 +192,18 @@ export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchP
 	});
 }
 
-// G-18 reads a venture's option in its latest filed capital memo from the forecast archive: the tranche it commits and
-// its low case's incremental cash. Null when no filed memo has an option for the venture.
+// G-18 reads a venture's option in the entity's latest filed capital memo from the forecast archive: the tranche it
+// commits and its low case's incremental cash. Null when that memo has no option for the venture. fileCapitalMemo
+// archives each option, with its forecast.archived event, and then appends capital.memo, all under the chain heads, so
+// a memo's options are the forecast.archived events before it with no other capital.memo between. Migration 0040's
+// proposal trigger reads the same way.
+export const CAPITAL_OPTION_SQL = `with m as (select chain, seq from event where entity = $1 and type = 'capital.memo' order by seq desc limit 1)
+	select f.id, f.prediction from m
+	join event a on a.chain = m.chain and a.seq < m.seq and a.entity = $1 and a.type = 'forecast.archived' and a.payload ->> 'kind' = 'capital' and a.payload ->> 'subject' = $2
+	join forecast f on f.id = a.payload ->> 'forecast'
+	where not exists (select from event x where x.chain = m.chain and x.entity = $1 and x.type = 'capital.memo' and x.seq > a.seq and x.seq < m.seq)
+	order by a.seq desc limit 1`;
 export async function capitalOption(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<{ forecast: ForecastId; commitment_cents: number; low_cash_cents: number } | null> {
-	const r = (await c.query("select id, prediction from forecast where entity = $1 and subject = $2 and kind = 'capital' order by made_at desc, id desc limit 1", [entity, business])).rows[0];
+	const r = (await c.query(CAPITAL_OPTION_SQL, [entity, business])).rows[0];
 	return r ? { forecast: r.id, commitment_cents: Number(r.prediction.commitment_cents), low_cash_cents: Number(r.prediction.cases.low.cash_cents) } : null;
 }

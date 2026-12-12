@@ -109,11 +109,21 @@ begin
 	if not exists (select from role where id = new.proposed_by and name = 'ceo' and business is null) then
 		raise exception 'owner-capital proposal: only the CEO proposes (G-18)' using errcode = '42501';
 	end if;
-	select * into f from forecast where id = new.forecast;
-	if f.kind <> 'capital' or f.subject <> new.business or f.entity <> new.entity
-		or exists (select from forecast g where g.subject = f.subject and g.kind = 'capital' and (g.made_at, g.id) > (f.made_at, f.id)) then
-		raise exception 'owner-capital proposal %: the option is not the venture''s latest capital memo option (G-18)', new.business using errcode = '23514';
+	if not exists (select from business where id = new.business and entity = new.entity and not research and state = 'operating') then
+		raise exception 'owner-capital proposal %: only an operating venture takes more owner cash (G-18)', new.business using errcode = '23514';
 	end if;
+	-- The venture's option in the entity's latest capital memo, read as packages/control/research/capital.ts's
+	-- CAPITAL_OPTION_SQL reads it: the memo's forecast.archived events come before its capital.memo event, with no other
+	-- capital.memo of the entity between.
+	if new.forecast is distinct from (
+		with m as (select chain, seq from event where entity = new.entity and type = 'capital.memo' order by seq desc limit 1)
+		select a.payload ->> 'forecast' from m
+		join event a on a.chain = m.chain and a.seq < m.seq and a.entity = new.entity and a.type = 'forecast.archived' and a.payload ->> 'kind' = 'capital' and a.payload ->> 'subject' = new.business
+		where not exists (select from event x where x.chain = m.chain and x.entity = new.entity and x.type = 'capital.memo' and x.seq > a.seq and x.seq < m.seq)
+		order by a.seq desc limit 1) then
+		raise exception 'owner-capital proposal %: the option is not the venture''s in the latest capital memo (G-18)', new.business using errcode = '23514';
+	end if;
+	select * into f from forecast where id = new.forecast;
 	if new.commitment_cents <> (f.prediction ->> 'commitment_cents')::bigint
 		or new.loss_cents <> greatest(0, -(f.prediction -> 'cases' -> 'low' ->> 'cash_cents')::bigint) then
 		raise exception 'owner-capital proposal %: the commitment or the loss is not the option''s (G-18)', new.business using errcode = '23514';

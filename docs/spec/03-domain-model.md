@@ -144,7 +144,7 @@ Every state keeps an owner and an authorized support and refund path.
 
 A business starts in `incubating`, and only a transition moves it on. Migration 0033 refuses `control`'s insert of a business in any later state, and a change to `business.state` without its `venture_transition` row from the same transaction.
 
-A proposal of more owner cash for a venture ([G-18](10-research-and-ventures.md#additional-owner-capital)) is an `owner_capital_proposal` row, linked to the venture's latest capital memo option in the forecast archive, with the tranche capital it was compared with and the limits in force. The limits' changes are `owner_capital_limit` rows, each the owner's or the CEO's. Both are write-once.
+A proposal of more owner cash for a venture ([G-18](10-research-and-ventures.md#additional-owner-capital)) is an `owner_capital_proposal` row, linked to the venture's option in the entity's latest capital memo in the forecast archive, with the tranche capital it was compared with and the limits in force. The limits' changes are `owner_capital_limit` rows, each the owner's or the CEO's. Both are write-once.
 
 There is no `paused` state. A pause is a hold placed by the owner, so the venture keeps its lifecycle state and resumes from it when the hold is released.
 

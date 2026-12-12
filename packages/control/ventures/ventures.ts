@@ -18,7 +18,7 @@ import { limitsInForce } from "./limits.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 
-export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" };
+export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current" };
 class Refused extends Error {
 	readonly refusal: Refusal;
 	constructor(reason: Refusal["reason"]) {
@@ -287,7 +287,8 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"]; at: string }): Promise<{ ok: true; proposal: number; comparison: Comparison; limits: Limits } | { ok: false; reasons: CapitalRefusal[] } | Refusal> {
 		return tx(async (c) => {
 			await c.query("select lock_chain_heads()");
-			await venture(c, x.entity, x.business);
+			// More owner cash is a tranche release, which only an operating venture takes (docs/spec/03-domain-model.md).
+			if ((await venture(c, x.entity, x.business)) !== "operating") throw new Refused("not_current");
 			if (!(await c.query("select from role where id = $1 and name = 'ceo' and business is null", [x.by])).rowCount) throw new Refused("not_permitted");
 			const scope = { entity: x.entity, business: x.business };
 			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, x.at])).rows[0].at;
