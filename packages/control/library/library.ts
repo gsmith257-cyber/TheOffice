@@ -5,6 +5,7 @@
 // directory. A card write that fails is repaired by `cards`, which writes every card again and commits only changes.
 import type pg from "pg";
 import { isTitle, scan } from "../brain/claim.ts";
+import { loadLibrary, sha256 as templateSha } from "../compliance/library.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import {
 	acceptResult,
@@ -128,8 +129,14 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	return null;
 }
 
-export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: readonly string[]; policy: LibraryPolicy; brain?: CardWriter; open?: OpenTask }) {
+// A template in the registry the launch gate reads (playbooks/templates.json, PR-14's loader): the SHA-256 of its text
+// and counsel's confirmation, which stands only while it names that SHA-256.
+export type TemplateRecord = { id: string; sha256: string; counsel: Counsel | null };
+const repositoryTemplates = (): TemplateRecord[] => [...loadLibrary().templates.values()].map((t) => ({ id: t.id, sha256: templateSha(t.text), counsel: t.counsel }));
+
+export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: readonly string[]; policy: LibraryPolicy; brain?: CardWriter; open?: OpenTask; templates?: readonly TemplateRecord[] }) {
 	const { pool, entity } = cfg;
+	const templates = cfg.templates ?? repositoryTemplates();
 
 	async function roleOf(q: Q, id: string | null | undefined): Promise<Who & { id: string }> {
 		const r = id ? (await q.query("select name, business from role where id = $1", [id])).rows[0] : undefined;
@@ -194,9 +201,10 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		});
 	}
 
-	// G-82 at approval: a reviewer of its kind who is not its author, and counsel's confirmation of one of a legal item's
-	// files. The approval deprecates the item's older approved versions in the same transaction.
-	async function approveIn(a: { role: RoleId; item: string; version: string; counsel?: Counsel; at: Instant }) {
+	// G-82 at approval: a reviewer of its kind who is not its author, and for a legal item counsel's confirmation of one
+	// of its files, read from the template registry, never from the reviewer. The approval deprecates the item's older
+	// approved versions in the same transaction.
+	async function approveIn(a: { role: RoleId; item: string; version: string; at: Instant }) {
 		return tx(pool, async (c) => {
 			const v = await versionOf(c, a.item, a.version, true);
 			if (v.status !== "draft") refuse("wrong_state");
@@ -205,11 +213,11 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (approved.some((o) => compareVersions(o.version, a.version) > 0)) refuse("older_than_approved");
 			const reviewer = await roleOf(c, a.role);
 			const author = await roleOf(c, v.author);
-			const confirmed = !!a.counsel && v.files.some((f: { sha256: string }) => f.sha256 === a.counsel!.sha256);
-			const problems = checkItem({ ...asItem(v), status: "approved", reviewer: reviewer.id, counsel_confirmed: confirmed }, cfg.allowed);
+			const counsel = v.kind === "legal" ? (templates.find((t) => t.counsel?.sha256 === t.sha256 && v.files.some((f: { sha256: string }) => f.sha256 === t.sha256))?.counsel ?? null) : null;
+			const problems = checkItem({ ...asItem(v), status: "approved", reviewer: reviewer.id, counsel_confirmed: counsel !== null }, cfg.allowed);
 			if (problems.length) refuse(problems[0]!.code);
 			if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");
-			await c.query("update library_version set status = 'approved', reviewer = $3, counsel = $4, approved_at = $5 where item = $1 and version = $2", [a.item, a.version, reviewer.id, confirmed ? a.counsel : null, a.at]);
+			await c.query("update library_version set status = 'approved', reviewer = $3, counsel = $4, approved_at = $5 where item = $1 and version = $2", [a.item, a.version, reviewer.id, counsel, a.at]);
 			await event(c, "library.approved", v.business, { item: a.item, version: a.version, reviewer: reviewer.id }, reviewer.id);
 			const older = (await c.query("update library_version set status = 'deprecated' where item = $1 and status = 'approved' and string_to_array(version, '.')::integer[] < string_to_array($2::text, '.')::integer[] returning version", [a.item, a.version])).rows;
 			for (const o of older) await event(c, "library.deprecated", v.business, { item: a.item, version: o.version, by: a.version }, reviewer.id);
@@ -242,7 +250,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 
 	return {
 		submit: async (s: Submission) => withCard(await run(() => submitIn(s)), (v) => v.item, s.at),
-		approve: async (a: { role: RoleId; item: string; version: string; counsel?: Counsel; at: Instant }) => withCard(await run(() => approveIn(a)), (v) => v.item, a.at),
+		approve: async (a: { role: RoleId; item: string; version: string; at: Instant }) => withCard(await run(() => approveIn(a)), (v) => v.item, a.at),
 		withdraw: async (w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) => withCard(await run(() => withdrawIn(w)), (v) => v.item, w.at),
 
 		// The library search (19, reuse before you create): the entity's approved items of a kind that the caller may read,

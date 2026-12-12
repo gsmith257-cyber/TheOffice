@@ -75,7 +75,10 @@ function onPostgres() {
 				return { problems: [{ code: codeOf(e) }] };
 			}
 		}
-		const ap = await w.lib.approve({ role: w.role(i.reviewer), item, version: i.version, ...(i.counsel_confirmed ? { counsel: counsel(i.files[0]!.sha256) } : {}), at: AT });
+		// Counsel's confirmation is the registry's, for this approval only, so a later broken case is not confirmed by it.
+		const unconfirm = i.counsel_confirmed ? w.confirm(i.files[0]!.sha256) : () => {};
+		const ap = await w.lib.approve({ role: w.role(i.reviewer), item, version: i.version, at: AT });
+		unconfirm();
 		if (!ap.ok) return { problems: [{ code: ap.reason }] };
 		await then?.(item);
 		return { problems: [], item };
@@ -221,13 +224,15 @@ test("G-83: a new version opens one update task per venture, due in its window, 
 	const one = await w.lib.submit(legal("1.0.0", sha256("a")));
 	assert.ok(one.ok);
 	const item = one.value.item;
-	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counsel(sha256("a")), at: AT })).ok);
+	w.confirm(sha256("a"));
+	w.confirm(sha256("b"));
+	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })).ok);
 	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
 	assert.deepEqual(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: {}, task: memo, at: AT }), { ok: false, reason: "wrong_variables", errors: ["takes business_name"] });
 	assert.ok((await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "Ledger Lane" }, task: memo, at: AT })).ok);
 	assert.ok((await w.lib.submit(legal("1.1.0", sha256("b")))).ok);
 	assert.deepEqual((await w.lib.updates(AT)).opened, [], "a draft opens no update task");
-	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", counsel: counsel(sha256("b")), at: AT })).ok);
+	assert.ok((await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", at: AT })).ok);
 	const first = await w.lib.updates(AT);
 	assert.equal(first.opened.length, 1);
 	const task = (await s.admin.query("select t.owner_role, t.deadline, t.priority, tt.name, t.input from task t join task_type tt on tt.id = t.task_type where t.id = $1", [first.opened[0]!.task])).rows[0];
@@ -255,7 +260,8 @@ async function publishLegal(w: World, slug: string, versions: string[]): Promise
 	let item = "";
 	for (const v of versions) {
 		item = okOf(await w.lib.submit(legalOf(w, slug)(v))).item;
-		okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: v, counsel: counsel(sha256(`${slug}@${v}`)), at: AT }));
+		w.confirm(sha256(`${slug}@${v}`));
+		okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: v, at: AT }));
 	}
 	return item;
 }
@@ -272,7 +278,8 @@ test("G-83: an update task is accepted only once the venture's newest instance i
 	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
 	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "B" }, task: memo, at: AT }));
 	okOf(await w.lib.submit(legalOf(w, "terms")("1.1.0")));
-	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", counsel: counsel(sha256("terms@1.1.0")), at: AT }));
+	w.confirm(sha256("terms@1.1.0"));
+	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", at: AT }));
 	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT }));
 	const task = (await w.lib.updates(AT)).opened[0]!.task;
 	// The GM reports the move without recording it: refused, and checkout stays held with the task still open.
@@ -324,6 +331,28 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	await assert.rejects(s.control.query("update library_version set status = 'approved', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("platform-lead")]), /older_than_approved/);
 	const hits = okOf(await w.lib.search({ role: w.role("developer@biz_b"), kind: "code", query: "starter" })).hits;
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
+});
+
+test("G-82: a legal approval takes counsel's confirmation from the template registry for that version's file, never from the reviewer", async () => {
+	const w = await world(s, types.dir);
+	const v1 = legalOf(w, "privacy")("1.0.0");
+	const sha = v1.files[0]!.sha256;
+	const item = okOf(await w.lib.submit(v1)).item;
+	const byReviewer = { role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT, counsel: { confirmed_by: "Anyone At All", confirmed_on: "2026-12-01", sha256: sha } };
+	assert.deepEqual(await w.lib.approve(byReviewer as never), { ok: false, reason: "legal_unconfirmed" });
+	// Another template's confirmation, and a confirmation of text that has since changed, confirm nothing here.
+	w.confirm(sha256("another template"));
+	w.templates.push({ id: "stale", sha256: sha, counsel: { confirmed_by: "Fixture Counsel", confirmed_on: "2026-11-01", sha256: sha256("the text before") } });
+	assert.deepEqual(await w.lib.approve(byReviewer as never), { ok: false, reason: "legal_unconfirmed" });
+	w.confirm(sha);
+	okOf(await w.lib.approve(byReviewer as never));
+	assert.deepEqual((await s.admin.query("select counsel from library_version where item = $1", [item])).rows[0].counsel, { confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha });
+	// playbooks/templates.json records no confirmation today, so control with the repository's registry approves no
+	// legal item, as the launch gate already holds.
+	const repo = library({ pool: s.control, entity: w.entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library });
+	const t = loadLibrary().templates.get("terms-of-service")!;
+	const real = okOf(await repo.submit({ ...legalOf(w, "terms-of-service")("1.0.0"), files: [{ path: `playbooks/${t.file}`, sha256: sha256(t.text) }] })).item;
+	assert.deepEqual(await repo.approve({ role: w.role("independent-reviewer"), item: real, version: "1.0.0", at: AT }), { ok: false, reason: "legal_unconfirmed" });
 });
 
 test("G-81: a search record cites control's log of its run's search, and is refused when it departs from it (PROBE-5)", async () => {
@@ -503,7 +532,8 @@ test("Result: a second venture launches with the first one's legal templates, br
 	for (const t of loadLibrary().templates.values()) {
 		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
 		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
-		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counsel(file.sha256), at: AT }));
+		w.confirm(file.sha256);
+		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }));
 	}
 	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
 	await none(aBrand, "designer@biz_a", "brand", "brand kit");

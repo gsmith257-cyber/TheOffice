@@ -13,7 +13,7 @@ import { fakeWorker } from "../brain/worker.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import type { Scratch } from "../treasury/fixture.ts";
-import { library } from "./library.ts";
+import { library, type TemplateRecord } from "./library.ts";
 
 export const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 export const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -83,7 +83,15 @@ export async function world(s: Scratch, dir: string, o: { brainDir?: string; rev
 		b = brain({ pool: s.control, entity, dir: o.brainDir, worker: fakeWorker(o.brainDir) });
 		await b.open(AT);
 	}
-	const lib = library({ pool: s.control, entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library, ...(b ? { brain: b } : {}), open: tc.open });
+	// The template registry the library reads counsel's confirmations from: the fixture's own, empty until a test
+	// confirms a file's SHA-256 with `confirm`, which returns the step that takes it back.
+	const templates: TemplateRecord[] = [];
+	const confirm = (sha: string) => {
+		const t = { id: `fixture-${templates.length}`, sha256: sha, counsel: { confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha } };
+		templates.push(t);
+		return () => void templates.splice(templates.indexOf(t), 1);
+	};
+	const lib = library({ pool: s.control, entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library, ...(b ? { brain: b } : {}), open: tc.open, templates });
 	// A task of the type for the business, owned by `owner`, and a finished run of it by `by` with its result and, when
 	// given, its library search record.
 	async function task(type: string, business: BusinessId, owner: string): Promise<string> {
@@ -111,5 +119,5 @@ export async function world(s: Scratch, dir: string, o: { brainDir?: string; rev
 			await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, $2, $3, $4, $5, $6)", [run, i + 1, taskId, kind, JSON.stringify(body), sha256(JSON.stringify(body))]);
 		return run;
 	}
-	return { entity, biz, role, registry, tc, lib, brain: b, task, ran, started, searched };
+	return { entity, biz, role, registry, templates, tc, lib, brain: b, task, ran, started, searched, confirm };
 }

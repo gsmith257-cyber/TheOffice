@@ -5,7 +5,7 @@ The company library on Postgres (build plan PR-13a, [the company library](../../
 | Call | Does |
 |---|---|
 | `submit` | a new draft version of an item, after the port's `checkItem`, no control character in the title or license, the scan of every field the card shows (provenance included), and a decided terms case for a third-party license |
-| `approve` | a draft no older than the newest approved version, by a reviewer of its kind who is not its author, with counsel's confirmation of one file for a legal item. Older approved versions become `deprecated`. |
+| `approve` | a draft no older than the newest approved version, by a reviewer of its kind who is not its author, with counsel's confirmation of one file for a legal item, read from the template registry the launch gate reads (`playbooks/templates.json` through PR-14's `loadLibrary`, or the `templates` a test injects), never from the reviewer. That registry confirms nothing today, so no legal item is approved yet. Older approved versions become `deprecated`. |
 | `withdraw` | an approved or deprecated version, by its owner role or a reviewer of its kind, with a reason |
 | `search` | approved versions of a kind, ranked by Postgres full-text search, with deprecated ones too when adapting. Each search is logged in `library_search` with its caller, business, run, query and hits, and returns the log's id, which the task's search record cites as `search` |
 | `record` | a venture's instance of an approved version. A legal template's variables are exactly the template's. |
