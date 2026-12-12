@@ -51,18 +51,25 @@ export function allowedLicense(expr: string, allowed: readonly string[], excepti
 
 export function checkLicenses(listed: Listed, allowed: readonly string[], exceptions: readonly string[]): Finding[] {
 	const out: Finding[] = [];
-	for (const [license, pkgs] of Object.entries(listed))
+	for (const [license, pkgs] of Object.entries(listed)) {
+		if (allowedLicense(license, allowed)) continue;
 		for (const p of pkgs)
 			for (const v of p.versions) {
 				const dependency = `${p.name}@${v}`;
-				if (!allowedLicense(license, allowed) && !exceptions.includes(dependency)) out.push({ dependency, license });
+				if (!exceptions.includes(dependency)) out.push({ dependency, license });
 			}
+	}
 	return out.sort((a, b) => (a.dependency < b.dependency ? -1 : 1));
 }
 
+// The check's two inputs from the project variables the executor sets, as CI hands them to the job's environment.
+export const licenseInputs = (env: Readonly<Record<string, string | undefined>>): { allowed: string[]; exceptions: string[] } => ({
+	allowed: (env.OFFICE_LICENSES_ALLOWED ?? "").split(",").map((s) => s.trim()).filter(Boolean),
+	exceptions: JSON.parse(env.OFFICE_LICENSE_EXCEPTIONS || "[]"),
+});
+
 if (import.meta.main) {
-	const allowed = (process.env.OFFICE_LICENSES_ALLOWED ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-	const exceptions: string[] = JSON.parse(process.env.OFFICE_LICENSE_EXCEPTIONS || "[]");
+	const { allowed, exceptions } = licenseInputs(process.env);
 	const found = checkLicenses(JSON.parse(readFileSync(process.argv[2]!, "utf8")), allowed, exceptions);
 	for (const f of found) process.stdout.write(`refused: ${f.dependency} is under ${f.license}, outside provisioning.open_source_allowed, and no decided compliance case allows it\n`);
 	process.stdout.write(found.length ? `${found.length} dependencies need a compliance case\n` : "ok: every dependency's license is allowed\n");

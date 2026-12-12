@@ -5,7 +5,7 @@
 //   node packages/runner/sandbox/image.ts --verify ENGINE_FILE CHECKSUMS_FILE   verify a binary at build time
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { ENGINE_PATH, IMPECCABLE_ENV, NETWORK } from "./sandbox.ts";
+import { ENGINE_PATH, IMPECCABLE_ENV, NETWORK, sameSet } from "./sandbox.ts";
 
 export type ImageDef = {
 	skills: { name: string; commit: string; path: string; dest: string }[];
@@ -38,7 +38,7 @@ export function checkImage(d: ImageDef, pins: ThirdParty = THIRD_PARTY): string[
 	for (const [k, v] of Object.entries(IMPECCABLE_ENV)) if (d.env[k] !== v) out.push(`${k} must be ${v}`);
 	const config = d.files["/work/.impeccable/config.json"];
 	if (!config || JSON.parse(config).telemetry !== false) out.push("impeccable's config sets telemetry false");
-	if (d.network.length !== NETWORK.length || !d.network.every((h) => NETWORK.includes(h))) out.push(`the image reaches ${NETWORK.join(", ")} only`);
+	if (!sameSet(d.network, NETWORK)) out.push(`the image reaches ${NETWORK.join(", ")} only`);
 	for (const s of d.steps) if (FETCH.test(s)) out.push(`a build step fetches: ${s}`);
 	return out;
 }

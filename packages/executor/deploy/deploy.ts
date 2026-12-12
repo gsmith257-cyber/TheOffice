@@ -61,6 +61,8 @@ export function deployer(cfg: {
 }) {
 	const iso = () => new Date(cfg.now()).toISOString();
 	const update = (ref: AppRef, body: Record<string, unknown>, key: string | null): Call => ({ operation: "app.update", params: { ...ref }, query: {}, body, key });
+	// All of the app's traffic to one revision: a release's switch, or a rollback's.
+	const switchTo = (ref: AppRef, revision: string, key: string): Call => update(ref, { properties: { configuration: { ingress: { traffic: [{ revisionName: revision, weight: 100 }] } } } }, key);
 	const ref = (business: BusinessId, app: string): AppRef => ({ ...cfg.app(business), app });
 	const live = async (r: AppRef): Promise<string> => {
 		const got = (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number }[] } } } };
@@ -111,7 +113,7 @@ export function deployer(cfg: {
 		const names = (revisions.value ?? []).map((x) => x.name);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
 		if (!names.includes(a.rollback ?? "")) return { ok: false, reason: "no_rollback_revision", detail: `${a.rollback} is no revision of ${a.app}` };
-		const call = update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: a.revision, weight: 100 }] } } } }, v.value.idempotency_key);
+		const call = switchTo(r, a.revision, v.value.idempotency_key);
 		const claim = { capability: v.value.capability, nonce: v.value.nonce };
 		const unclaimed = await cfg.called({ business: a.business, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });
 		if (unclaimed) return { ok: false, reason: unclaimed };
@@ -124,7 +126,7 @@ export function deployer(cfg: {
 		const d = await cfg.deployedOf(x.release);
 		if (!d || d.business !== x.business) throw new Error(`no release ${x.release} of ${x.business} to roll back`);
 		if (d.rolled_back_to !== null) return { revision: d.rolled_back_to };
-		const call = update(ref(d.business, d.app), { properties: { configuration: { ingress: { traffic: [{ revisionName: d.rollback, weight: 100 }] } } } }, `${x.release}:rollback`);
+		const call = switchTo(ref(d.business, d.app), d.rollback, `${x.release}:rollback`);
 		await cfg.called({ business: d.business, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null });
 		await cfg.arm(call);
 		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, capability: d.capability, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });

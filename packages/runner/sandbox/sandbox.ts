@@ -24,6 +24,8 @@ export const TOOLS = ["file", "shell"] as const;
 // The one credential a sandbox holds.
 export const TOKEN_ENV = "GITLAB_TOKEN";
 const ENV_KEYS = new Set([TOKEN_ENV, "GITLAB_HOST", "CI_PROJECT_PATH", "IMPECCABLE_BIN", "HOME", ...Object.keys(IMPECCABLE_ENV)]);
+// Whether a list holds the expected entries and nothing else.
+export const sameSet = (got: readonly string[], want: readonly string[]): boolean => got.length === want.length && want.every((w) => got.includes(w));
 
 export type Sandbox = {
 	kind: SandboxKind;
@@ -65,8 +67,8 @@ export function checkSandbox(s: Sandbox, token: SandboxToken, now: () => number 
 	for (const [k, v] of Object.entries(IMPECCABLE_ENV)) if (s.env[k] !== v) no("impeccable_switch", `${k} must be ${v}`);
 	if (s.env.IMPECCABLE_BIN !== ENGINE_PATH) no("impeccable_switch", `impeccable runs the engine baked at ${ENGINE_PATH}`);
 	if (s.env.GITLAB_HOST !== HOST) no("network", `the sandbox's tools talk to ${HOST}, not ${String(s.env.GITLAB_HOST)}`);
-	if (s.network.length !== NETWORK.length || !s.network.every((h) => NETWORK.includes(h))) no("network", `a sandbox reaches ${NETWORK.join(", ")} and nothing else`);
-	if (s.tools.length !== TOOLS.length || !TOOLS.every((t) => s.tools.includes(t))) no("tools", "a sandbox has file and shell tools");
+	if (!sameSet(s.network, NETWORK)) no("network", `a sandbox reaches ${NETWORK.join(", ")} and nothing else`);
+	if (!sameSet(s.tools, TOOLS)) no("tools", "a sandbox has file and shell tools");
 	return out;
 }
 

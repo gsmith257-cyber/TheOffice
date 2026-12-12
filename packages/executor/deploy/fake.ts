@@ -2,10 +2,9 @@
 // commit's files, and a fake Container Apps app, which keeps revisions, labels and traffic as Resource Manager reports
 // them and serves the site of the revision that takes the traffic.
 import type { FakeGitLab } from "../../connectors/gitlab/fake.ts";
-import { CI_VARIABLES } from "../../connectors/gitlab/gitlab.ts";
 import type { Request, Transport } from "../connector.ts";
 import { ArmError } from "../infra/fake.ts";
-import { checkLicenses } from "./license.ts";
+import { checkLicenses, licenseInputs } from "./license.ts";
 
 // A fixture repository's tests: tests/<name>.json, each naming a file and the texts it must hold. A fix adds one that
 // fails before it and passes after it.
@@ -21,8 +20,8 @@ const fixtureTests = (files: Readonly<Record<string, string>>) =>
 // and the detector, whose findings are an artifact and never fail the job here.
 export function runJob(name: string | null, files: Readonly<Record<string, string>>, variables: Readonly<Record<string, string>>): boolean {
 	if (name === "office:license") {
-		const allowed = (variables[CI_VARIABLES[0]] ?? "").split(",").filter(Boolean);
-		return checkLicenses(JSON.parse(files["licenses.json"] ?? "{}"), allowed, JSON.parse(variables[CI_VARIABLES[1]] || "[]")).length === 0;
+		const { allowed, exceptions } = licenseInputs(variables);
+		return checkLicenses(JSON.parse(files["licenses.json"] ?? "{}"), allowed, exceptions).length === 0;
 	}
 	if (name === "office:test") return fixtureTests(files);
 	return true;

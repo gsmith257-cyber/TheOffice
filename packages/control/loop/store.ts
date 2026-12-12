@@ -58,9 +58,9 @@ export const UPGRADE_TASK_TYPE = "platform.self_hosted_upgrade";
 export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; lead: RoleId };
 export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
 // PR-12e's synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
-// each operating venture's checks on its live site at the run's time, rolls back a release of the last hour, or one no
-// earlier run checked, that fails one, and files or keeps the failure's ticket. A venture whose run fails fails the run
-// once every other venture's checks have run.
+// each operating venture's checks on its live site at the run's time, rolls back the venture's latest release when a
+// check fails within the hour after it or at the first run that checks it, and files or keeps the failure's ticket. A
+// venture whose run fails fails the run once every other venture's checks have run.
 export type SyntheticPort = (at: Instant) => Promise<{ failed: readonly string[]; rolled_back: readonly string[]; tickets: readonly string[] }>;
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
