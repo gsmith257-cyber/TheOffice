@@ -157,6 +157,10 @@ grant select on table followup_turn to office_console;
 grant select on table followup_turn to office_control;
 grant select on table forecast to office_console;
 grant select, insert on table forecast to office_control;
+grant select on table funding_challenge to office_console;
+grant select, insert on table funding_challenge to office_control;
+grant select on table funding_decision to office_console;
+grant select, insert on table funding_decision to office_control;
 grant select on table hold to office_console;
 grant select, insert, update (released_at, released_by) on table hold to office_control;
 grant select on table hold to office_executor;
@@ -165,7 +169,7 @@ grant select on table holdback to office_audit;
 grant select on table holdback to office_console;
 grant select, insert on table holdback to office_control;
 grant select on table idea to office_console;
-grant select, insert, update (stage, archived_reason, owner_minutes_override) on table idea to office_control;
+grant select, insert, update (stage, archived_reason, owner_minutes_override, business) on table idea to office_control;
 grant select on table idea_card to office_console;
 grant select, insert on table idea_card to office_control;
 grant select on table improvement_assignment to office_console;
@@ -232,6 +236,8 @@ grant select, insert on table pattern_card to office_control;
 grant select on table payment_details to office_audit;
 grant select on table payment_details to office_console;
 grant select, insert on table payment_details to office_control;
+grant select on table pitch to office_console;
+grant select, insert on table pitch to office_control;
 grant select on table plan_account to office_console;
 grant select on table plan_account to office_control;
 grant select, insert, update (used_bps, week_resets_at, paused_until, removed, reported_at) on table plan_account to office_runner;
@@ -257,10 +263,14 @@ grant select on table provisioning_plan to office_console;
 grant select, insert, update (state) on table provisioning_plan to office_control;
 grant select on table provisioning_step to office_console;
 grant select, insert, update (state, change_plan, owner_exception, action_request, subscription, reason, teardown, removal_plan) on table provisioning_step to office_control;
+grant select on table readiness_review to office_console;
+grant select, insert on table readiness_review to office_control;
 grant select on table receipt to office_audit;
 grant select on table receipt to office_console;
 grant select on table receipt to office_control;
 grant select, insert on table receipt to office_executor;
+grant select on table recovery_inventory to office_console;
+grant select, insert on table recovery_inventory to office_control;
 grant select on table reservation to office_audit;
 grant select on table reservation to office_console;
 grant select, insert, update (state, settled_cents) on table reservation to office_control;
@@ -395,6 +405,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('followup.escalated', 'office_control', false, false),
 	('followup.opened', 'office_control', false, false),
 	('forecast.archived', 'office_control', false, false),
+	('funding.decided', 'office_control', false, false),
 	('hold.placed', 'office_control', false, false),
 	('hold.released', 'office_control', false, false),
 	('idea.card_merged', 'office_control', false, false),
@@ -425,6 +436,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('owner.stop', 'office_control', false, false),
 	('pattern_card.filed', 'office_control', false, false),
 	('period.closed', 'office_control', true, false),
+	('pitch.challenged', 'office_control', false, false),
+	('pitch.filed', 'office_control', false, false),
 	('platform.deployed', 'office_control', false, false),
 	('policy.published', 'office_control', false, false),
 	('provider.called', 'office_executor', false, false),
@@ -433,6 +446,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('provisioning.step_failed', 'office_control', false, false),
 	('provisioning.step_started', 'office_control', false, false),
 	('provisioning.step_torn_down', 'office_control', false, false),
+	('readiness.reviewed', 'office_control', false, false),
 	('release.deployed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
 	('research.business_opened', 'office_control', false, false),

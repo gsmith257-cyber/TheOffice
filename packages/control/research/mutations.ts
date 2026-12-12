@@ -21,6 +21,7 @@ const SQL = "db/migrations/0026_research.sql";
 const P = "control/research/power.ts";
 const T = "control/research/team.ts";
 const RT = "db/migrations/0034_research_team.sql";
+const I = "control/research/incubate.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
 // The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
@@ -301,6 +302,38 @@ const all: Mutation[] = [
 		to: 'const changed = FROM_TEST.find((k) => k !== "hypothesis" && k !== "refund_policy" && given[k] !== undefined && given[k] !== test[k]);',
 		also: { from: "\t\trefund_policy: test.refund_policy,\n\t};", to: "\t\trefund_policy: test.refund_policy,\n\t\t...given,\n\t};" },
 	},
+	// G-40's last guards (incubate.ts): the pitch, its challenge, the funding decision and the move into Incubate.
+	{ name: "incubate: anyone files a pitch", file: I, from: '\t\tawait actingAs(c, ctx, ["research_lead"]);\n\t\tawait inPitch(c, ctx, p.idea);', to: "\t\tawait inPitch(c, ctx, p.idea);" },
+	{ name: "incubate: anyone signs a funding decision", file: I, from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await inPitch(c, ctx, f.idea);', to: "\t\tconst idea = await inPitch(c, ctx, f.idea);" },
+	{ name: "incubate: a decision cites any memo", file: I, from: 'if (memo?.id !== f.memo) throw refuse("stale_memo", "memo");', to: "" },
+	{ name: "incubate: an idea the memo does not rank is decided", file: I, from: 'if (!option) throw refuse("not_in_memo", idea.id);', to: "" },
+	{ name: "incubate: the stack's share may exceed the tranche", file: I, from: 'if (f.outcome === "fund" && Number(pitch.stack_budget_cents) > tranche) throw refuse("stack_over_tranche", "stack_budget_cents");', to: "" },
+	{ name: "incubate: a material fund needs no challenge", file: I, from: 'if (why) throw refuse(why, "challenger");', to: "" },
+	{ name: "incubate: materiality ignores the tranche", file: I, from: "fundingIsMaterial(tranche, state.limitBasis, policy.challenge)", to: "fundingIsMaterial(0, state.limitBasis, policy.challenge)" },
+	{ name: "incubate: a tranche at exactly the threshold is material", file: "core/authority/challenge.ts", from: "amount_cents * 10_000 > limit_basis_cents", to: "amount_cents * 10_000 >= limit_basis_cents" },
+	{ name: "incubate: any role files a challenge", file: I, from: '\t\tawait actingAs(c, ctx, ["independent_reviewer"]);\n', to: "" },
+	{ name: "incubate: a challenge of a superseded pitch counts", file: I, from: '"select * from funding_challenge where pitch = $1 and challenger = $2"', to: '"select * from funding_challenge where pitch <= $1 and challenger = $2"' },
+	{ name: "incubate: a decline leaves the idea in Pitch", file: I, from: 'if (f.outcome === "decline") {', to: "if (false) {" },
+	{ name: "incubate: a review by any title", file: I, from: '\t\tawait actingAs(c, ctx, ["compliance", "controller"]);\n', to: "" },
+	{ name: "incubate: a digital pitch's plan is reviewed", file: I, from: 'if (pitch.offer_kind !== "physical") throw refuse("not_physical", pitch.id);', to: "" },
+	{ name: "incubate: no funding decision is needed", file: I, from: 'if (!decision) throw refuse("no_funding_decision", pitch.id);', to: "" },
+	{ name: "incubate: a decision other than fund incubates", file: I, from: 'if (decision.outcome !== "fund") throw refuse("not_funded", decision.outcome);', to: "" },
+	{ name: "incubate: the live-pilot limit is not checked", file: I, from: 'await room(c, ctx.entity, "live_pilots", policy);', to: "" },
+	{ name: "incubate: a physical pitch needs no readiness reviews", file: I, from: 'if (pitch.offer_kind === "physical")', to: "if (false)" },
+	{ name: "incubate: the earliest readiness review counts", file: I, from: '"select outcome from readiness_review where pitch = $1 and title = $2 order by id desc limit 1"', to: '"select outcome from readiness_review where pitch = $1 and title = $2 order by id limit 1"' },
+	{ name: "incubate: a pitch with no partner incubates", file: I, from: 'if (!pitch.partners.length) throw refuse("no_recovery_inventory", "partners");', to: "" },
+	{ name: "incubate: a partner without a manifest passes", file: I, from: 'if (raw === undefined) throw refuse("partner_no_manifest", provider);', to: 'if (raw === undefined) return { provider, owner_login: "", recovery_email: "", recovery: "", verified_at: "2026-01-01T00:00:00.000Z" as Instant };' },
+	{ name: "incubate: a partner's manifest is not checked against the core schema", file: I, from: "if (!m.ok || m.value.provider !== provider)", to: "if (!m.ok && false)" },
+	{ name: "incubate: another provider's manifest passes", file: I, from: "if (!m.ok || m.value.provider !== provider)", to: "if (!m.ok)" },
+	{ name: "incubate: an unverified recovery date passes", file: I, from: 'if (owner_recoverable_verified_at === null) throw refuse("partner_unrecoverable", provider);', to: "" },
+	{ name: "incubate: a tranche above the pilot envelope incubates", file: I, from: "if (tranche > derive(state, money).envelopes.pilot)", to: "if (false)" },
+	{ name: "incubate: the tranche ceiling is not the decision's tranche", file: I, from: "limit: tranche, at, links", to: "limit: tranche * 2, at, links" },
+	{ name: "incubate: the recovery inventory misses a partner", file: I, from: "for (const i of inventory)", to: "for (const i of inventory.slice(1))" },
+	{ name: "incubate: the venture opens without its funded transition", file: "control/ventures/ventures.ts", from: '\tawait record(c, { entity: x.entity, business, from: "none", event: "funded", to: d.to, by: x.by, at: x.at });\n', to: "" },
+	{ name: "incubate: a hold does not stop a venture opening", file: "control/ventures/ventures.ts", from: 'held: await held(c, x.entity, null), guards: {} });', to: "held: false, guards: {} });" },
+	{ name: "incubate: control inserts a bare business", file: "db/migrations/0041_incubate.sql", from: "if current_user = 'office_control' and not new.research and (", to: "if false and (" },
+	{ name: "incubate: an idea in Incubate names no venture", file: "db/migrations/0041_incubate.sql", from: "check (stage not in ('incubate', 'scale') or business is not null);", to: "check (true);" },
+	{ name: "incubate: a material decision without its challenger is stored", file: "db/migrations/0041_incubate.sql", from: "\tcheck (not material or challenger is not null),\n", to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and

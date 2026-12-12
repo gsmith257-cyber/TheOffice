@@ -115,16 +115,17 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 }
 
 // G-40: each stage's work-in-progress limit, and what it counts (docs/spec/14-operating-loop.md#scheduling-and-usage):
-// ideas in Screen and Model, and experiments registered for ideas in Test. Nothing records an experiment's result yet,
-// so an experiment counts until its idea leaves Test. A new idea or experiment enters a full stage only when another
-// leaves it.
+// ideas in Screen and Model, experiments registered for ideas in Test, and live pilots, the incubating ventures, which
+// the capital memo counts too. Nothing records an experiment's result yet, so an experiment counts until its idea
+// leaves Test. A new idea, experiment or venture enters a full stage only when another leaves it.
 const IN_STAGE = {
 	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
 	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
 	test: "select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'",
+	live_pilots: "select count(*)::int as n from business where entity = $1 and state = 'incubating' and not research",
 } as const;
 type Limited = keyof typeof IN_STAGE;
-async function room(c: Db, entity: LegalEntityId, stage: Limited, policy: ResearchPolicy): Promise<void> {
+export async function room(c: Db, entity: LegalEntityId, stage: Limited, policy: ResearchPolicy): Promise<void> {
 	const r = await c.query(IN_STAGE[stage], [entity]);
 	if (r.rows[0].n >= policy.loop.wip[stage]) throw new Refusal("stage_full", stage);
 }
@@ -216,7 +217,7 @@ const none = async () => {};
 const LIVE: readonly Stage[] = ["source", "screen", "model", "simulate", "test", "pitch", "incubate", "scale"];
 // The research stage table (G-40, G-66): each move's sources, the stage limit it needs room in, and its guard. Test is
 // entered only by registering an experiment, which checks Test's room itself, since every registration adds an
-// experiment there. Into Incubate is the venture lifecycle's.
+// experiment there. Into Incubate is incubate.ts's, which opens the venture.
 type Guard = (c: Db, policy: ResearchPolicy, idea: IdeaRow) => Promise<void>;
 const MOVES: Record<"screen" | "model" | "simulate" | "test" | "pitch" | "archived", readonly { from: readonly Stage[]; wip: Limited | null; guard: Guard }[]> = {
 	screen: [{ from: ["source"], wip: "screen", guard: none }],

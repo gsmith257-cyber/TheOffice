@@ -88,20 +88,21 @@ export type MoveRefusal =
 	| CloseProblem;
 export type CloseProblem = "live_checkout" | "live_campaign" | "live_subscription" | "notice_missing" | "dispute_window_open" | "holdback_open" | "refund_open" | "suspense_open" | "live_connector";
 
-export const rowOf = (from: VentureState, event: VentureEvent): VentureRow | undefined => ROWS.find((r) => r.from === from && r.event === event);
+export const rowOf = (from: VentureState | "none", event: VentureEvent): VentureRow | undefined => ROWS.find((r) => r.from === from && r.event === event);
 
 // The checks in order: the move exists, its decider and verifier sign as a pair of the row's, no hold stops it, and
 // each guard passed. A guard control did not compute refuses the move, so a guard added to a row cannot pass
 // unchecked. `by` and `verifiedBy` are the titles of the roles that signed, with the CEO standing as director while the
-// venture is in the CEO pool (docs/spec/04-authority.md).
+// venture is in the CEO pool (docs/spec/04-authority.md). From `none`, the funded row opens a venture: research's move
+// into Incubate decides it before the business exists.
 export type Signed = { by: readonly Title[]; verifiedBy?: readonly Title[] };
 export function decide(
-	from: VentureState,
+	from: VentureState | "none",
 	event: VentureEvent,
 	x: Signed & { held: boolean; guards: Partial<Record<Guard, MoveRefusal | null>> },
 ): { ok: true; to: VentureState } | { ok: false; reason: MoveRefusal } {
 	const r = rowOf(from, event);
-	if (!r || r.from === "none") return { ok: false, reason: "no_transition" };
+	if (!r) return { ok: false, reason: "no_transition" };
 	if (!r.signers.some(([by, verifier]) => x.by.includes(by) && (verifier === null ? !x.verifiedBy : !!x.verifiedBy?.includes(verifier)))) return { ok: false, reason: "not_decider" };
 	// docs/spec/03-domain-model.md#holds: a venture under a business hold can still move to winding_down.
 	if (x.held && r.to !== "winding_down") return { ok: false, reason: "held" };

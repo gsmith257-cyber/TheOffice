@@ -358,13 +358,13 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	assert.deepEqual(t, ["launched", "commercially_closed"].map((event) => ({ event, decided_by: manager, verified_by: dir })));
 });
 
-test("03: control inserts a business only in incubating, the lifecycle's first state", async () => {
+test("03: control inserts a business only in incubating, the lifecycle's first state, and only through the funded row", async () => {
 	for (const later of ["operating", "watch", "turnaround", "winding_down", "commercially_closed", "financially_closed"]) {
 		await assert.rejects(s.control.query("insert into business (id, entity, name, state) values ($1, $2, 'Late start', $3)", [newId("business"), w.entity, later]), { code: "23514" }, later);
 	}
-	const id = newId("business") as BusinessId;
-	await s.control.query("insert into business (id, entity, name) values ($1, $2, 'Fresh start')", [id, w.entity]);
-	assert.equal(await state(id), "incubating");
+	// Migration 0041: a business control inserts commits only with its funded transition and the idea that moved into
+	// Incubate naming it, which research's incubate writes through openVenture (packages/control/research/incubate.db.test.ts).
+	await assert.rejects(s.control.query("insert into business (id, entity, name) values ($1, $2, 'Fresh start')", [newId("business"), w.entity]), { code: "23514" });
 });
 
 test("Recovery: a watch venture's director authorizes a dated experiment with a ceiling and exit thresholds, and it exits only when they are met", async () => {

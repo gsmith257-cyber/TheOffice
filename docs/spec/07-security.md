@@ -110,7 +110,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
 | `metric` | `control`, until PR-15b's metric registry fills it | nobody |
 | `metric_reading` | `control` | nobody. A correction is a later reading. |
-| `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason` and `owner_minutes_override`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) and when the CEO overrides its owner-time estimate |
+| `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason`, `owner_minutes_override` and `business`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages), when the CEO overrides its owner-time estimate, and when it moves into Incubate and names the venture it opened |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
 | `followup_action` | `control`, when the follow-up's holder or the role above records a typed action | nobody |
@@ -131,6 +131,11 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |
 | `simulation_run` | `control`, when a simulation analyst submits a run | `runner`, only `state`, `code_version`, `inputs`, `result`, `cpu_ms`, `failure` and `finished_at`, once, when the run ends. A trigger refuses any change to a finished run. |
 | `simulation_report` | `control`, when a simulation analyst files the report, with the Simulate rule's result and the test's error rates that `control` computes | nobody |
+| `pitch` | `control`, when the Research lead files a pitch for an idea in Pitch | nobody |
+| `funding_challenge` | `control`, when the independent reviewer challenges a pitch (G-28) | nobody |
+| `funding_decision` | `control`, when the CEO signs a pitch fund, defer, retest or decline, with the capital memo's forecast and, for a material decision, its challenger | nobody |
+| `readiness_review` | `control`, when Compliance or the Controller reviews a physical pitch's readiness plan (G-59) | nobody |
+| `recovery_inventory` | `control`, in the transaction that moves a funded idea into Incubate, from each partner's checked manifest | nobody |
 
 ## Untrusted input
 

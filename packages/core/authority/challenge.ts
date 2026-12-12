@@ -20,12 +20,15 @@ export type Challenge = {
 	changed_outcome: boolean;
 };
 
-// Whether a decision on this request is material. A funding decision is material above the share of the limit basis
-// from the last treasury review.
+// A funding decision is material above the share of the limit basis from the last treasury review. Research's funding
+// decision on a pitch, which has no action request, uses it too.
+export const fundingIsMaterial = (amount_cents: number, limit_basis_cents: number, p: ChallengePolicy): boolean => amount_cents * 10_000 > limit_basis_cents * p.funding_share_of_limit_basis_bps;
+
+// Whether a decision on this request is material.
 export function requiresChallenge(d: { kind: ActionKind; amount_cents: Cents | null; limit_basis_cents: Cents }, p: ChallengePolicy): boolean {
 	switch (ACTION_KINDS[d.kind].challenge) {
 		case "funding":
-			return (d.amount_cents ?? 0) * 10_000 > d.limit_basis_cents * p.funding_share_of_limit_basis_bps;
+			return fundingIsMaterial(d.amount_cents ?? 0, d.limit_basis_cents, p);
 		case "wind_down":
 			return p.wind_down;
 		case "connector_data_class_change":

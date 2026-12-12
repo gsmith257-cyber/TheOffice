@@ -47,6 +47,39 @@ const iso = (d: Date | string) => new Date(d).toISOString();
 const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
 const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";
 
+// A hold over the portfolio, the entity, or the business once it exists.
+const held = async (c: pg.ClientBase, entity: LegalEntityId, business: BusinessId | null) =>
+	(await c.query("select from hold where released_at is null and (scope = 'portfolio' or (scope = 'entity' and scope_ref = $1) or (scope = 'business' and scope_ref = $2))", [entity, business])).rowCount! > 0;
+
+async function record(c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; from: VentureState | "none"; event: VentureEvent; to: VentureState; by: RoleId | null; verifiedBy?: RoleId; evaluatedAt?: string; request?: ActionRequestId; recovery?: string; at: string }) {
+	await c.query(
+		"insert into venture_transition (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+		[x.business, x.from, x.event, x.to, x.by, x.verifiedBy ?? null, x.evaluatedAt ?? null, x.request ?? null, x.recovery ?? null, x.at],
+	);
+	await c.query("update business set state = $2 where id = $1", [x.business, x.to]);
+	await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, null)", [
+		newId("event"),
+		"venture.transitioned",
+		x.entity,
+		x.business,
+		{ business: x.business, from: x.from, event: x.event, to: x.to, by: x.by, verified_by: x.verifiedBy ?? null, evaluated_at: x.evaluatedAt ?? null, request: x.request ?? null, recovery: x.recovery ?? null },
+		x.by,
+	]);
+}
+
+// The lifecycle's first row: the CEO signs a funded pitch, and the venture opens in the initial state with its `funded`
+// transition. research's move into Incubate (packages/control/research/incubate.ts) calls this in its own transaction,
+// which also names the venture on the idea, and migration 0041 refuses any other business control inserts.
+export async function openVenture(c: pg.ClientBase, x: { entity: LegalEntityId; name: string; by: RoleId; at: string }): Promise<{ ok: true; business: BusinessId } | { ok: false; reason: MoveRefusal }> {
+	const title = (await c.query("select name from role where id = $1 and business is null", [x.by])).rows[0]?.name;
+	const d = decide("none", "funded", { by: title ? [title] : [], held: await held(c, x.entity, null), guards: {} });
+	if (!d.ok) return d;
+	const business = newId("business") as BusinessId;
+	await c.query("insert into business (id, entity, name) values ($1, $2, $3)", [business, x.entity, x.name]);
+	await record(c, { entity: x.entity, business, from: "none", event: "funded", to: d.to, by: x.by, at: x.at });
+	return { ok: true, business };
+}
+
 export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources> }) {
 	const { pool, policy } = cfg;
 	const sources: VentureSources = { ...RECORDS, ...cfg.sources };
@@ -87,25 +120,6 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 		if (r.name === "director") return r.director === role ? ["director"] : [];
 		return r.name === "ceo" && r.director === null ? ["ceo", "director"] : [r.name];
 	}
-	const held = async (c: pg.ClientBase, entity: LegalEntityId, business: BusinessId) =>
-		(await c.query("select from hold where released_at is null and (scope = 'portfolio' or (scope = 'entity' and scope_ref = $1) or (scope = 'business' and scope_ref = $2))", [entity, business])).rowCount! > 0;
-
-	async function record(c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; from: VentureState; event: VentureEvent; to: VentureState; by: RoleId | null; verifiedBy?: RoleId; evaluatedAt?: string; request?: ActionRequestId; recovery?: string; at: string }) {
-		await c.query(
-			"insert into venture_transition (business, from_state, event, to_state, decided_by, verified_by, evaluated_at, request, recovery, at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
-			[x.business, x.from, x.event, x.to, x.by, x.verifiedBy ?? null, x.evaluatedAt ?? null, x.request ?? null, x.recovery ?? null, x.at],
-		);
-		await c.query("update business set state = $2 where id = $1", [x.business, x.to]);
-		await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, null)", [
-			newId("event"),
-			"venture.transitioned",
-			x.entity,
-			x.business,
-			{ business: x.business, from: x.from, event: x.event, to: x.to, by: x.by, verified_by: x.verifiedBy ?? null, evaluated_at: x.evaluatedAt ?? null, request: x.request ?? null, recovery: x.recovery ?? null },
-			x.by,
-		]);
-	}
-
 	// The windows since a time, each counted from the registry's metrics, and its S1 tickets as operational misses.
 	async function windowsSince(c: pg.ClientBase, scope: Scope, from: string, at: string): Promise<Window[]> {
 		const orders = (await c.query("select occurred_at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at >= $2 and occurred_at < $3", [scope.business, from, at])).rows.map((r) => iso(r.occurred_at));

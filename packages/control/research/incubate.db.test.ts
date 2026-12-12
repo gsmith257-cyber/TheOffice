@@ -1,0 +1,272 @@
+// G-40's last guards against Postgres: the pitch, its challenge (G-28), the CEO's funding decision, the readiness
+// reviews (G-59) and the move into Incubate, which opens the venture through the lifecycle's funded row. Each test has
+// its own entity, funded with $300: free cash $200 after the $100 reserve floor, a $100 pilot envelope, and a $200
+// limit basis, so a tranche above $50 is material.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/incubate.db.test.ts
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { type IdeaId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
+import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
+import { OPERABILITY } from "./memo.ts";
+import { type Ctx, moveIdea, registerExperiment } from "./research.ts";
+import { ok, operating, simulated, type Team, team } from "./team-fixture.ts";
+import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
+
+const policy = operating as IncubatePolicy;
+const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
+const T1 = hoursAfter(T0, 30);
+const T2 = hoursAfter(T0, 40);
+const refusal = (reason: string, field: string | null) => ({ ok: false, reason, field });
+const PACK = JSON.parse(readFileSync(new URL("../../../task-types/research/evidence_pack.eval.json", import.meta.url), "utf8")).cases[0].output;
+const manifest = (name: string) => JSON.parse(readFileSync(new URL(`../../connectors/${name}/manifest.json`, import.meta.url), "utf8"));
+const VERIFIED = "2026-11-30T00:00:00.000Z";
+// The registry's manifests with the owner's recovery date set, as the owner command sets it.
+const recoverable = (m: any) => ({ ...m, account: { ...m.account, owner_recoverable_verified_at: VERIFIED } });
+const MANIFESTS: Record<string, unknown> = { stripe: recoverable(manifest("processor")), sendgrid: recoverable(manifest("sendgrid")) };
+const registry: ManifestOf = (p) => MANIFESTS[p];
+const READY = Object.fromEntries(READINESS.map((k) => [k, `the ${k.replace("_", " ")} part of the plan, priced`]));
+
+let s: Scratch;
+before(async () => {
+	s = await scratch("incubate");
+});
+after(async () => {
+	await s.drop();
+});
+
+type Crew = { w: World; t: Team };
+let n = 0;
+// An entity funded with $300, and an idea of its own taken to Pitch: a card, its evidence pack, a passing simulation, a
+// registered experiment and a passing grade.
+async function pitched(): Promise<Crew & { idea: IdeaId }> {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 30_000, T0);
+	const card = { buyer: `independent bookkeepers, practice ${++n}`, problem: "chasing clients for receipts", offer: "a receipt-chasing service", why_now: "complaints doubled (observed)", evidence: ["ev_forum"], lens: "a manual service the agents could automate" };
+	const { idea } = ok(await fileIdeaCard(s.control, t.creative, card, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "screen" }));
+	const pack = structuredClone(PACK);
+	pack.idea = idea;
+	for (const line of OPERABILITY) pack.operability[line] = { answer: "yes", evidence: ["clm_01JF6Q3M8V0000000000000001"] };
+	ok(await fileEvidencePack(s.control, t.market, pack, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
+	assert.equal(await simulated(s, t, idea, T0), true);
+	const experiment = newId("experiment");
+	ok(await registerExperiment(s.control, t.lead, operating, { experiment, idea }, T0));
+	ok(await gradeExperiment(s.control, t.reviewer, { experiment: experiment as never, paid_orders: 6, spend_cents: 28_000, notes: "six paid orders" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "pitch" }));
+	return { w, t, idea };
+}
+const pitchOf = (idea: IdeaId, change: object = {}) => ({ idea, name: "Receipt chaser", stack_budget_cents: 1_000, offer_kind: "digital", partners: ["stripe", "sendgrid"], ...change });
+// The CEO files a capital memo with one option per idea, each committing its tranche, and returns the memo's event.
+async function memo(x: Crew, tranches: Record<string, number>, at = T1): Promise<string> {
+	const options = Object.entries(tranches).map(([subject, cents]) => ({ subject, commitment_cents: cents, cases: { low: { cash_cents: -cents, probability_bps: 3000 }, base: { cash_cents: cents, probability_bps: 5000 }, high: { cash_cents: 3 * cents, probability_bps: 2000 } }, max_cash_at_risk_cents: cents, next_evidence_days: 30 }));
+	const draft = ok(await draftCapitalMemo(s.control, x.w.entity, operating, options, at));
+	return ok(await fileCapitalMemo(s.control, x.t.ceo, operating, { options, ranking: draft.ranking.map((o) => o.subject), review: draft.review?.event ?? null }, at)).event;
+}
+const decide = (x: Crew, idea: IdeaId, memoId: string, outcome = "fund", more: object = {}, by = x.t.ceo) => decideFunding(s.control, by, policy, { idea, outcome, memo: memoId, reason: "the best use of the pilot envelope", ...more }, T1);
+const challenge = (x: Crew, idea: IdeaId, more: object = {}, by = x.t.reviewer) =>
+	challengePitch(s.control, by, { idea, evidence_at: T0, conclusion_at: T1, challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false, ...more }, T1);
+const move = (x: Crew, idea: IdeaId, manifests = registry, by = x.t.ceo) => incubate(s.control, by, policy, { idea }, manifests, T2);
+const stageOf = async (idea: IdeaId) => (await s.admin.query("select stage, business from idea where id = $1", [idea])).rows[0];
+// A role with a title, for this entity.
+const role = async (x: Crew, title: string): Promise<Ctx> => {
+	const id = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, $2)", [id, title]);
+	return { ...x.t.ceo, role: id };
+};
+
+test("G-40 funding decision: the CEO signs a pitch in Pitch against the latest capital memo that ranks it, and a decline archives the idea", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	const m = await memo(x, { [idea]: 4_000 });
+	// No pitch yet, and only the Research lead files one, for an idea in Pitch.
+	assert.deepEqual(await decide(x, idea, m), refusal("no_pitch", idea));
+	assert.deepEqual(await filePitch(s.control, x.t.ceo, pitchOf(idea), T1), refusal("not_permitted", x.t.ceo.role));
+	assert.deepEqual(await filePitch(s.control, x.t.lead, pitchOf(idea, { offer_kind: "physical" }), T1), refusal("invalid_field", "readiness"));
+	assert.deepEqual(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", "stripe"] }), T1), refusal("invalid_field", "partners"));
+	assert.deepEqual(await filePitch(s.control, x.t.lead, pitchOf(idea, { tranche_cents: 5 }), T1), refusal("unknown_field", "tranche_cents"));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	// Only the CEO signs, against the latest memo, which must rank this idea.
+	assert.deepEqual(await decide(x, idea, m, "fund", {}, x.t.lead), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await decide(x, idea, m, "approve"), refusal("invalid_field", "outcome"));
+	const other = await memo(x, {});
+	assert.deepEqual(await decide(x, idea, m), refusal("stale_memo", "memo"));
+	assert.deepEqual(await decide(x, idea, other), refusal("not_in_memo", idea));
+	const latest = await memo(x, { [idea]: 4_000 });
+	// The stack's share of the tranche cannot exceed the tranche.
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 4_001 }), T1));
+	assert.deepEqual(await decide(x, idea, latest), refusal("stack_over_tranche", "stack_budget_cents"));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	// A fund within the threshold needs no challenge. The decision keeps the memo option's forecast and its tranche.
+	const funded = ok(await decide(x, idea, latest));
+	assert.equal(funded.material, false);
+	assert.equal(funded.tranche_cents, 4_000);
+	const f = (await s.admin.query("select subject, kind, prediction ->> 'commitment_cents' as cents from forecast where id = $1", [funded.forecast])).rows[0];
+	assert.deepEqual(f, { subject: idea, kind: "capital", cents: "4000" });
+	assert.equal((await stageOf(idea)).stage, "pitch");
+	// Nothing changes a decision.
+	const cc = await s.control.connect();
+	try {
+		await assert.rejects(cc.query("update funding_decision set outcome = 'decline' where id = $1", [funded.decision]), { code: "42501" });
+	} finally {
+		cc.release();
+	}
+	// A decline archives the idea with its reason, and nothing more can be decided on it.
+	ok(await decide(x, idea, latest, "decline"));
+	assert.deepEqual(await stageOf(idea), { stage: "archived", business: null });
+	assert.equal((await s.admin.query("select archived_reason from idea where id = $1", [idea])).rows[0].archived_reason, "declined: the best use of the pilot envelope");
+	assert.deepEqual(await decide(x, idea, latest), refusal("wrong_stage", "archived"));
+});
+
+test("G-28 on funding: a fund above the threshold needs the independent reviewer's challenge on this pitch, named by the CEO", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	// $50 of a $200 limit basis is 25%, not above it.
+	assert.equal(ok(await decide(x, idea, await memo(x, { [idea]: 5_000 }))).material, false);
+	const m = await memo(x, { [idea]: 8_000 });
+	// $80 is above 25%: material.
+	assert.deepEqual(await decide(x, idea, m), refusal("challenge_missing", "challenger"));
+	assert.deepEqual(await decide(x, idea, m, "fund", { challenger: x.t.reviewer.role }), refusal("challenge_missing", "challenger"));
+	// Only the independent reviewer files a challenge, with its evidence before the conclusion, on another route.
+	assert.deepEqual(await challenge(x, idea, {}, x.t.lead), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await challenge(x, idea, { evidence_at: T1 }), refusal("evidence_after_conclusion", "evidence_at"));
+	assert.deepEqual(await challenge(x, idea, { challenger_route: "claude-a" }), refusal("same_route", "challenger_route"));
+	const pitch = ok(await challenge(x, idea)).pitch;
+	assert.deepEqual(await challenge(x, idea), refusal("already_challenged", pitch));
+	// A defer is never material, and a fund names the challenger.
+	assert.equal(ok(await decide(x, idea, m, "defer")).material, false);
+	const funded = ok(await decide(x, idea, m, "fund", { challenger: x.t.reviewer.role }));
+	assert.equal(funded.material, true);
+	assert.deepEqual((await s.admin.query("select material, challenger from funding_decision where id = $1", [funded.decision])).rows[0], { material: true, challenger: x.t.reviewer.role });
+	// A new pitch needs its own challenge: the old one was on the pitch it superseded.
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { name: "Receipt chaser, revised" }), T1));
+	assert.deepEqual(await decide(x, idea, m, "fund", { challenger: x.t.reviewer.role }), refusal("challenge_missing", "challenger"));
+	// The database holds a material decision to its challenger.
+	await assert.rejects(
+		s.admin.query("insert into funding_decision (pitch, idea, outcome, memo, forecast, tranche_cents, limit_basis_cents, material, challenger, reason, decided_by, decided_at) select pitch, idea, outcome, memo, forecast, tranche_cents, limit_basis_cents, true, null, reason, decided_by, decided_at from funding_decision where id = $1", [funded.decision]),
+		{ code: "23514" },
+	);
+});
+
+test("G-40 into Incubate: each guard refuses by name, in the move's transaction", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	const m = await memo(x, { [idea]: 4_000 });
+	assert.deepEqual(await move(x, idea, registry, x.t.lead), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await move(x, idea), refusal("no_pitch", idea));
+	const { pitch } = ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	assert.deepEqual(await move(x, idea), refusal("no_funding_decision", pitch));
+	ok(await decide(x, idea, m, "retest"));
+	assert.deepEqual(await move(x, idea), refusal("not_funded", "retest"));
+	ok(await decide(x, idea, m, "defer"));
+	assert.deepEqual(await move(x, idea), refusal("not_funded", "defer"));
+	ok(await decide(x, idea, m));
+	// A partner without a manifest, with an invalid one, or one the owner has not verified recoverable.
+	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? undefined : MANIFESTS[p])), refusal("partner_no_manifest", "sendgrid"));
+	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? { ...(MANIFESTS.stripe as object), recovery: undefined } : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
+	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? MANIFESTS.sendgrid : MANIFESTS[p])), refusal("partner_manifest_invalid", "stripe"));
+	assert.deepEqual(await move(x, idea, (p) => (p === "sendgrid" ? manifest("sendgrid") : MANIFESTS[p])), refusal("partner_unrecoverable", "sendgrid"));
+	// A pitch whose bill names no partner has no recovery inventory.
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: [] }), T1));
+	ok(await decide(x, idea, m));
+	assert.deepEqual(await move(x, idea), refusal("no_recovery_inventory", "partners"));
+	// A tranche above the pilot envelope is the owner's, so the CEO cannot set its ceiling.
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	const big = await memo(x, { [idea]: 10_001 });
+	ok(await challenge(x, idea));
+	ok(await decide(x, idea, big, "fund", { challenger: x.t.reviewer.role }));
+	assert.deepEqual(await move(x, idea), refusal("tranche_over_pilot", "tranche_cents"));
+	// Every refusal left nothing behind: no venture, and the idea in Pitch.
+	assert.deepEqual(await stageOf(idea), { stage: "pitch", business: null });
+	assert.equal(Number((await s.admin.query("select count(*) as n from business where entity = $1 and not research", [x.w.entity])).rows[0].n), 0);
+});
+
+test("G-40 into Incubate: the live-pilot limit, 1 at launch, counts incubating ventures", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	// Another venture of the entity is still a live pilot.
+	const first = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Live pilot')", [first, x.w.entity]);
+	const m = await memo(x, { [idea]: 4_000 });
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	ok(await decide(x, idea, m));
+	assert.deepEqual(await move(x, idea), refusal("stage_full", "live_pilots"));
+	// Once that pilot operates, Incubate has room.
+	await s.admin.query(`begin;
+		insert into venture_transition (business, from_state, event, to_state, decided_by, verified_by, at) values ('${first}', 'incubating', 'launched', 'operating', '${x.t.ceo.role}', '${x.t.reviewer.role}', now());
+		update business set state = 'operating' where id = '${first}';
+		commit;`);
+	ok(await move(x, idea));
+});
+
+test("G-59: a physical pitch incubates only after Compliance's review with counsel and the Controller's with the accountant approve it", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	const m = await memo(x, { [idea]: 4_000 });
+	const controller = await role(x, "controller");
+	const review = (by: Ctx, outcome: "approved" | "rejected", advisor = "counsel of record") => reviewReadiness(s.control, by, { idea, outcome, advisor, notes: "each part of the plan read with the advisor" }, T1);
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	assert.deepEqual(await review(x.t.compliance, "approved"), refusal("not_physical", (await s.admin.query("select max(id)::text as id from pitch where idea = $1", [idea])).rows[0].id));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { offer_kind: "physical", readiness: READY }), T1));
+	ok(await decide(x, idea, m));
+	assert.deepEqual(await review(x.t.lead, "approved"), refusal("not_permitted", x.t.lead.role));
+	assert.deepEqual(await move(x, idea), refusal("readiness_unapproved", "compliance"));
+	ok(await review(x.t.compliance, "approved"));
+	assert.deepEqual(await move(x, idea), refusal("readiness_unapproved", "controller"));
+	ok(await review(controller, "rejected", "the accountant"));
+	assert.deepEqual(await move(x, idea), refusal("readiness_unapproved", "controller"));
+	ok(await review(controller, "approved", "the accountant"));
+	// The latest review counts: Compliance withdrawing its approval refuses the move again.
+	ok(await review(x.t.compliance, "rejected"));
+	assert.deepEqual(await move(x, idea), refusal("readiness_unapproved", "compliance"));
+	ok(await review(x.t.compliance, "approved"));
+	ok(await move(x, idea));
+	assert.equal((await stageOf(idea)).stage, "incubate");
+});
+
+test("G-40 Result: a funded idea moves into Incubate and opens its venture through the lifecycle's funded row, with its tranche ceiling and recovery inventory", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	const m = await memo(x, { [idea]: 4_000 });
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
+	ok(await decide(x, idea, m));
+	// An entity hold stops the lifecycle's funded row, as it stops every move but a wind-down.
+	const hold = newId("hold");
+	await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'entity', $2, 'compliance', 'compliance')", [hold, x.w.entity]);
+	assert.deepEqual(await move(x, idea), refusal("held", null));
+	await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, x.t.compliance.role]);
+	const { business, ceiling } = ok(await move(x, idea));
+	assert.deepEqual(await stageOf(idea), { stage: "incubate", business });
+	assert.deepEqual((await s.admin.query("select name, state, research from business where id = $1", [business])).rows[0], { name: "Receipt chaser", state: "incubating", research: false });
+	assert.deepEqual((await s.admin.query("select from_state, event, to_state, decided_by from venture_transition where business = $1", [business])).rows, [{ from_state: "none", event: "funded", to_state: "incubating", decided_by: x.t.ceo.role }]);
+	assert.deepEqual((await s.admin.query("select kind, business, limit_cents from ceiling where id = $1", [ceiling])).rows[0], { kind: "tranche", business, limit_cents: "4000" });
+	const inventory = (await s.admin.query("select provider, verified_at from recovery_inventory where business = $1 order by provider", [business])).rows;
+	assert.deepEqual(inventory.map((r) => [r.provider, r.verified_at.toISOString()]), [["sendgrid", VERIFIED], ["stripe", VERIFIED]]);
+	// The move is made once.
+	assert.deepEqual(await move(x, idea), refusal("wrong_stage", "incubate"));
+});
+
+test("G-40 database: control opens a venture only with its funded transition and the idea that moved into Incubate", async () => {
+	const x = await pitched();
+	const c = await s.control.connect();
+	try {
+		// A business control inserts alone is refused at commit.
+		await assert.rejects(c.query("insert into business (id, entity, name) values ($1, $2, 'Side door')", [newId("business"), x.w.entity]), { code: "23514" });
+		// So is one with a funded transition but no idea naming it.
+		await c.query("begin");
+		const b = newId("business");
+		await c.query("insert into business (id, entity, name) values ($1, $2, 'Half door')", [b, x.w.entity]);
+		await c.query("insert into venture_transition (business, from_state, event, to_state, decided_by, at) values ($1, 'none', 'funded', 'incubating', $2, now())", [b, x.t.ceo.role]);
+		await assert.rejects(c.query("commit"), { code: "23514" });
+	} finally {
+		c.release();
+	}
+	// An idea in Incubate names its venture.
+	await assert.rejects(s.admin.query("update idea set stage = 'incubate' where id = $1", [x.idea]), { code: "23514" });
+});
