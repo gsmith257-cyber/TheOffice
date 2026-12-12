@@ -17,7 +17,11 @@
 // GitLab's documents, from its official source mirror (github.com/gitlabhq/gitlabhq, doc/), read 29 November 2026 as
 // docs/spec/18 cites: user/project/settings/project_access_tokens.md (one project, no other tokens) and the REST API
 // pages for projects, project access tokens, runners (POST /user/runners with runner_type project_type), jobs and the
-// version endpoint.
+// version endpoint. PR-12e's calls from the same mirror, read 12 December 2026: api/merge_requests.md (merge_commit_sha
+// is null until merged, squash_commit_sha empty until merged, sha the source branch's head) with
+// user/project/merge_requests/methods (a fast-forward merge creates no merge commit), api/repositories.md (compare with
+// straight=true is `from..to`, and its commits list is always complete) and api/projects.md (PUT /projects/:id sets
+// ci_pipeline_variables_minimum_override_role).
 import { readFileSync } from "node:fs";
 import type { Action } from "../../core/authority/action.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";

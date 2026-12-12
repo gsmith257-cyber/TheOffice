@@ -79,9 +79,10 @@ export function deployer(cfg: {
 	// `fixes` ship past it.
 	async function readFix(x: { business: BusinessId; ticket: string; merge_request: number; commit: string }): Promise<{ fixed: boolean; merge_commit: string | null }> {
 		// The commit the merge put on the target branch: the merge commit, else the squashed commit, else, for a
-		// fast-forward merge, the source branch's head.
+		// fast-forward merge, the source branch's head. GitLab documents merge_commit_sha as null and squash_commit_sha as
+		// empty when there is none (doc/api/merge_requests.md, read 12 December 2026), so an empty string counts as none.
 		const mr = (await cfg.gitlab(ciCalls.mergeRequest(x.business, x.merge_request))) as { state?: string; merge_commit_sha?: string | null; squash_commit_sha?: string | null; sha?: string | null };
-		const merged = mr.state === "merged" ? (mr.merge_commit_sha ?? mr.squash_commit_sha ?? mr.sha ?? null) : null;
+		const merged = mr.state === "merged" ? mr.merge_commit_sha || mr.squash_commit_sha || mr.sha || null : null;
 		const fixed = merged !== null && ((await cfg.gitlab(ciCalls.compare(x.business, x.commit, merged))) as { commits?: unknown[] }).commits?.length === 0;
 		await cfg.record({ type: "fix.read", business: x.business, payload: { ticket: x.ticket, merge_request: x.merge_request, commit: x.commit, merge_commit: merged, fixed, at: iso() } });
 		return { fixed, merge_commit: merged };

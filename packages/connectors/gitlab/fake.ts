@@ -23,7 +23,7 @@ export const shaOf = (files: Readonly<Record<string, string>>): string => create
 const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
 // The top-level job names of a .gitlab-ci.yml; a file with none is one job.
 const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
-type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; merge_commit_sha?: string };
+type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string };
 
 export class FakeGitLab implements Transport {
 	readonly version: string;
@@ -216,10 +216,12 @@ export class FakeGitLab implements Transport {
 			const p = this.visible(t, ref, "api", 30);
 			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(merge[1]) && x.state === "opened");
 			if (!mr) throw new GitLabError(405, "405 Method Not Allowed");
+			// A fast-forward merge: the target branch takes the source branch's head, and GitLab creates no merge commit,
+			// so merge_commit_sha stays null and `sha` keeps the head that was merged.
+			mr.sha = shaOf(p.branches.get(mr.source_branch)!);
 			this.commit(p, mr.target_branch, { ...p.branches.get(mr.source_branch)! });
 			mr.state = "merged";
-			mr.merge_commit_sha = shaOf(p.branches.get(mr.target_branch)!);
-			return { iid: mr.iid, state: mr.state, merge_commit_sha: mr.merge_commit_sha };
+			return { iid: mr.iid, state: mr.state, sha: mr.sha, merge_commit_sha: null, squash_commit_sha: null };
 		}
 		const one = /^\/merge_requests\/(\d+)$/.exec(rest);
 		if (method === "GET" && one) {
@@ -227,7 +229,7 @@ export class FakeGitLab implements Transport {
 			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(one[1]));
 			if (!mr) throw new GitLabError(404, "404 Not found");
 			const head = p.branches.get(mr.source_branch);
-			return { iid: mr.iid, state: mr.state, sha: head ? shaOf(head) : null, merge_commit_sha: mr.merge_commit_sha ?? null, squash_commit_sha: null };
+			return { iid: mr.iid, state: mr.state, sha: mr.sha ?? (head ? shaOf(head) : null), merge_commit_sha: null, squash_commit_sha: null };
 		}
 		if (method === "GET" && rest === "/repository/compare") {
 			const p = this.visible(t, ref, "read_api", 20);
