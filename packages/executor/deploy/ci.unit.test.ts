@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { calls, check, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
-import { Disallowed, type Request } from "../connector.ts";
+import { type Call, Disallowed, type Request } from "../connector.ts";
 import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { ciCalls, ciStatus, exceptionsOf, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
 import { ciImage, type Ran } from "./fake.ts";
@@ -138,6 +138,37 @@ test("the executor commits only the CI template and sets only the license variab
 	assert.doesNotThrow(() => check(req("POST", `${p}/variables`, { key: "OFFICE_LICENSE_EXCEPTIONS", value: "[]" }), null));
 	assert.throws(() => check(req("POST", `${p}/variables`, { key: "STRIPE_SECRET_KEY", value: "sk" }), null), Disallowed);
 	assert.throws(() => check(req("DELETE", `${p}/variables/AZURE_CLIENT_SECRET`, {}), null), Disallowed);
+});
+
+test("installCi first lets no one run a pipeline with variables, and stops on a GitLab that does not keep that setting", async () => {
+	const w = world({ vm: "running" });
+	w.clock.advance(GITLAB_BOOT_MS);
+	const role = async (b: BusinessId) => ((await w.glSend(calls.project(b))) as { ci_pipeline_variables_minimum_override_role?: string }).ci_pipeline_variables_minimum_override_role;
+	const install = async (b: BusinessId, answer: (c: Call, got: unknown) => unknown = (_, got) => got) => {
+		const sent: string[] = [];
+		await w.glSend(calls.createProject(b, w.gl.group.id));
+		const send = async (c: Call) => {
+			sent.push(c.operation);
+			return answer(c, await w.glSend(c));
+		};
+		const done = await installCi(send, b, ALLOWED, []).then(() => "installed", (e: Error) => e.message);
+		return { done, sent };
+	};
+	await w.tool.use("setup-a", async () => {
+		// GitLab Self-Managed's default lets a Maintainer pass pipeline variables, which override project variables.
+		const b = w.newVenture() as BusinessId;
+		const fresh = w.newVenture() as BusinessId;
+		await w.glSend(calls.createProject(fresh, w.gl.group.id));
+		assert.equal(await role(fresh), "maintainer");
+		const ok = await install(b);
+		assert.equal(ok.done, "installed");
+		assert.equal(ok.sent[0], "projects.update", "before the template, so no pipeline of it runs with variables");
+		assert.equal(await role(b), "no_one_allowed");
+		// A GitLab before 17.1 ignores the key and answers without it: installCi stops before the template.
+		const old = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "projects.update" ? { ...(got as object), ci_pipeline_variables_minimum_override_role: undefined } : got));
+		assert.match(old.done, /pipeline variables/);
+		assert.deepEqual(old.sent, ["projects.update"]);
+	});
 });
 
 test("the runner job definition runs one CI job, holds only its runner token, and grants no start right (G-77)", () => {

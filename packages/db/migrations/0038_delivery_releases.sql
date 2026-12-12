@@ -14,8 +14,9 @@ create policy event_executor_releases on event for select to office_executor usi
 insert into action_kind (kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook) values
 	('deploy.release', false, 'infra', 'external', false, 'all', '{gm}', false, null, false);
 
--- The internal GitLab's writes the executor makes for venture CI: the template commit and the license variables.
-insert into capability_operation values ('gitlab', 'repository.commit'), ('gitlab', 'variables.create'), ('gitlab', 'variables.delete');
+-- The internal GitLab's writes the executor makes for venture CI: the template commit, the license variables, and the
+-- project setting that lets no one run a pipeline with variables.
+insert into capability_operation values ('gitlab', 'repository.commit'), ('gitlab', 'variables.create'), ('gitlab', 'variables.delete'), ('gitlab', 'projects.update');
 
 -- A commit's pipeline as the executor read it from the internal GitLab: green only when the commit's .gitlab-ci.yml is
 -- the installed template and every template job succeeded (packages/executor/deploy/ci.ts). Each read is a row, and the

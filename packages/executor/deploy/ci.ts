@@ -4,7 +4,7 @@
 // byte for byte, its pipeline succeeded, and each template job ran and succeeded, so a change that edits or drops a job
 // is not green whatever its pipeline says. Every call goes through the executor's Send with the GitLab connector's check.
 import { readFileSync } from "node:fs";
-import { CI_FILE, CI_VARIABLES, GitLabError, projectPath } from "../../connectors/gitlab/gitlab.ts";
+import { CI_FILE, CI_VARIABLES, calls, GitLabError, NO_PIPELINE_VARIABLES, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import type { Call } from "../connector.ts";
 import type { Send } from "../infra/send.ts";
@@ -45,10 +45,14 @@ async function setVariable(send: Send, business: BusinessId, key: string, value:
 	}
 }
 
-// Install the template and the license inputs. Idempotent: a second run updates the same file and variables. The
-// manifest lists no PUT, so a variable is replaced by a delete and a create; a pipeline in between finds it missing and
-// its license check fails closed.
+// Install the template and the license inputs. Idempotent: a second run updates the same file and variables. A
+// variable is replaced by a delete and a create, since the manifest lists no variable update; a pipeline in between
+// finds it missing and its license check fails closed. First, no one may run a pipeline with variables, which would
+// override the license inputs; a GitLab that does not keep that setting (before 17.1) gets no template, so no CI.
 export async function installCi(send: Send, business: BusinessId, allowed: readonly string[], exceptions: readonly string[]): Promise<void> {
+	const set = (await send(calls.pipelineVariables(business))) as { ci_pipeline_variables_minimum_override_role?: unknown };
+	const role = NO_PIPELINE_VARIABLES.ci_pipeline_variables_minimum_override_role;
+	if (set.ci_pipeline_variables_minimum_override_role !== role) throw new Error(`${projectPath(business)} did not keep ${role} for pipeline variables: GitLab answered ${JSON.stringify(set.ci_pipeline_variables_minimum_override_role)}`);
 	try {
 		await send(ciCalls.install(business, "create"));
 	} catch (e) {

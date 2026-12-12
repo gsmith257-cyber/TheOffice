@@ -7,7 +7,7 @@ import type { Action } from "../../core/authority/action.ts";
 import { newId } from "../../core/ids.ts";
 import { type Call, Disallowed, requestFor } from "../../executor/connector.ts";
 import { FakeGitLab } from "./fake.ts";
-import { businessOf, calls, gitlab, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
+import { businessOf, calls, gitlab, NO_PIPELINE_VARIABLES, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
 const AUTOMATION = "glpat-automation-a";
@@ -26,9 +26,10 @@ function world() {
 	return { gl, send };
 }
 
-test("the manifest parses, lists no project edit, and every venture path round-trips", () => {
+test("the manifest parses, lists one project edit, and every venture path round-trips", () => {
 	assert.equal(m.provider, "gitlab");
-	assert.ok(!Object.values(m.operations).some((op) => op.method === "PUT"));
+	// PR-12e: projects.update, whose only body is the pipeline variables setting (check() below).
+	assert.deepEqual(Object.entries(m.operations).filter(([, op]) => op.method === "PUT").map(([name]) => name), ["projects.update"]);
 	const b = newId("business");
 	assert.equal(businessOf(projectPath(b)), b);
 	assert.equal(businessOf("ventures/42"), null);
@@ -51,11 +52,35 @@ test("changing a project's visibility is refused by the executor, by route and b
 	const { gl, send } = world();
 	const b = newId("business");
 	await send(calls.createProject(b, gl.group.id));
-	// GitLab's own route for it, PUT /projects/:id, is no operation of the manifest.
-	assert.throws(() => requestFor(m, { operation: "projects.update", params: { project: projectPath(b) }, query: {}, body: { visibility: "public" }, key: null }, AUTOMATION), Disallowed);
+	// GitLab's own route for it, PUT /projects/:id, is the manifest's projects.update, and check() lets it set only the
+	// pipeline variables setting: a visibility, alone or beside that setting, is refused.
+	const update = (body: Record<string, unknown>): Call => ({ operation: "projects.update", params: { project: projectPath(b) }, query: {}, body, key: null });
+	await assert.rejects(send(update({ visibility: "public" })), Disallowed);
+	await assert.rejects(send(update({ ...NO_PIPELINE_VARIABLES, visibility: "public" })), Disallowed);
 	// A visibility key smuggled into another write is refused too.
 	await assert.rejects(send({ ...calls.archive(b), body: { visibility: "public" } }), Disallowed);
 	assert.equal([...gl.projects.values()][0]!.visibility, "private");
+});
+
+test("the one project edit sets no one as the role that may run a pipeline with variables, and nothing else (PR-12e)", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	await send(calls.createProject(b, gl.group.id));
+	const update = (body: Record<string, unknown>): Call => ({ operation: "projects.update", params: { project: projectPath(b) }, query: {}, body, key: null });
+	for (const body of [
+		{},
+		{ ci_pipeline_variables_minimum_override_role: "no_one_allowed" },
+		{ ...NO_PIPELINE_VARIABLES, ci_pipeline_variables_minimum_override_role: "developer" },
+		{ ...NO_PIPELINE_VARIABLES, restrict_user_defined_variables: false },
+		{ ...NO_PIPELINE_VARIABLES, name: "renamed" },
+		{ ...NO_PIPELINE_VARIABLES, default_branch: "dev" },
+	]) {
+		await assert.rejects(send(update(body)), Disallowed, JSON.stringify(body));
+	}
+	assert.equal(((await send(calls.project(b))) as Record<string, unknown>).ci_pipeline_variables_minimum_override_role, "maintainer", "nothing refused reached GitLab");
+	const set = (await send(calls.pipelineVariables(b))) as Record<string, unknown>;
+	assert.equal(set.ci_pipeline_variables_minimum_override_role, "no_one_allowed");
+	assert.equal(((await send(calls.project(b))) as Record<string, unknown>).ci_pipeline_variables_minimum_override_role, "no_one_allowed");
 });
 
 test("a sandbox token for one project cannot read another project", async () => {

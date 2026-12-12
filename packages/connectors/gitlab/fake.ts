@@ -14,7 +14,7 @@ type Token = { id: number; name: string; value: string; group: number | null; pr
 // names its commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files
 // and the project's variables when a runner takes it. A commit's parent is the head of its branch when it was made, or
 // of main for a new branch, so a merge request's merge commit can be compared with a release's commit.
-type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string> };
+type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string>; pipelineVariables?: string };
 type Runner = { id: number; token: string; projects: number[]; locked: boolean; description: string };
 type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string; name?: string };
 type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[]; sha?: string };
@@ -72,7 +72,8 @@ export class FakeGitLab implements Transport {
 		if (!ok) throw new GitLabError(403, `insufficient_scope ${scope}`);
 		return p;
 	}
-	private json = (p: Project) => ({ id: p.id, path: p.path, path_with_namespace: `${this.group.path}/${p.path}`, namespace: { id: p.namespace }, visibility: p.visibility, archived: p.archived });
+	// GitLab Self-Managed's default role for pipeline variables is maintainer.
+	private json = (p: Project) => ({ id: p.id, path: p.path, path_with_namespace: `${this.group.path}/${p.path}`, namespace: { id: p.namespace }, visibility: p.visibility, archived: p.archived, ci_pipeline_variables_minimum_override_role: p.pipelineVariables ?? "maintainer" });
 
 	// The REST API, for any client: the executor, a sandbox with its project access token, or a runner.
 	async api(credential: string, method: string, path: string, query: Readonly<Record<string, string>> = {}, body: Readonly<Record<string, unknown>> | null = null): Promise<unknown> {
@@ -112,6 +113,12 @@ export class FakeGitLab implements Transport {
 		if (method === "PUT" && rest === "") {
 			const p = this.visible(t, ref, "api", 40);
 			if (typeof b.visibility === "string") p.visibility = b.visibility;
+			// PR-12e: who may run a pipeline with variables. A Maintainer sets it, and once it is owner or no_one_allowed
+			// only an Owner changes it (doc/ci/variables, read 12 December 2026).
+			if (typeof b.ci_pipeline_variables_minimum_override_role === "string") {
+				if (["owner", "no_one_allowed"].includes(p.pipelineVariables ?? "maintainer") && this.role(t, p) < 50) throw new GitLabError(403, "403 Forbidden");
+				p.pipelineVariables = b.ci_pipeline_variables_minimum_override_role;
+			}
 			return this.json(p);
 		}
 		if (method === "POST" && rest === "/archive") {

@@ -27,7 +27,8 @@
 		"variables.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/variables" },
 		"variables.delete": { "effect": "write", "method": "DELETE", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/variables/{key}" },
 		"merge_requests.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/merge_requests/{merge_request}" },
-		"repository.compare": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/compare", "query": { "from": null, "to": null, "straight": "true" } }
+		"repository.compare": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/compare", "query": { "from": null, "to": null, "straight": "true" } },
+		"projects.update": { "effect": "write", "method": "PUT", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}" }
 	},
 	"data_classes": ["business_internal"],
 	"auth": { "method": "a group access token of the ventures group with the Owner role, sent in the PRIVATE-TOKEN header", "secrets": ["platform/gitlab-automation-token"], "scopes": ["api", "create_runner"] },
@@ -35,7 +36,7 @@
 	"price": "self-hosted: the VM, disk, network and backup storage of spec/provisioning/company-gitlab.json, $31.66 a month on demand at East US list prices read 29 November 2026",
 	"rate_limits": "the instance's own settings; the executor is its only standing API client",
 	"retry": { "idempotency": true, "lookup": "projects.get", "max_landing_seconds": 300, "key_lifetime_seconds": 31536000 },
-	"approvals": ["projects.create", "projects.archive", "tokens.create", "runners.create", "repository.commit", "variables.create", "variables.delete"],
+	"approvals": ["projects.create", "projects.archive", "tokens.create", "runners.create", "repository.commit", "variables.create", "variables.delete", "projects.update"],
 	"audit_fields": ["provider_ref"],
 	"usage_feed": { "none": "a self-hosted tool has no per-use subscription; the Platform lead's monthly hosting review reads the VM's billed hours" },
 	"effects_feed": { "operation": "merge_requests.list" },
