@@ -571,7 +571,12 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	const legal = async (query: string, record: (x: { search: string; hits: { item: string }[] }) => object) => {
 		const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 		const x = await w.searched(t, "compliance", "legal", query);
-		return verdict(await w.ran(t, "compliance", { query, ...record(x) }, x.run));
+		const run = await w.ran(t, "compliance", { query, ...record(x) }, x.run);
+		// The database's own check, called as office_control, answers the same: its code, or null for an accepted record.
+		const db = (await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p;
+		const v = await verdict(run);
+		assert.equal(db ?? "reviewer:true", v, `the database answers ${db}`);
+		return v;
 	};
 	// The log holds the caller, its business, its run, the query and the hits in order.
 	const t0 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
@@ -593,12 +598,13 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	// A record that matches its search is accepted, a reuse of the hit or a "new" that considered it.
 	assert.equal(await legal("terms of service", (x) => ({ search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "reviewer:true");
 	assert.equal(await legal("terms of service", (x) => ({ search: x.search, considered: [terms], decision: { kind: "new", reason: "these terms do not cover a physical good" } })), "reviewer:true");
-	// The database's own check gives the same answers.
+	// A query that differs from the logged one only in case or spaces is another query (p18), and a query of letters in
+	// any script is a search on either cluster locale (p21).
+	assert.equal(await legal("terms of service", (x) => ({ query: "Terms  of service", search: x.search, considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "query_mismatch");
+	assert.equal(await legal("中文", (x) => ({ search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "new", reason: "no template is written in Chinese" } })), "reviewer:true");
+	// A search names only its caller's run.
 	const t1 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 	const x1 = await w.searched(t1, "compliance", "legal", "terms of service");
-	const r1 = await w.ran(t1, "compliance", { query: "terms of service", search: x1.search, considered: [], decision: { kind: "new", reason: "mine" } }, x1.run);
-	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [r1, t1])).rows[0].p, "hits_not_considered");
-	// A search names only its caller's run.
 	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
 });
 
@@ -1052,4 +1058,21 @@ test("control refuses to approve a version that is not a draft as wrong_state (v
 	assert.equal(reason(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })), "wrong_state");
 	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a law changed", at: AT }));
 	assert.equal(reason(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })), "wrong_state");
+});
+
+test("G-83: the urgent task for a withdrawn version with no approved successor is never met, as the database's own check says (p09)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "cookie-notice", ["1.0.0"]);
+	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "B" }, task: await w.task("compliance.memo", w.biz.biz_b, "compliance"), at: AT }));
+	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a law changed", at: AT }));
+	const opened = (await w.lib.updates(AT)).opened;
+	assert.deepEqual(opened.map((u) => [u.to, u.due_days]), [[null, 0]]);
+	assert.equal((await s.control.query("select library_update_problem($1) as p", [opened[0]!.task])).rows[0].p, "no_successor");
+});
+
+test("item cards: the scan covers a code version's dependencies, which runners and the console read from its row (p36)", async () => {
+	const w = await world(s, types.dir);
+	const r = await w.lib.submit({ ...codeOf1(w, "leaky-deps")("1.0.0"), dependencies: [{ name: "ask-jane.doe@example.com", version: "1.0.0", license: "MIT" }] });
+	assert.equal(reason(r), "scan");
+	assert.equal((await s.admin.query("select count(*)::int as n from library_version v join library_item i on i.id = v.item where i.entity = $1", [w.entity])).rows[0].n, 0);
 });

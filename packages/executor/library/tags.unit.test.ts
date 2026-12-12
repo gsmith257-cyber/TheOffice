@@ -71,6 +71,17 @@ test("an existing protection is accepted only when nobody may create the tag: a 
 	assert.deepEqual(writes(), before);
 });
 
+test("an existing protection means nobody may create only as one rule at level 0 that names no user, group or deploy key (p38, p39)", async () => {
+	const { send, starter } = world();
+	// GitLab's answer for the tag's protection, as its API lists the rules.
+	const answering = (levels: object[]): typeof send => async (call) => (call.operation === "library.protected_tags.get" ? { name: "v", create_access_levels: levels } : send(call));
+	const publish = (levels: object[], version: string) => libraryTags(answering(levels)).publish({ slug: "site-starter", version, commit: starter.commit });
+	const nobody = { access_level: 0, user_id: null, group_id: null, deploy_key_id: null };
+	assert.ok((await publish([nobody], "1.0.0")).ok);
+	const weak = [[{ ...nobody, user_id: 7 }], [{ ...nobody, group_id: 7 }], [{ ...nobody, deploy_key_id: 7 }], [nobody, { ...nobody, access_level: 40 }]];
+	for (const [i, levels] of weak.entries()) assert.deepEqual(await publish(levels, `1.${i + 1}.0`), { ok: false, reason: "weak_protection", commit: starter.commit }, JSON.stringify(levels));
+});
+
 test("a tag created between the read and the create answers 400 or 405; the publish reads it again, protects it at the same commit and refuses another commit as tag_exists", async () => {
 	for (const status of [400, 405]) {
 		const { gl, send, starter, repo, developer } = world();
