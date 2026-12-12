@@ -11,7 +11,7 @@ import { tx as caseTx, reopenCase } from "../compliance/cases.ts";
 import { hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { OPERABILITY } from "./memo.ts";
 import { latestModel, moveIdea, registerExperiment } from "./research.ts";
-import { caseOf, digestModel, fail, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
+import { afford, caseOf, digestModel, fail, finish, holdbacks, ok, operating, PASSING, review, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, overrideOwnerMinutes, submitSimulation } from "./team.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
@@ -64,6 +64,7 @@ async function modeling(x: Crew, by = x.t.lead): Promise<IdeaId> {
 	const { idea } = ok(await fileIdeaCard(s.control, x.t.creative, card(), T0));
 	ok(await moveIdea(s.control, by, operating, { idea, to: "screen" }));
 	ok(await fileEvidencePack(s.control, x.t.market, pack(idea), T0));
+	await afford(s, x.t, idea, T0);
 	ok(await moveIdea(s.control, by, operating, { idea, to: "model" }));
 	return idea;
 }
@@ -124,6 +125,7 @@ test("G-66 Unit: the Research lead files no idea card, and an idea's author cann
 	// So the lead takes the creative's idea through Simulate into Test.
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "screen" }));
 	ok(await fileEvidencePack(s.control, x.t.market, pack(theirs.idea), T0));
+	await afford(s, x.t, theirs.idea, T0);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea: theirs.idea, to: "model" }));
 	assert.equal(await simulated(s, x.t, theirs.idea, T0), true);
 	const r = registration(theirs.idea);
@@ -198,6 +200,7 @@ test("G-40: a card idea leaves Screen with an evidence pack in no excluded categ
 	assert.deepEqual(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "  " }, T0), refusal("invalid_field", "reason"));
 	ok(await overrideOwnerMinutes(s.control, x.t.ceo, { idea, reason: "the payout review is the only touch" }, T0));
 	assert.equal(await count("event where entity = $1 and type = 'idea.owner_minutes_overridden'", [x.w.entity]), 1);
+	await afford(s, x.t, idea, T0);
 	// Compliance reviews the pattern card in the case its filing opened. Open, referred to counsel, or decided block, the
 	// case keeps the idea in Screen. Reopened and decided allow, it lets the idea out.
 	assert.deepEqual(await out(), refusal("pattern_card_unreviewed", pattern_card));
@@ -225,6 +228,7 @@ test("G-64: a pattern card that merges into an idea past Screen is reviewed befo
 	const { idea } = ok(await fileIdeaCard(s.control, x.t.creative, c, T0));
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "screen" }));
 	ok(await fileEvidencePack(s.control, x.t.market, pack(idea), T0));
+	await afford(s, x.t, idea, T0);
 	ok(await moveIdea(s.control, x.t.lead, operating, { idea, to: "model" }));
 	// A pattern analyst's card for the idea's buyer and problem merges into it at any live stage, and opens its case.
 	const late = async () => {

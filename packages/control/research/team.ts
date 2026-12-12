@@ -14,6 +14,7 @@ import { parseSchema, type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { MONTH_DAYS } from "../../runner/simulation/subscription.ts";
 import { openCase } from "../compliance/cases.ts";
+import { withinBudget } from "./constraints.ts";
 import { OPERABILITY, text } from "./memo.ts";
 import { expectedSales, MAX_SALES, ratesBps } from "./power.ts";
 import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type ModelTest, Refusal, type ResearchPolicy, type Result, researchBusiness, testDesign, tx } from "./research.ts";
@@ -169,7 +170,7 @@ export const ASSUMPTIONS = ["price_cents", "variable_cost_cents", "cac_cents", "
 export type Assumption = (typeof ASSUMPTIONS)[number];
 export type Range = { low: number; base: number; high: number; source: string };
 export type ModelSimulation = Record<Assumption, Range> & { monthly_spend_cents: number; months: number; refund_window_days: number; dispute_fee_cents: number };
-type Model = { idea: IdeaId; replaces?: ModelRecordId; shape: string; simulation: ModelSimulation; test: ModelTest };
+type Model = { idea: IdeaId; replaces?: ModelRecordId; shape: string; simulation: ModelSimulation; test: ModelTest; launch_cost: { stack_cents: number } };
 // The reference model draws each month's sales from a Poisson sampler that starts from e to the minus the mean, which is
 // exact only while that is far above the smallest double. So a month may expect at most 700 sales at the lowest
 // acquisition cost.
@@ -200,6 +201,7 @@ export const fileModelRecord = (pool: pg.Pool, ctx: Ctx, raw: unknown, at: Insta
 		async (c, m) => {
 			const latest = await latestModel(c, m.idea);
 			if ((m.replaces ?? null) !== (latest?.id ?? null)) throw new Refusal("invalid_record", latest ? `$.replaces must name ${latest.id}` : "$.replaces names no record of this idea");
+			await withinBudget(c, m.idea, m.test.spend_ceiling_cents + m.launch_cost.stack_cents);
 			const id = newId("model_record");
 			await c.query("insert into model_record (id, entity, idea, author, record, replaces, filed_at) values ($1, $2, $3, $4, $5, $6, $7)", [id, ctx.entity, m.idea, ctx.role, m, m.replaces ?? null, at]);
 			await append(c, ctx, "model_record.filed", null, { model_record: id, idea: m.idea, replaces: m.replaces ?? null });
@@ -348,5 +350,19 @@ export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: 
 		await c.query("update experiment set graded_by = $2, observed = $3, passed = $4, graded_at = $5 where id = $1", [g.experiment, ctx.role, observed, passed, at]);
 		await append(c, ctx, "experiment.graded", null, { experiment: g.experiment, idea: x.idea, observed, passed });
 		return { passed };
+	});
+}
+
+// G-84: the CEO argues for an idea whose launch cost is over what the constraints allow, with a reason and the most it
+// allows, while the idea is in Screen or Model. The latest override for the idea is the one that counts.
+export async function overrideBudget(pool: pg.Pool, ctx: Ctx, r: { idea: IdeaId; up_to_cents: number; reason: string }, _at: Instant): Promise<Result<IdeaId>> {
+	if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0) return { ok: false, reason: "invalid_field", field: "up_to_cents" };
+	if (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };
+	return tx(pool, async (c) => {
+		await actingAs(c, ctx, ["ceo"]);
+		const idea = await lockIdea(c, ctx.entity, r.idea);
+		if (idea.stage !== "screen" && idea.stage !== "model") throw new Refusal("wrong_stage", idea.stage);
+		await append(c, ctx, "idea.budget_overridden", null, { idea: idea.id, up_to_cents: r.up_to_cents, reason: r.reason });
+		return idea.id;
 	});
 }

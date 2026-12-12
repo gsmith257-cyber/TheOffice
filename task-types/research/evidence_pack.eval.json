@@ -18,7 +18,8 @@
 					"obligations_priced": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V000000000000000C"] },
 					"compliance_path": { "answer": "open", "evidence": [] }
 				},
-				"open_questions": ["whether county open-data terms allow resale"]
+				"open_questions": ["whether county open-data terms allow resale"],
+				"launch_cost": { "first_test_cents": 12000, "stack_cents": 9000, "basis": "a $120 test on one channel the GM reaches without ads; the standard stack on lowest tiers plus the data provider's starter plan for three months" }
 			},
 			"accepted": true
 		},
@@ -39,7 +40,8 @@
 					"obligations_priced": { "answer": "yes", "evidence": [] },
 					"compliance_path": { "answer": "yes", "evidence": [] }
 				},
-				"open_questions": []
+				"open_questions": [],
+				"launch_cost": { "first_test_cents": 12000, "stack_cents": 9000, "basis": "a $120 test and the standard stack on lowest tiers for three months" }
 			},
 			"accepted": false
 		}

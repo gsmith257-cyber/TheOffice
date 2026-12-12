@@ -1,0 +1,291 @@
+// The research team's budget and resource constraints against Postgres (G-84): the projection from records, the
+// research briefing that carries it at any cap, and Screen's exit and a model record refused over budget unless the
+// CEO argues for the idea.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/constraints.db.test.ts
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { type BusinessId, type IdeaId, type LegalEntityId, newId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { compose, sections } from "../briefings/briefing.ts";
+import { projections } from "../briefings/load.ts";
+import { loadTaskTypes, REPO } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
+import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { type Constraints, type ConstraintsPolicy, OPERATING, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
+import { OPERABILITY } from "./memo.ts";
+import { moveIdea } from "./research.ts";
+import { digestModel, ok, operating, type Team, team } from "./team-fixture.ts";
+import { fileEvidencePack, fileIdeaCard, fileModelRecord, overrideBudget } from "./team.ts";
+
+const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
+const DAY = 24;
+const CLAIM = "clm_01JF6Q3M8V0000000000000001";
+const PACK = JSON.parse(readFileSync(new URL("../../../task-types/research/evidence_pack.eval.json", import.meta.url), "utf8")).cases[0].output;
+const LADDER = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.ladder;
+const refusal = (reason: string, field: string | null) => ({ ok: false, reason, field });
+
+let s: Scratch;
+before(async () => {
+	s = await scratch("constraints");
+});
+after(async () => {
+	await s.drop();
+});
+
+const read = async (entity: string, at: Instant, policy: ConstraintsPolicy = OPERATING): Promise<Constraints> => {
+	const c = await s.control.connect();
+	try {
+		return await researchConstraints(c, entity as LegalEntityId, policy, at);
+	} finally {
+		c.release();
+	}
+};
+const value = <T>(f: { value: T } | { not_recorded: string }): T => {
+	if (!("value" in f)) throw new Error(`not recorded: ${f.not_recorded}`);
+	return f.value;
+};
+// An idea inserted as an imported memo would hold it, at the stage given.
+const idea = async (w: World, stage: string, facts: object = {}): Promise<IdeaId> => {
+	const id = newId("idea") as IdeaId;
+	await s.admin.query("insert into idea (id, entity, source, digest, facts, stage, filed_by, filed_at) values ($1, $2, $3, $4, $5, $6, $7, now())", [id, w.entity, `research/${id}.md`, "a".repeat(64), facts, stage, w.role]);
+	return id;
+};
+// A row written past the triggers, which want the records of a whole lifecycle: a venture's transitions, an
+// experiment's archived forecast.
+const bypass = async (sql: string, args: unknown[]) => {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query(sql, args);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+};
+const venture = async (w: World, state: string): Promise<BusinessId> => {
+	const b = await w.business();
+	await bypass("update business set state = $2 where id = $1", [b, state]);
+	return b;
+};
+const ceiling = (business: string, kind: string, limit: number, used = 0, experiment: string | null = null) =>
+	s.admin.query("insert into ceiling (id, business, kind, experiment, limit_cents, used_cents) values ($1, $2, $3, $4, $5, $6)", [newId("ceiling"), business, kind, experiment, limit, used]);
+const envelopes = async (w: World) => Object.fromEntries((await s.admin.query("select category, remaining_cents from envelope where entity = $1", [w.entity])).rows.map((r) => [r.category, Number(r.remaining_cents)]));
+
+test("G-84 projection: an entity with no treasury, no review, no allowance and no route says what would record each figure", async () => {
+	const entity = newId("legal_entity");
+	await s.admin.query("insert into entity values ($1, 'Bare LLC')", [entity]);
+	const bare = await read(entity, T0);
+	for (const k of ["review", "limit_basis_cents", "free_cash_cents", "reserve_cents", "research_envelope_cents", "pilot_envelope_cents", "fundable_cents", "staffing", "usage", "research_usage_share", "owner_capital_limits"] as const)
+		assert.ok("not_recorded" in bare[k], `${k} should be not recorded`);
+	// An open treasury with no review yet: the envelopes are records, the review and its limit basis are not.
+	const w = await world(s);
+	const unreviewed = await read(w.entity, T0);
+	assert.match((unreviewed.review as { not_recorded: string }).not_recorded, /no treasury review yet/);
+	assert.ok("not_recorded" in unreviewed.limit_basis_cents);
+	assert.equal(value(unreviewed.fundable_cents), 0);
+	assert.equal(value(unreviewed.research_envelope_cents), 0);
+});
+
+test("G-84 projection: the latest treasury review and its age, the envelopes, the promised room, the stages, the owner's minutes and the research routes", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	// A second deposit and a second review two days later: the projection cites that review, not the first.
+	const T2 = hoursAfter(T0, 2 * DAY);
+	assert.equal((await w.t.post({ type: "deposit.cleared", id: `${w.entity}/deposit2`, amount: 30_000, at: hoursAfter(T0, DAY) } as never)).kind, "applied");
+	assert.equal((await w.t.review({ key: `${w.entity}/review2`, at: T2 })).kind, "applied");
+	const second = (await s.admin.query("select id from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [w.entity])).rows[0].id;
+	const basis = Number((await s.admin.query("select limit_basis_cents from treasury where entity = $1", [w.entity])).rows[0].limit_basis_cents);
+	// A receipt after the review moves free cash and the reserve, not the limit basis.
+	assert.equal((await w.t.post({ type: "deposit.cleared", id: `${w.entity}/deposit3`, amount: 10_000, at: hoursAfter(T2, 1) } as never)).kind, "applied");
+	// Promised room: a live pilot's tranche and an experiment's loss cap in Test count; a closed venture's tranche and a
+	// loss cap of an idea that left Test do not.
+	const pilot = await venture(w, "incubating");
+	await ceiling(pilot, "tranche", 10_000, 2_500);
+	await ceiling(await venture(w, "financially_closed"), "tranche", 9_000);
+	const research = (await s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true) returning id", [newId("business"), w.entity])).rows[0].id;
+	for (const [stage, limit] of [["test", 4_000], ["archived", 7_000]] as const) {
+		const i = await idea(w, "test");
+		const x = newId("experiment");
+		await bypass(
+			"insert into experiment (id, business, idea, hypothesis, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) values ($1, $2, $3, 'fixture', '{}', 0, 0, $4, now())",
+			[x, research, i, t.lead.role],
+		);
+		await ceiling(research, "experiment_loss", limit, 1_000, x);
+		if (stage === "archived") await s.admin.query("update idea set stage = 'archived', archived_reason = 'fixture' where id = $1", [i]);
+	}
+	// Owner minutes: a memo idea in Incubate with its estimate, and an idea in Scale with none.
+	await idea(w, "incubate", { owner_minutes_per_month: 25 });
+	await idea(w, "scale");
+	// A retired worker's allowance went back to Research's.
+	await t.worker("research.idea_card", "creative", "retired");
+	// One idea in Screen against a policy whose Screen holds one: the stage shows no room.
+	await idea(w, "screen");
+	const tight = { ...OPERATING, loop: { ...OPERATING.loop, wip: { ...OPERATING.loop.wip, screen: 1 } } };
+
+	const p = await read(w.entity, hoursAfter(T2, 7 * DAY), tight);
+	assert.deepEqual(p.review, { value: { event: second, age_days: 7, stale: false }, source: "treasury.reviewed", as_of: T2 });
+	assert.deepEqual(p.limit_basis_cents, { value: basis, source: "treasury.limit_basis_cents, set by that review", as_of: T2 });
+	assert.equal(basis, 64_000);
+	assert.deepEqual(value((await read(w.entity, hoursAfter(T2, 7 * DAY + 1))).review).stale, true);
+	const env = await envelopes(w);
+	assert.equal(value(p.research_envelope_cents), env.research);
+	assert.equal(value(p.pilot_envelope_cents), env.pilot);
+	assert.deepEqual(value(p.open_tranches), { ceilings: 1, room_cents: 7_500 });
+	assert.deepEqual(value(p.open_test_loss_caps), { ceilings: 1, room_cents: 3_000 });
+	assert.equal(value(p.fundable_cents), env.research! + env.pilot! - 7_500 - 3_000);
+	assert.equal(value(p.free_cash_cents), 72_000);
+	assert.equal(value(p.reserve_cents), 18_000);
+	assert.deepEqual(value(p.stages.screen), { count: 1, limit: 1, free: 0 });
+	assert.deepEqual(value(p.stages.test), { count: 1, limit: OPERATING.loop.wip.test, free: OPERATING.loop.wip.test - 1 });
+	assert.deepEqual(value(p.stages.live_pilots), { count: 1, limit: 1, free: 0 });
+	assert.deepEqual(value(p.owner_minutes), { committed_per_month: 25, ideas: 2, unestimated: 1 });
+	const [route] = value(p.staffing);
+	assert.deepEqual(route, { route: route!.route, amount_bps: 10_000, assigned_bps: 6, unassigned_bps: 9_994 });
+	assert.deepEqual(value(p.usage), [{ route: route!.route, used_bps: 0, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps, week_resets_at: null }]);
+	assert.equal(p.policy["loop.owner_minutes_per_idea_per_month"], OPERATING.loop.owner_minutes_per_idea_per_month);
+	assert.equal(p.policy.forecast_horizon_months, 3);
+	assert.ok((p.policy.excluded_categories as string[]).includes("gambling"));
+});
+
+test("G-84 Unit: the section fits its share of the cap with launch-sized lists, and names each figure", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	// The launch's three plan accounts, each with a research allowance.
+	for (const k of ["b", "c"]) {
+		const route = `research-${process.pid}-${k}`;
+		await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [route, 2_000_000 + (process.pid % 100_000) * 10 + k.charCodeAt(0)]);
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, department, amount_bps, set_by, set_at) values ($1, $2, 'department', 'research', 5000, $3, now())", [w.entity, route, t.ceo.role]);
+	}
+	const text = render(await read(w.entity, T0));
+	assert.match(text, /^## Research constraints/);
+	for (const k of ["fundable_cents", "stage_screen", "staffing", "usage", "owner_minutes", "policy"]) assert.match(text, new RegExp(`"${k}"`));
+	const n = Math.ceil(Buffer.byteLength(text) / 3);
+	console.log(`the research constraints section: ${n} tokens`);
+	assert.equal(value((await read(w.entity, T0)).usage).length, 3);
+	assert.ok(n <= (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000, `${n} tokens`);
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0), { ok: true, text });
+	// Over its share, the section refuses the run rather than shrink: a policy with half the cap.
+	const half = { ...OPERATING, loop: { ...OPERATING.loop, briefing_max_tokens: OPERATING.loop.briefing_max_tokens / 2 } };
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, half), { ok: false, tokens: n, share: (half.loop.briefing_max_tokens * SHARE_BPS) / 10_000 });
+});
+
+// A card idea in Screen with a pack whose launch cost is the one given.
+const screened = async (t: Team, cost: { first_test_cents: number; stack_cents: number }) => {
+	const { idea: i } = ok(await fileIdeaCard(s.control, t.creative, { buyer: `buyers ${newId("idea")}`, problem: "a problem", offer: "an offer", why_now: "now", evidence: ["ev"], lens: "a lens" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "screen" }));
+	const p = structuredClone(PACK);
+	p.idea = i;
+	for (const line of OPERABILITY) p.operability[line] = { answer: "yes", evidence: [CLAIM] };
+	p.launch_cost = { ...cost, basis: "fixture" };
+	ok(await fileEvidencePack(s.control, t.market, p, T0));
+	return i;
+};
+
+test("G-84 Unit: Screen's exit refuses a launch cost above what the constraints allow, unless the CEO argues for it", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const room = env.research! + env.pilot!;
+	// Free cash is larger than what research may spend: the check compares the research and pilot envelopes.
+	assert.ok(room < 40_000);
+	const exact = await screened(t, { first_test_cents: room - 9_000, stack_cents: 9_000 });
+	ok(await moveIdea(s.control, t.lead, operating, { idea: exact, to: "model" }));
+	const over = await screened(t, { first_test_cents: room - 9_000 + 1, stack_cents: 9_000 });
+	const out = () => moveIdea(s.control, t.lead, operating, { idea: over, to: "model" });
+	assert.deepEqual(await out(), refusal("over_budget", "launch_cost"));
+	// Only the CEO argues for it, with a reason, and an override short of the cost does not cover it.
+	assert.deepEqual(await overrideBudget(s.control, t.lead, { idea: over, up_to_cents: room + 1, reason: "worth it" }, T0), refusal("not_permitted", t.lead.role));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: over, up_to_cents: room + 1, reason: " " }, T0), refusal("invalid_field", "reason"));
+	ok(await overrideBudget(s.control, t.ceo, { idea: over, up_to_cents: room, reason: "close to the room" }, T0));
+	assert.deepEqual(await out(), refusal("over_budget", "launch_cost"));
+	ok(await overrideBudget(s.control, t.ceo, { idea: over, up_to_cents: room + 1, reason: "the stack is shared with the live pilot" }, T0));
+	ok(await out());
+	assert.equal(Number((await s.admin.query("select count(*) from event where entity = $1 and type = 'idea.budget_overridden'", [w.entity])).rows[0].count), 2);
+	// Promised room counts: a live pilot's open tranche leaves less for a new launch.
+	await ceiling(await venture(w, "incubating"), "tranche", 1_000);
+	const after = await screened(t, { first_test_cents: room - 9_000, stack_cents: 9_000 });
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: after, to: "model" }), refusal("over_budget", "launch_cost"));
+});
+
+test("G-84 Unit: a model record whose test spend and stack exceed what the constraints allow is refused, unless the CEO argues for it", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const room = env.research! + env.pilot!;
+	const i = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+	const record = (stack: number) => digestModel(i, (m) => (m.launch_cost.stack_cents = stack));
+	// The digest's test spends 28,000: with the stack, the launch costs more than the room.
+	assert.deepEqual(await fileModelRecord(s.control, t.quant, record(room - 28_000 + 1), T0), refusal("over_budget", "launch_cost"));
+	assert.deepEqual(await overrideBudget(s.control, t.quant, { idea: i, up_to_cents: room + 1, reason: "mine" }, T0), refusal("not_permitted", t.quant.role));
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, up_to_cents: room + 1, reason: "the stack is already paid for" }, T0));
+	ok(await fileModelRecord(s.control, t.quant, record(room - 28_000 + 1), T0));
+	// Past Model, the CEO no longer overrides.
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: await idea(w, "test"), up_to_cents: 1, reason: "late" }, T0), refusal("wrong_stage", "test"));
+});
+
+test("G-84 briefing: a research run's briefing carries the constraints in its fixed part at any cap; a non-research briefing is unchanged", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const registry = loadTaskTypes(join(REPO, "task-types"));
+	const config = (briefingCap: number) => ({
+		pool: s.control,
+		registry,
+		policy: LADDER,
+		briefingCap,
+		review: async () => ({ reviewer: t.ceo.role, accepted: true, reason: null }),
+		tz: "UTC",
+		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
+	});
+	const tc = taskControl(config(OPERATING.loop.briefing_max_tokens));
+	await tc.sync();
+	const i = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
+	const deadline = hoursAfter(T0, 48);
+	const open = async (type: string, owner: string, input: object) => {
+		const o = await tc.open({ creator: null, type, entity: w.entity, business: null, owner, input, deadline });
+		if (!o.ok) throw new Error(JSON.stringify(o));
+		return o.task;
+	};
+	const task = await open("research.model_record", t.quant.role, { idea: i });
+	// Open work for the analyst, so the briefing has sections it can drop.
+	for (let k = 0; k < 3; k++) await open("research.model_record", t.quant.role, { idea: i });
+	const request = (cap: number) => taskControl(config(cap)).request(task, { entity: w.entity, policy: "Policy summary." });
+	const full = await request(OPERATING.loop.briefing_max_tokens);
+	assert.ok("prompt" in full, JSON.stringify(full));
+	// After the cached playbook and policy summary, before the task.
+	assert.ok(full.prompt.indexOf("Policy summary.") < full.prompt.indexOf("## Research constraints"));
+	assert.ok(full.prompt.indexOf("## Research constraints") < full.prompt.indexOf(`## Task ${task}`));
+	assert.match(full.prompt, /## Work/);
+	// The smallest cap that admits the briefing drops every section it can, and still carries the constraints.
+	let [lo, hi] = [1, OPERATING.loop.briefing_max_tokens];
+	while (lo < hi) {
+		const mid = Math.floor((lo + hi) / 2);
+		if ("prompt" in (await request(mid))) hi = mid;
+		else lo = mid + 1;
+	}
+	const least = await request(lo);
+	assert.ok("prompt" in least);
+	assert.match(least.prompt, /## Research constraints/);
+	assert.doesNotMatch(least.prompt, /## Work/);
+	assert.deepEqual(await request(lo - 1), { ok: false, reason: "briefing_over_cap", message: (await request(lo - 1) as { message: string }).message });
+
+	// A CEO task: no constraints, and the briefing is the one control built before.
+	const ceoTask = await open("ceo.review_manager", t.ceo.role, { manager: t.lead.role, month: T0.slice(0, 7), lapses: 3 });
+	const plain = await tc.request(ceoTask, { entity: w.entity, policy: "Policy summary." });
+	assert.ok("prompt" in plain);
+	assert.doesNotMatch(plain.prompt, /Research constraints/);
+	const type = registry.types.get("ceo.review_manager")!;
+	const loaded = await projections(s.control, { entity: w.entity, task: ceoTask, role: t.ceo.role, budget: type.budget, now: Date.now() });
+	const input = (await s.admin.query("select input from task where id = $1", [ceoTask])).rows[0].input;
+	const expected = compose({ fixed: [type.playbook.text, "Policy summary.", `## Task ${ceoTask}\n\n${JSON.stringify(input)}`], sections: sections(loaded), cap: OPERATING.loop.briefing_max_tokens });
+	assert.ok(expected.ok);
+	assert.equal(plain.prompt, expected.briefing.text);
+});

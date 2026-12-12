@@ -8,6 +8,7 @@ import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, type ModelRecordId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
+import { withinBudget } from "./constraints.ts";
 import { archiveReason, cut, designOf, digestOf, type Line, type Memo, type MemoReason, OPERABILITY, parseMemo, text } from "./memo.ts";
 import { type Design, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
@@ -60,7 +61,8 @@ export type Reason =
 	| "unknown_experiment"
 	| "already_graded"
 	| "test_changed"
-	| "base_run_exists";
+	| "base_run_exists"
+	| "over_budget";
 export type Result<T, R extends string = Reason> = { ok: true; value: T } | { ok: false; reason: R; field: string | null };
 
 export class Refusal<R extends string = Reason> extends Error {
@@ -118,7 +120,7 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 // ideas in Screen and Model, and experiments registered for ideas in Test. Nothing records an experiment's result yet,
 // so an experiment counts until its idea leaves Test. A new idea or experiment enters a full stage only when another
 // leaves it.
-const IN_STAGE = {
+export const IN_STAGE = {
 	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
 	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
 	test: "select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'",
@@ -135,7 +137,12 @@ function screened(m: { owner_minutes_per_month: number }, policy: ResearchPolicy
 	if (m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month) throw new Refusal("owner_minutes_over_limit", "owner_minutes_per_month");
 }
 
-type Pack = { launch_constraints: { passes: boolean; excluded_category: string }; owner_minutes_per_month: number; operability: Record<Line, { answer: "yes" | "no" | "open" }> };
+type Pack = {
+	launch_constraints: { passes: boolean; excluded_category: string };
+	owner_minutes_per_month: number;
+	operability: Record<Line, { answer: "yes" | "no" | "open" }>;
+	launch_cost: { first_test_cents: number; stack_cents: number };
+};
 
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
@@ -153,6 +160,7 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 		if (answer !== "yes") throw new Refusal(answer === "no" ? "operability_no" : "operability_open", line);
 	}
 	screened(pack, policy, idea.owner_minutes_override);
+	await withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents);
 }
 
 // G-64: each of the idea's pattern cards reviewed in a decided compliance case on the entity's research business that

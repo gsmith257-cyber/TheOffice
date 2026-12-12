@@ -98,10 +98,6 @@ The runner's production host must provide all of these, or every simulation fail
 Before the first live research cycle, the operator runs `simulation.unit.test.ts` on the runner's host. Its sandbox,
 CPU cap and Perf tests pass only where the host makes the sandbox.
 
-CI's Workspace tests and Database schema jobs run on ubuntu-24.04, so each sets
-`kernel.apparmor_restrict_unprivileged_userns=0` before its tests, where the setting exists. The owner approved that
-step on 12 December 2026.
-
 The host is a risk. Spec 02 places processes on Azure Container Apps, and Microsoft Learn, read on 11 December 2026,
 says two things against it:
 

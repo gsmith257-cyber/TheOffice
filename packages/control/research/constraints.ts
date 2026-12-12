@@ -1,0 +1,221 @@
+// The research team's budget and resource constraints (docs/spec/10-research-and-ventures.md#budget-and-resource-constraints,
+// G-84): a projection control computes from its records when a research run's briefing loads, so no agent types a
+// figure. Each figure names its source record or policy key and its date, or says it is not recorded and what would
+// record it. The briefing carries it in its fixed part, and Screen's exit and a model record are checked against the
+// same fundable figure.
+import { readFileSync } from "node:fs";
+import type pg from "pg";
+import type { IdeaId, LegalEntityId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { derive } from "../../core/treasury/treasury.ts";
+import { readAccounts } from "../../runner/ledger.ts";
+import { usedBps } from "../../runner/usage.ts";
+import { tokens } from "../briefings/briefing.ts";
+import { stateOn } from "../treasury/treasury.ts";
+import { IN_STAGE, Refusal, type ResearchPolicy } from "./research.ts";
+
+// The skills of the research team, whose runs carry the section (docs/spec/10-research-and-ventures.md#the-research-team).
+export const RESEARCH_SKILLS: readonly string[] = ["research-lead", "creative", "market-researcher", "pattern-analyst", "quant-analyst", "simulation-analyst"];
+// The section's share of loop.briefing_max_tokens: 2,000 tokens at launch.
+export const SHARE_BPS = 2500;
+// A treasury review runs weekly (docs/spec/05-treasury.md#treasury-review), so one older than this is stale.
+export const REVIEW_STALE_DAYS = 7;
+
+// The sections of spec/policy/operating.launch.json the projection reads.
+export type ConstraintsPolicy = ResearchPolicy & {
+	loop: ResearchPolicy["loop"] & { briefing_max_tokens: number };
+	challenge: { funding_share_of_limit_basis_bps: number };
+	provisioning: { max_owner_minutes_per_launch: number; open_source_allowed: readonly string[] };
+	plan_usage: { switch_at_bps: number };
+	ventures: { owner_capital: Record<string, number> };
+};
+// The operating policy: the launch file is the version in force, since a signed policy version holds only the treasury's
+// keys (G-08).
+export const OPERATING: ConstraintsPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+// The categories control refuses at Screen, from the evidence pack's schema.
+const EXCLUDED: readonly string[] = JSON.parse(readFileSync(new URL("../../../task-types/research/evidence_pack.json", import.meta.url), "utf8"))
+	.output.schema.properties.launch_constraints.properties.excluded_category.enum.filter((c: string) => c !== "none");
+
+export type Figure<T> = { value: T; source: string; as_of: string | null } | { not_recorded: string };
+type Room = { ceilings: number; room_cents: number };
+type Stage = { count: number; limit: number; free: number };
+export type Fundable = { fundable_cents: number; research_cents: number; pilot_cents: number; tranches: Room; test_loss_caps: Room };
+
+export type Constraints = {
+	at: Instant;
+	review: Figure<{ event: string; age_days: number; stale: boolean }>;
+	limit_basis_cents: Figure<number>;
+	free_cash_cents: Figure<number>;
+	reserve_cents: Figure<number>;
+	research_envelope_cents: Figure<number>;
+	pilot_envelope_cents: Figure<number>;
+	open_tranches: Figure<Room>;
+	open_test_loss_caps: Figure<Room>;
+	fundable_cents: Figure<number>;
+	stages: Record<"screen" | "model" | "test" | "live_pilots", Figure<Stage>>;
+	owner_minutes: Figure<{ committed_per_month: number; ideas: number; unestimated: number }>;
+	staffing: Figure<readonly { route: string; amount_bps: number; assigned_bps: number; unassigned_bps: number }[]>;
+	usage: Figure<readonly { route: string; used_bps: number; left_before_switch_bps: number; week_resets_at: string | null }[]>;
+	research_usage_share: Figure<number>;
+	owner_capital_limits: Figure<{ downside_limit_cents: number; concentration_limit_bps: number }>;
+	policy: Record<string, unknown>;
+};
+
+const NO_TREASURY = "no treasury for the entity: control opens one when the entity is set up (docs/spec/05-treasury.md)";
+const iso = (t: number) => new Date(t).toISOString();
+
+// What a launch may cost: the research and pilot envelopes left, less the room still open on the tranche ceilings of
+// ventures that are not closed and on the loss caps of experiments in Test, since that authority is already promised.
+export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise<Figure<Fundable>> {
+	const env = (await c.query("select category, remaining_cents from envelope where entity = $1 and category in ('research', 'pilot')", [entity])).rows;
+	if (env.length !== 2) return { not_recorded: NO_TREASURY };
+	const left = (k: string) => Number(env.find((r) => r.category === k)!.remaining_cents);
+	const room = async (kind: string, open: string): Promise<Room> => {
+		const r = (
+			await c.query(
+				`select count(*)::int as n, coalesce(sum(greatest(0, x.limit_cents - x.used_cents)), 0)::bigint as room from ceiling x join business b on b.id = x.business
+				where b.entity = $1 and x.kind = $2 and ${open}`,
+				[entity, kind],
+			)
+		).rows[0];
+		return { ceilings: r.n, room_cents: Number(r.room) };
+	};
+	const tranches = await room("tranche", "not b.research and b.state not in ('commercially_closed', 'financially_closed')");
+	const test_loss_caps = await room("experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test')");
+	const [research_cents, pilot_cents] = [left("research"), left("pilot")];
+	return {
+		value: { fundable_cents: Math.max(0, research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents), research_cents, pilot_cents, tranches, test_loss_caps },
+		source: "envelope research and pilot, less open tranche and Test loss-cap ceilings",
+		as_of: null,
+	};
+}
+
+// G-84: a launch cost above what the constraints allow is refused `over_budget`, unless the CEO's latest override for
+// the idea covers it. A treasury with no figure allows nothing.
+export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: number): Promise<void> {
+	const entity = (await c.query("select entity from idea where id = $1", [idea])).rows[0].entity as LegalEntityId;
+	const f = await fundable(c, entity);
+	const allowed = "value" in f ? f.value.fundable_cents : 0;
+	if (costCents <= allowed) return;
+	const o = await c.query("select (payload ->> 'up_to_cents')::bigint as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 order by seq desc limit 1", [entity, idea]);
+	if (o.rows[0] && costCents <= Number(o.rows[0].up_to)) return;
+	throw new Refusal("over_budget", "launch_cost");
+}
+
+// The projection, read on c, which should be a read-only snapshot.
+export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityId, policy: ConstraintsPolicy, at: Instant): Promise<Constraints> {
+	const now = Date.parse(at);
+	const opened = (await c.query("select limit_basis_cents from treasury where entity = $1", [entity])).rows[0];
+	const review = (await c.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity])).rows[0];
+	const money = opened ? await stateOn(c, entity, at) : null;
+	const d = money ? derive(money.state, money.policy) : null;
+	const f = await fundable(c, entity);
+	const fig = <T>(value: T, source: string, as_of: string | null = at): Figure<T> => ({ value, source, as_of });
+	const none = { not_recorded: NO_TREASURY };
+	const noReview = { not_recorded: "no treasury review yet: the weekly capital review records treasury.reviewed (docs/spec/05-treasury.md#treasury-review)" };
+
+	const stage = async (name: keyof typeof IN_STAGE): Promise<Figure<Stage>> => {
+		const count = (await c.query(IN_STAGE[name], [entity])).rows[0].n as number;
+		const limit = policy.loop.wip[name];
+		return fig({ count, limit, free: Math.max(0, limit - count) }, `idea stages, loop.wip.${name}`);
+	};
+	const incubating = (await c.query("select count(*)::int as n from business where entity = $1 and not research and state = 'incubating'", [entity])).rows[0].n as number;
+	const pilots = policy.loop.wip.live_pilots;
+
+	// The owner minutes a month that ideas now in Incubate or Scale were estimated to need at Screen.
+	const minutes = (
+		await c.query(
+			`select coalesce((select (p.pack ->> 'owner_minutes_per_month')::int from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id
+			where p.idea = i.id order by e.seq desc limit 1), (i.facts ->> 'owner_minutes_per_month')::int) as m from idea i where i.entity = $1 and i.stage in ('incubate', 'scale')`,
+			[entity],
+		)
+	).rows.map((r) => r.m as number | null);
+
+	const allowances = (
+		await c.query(
+			`select s.route, s.amount_bps, s.set_at, coalesce((select sum(w.allowance_bps) from worker w where w.entity = s.entity and w.route = s.route and w.department = 'research' and w.state <> 'retired'), 0)::int as assigned
+			from staffing_allowance s where s.entity = $1 and s.holder = 'department' and s.department = 'research' order by s.route collate "C"`,
+			[entity],
+		)
+	).rows;
+	const routes = (
+		await c.query("select route from staffing_allowance where entity = $1 and department = 'research' union select route from worker where entity = $1 and department = 'research' and state <> 'retired' order by 1", [entity])
+	).rows.map((r) => r.route as string);
+	const accounts = routes.length ? await readAccounts(c, now, routes) : [];
+
+	return {
+		at,
+		review: review
+			? fig({ event: review.id, age_days: Math.floor((now - Date.parse(review.at)) / 86_400_000), stale: now - Date.parse(review.at) > REVIEW_STALE_DAYS * 86_400_000 }, "treasury.reviewed", review.at)
+			: noReview,
+		limit_basis_cents: review && money ? fig(money.state.limitBasis, "treasury.limit_basis_cents, set by that review", review.at) : noReview,
+		free_cash_cents: d ? fig(d.freeCash, "treasury state") : none,
+		reserve_cents: d ? fig(d.reserveTarget, "treasury state, reserve.floor_cents and reserve.share_bps") : none,
+		research_envelope_cents: "value" in f ? fig(f.value.research_cents, "envelope research") : f,
+		pilot_envelope_cents: "value" in f ? fig(f.value.pilot_cents, "envelope pilot") : f,
+		open_tranches: "value" in f ? fig(f.value.tranches, "ceiling kind tranche of ventures not closed") : f,
+		open_test_loss_caps: "value" in f ? fig(f.value.test_loss_caps, "ceiling kind experiment_loss of experiments in Test") : f,
+		fundable_cents: "value" in f ? fig(f.value.fundable_cents, f.source) : f,
+		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: fig({ count: incubating, limit: pilots, free: Math.max(0, pilots - incubating) }, "ventures incubating, loop.wip.live_pilots") },
+		owner_minutes: fig({ committed_per_month: minutes.reduce<number>((a, m) => a + (m ?? 0), 0), ideas: minutes.length, unestimated: minutes.filter((m) => m === null).length }, "ideas in Incubate or Scale, their latest evidence pack or memo"),
+		staffing: allowances.length
+			? fig(
+					allowances.map((r) => ({ route: r.route as string, amount_bps: r.amount_bps as number, assigned_bps: r.assigned as number, unassigned_bps: (r.amount_bps as number) - (r.assigned as number) })),
+					"staffing_allowance department research",
+					iso(Math.max(...allowances.map((r) => Date.parse(r.set_at)))),
+				)
+			: { not_recorded: "no research department allowance: the CEO assigns one at the weekly capital review (docs/spec/06-agents-and-models.md#staffing-allowances)" },
+		usage: accounts.length
+			? fig(
+					accounts.map((a) => {
+						const used = usedBps(a, now);
+						return { route: a.id as string, used_bps: used, left_before_switch_bps: Math.max(0, policy.plan_usage.switch_at_bps - used), week_resets_at: a.reported && a.reported.week_resets_at > now ? iso(a.reported.week_resets_at) : null };
+					}),
+					"plan_usage and each route's last report, plan_usage.switch_at_bps",
+				)
+			: { not_recorded: "no research route: a research allowance or worker names one" },
+		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which no build-plan entry builds yet` },
+		owner_capital_limits: { not_recorded: "ventures.owner_capital downside and concentration limits: G-18's effective limits, the owner's or the CEO's latest, else the default" },
+		policy: {
+			excluded_categories: EXCLUDED,
+			"loop.owner_minutes_per_idea_per_month": policy.loop.owner_minutes_per_idea_per_month,
+			"provisioning.max_owner_minutes_per_launch": policy.provisioning.max_owner_minutes_per_launch,
+			"research_team.simulation.min_signal_chance_bps": policy.research_team.simulation.min_signal_chance_bps,
+			"experiments.max_false_fail_bps": policy.experiments.max_false_fail_bps,
+			"experiments.max_false_pass_bps": policy.experiments.max_false_pass_bps,
+			"challenge.funding_share_of_limit_basis_bps": policy.challenge.funding_share_of_limit_basis_bps,
+			"provisioning.open_source_allowed": policy.provisioning.open_source_allowed,
+			"ventures.owner_capital": policy.ventures.owner_capital,
+			forecast_horizon_months: money ? money.policy.forecast_horizon_months : NO_TREASURY,
+			loss_cap: "a test's spend_ceiling_cents is its loss cap; an expected loss above it goes back to Model or is archived",
+			stack: "each stack item starts on the free or lowest tier that does the job",
+			launch_cost: "first test plus the stack at forecast_horizon_months; above fundable_cents is refused over_budget unless the CEO overrides",
+		},
+	};
+}
+
+const HEADER = "## Research constraints\n\nComputed by control from its records. Each figure names its source and date; not_recorded says what would record it.";
+
+// The section's text: one figure a line.
+export function render(x: Constraints): string {
+	const { stages, policy, ...rest } = x;
+	const lines = [...Object.entries(rest).map(([k, v]) => ({ [k]: v })), ...Object.entries(stages).map(([k, v]) => ({ [`stage_${k}`]: v })), { policy }];
+	return [HEADER, lines.map((l) => JSON.stringify(l)).join("\n")].join("\n\n");
+}
+
+// The section for a research run's briefing, read in one read-only snapshot, within its share of the policy's cap.
+export async function researchSection(pool: pg.Pool, entity: LegalEntityId, at: Instant, policy: ConstraintsPolicy = OPERATING): Promise<{ ok: true; text: string } | { ok: false; tokens: number; share: number }> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin isolation level repeatable read read only");
+		const text = render(await researchConstraints(c, entity, policy, at));
+		await c.query("commit");
+		const share = Math.floor((policy.loop.briefing_max_tokens * SHARE_BPS) / 10_000);
+		return tokens(text) <= share ? { ok: true, text } : { ok: false, tokens: tokens(text), share };
+	} catch (e) {
+		await c.query("rollback").catch(() => {});
+		throw e;
+	} finally {
+		c.release();
+	}
+}
