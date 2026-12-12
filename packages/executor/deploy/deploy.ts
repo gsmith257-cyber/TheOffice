@@ -8,7 +8,7 @@
 //             URL QA checks. A preview is no release: nothing reaches customers, so it needs no capability.
 //   release   a signed deploy.release capability for this action, rechecked through control (holds, the owner stop and
 //             G-60's facts) and CI checked again against GitLab, then all traffic to the release's revision.
-//   rollback  all traffic to the revision the release named, when a synthetic check fails within the hour after it.
+//   rollback  all traffic to the revision the release named, when control's hourly checks fail on it (release.ts).
 //
 // Every call goes through the executor's Send; each release, preview and rollback is recorded as the executor's event.
 // A release's traffic switch and a rollback's are each recorded as provider.called before they are sent, as executor.ts

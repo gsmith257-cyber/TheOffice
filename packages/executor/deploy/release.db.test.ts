@@ -324,6 +324,45 @@ test("Unit: the first hourly run after a release rolls it back when it fails, ev
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix));
 });
 
+test("Unit: a run whose checks fail twice rolls back only the latest unchecked release, and the next run judges the one before it", async () => {
+	const { v, fix, bad, badSite, r2 } = await broken(await fixed());
+	const { entity, business, role } = v;
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	// A second release on top, before any run: its home page loses its heading as well, so two checks fail.
+	const worseSite = { ...badSite, "index.html": v.site["index.html"]!.replace(/<h1>/g, "<h2>") };
+	const worse = await v.change(worseSite);
+	v.apps.sites.set("registry.office.internal/qha:worse", worseSite);
+	assert.equal((await v.dep.preview({ business, app: APP, commit: worse, image: "registry.office.internal/qha:worse" })).ok, true);
+	done(await v.rel.checkPreview({ entity, business, commit: worse, revision: revisionOf(APP, worse), by: role.qa, passed: true, findings: [], at: v.now() }));
+	const r3 = await v.approve({ commit: worse, image: "registry.office.internal/qha:worse", rollback: revisionOf(APP, bad), fixes: [] });
+	assert.equal((await v.dep.release(r3.cap, r3.action)).ok, true);
+
+	v.w.clock.advance(20 * 60_000);
+	const first = await v.hourly();
+	assert.deepEqual(first.failed, [`${business}/page_loads`, `${business}/checkout`]);
+	assert.deepEqual(first.rolled_back, [r3.request], "one rollback a run: the latest release only");
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad), "traffic on the revision before it");
+
+	// The next run is more than an hour after r2, but no run checked r2 while it was live, so this run judges it.
+	v.w.clock.advance(60 * 60_000);
+	const next = await v.hourly();
+	assert.deepEqual([next.failed, next.rolled_back], [[`${business}/checkout`], [r2.request]]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	const ev = (await s.admin.query("select payload from event where type = 'release.rolled_back' and business = $1 order by seq", [business])).rows.map((x) => x.payload);
+	assert.deepEqual(
+		ev.map((p) => [p.action_request, p.from, p.to]),
+		[
+			[r3.request, revisionOf(APP, worse), revisionOf(APP, bad)],
+			[r2.request, revisionOf(APP, bad), revisionOf(APP, fix)],
+		],
+	);
+
+	// r1, live again, was checked while it served before r2, so a later failure rolls nothing back.
+	v.apps.sites.set("registry.office.internal/qha:fix", badSite);
+	v.w.clock.advance(60 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, []);
+});
+
 test("Unit: QA's release-check findings become tickets by severity, one per open finding, and a repeat keeps its ticket", async () => {
 	const v = await venture();
 	const { entity, business, role } = v;

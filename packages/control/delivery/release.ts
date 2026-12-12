@@ -2,7 +2,8 @@
 // #qa-and-tickets): QA's release check on the preview revision, which deploy.release's checks read, and the hourly
 // synthetic checks. A failed check files a ticket through delivery's file (PR-12d's tickets), once per open problem: an
 // hour that finds the same check still failing records the run against the open ticket. A failed check within an hour
-// after a release makes the executor roll back to the release's named rollback, and the ticket is an S1. An S1 names
+// after a release, or at the first run that checks it while it serves, makes the executor roll back to the release's
+// named rollback, only the venture's latest release and once a run, and the ticket is an S1. An S1 names
 // what it breaks: the check's own, or checkout when the check names none, since the site's journeys failed with it.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
@@ -95,15 +96,20 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	}
 
 	// The release a failure rolls back: the venture's latest release.deployed not yet rolled back, either within the hour
-	// before the check or with no earlier run of the venture's checks since it, so a missed hourly run still checks it.
+	// before the check or unchecked, so a missed hourly run still checks it. A release is unchecked until a run of the
+	// venture's checks comes while it serves: a run after it with no later release deployed before the run and not yet
+	// rolled back by then. A release at the run's own time counts as after the run, and a rollback at it as after its
+	// checks. So a release a later one hid, live again after that one's rollback, is judged by the next run.
 	async function recentRelease(business: string, at: string): Promise<string | null> {
 		const r = await pool.query(
-			`select d.payload ->> 'action_request' as release from event d where d.business = $1 and d.type = 'release.deployed'
-			and (d.payload ->> 'at')::timestamptz <= $2::timestamptz
-			and ((d.payload ->> 'at')::timestamptz > $2::timestamptz - interval '1 hour'
-				or not exists (select from synthetic_run s where s.business = $1 and s.ran_at > (d.payload ->> 'at')::timestamptz and s.ran_at < $2::timestamptz))
-			and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
-			order by d.seq desc limit 1`,
+			`with deployed as (
+				select d.seq, d.payload ->> 'action_request' as release, (d.payload ->> 'at')::timestamptz as at,
+					(select min((b.payload ->> 'at')::timestamptz) from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request') as rolled_at
+				from event d where d.business = $1 and d.type = 'release.deployed' and (d.payload ->> 'at')::timestamptz <= $2::timestamptz
+			), live as (select * from deployed where rolled_at is null order by seq desc limit 1)
+			select l.release from live l where l.at > $2::timestamptz - interval '1 hour'
+				or not exists (select from synthetic_run s where s.business = $1 and s.ran_at > l.at and s.ran_at < $2::timestamptz
+					and not exists (select from deployed n where n.seq > l.seq and n.at < s.ran_at and (n.rolled_at is null or n.rolled_at >= s.ran_at)))`,
 			[business, at],
 		);
 		return r.rows[0]?.release ?? null;
@@ -145,8 +151,8 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		return { tickets, filed };
 	}
 
-	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and first rolls back a
-	// release of the last hour, or one no earlier run has checked, whose S1 is filed from the recorded rollback. A
+	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and first rolls back the
+	// venture's latest release of the last hour, or unchecked, whose S1 is filed from the recorded rollback. A
 	// venture whose run fails stops no other venture's: the run fails once every venture has run, naming the ones that
 	// failed.
 	async function hourly(x: { entity: string; at: string; sites: Sites }): Promise<{ failed: string[]; rolled_back: string[]; tickets: string[] }> {
@@ -163,23 +169,25 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		return out;
 	}
 
-	// One venture's checks in an hourly run, each recorded.
+	// One venture's checks in an hourly run, each recorded. The run rolls back at most one release, the one it checked:
+	// the first failing check rolls it back, and a later failing check files or keeps its own ticket.
 	async function checkSite(x: { entity: string; at: string }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
 		out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
+		let release = await recentRelease(site.business, x.at);
 		for (const r of site.results) {
 			const def = cfg.checks.find((d) => d.name === r.check);
 			let ticket: string | null = null;
 			let rolled: string | null = null;
 			if (!r.passed && def) {
 				out.failed.push(`${site.business}/${r.check}`);
-				const release = await recentRelease(site.business, x.at);
 				if (release) {
 					await cfg.rollback({ business: site.business, release, check: r.check, at: x.at });
 					rolled = release;
-					out.rolled_back.push(release);
+					release = null;
+					out.rolled_back.push(rolled);
 					const after = await rollbackTickets(x.entity, site.business, x.at);
 					out.tickets.push(...after.filed);
-					ticket = after.tickets.get(release) ?? null;
+					ticket = after.tickets.get(rolled) ?? null;
 				} else {
 					ticket = (await pool.query("select s.ticket from synthetic_run s join ticket t on t.id = s.ticket where s.business = $1 and s.check_name = $2 and t.state = any($3) order by s.id desc limit 1", [site.business, r.check, OPEN])).rows[0]?.ticket ?? null;
 					if (!ticket) {
