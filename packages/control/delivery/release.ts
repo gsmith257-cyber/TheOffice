@@ -12,6 +12,18 @@ import type { Delivery } from "./delivery.ts";
 export type Refusal = { ok: false; reason: string; message: string };
 const OPEN = ["new", "triaged", "in_progress", "in_review", "verifying"];
 
+// A finding of QA's release check: the pinned impeccable detector's (`detect --json`: its antipattern, severity and
+// file or page) or its `/impeccable audit`'s (P0 to P3). `where` is the file, page or component it names.
+export type Finding = { rule: string; severity: string; where: string; summary: string };
+// Findings become tickets by severity (docs/spec/16-objectives-and-delivery.md#design-work-uses-impeccable). An audit's
+// P0 blocks a task and its P1 is fixed before release, so both are S2, which G-60 lets no release ship past; P2 is a
+// minor function, S3; P3 and the detector's warnings and advisories are cosmetic, S4; a detector error is S3. An S1
+// names what it breaks, which only triage decides, so no finding files one.
+export const FINDING_SEVERITY: Readonly<Record<string, Severity>> = { P0: "S2", P1: "S2", P2: "S3", P3: "S4", error: "S3", warning: "S4", advisory: "S4" };
+const findingKey = (f: Finding) => `${f.rule} in ${f.where}`;
+const badFinding = (f: Finding) =>
+	![f.rule, f.where, f.summary].every((s) => typeof s === "string" && s.trim().length > 0 && s.length <= 200) || !Object.hasOwn(FINDING_SEVERITY, f.severity);
+
 // A check as rehearsal/checks/checks.json defines it, and one run's result (rehearsal/checks/run.ts).
 export type CheckDef = { name: string; breaks: readonly Breaks[]; severity: Severity };
 export type CheckResult = { check: string; passed: boolean; evidence: Record<string, unknown> | null };
@@ -26,7 +38,30 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file">;
 		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, role]);
 
 	// QA's release check of a commit on its preview revision. The database refuses a role that is not QA of the venture.
-	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Record<string, unknown>[]; at: string }): Promise<{ ok: true; preview_check: string } | Refusal> {
+	// Each finding then becomes a ticket by its severity, filed by QA, or keeps the open ticket a check of an earlier
+	// commit filed for the same rule and place.
+	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
+		if (x.findings.some(badFinding)) return { ok: false, reason: "bad_finding", message: `a finding names its rule, place and summary, and a severity of ${Object.keys(FINDING_SEVERITY).join(", ")}` };
+		const id = await recordPreview(x);
+		if (typeof id !== "string") return id;
+		const tickets: string[] = [];
+		for (const f of x.findings) {
+			const open = (await pool.query("select id from ticket where business = $1 and source = 'release_check' and state = any($2) and evidence ->> 'finding' = $3 order by id limit 1", [x.business, OPEN, findingKey(f)])).rows[0]?.id;
+			if (open) {
+				tickets.push(open);
+				continue;
+			}
+			const filed = await cfg.delivery.file({
+				entity: x.entity, business: x.business, by: x.by, kind: "bug", severity: FINDING_SEVERITY[f.severity]!, breaks: [], summary: `${f.rule}: ${f.summary}`.slice(0, 200),
+				source: "release_check", found_by: `release check of ${x.revision}`.slice(0, 200), evidence: { finding: findingKey(f), ...f, preview_check: id, commit: x.commit }, key_result: null, at: x.at,
+			});
+			if (!filed.ok) return filed;
+			tickets.push(filed.ticket);
+		}
+		return { ok: true, preview_check: id, tickets };
+	}
+
+	async function recordPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<string | Refusal> {
 		const c = await pool.connect();
 		try {
 			await c.query("begin");
@@ -38,7 +73,7 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file">;
 			const id = String((await c.query("insert into preview_check (business, commit_sha, revision, qa_role, passed, findings, checked_at) values ($1, $2, $3, $4, $5, $6, $7) returning id", [x.business, x.commit, x.revision, x.by, x.passed, JSON.stringify(x.findings), x.at])).rows[0].id);
 			await event(c, "release.checked", x.entity, x.business, { preview_check: id, commit: x.commit, revision: x.revision, passed: x.passed, findings: x.findings.length }, x.by);
 			await c.query("commit");
-			return { ok: true, preview_check: id };
+			return id;
 		} catch (e) {
 			await c.query("rollback").catch(() => {});
 			throw e;

@@ -18,7 +18,7 @@ import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } 
 import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { delivery } from "../../control/delivery/delivery.ts";
-import { releases } from "../../control/delivery/release.ts";
+import { type Finding, releases } from "../../control/delivery/release.ts";
 import { loadTaskTypes, REPO } from "../../control/tasks/load.ts";
 import { taskControl } from "../../control/tasks/tasks.ts";
 import { close, type Scratch, scratch, vectors } from "../../control/treasury/fixture.ts";
@@ -282,4 +282,37 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 	// A failure more than an hour after a release rolls nothing back.
 	v.w.clock.advance(2 * 60 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, []);
+});
+
+test("Unit: QA's release-check findings become tickets by severity, one per open finding, and a repeat keeps its ticket", async () => {
+	const v = await venture();
+	const { entity, business, role } = v;
+	const commit = "b".repeat(40);
+	const check = (findings: Finding[]) => v.rel.checkPreview({ entity, business, commit, revision: revisionOf(APP, commit), by: role.qa, passed: true, findings, at: v.now() });
+	// The detector's finding on the fixture site's checkout page, and an audit's.
+	const detector = { rule: "cream-palette", severity: "warning", where: "checkout.html", summary: "cream/beige page background rgb(248, 245, 238)" };
+	const audit = { rule: "focus-visible", severity: "P1", where: "checkout.html form", summary: "the pay button shows no focus ring" };
+	const first = await check([detector, audit]);
+	assert.ok(first.ok);
+	const rows = async (ids: string[]) => (await s.admin.query("select severity, source, kind, found_by, evidence ->> 'finding' as finding from ticket where id = any($1) order by severity", [ids])).rows.map((t) => [t.severity, t.source, t.kind, t.finding]);
+	assert.deepEqual(await rows(first.tickets), [["S2", "release_check", "bug", "focus-visible in checkout.html form"], ["S4", "release_check", "bug", "cream-palette in checkout.html"]]);
+
+	// The next check with the same findings keeps their tickets, and a new finding files its own.
+	const again = await check([audit, detector, { rule: "low-contrast", severity: "P2", where: "index.html", summary: "body text at 3.9:1" }]);
+	assert.ok(again.ok);
+	assert.deepEqual(again.tickets.slice(0, 2), [first.tickets[1], first.tickets[0]]);
+	assert.deepEqual(await rows(again.tickets.slice(2)), [["S3", "release_check", "bug", "low-contrast in index.html"]]);
+	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1 and source = 'release_check'", [business])).rows[0].count), 3);
+
+	// A finding closed as won't fix is no longer open, so the same finding on a later check files a new ticket.
+	done(await v.d.wontFix({ entity, ticket: first.tickets[0]!, by: role.gm, reason: "the palette is the brand's", at: v.now() }));
+	const later = await check([detector]);
+	assert.ok(later.ok);
+	assert.notEqual(later.tickets[0], first.tickets[0]);
+	assert.deepEqual(await rows(later.tickets), [["S4", "release_check", "bug", "cream-palette in checkout.html"]]);
+
+	// A severity outside the table is refused before anything is recorded.
+	const checks = Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count);
+	assert.equal(reason(await check([{ ...detector, severity: "critical" }])), "bad_finding");
+	assert.equal(Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count), checks);
 });
