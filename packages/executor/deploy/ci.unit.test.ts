@@ -4,7 +4,10 @@
 // execution, and its definition holds no production secret and grants no one but the executor a start (G-77).
 //   node --test packages/executor/deploy/ci.unit.test.ts
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { calls, check, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
@@ -220,4 +223,38 @@ test("the runner job definition runs one CI job, holds only its runner token, an
 	assert.match(bad((j, c) => void c.resources.push({ type: "Microsoft.App/jobs/providers/roleAssignments", name: `${j.name}/Microsoft.Authorization/x`, properties: { principalId: "x" } })), /grants a role/);
 	assert.equal(role({ scope: "[concat('Microsoft.KeyVault/vaults/', 'kv-x')]" }), "", "a role on another resource is not one on a runner job");
 	assert.equal(bad((_, c) => void c.resources.push({ type: "Microsoft.KeyVault/vaults/providers/roleAssignments", name: "kv-x/Microsoft.Authorization/y", properties: { principalId: "x" } } as never)), "", "nor is one written as another resource's child");
+});
+
+// The office:detect job's own script, run by sh in a real repository with a stand-in detector that writes down the
+// arguments it got.
+test("the detect job passes each changed UI file to the detector whole, a space or a non-ASCII letter included", () => {
+	const job = /\noffice:detect:\n {2}script:\n((?: {4}- .*\n)+)/.exec(TEMPLATE);
+	assert.ok(job, "the template has the office:detect job");
+	const dir = mkdtempSync(join(tmpdir(), "office-detect-"));
+	const repo = join(dir, "repo");
+	const detector = join(dir, "detector");
+	writeFileSync(detector, `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > ${JSON.stringify(join(dir, "args.txt"))}\necho '[]'\nexit 2\n`, { mode: 0o755 });
+	// No global or system git config: a signing or quoting setting there must not change the run.
+	const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
+	const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...a], { cwd: repo, encoding: "utf8", env });
+	mkdirSync(join(repo, "pages"), { recursive: true });
+	git("init", "-q");
+	writeFileSync(join(repo, "index.html"), "<p>a</p>\n");
+	git("add", "-A");
+	git("commit", "-q", "-m", "base");
+	const base = git("rev-parse", "HEAD").trim();
+	for (const f of ["pages/about us.html", "café.css", "index.html", "app.ts"]) writeFileSync(join(repo, f), "changed\n");
+	git("add", "-A");
+	git("commit", "-q", "-m", "change");
+	const script = job[1]!
+		.split("\n")
+		.filter(Boolean)
+		.map((l) => l.slice("    - ".length).replaceAll("/opt/skills/impeccable/scripts/impeccable", detector));
+	const run = spawnSync("sh", ["-ec", script.join("\n")], { cwd: repo, encoding: "utf8", env: { ...env, CI_MERGE_REQUEST_DIFF_BASE_SHA: base } });
+	assert.equal(run.status, 0, run.stderr);
+	const args = readFileSync(join(dir, "args.txt"), "utf8").split("\n").filter(Boolean);
+	assert.deepEqual(args.slice(0, 2), ["detect", "--json"]);
+	assert.deepEqual(args.slice(2).sort(), ["café.css", "index.html", "pages/about us.html"], "app.ts is not a UI file");
+	assert.equal(readFileSync(join(repo, "detect.json"), "utf8"), "[]\n", "exit 2 means findings, and the job goes on");
+	rmSync(dir, { recursive: true, force: true });
 });

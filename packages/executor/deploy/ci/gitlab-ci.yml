@@ -30,11 +30,12 @@ office:license:
     - node /opt/office/license.ts licenses.json
 
 # impeccable's detector on the UI files the change touches, from the engine baked into the image. Findings are the
-# job's artifact, which QA files as tickets by severity; exit 2 means findings, any other failure fails the job.
+# job's artifact, which QA files as tickets by severity; exit 2 means findings, any other failure fails the job. Each
+# line of ui-files.txt is one argument, so a file name with a space stays one name.
 office:detect:
   script:
-    - git diff --name-only "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-$CI_COMMIT_BEFORE_SHA}" HEAD -- '*.html' '*.css' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' > ui-files.txt || true
-    - if [ -s ui-files.txt ]; then /opt/skills/impeccable/scripts/impeccable detect --json $(cat ui-files.txt) > detect.json || test $? -eq 2; fi
+    - git -c core.quotePath=false diff --name-only "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-$CI_COMMIT_BEFORE_SHA}" HEAD -- '*.html' '*.css' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' > ui-files.txt || true
+    - if [ -s ui-files.txt ]; then set --; while IFS= read -r f; do set -- "$@" "$f"; done < ui-files.txt; /opt/skills/impeccable/scripts/impeccable detect --json "$@" > detect.json || test $? -eq 2; fi
   artifacts:
     paths: [detect.json]
     when: always
