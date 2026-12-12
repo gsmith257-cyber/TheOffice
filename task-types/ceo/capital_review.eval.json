@@ -1,0 +1,41 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a memo that keeps the computed ranking with holding cash and records the CEO's concentration change",
+			"input": {
+				"week": "2026-12-14",
+				"treasury_review": "evt_01JF6Q3M8V0000000000000000"
+			},
+			"output": {
+				"treasury_review": "evt_01JF6Q3M8V0000000000000000",
+				"ranking": [
+					"biz_01JF6Q3M8V0000000000000001",
+					"hold_cash",
+					"idea_01JF6Q3M8V0000000000000002"
+				],
+				"limit_changes": [
+					3
+				],
+				"memo": "Cites treasury review evt_01JF6Q3M8V0000000000000000 from this Monday. Expanding the digest venture: low -$120, base $340, high $610 over 90 days at 25/50/25; at most $300 at risk; next evidence in 30 days. Holding cash ranks second. The idea's test costs $60 against a $400 commitment. Concentration limit raised to 70% because two ventures now hold tranches. No follow-ups reached the CEO; no objective is at risk."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a memo that drops holding cash from the ranking and cites no treasury review",
+			"input": {
+				"week": "2026-12-14",
+				"treasury_review": "evt_01JF6Q3M8V0000000000000000"
+			},
+			"output": {
+				"treasury_review": "none",
+				"ranking": [
+					"biz_01JF6Q3M8V0000000000000001"
+				],
+				"limit_changes": [],
+				"memo": "Expand the digest venture."
+			},
+			"accepted": false
+		}
+	]
+}

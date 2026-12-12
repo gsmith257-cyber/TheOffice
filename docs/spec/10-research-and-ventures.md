@@ -153,7 +153,7 @@ Until the `runner` exists, the owner runs this pipeline in sessions the owner st
 
 ## Capital review
 
-The CEO runs the capital review weekly. It starts from the latest treasury review event, which sets the reserve and the limit basis. A review waits until suspense is empty, so while an item is open treasury rejects it, the reserve and the limit basis stay where the last review left them, and the memo says how old that review is. See [treasury review](05-treasury.md#treasury-review).
+The CEO runs the capital review weekly, as a task of type [`ceo.capital_review`](../../task-types/ceo/capital_review.json). Its runs are granted `submit`, with which the CEO changes the [owner-capital limits](#additional-owner-capital). It starts from the latest treasury review event, which sets the reserve and the limit basis. A review waits until suspense is empty, so while an item is open treasury rejects it, the reserve and the limit basis stay where the last review left them, and the memo says how old that review is. See [treasury review](05-treasury.md#treasury-review).
 
 A proposed tranche is for an idea in Pitch or for expanding an `operating` venture, since expansion is a tranche release on an `operating` venture ([venture lifecycle](03-domain-model.md#venture-lifecycle)). `control` refuses an option for a venture in any other state, as `not_current`. For each one, the memo shows:
 

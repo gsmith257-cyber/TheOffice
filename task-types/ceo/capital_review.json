@@ -1,0 +1,102 @@
+{
+	"name": "ceo.capital_review",
+	"role": "ceo",
+	"skill": "ceo",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "frontier",
+	"priority": "P2",
+	"budget": {
+		"calls": 40,
+		"tokens": 120000,
+		"usage_bps": 40
+	},
+	"tools": [
+		"query",
+		"report",
+		"submit",
+		"propose_improvement"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"week": {
+				"type": "string",
+				"pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+				"description": "the Monday the review covers",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"treasury_review": {
+				"type": "string",
+				"pattern": "^(evt_[0-9A-HJKMNP-TV-Z]{26}|none)$",
+				"description": "the latest treasury.reviewed event, or none",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"week",
+			"treasury_review"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "capital.memo",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"treasury_review": {
+					"type": "string",
+					"pattern": "^(evt_[0-9A-HJKMNP-TV-Z]{26}|none)$",
+					"description": "the treasury.reviewed event the memo starts from, or none",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"ranking": {
+					"type": "array",
+					"maxItems": 101,
+					"description": "the option subjects in the order control computed, holding cash among them",
+					"items": {
+						"type": "string",
+						"maxLength": 200,
+						"x-data-class": "business_internal",
+						"x-money": false
+					}
+				},
+				"limit_changes": {
+					"type": "array",
+					"maxItems": 2,
+					"description": "the setting id of each G-18 limit change submit made in this run, if any",
+					"items": {
+						"type": "integer",
+						"minimum": 1,
+						"x-data-class": "business_internal",
+						"x-money": false
+					}
+				},
+				"memo": {
+					"type": "string",
+					"maxLength": 20000,
+					"description": "each option's low, base and high cases with their probability assumptions, the maximum cash at risk, the time to the next evidence, the limits applied, the follow-ups that reached the CEO and the objectives at risk",
+					"x-data-class": "business_internal",
+					"x-money": true
+				}
+			},
+			"required": [
+				"treasury_review",
+				"ranking",
+				"limit_changes",
+				"memo"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "reviewer",
+		"tier": "strong"
+	},
+	"eval_set": "ceo/capital_review.eval.json",
+	"playbook": "ceo/capital_review.md"
+}

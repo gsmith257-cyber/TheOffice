@@ -11,6 +11,7 @@ import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../c
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { VenturePolicy } from "../../core/ventures/triggers.ts";
 import { after, before, test } from "../../db/db-test.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
 import { TOOL_NAMES } from "../tools/tools.ts";
 import { toolServer } from "../tools/server.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
@@ -146,17 +147,20 @@ test("G-18: the owner's change takes the owner's signature on exactly this entit
 	ok(await limits.setByOwner(ownerDoc({ ...F, value: null, reason: "back to the default" })));
 });
 
-test("G-18: the runtime CEO changes a limit with submit inside the tool call's transaction, and the owner's or another role's run cannot", async () => {
+// A live run of `role` in `entity`, granted the tools its task type grants, and its `submit` call through control's
+// tool server, as the runtime makes it.
+async function run(role: string, entity: LegalEntityId = w.entity, granted: readonly string[] = TOOL_NAMES) {
 	const tt = newId("task_type");
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tt]);
-	const run = async (role: string, entity: LegalEntityId = w.entity) => {
-		const task = newId("task");
-		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [task, tt, role]);
-		const id = newId("agent_run");
-		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [id, task, role, entity, createHash("sha256").update(`key-${id}`).digest("hex"), [...TOOL_NAMES]]);
-		return (record: Record<string, unknown>) => tools.call({ run: id, key: `key-${id}`, tool: "submit", input: { record } });
-	};
+	const task = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [task, tt, role]);
+	const id = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [id, task, role, entity, createHash("sha256").update(`key-${id}`).digest("hex"), [...granted]]);
 	const tools = toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant, limits });
+	return (record: Record<string, unknown>) => tools.call({ run: id, key: `key-${id}`, tool: "submit", input: { record } });
+}
+
+test("G-18: the runtime CEO changes a limit with submit inside the tool call's transaction, and the owner's or another role's run cannot", async () => {
 	const limit = { kind: "owner_capital.limit", field: "concentration_limit_bps", value: 7_000, reason: "two strong ventures" };
 	const before = (await changes()).length;
 	const ceo = await run(roles.ceo as string);
@@ -173,6 +177,20 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	ok(await ceo({ ...limit, value: null, reason: "back to the default" }));
 	assert.equal((await changes()).length, before + 2);
 	assert.equal((await inForce()).concentration_limit_bps.source, "default");
+});
+
+test("G-18: a CEO run of the registered ceo.capital_review task type sets a limit, and a ceo.review_manager run is not granted submit", async () => {
+	const registry = loadTaskTypes();
+	const granted = (name: string) => registry.types.get(name)?.tools ?? assert.fail(`${name} is not registered`);
+	const limit = { kind: "owner_capital.limit", field: "downside_limit_cents", value: 45_000, reason: "a second venture holds a tranche" };
+	const before = (await changes()).length;
+	assert.deepEqual(((await (await run(roles.ceo as string, w.entity, granted("ceo.review_manager")))(limit)) as { refused: string }).refused, "not_granted");
+	assert.equal((await changes()).length, before);
+	const review = await run(roles.ceo as string, w.entity, granted("ceo.capital_review"));
+	ok(await review(limit));
+	assert.deepEqual([(await inForce()).downside_limit_cents.value, (await inForce()).downside_limit_cents.source], [45_000, "ceo"]);
+	ok(await review({ ...limit, value: null, reason: "back to the default" }));
+	assert.equal((await changes()).length, before + 2);
 });
 
 test("G-18: the database lets only the owner or the CEO set a limit, holds an owner's row to the document signed, and refuses any change to a row", async () => {
