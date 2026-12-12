@@ -8,7 +8,7 @@ import { calls, gitlab, HOST, libraryCalls, libraryPath } from "../../connectors
 import { newId } from "../../core/ids.ts";
 import { Disallowed, guard, type Request } from "../connector.ts";
 import { direct } from "../infra/send.ts";
-import { libraryTags, tagFile } from "./tags.ts";
+import { librarySend, libraryTags, tagFile } from "./tags.ts";
 
 const AUTOMATION = "glpat-automation-a";
 const LIBRARY = "glpat-library-a";
@@ -18,7 +18,7 @@ const enc = (p: string) => encodeURIComponent(p);
 
 function world() {
 	const gl = new FakeGitLab({ automationToken: AUTOMATION, libraryToken: LIBRARY });
-	const send = direct(m, gl, { credential: () => LIBRARY, stopped: () => false, check: adapter.check });
+	const send = librarySend(adapter, gl, { vault: async (ref) => ({ ref, secret: ref === "platform/gitlab-library-token" ? LIBRARY : AUTOMATION }), stopped: () => false });
 	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n" });
 	const repo = gl.repos.get(starter.id)!;
 	const writes = () => gl.received.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
@@ -128,6 +128,16 @@ test("a tag that is not v<semver>, a tag made from a branch, and a protection an
 	await assert.rejects(send(libraryCalls.createTag("site-starter", "v1.0.0", "main")), /commit id/);
 	await assert.rejects(send({ ...libraryCalls.protectTag("site-starter", "v1.0.0"), body: { name: "v1.0.0", create_access_level: 40 } }), /create_access_level 0/);
 	await assert.rejects(send({ ...libraryCalls.protectTag("site-starter", "v1.0.0"), body: { name: "v*", create_access_level: 0 } }), /v<semver>/);
+	assert.deepEqual(gl.received, []);
+});
+
+test("a library call sent with any secret but platform/gitlab-library-token is refused before anything leaves (PROBE-T2)", async () => {
+	const { gl, starter } = world();
+	const automation = "platform/gitlab-automation-token";
+	for (const credential of [() => AUTOMATION, () => LIBRARY, () => ({ ref: automation, secret: AUTOMATION }), () => ({ ref: automation, secret: LIBRARY })]) {
+		const tags = libraryTags(direct(m, gl, { credential, stopped: () => false, check: adapter.check }));
+		await assert.rejects(tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit }), /platform\/gitlab-library-token/);
+	}
 	assert.deepEqual(gl.received, []);
 });
 

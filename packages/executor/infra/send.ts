@@ -13,18 +13,21 @@ export type Send = (c: Call) => Promise<unknown>;
 // A call refused because an owner stop is in force: nothing was sent.
 export class OwnerStopped extends Error {}
 
+// A credential is its secret, or its secret with the vault reference it was read from, which the check then sees.
+type Secret = string | { ref: string; secret: string };
 export type Direct = {
-	credential: () => string | Promise<string>;
+	credential: () => Secret | Promise<Secret>;
 	// Whether an owner stop over the company's own tools is in force now.
 	stopped: () => boolean | Promise<boolean>;
-	check?: ((r: Request, action: Action | null) => void) | undefined;
+	check?: ((r: Request, action: Action | null, ref?: string | null) => void) | undefined;
 };
 
 export function direct(m: Manifest, transport: Transport, o: Direct): Send {
 	return async (c) => {
 		if (await o.stopped()) throw new OwnerStopped(`${c.operation} was not sent: an owner stop is in force`);
-		const r = requestFor(m, c, await o.credential());
-		o.check?.(r, null);
+		const cred = await o.credential();
+		const r = requestFor(m, c, typeof cred === "string" ? cred : cred.secret);
+		o.check?.(r, null, typeof cred === "string" ? null : cred.ref);
 		return transport.send(r);
 	};
 }

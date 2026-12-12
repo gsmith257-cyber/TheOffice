@@ -107,9 +107,10 @@ export type CheckConfig = { now: () => number };
 
 // G-77 and the token and runner rules above, on a request as built. It throws Disallowed, and the executor then sends
 // nothing and records no provider.called row.
-export function check(r: Request, action: Action | null, cfg: CheckConfig = { now: Date.now }): void {
+// `ref` is the vault reference of the credential the request carries, when its sender names one.
+export function check(r: Request, action: Action | null, cfg: CheckConfig = { now: Date.now }, ref: string | null = null): void {
 	const tagRoute = TAG_ROUTE.exec(r.path);
-	if (tagRoute) return checkLibrary(r, tagRoute[1]!, tagRoute[2]);
+	if (tagRoute) return checkLibrary(r, tagRoute[1]!, tagRoute[2], ref);
 	const project = projectOf(r);
 	if (project !== null) {
 		const business = businessOf(project);
@@ -158,7 +159,7 @@ export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> }
 			const id = (answer as { id?: unknown } | null)?.id;
 			return call.operation === "projects.get" || call.operation === "projects.create" ? (Number.isSafeInteger(id) ? { provider_ref: String(id), amount_cents: 0 } : null) : null;
 		},
-		check: (r, action) => check(r, action, cfg),
+		check: (r: Request, action: Action | null, ref?: string | null) => check(r, action, cfg, ref ?? null),
 	};
 }
 
@@ -176,6 +177,8 @@ export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> }
 // prevents update or deletion; deleting a protected tag needs the Maintainer role and a place in its Allowed to create
 // list, and only through the UI or API) and doc/api/protected_tags.md (create_access_level 0 is No access).
 export const LIBRARY_GROUP = "library";
+// The library group's own token, the only credential a library call may carry: check() refuses any other.
+export const LIBRARY_SECRET = "platform/gitlab-library-token";
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 // A tag or protected-tag route, with the tag it names, if any. A deeper path names a tag with a slash, which no tag has.
 const TAG_ROUTE = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/(.*))?$/;
@@ -192,10 +195,11 @@ export const libraryCalls = {
 	protectedTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
 };
 
-function checkLibrary(r: Request, route: string, tag: string | undefined): void {
+function checkLibrary(r: Request, route: string, tag: string | undefined, ref: string | null): void {
 	const project = projectOf(r);
 	if (!isLibraryProject(project)) throw new Disallowed(`${PROVIDER}: tags are written only in the ${LIBRARY_GROUP} group, not in ${project}`);
 	if (r.method !== "GET" && r.method !== "POST") throw new Disallowed(`${PROVIDER}: a published library tag and its protection are never deleted or changed`);
+	if (ref !== LIBRARY_SECRET) throw new Disallowed(`${PROVIDER}: a library call carries ${LIBRARY_SECRET}, not ${ref ?? "a credential its sender does not name"}`);
 	if (tag !== undefined && (r.method !== "GET" || !isTag(decodeURIComponent(tag)))) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>`);
 	if (r.method === "GET") return;
 	const b = (r.body ?? {}) as Record<string, unknown>;

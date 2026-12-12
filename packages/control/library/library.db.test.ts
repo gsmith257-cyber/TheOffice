@@ -12,8 +12,7 @@ import { close, type Scratch, scratch } from "../treasury/fixture.ts";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
 import { gitlab } from "../../connectors/gitlab/gitlab.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
-import { direct } from "../../executor/infra/send.ts";
-import { libraryTags, tagFile } from "../../executor/library/tags.ts";
+import { librarySend, libraryTags, tagFile } from "../../executor/library/tags.ts";
 import { launchBlockers, runLaunchGate } from "../compliance/gate.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
@@ -595,7 +594,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(JSON.stringify(r)));
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
 	const gitlabAdapter = gitlab();
-	const tags = libraryTags(direct(gitlabAdapter.parsed, gl, { credential: () => "glpat-library-a", stopped: () => false, check: gitlabAdapter.check }));
+	const tags = libraryTags(librarySend(gitlabAdapter, gl, { vault: async (ref) => ({ ref, secret: "glpat-library-a" }), stopped: () => false }));
 	const accepted = async (task: string, by: string, record: unknown, run: string) => {
 		const v = await w.tc.judgeRun(await w.ran(task, by, record, run));
 		assert.ok(v.ok && v.verdict.via === "reviewer" && v.verdict.accepted, JSON.stringify(v));

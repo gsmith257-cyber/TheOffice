@@ -14,9 +14,15 @@
 // changes a protection. GitLab refuses a move again, as the second wall: it refuses a push that moves or deletes a
 // protected tag.
 import { createHash } from "node:crypto";
-import { libraryCalls, libraryPath, tagOf } from "../../connectors/gitlab/gitlab.ts";
-import { errorStatus } from "../connector.ts";
-import type { Send } from "../infra/send.ts";
+import { LIBRARY_SECRET, libraryCalls, libraryPath, tagOf } from "../../connectors/gitlab/gitlab.ts";
+import type { Manifest } from "../../core/connector/manifest.ts";
+import { type Adapter, errorStatus, type Transport } from "../connector.ts";
+import { direct, type Send } from "../infra/send.ts";
+
+// The library group's Send: the GitLab connector's manifest and check, with the credential read from the vault as
+// platform/gitlab-library-token, the reference check() holds every library call to (PROBE-T2).
+export const librarySend = (gitlab: Adapter & { readonly parsed: Manifest }, transport: Transport, o: { vault: (ref: string) => Promise<{ ref: string; secret: string }>; stopped: () => boolean | Promise<boolean> }): Send =>
+	direct(gitlab.parsed, transport, { credential: () => o.vault(LIBRARY_SECRET), stopped: o.stopped, check: gitlab.check });
 
 // What a version's card pins: `gitlab:library/<slug>@v<version>`, with the SHA-256 of the tag's commit id
 // (migration 0039's library_files_pinned).
