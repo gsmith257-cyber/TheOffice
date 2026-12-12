@@ -14,6 +14,7 @@ import pg from "pg";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
+import { ownerCapitalLimits } from "../control/ventures/limits.ts";
 import { type RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
 import { type Over, softPasskey } from "../core/authority/soft-passkey.ts";
@@ -97,6 +98,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		ok(await a.recordQuote({ vendor: vendor as VendorKey, quoted_at: T0, ...PLAN, unit_cents: unit, source: "billing page" }));
 	}
 
+	// G-18's owner-capital limits, which the owner signs in the weekly batch and the CEO changes with submit.
+	const limits = ownerCapitalLimits({ pool: s.control, entity, ownerKey: owner.publicKey });
 	const idp = await fakeEntra(OWNER);
 	// The transcript store, a write-once fake under the policy's retention, which the owner reads through control.
 	const transcriptDir = mkdtempSync(join(tmpdir(), `console-${tag}-`));
@@ -113,6 +116,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		tz: "America/Denver",
 		now,
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
+		capital: limits,
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 
@@ -169,6 +173,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		submitOnce,
 		purchase,
 		transcriptStore,
+		limits,
 		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
 		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
 		async close() {

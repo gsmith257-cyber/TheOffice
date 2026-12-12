@@ -6,6 +6,8 @@ import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
+import type { Limit, LimitField, Limits } from "../core/ventures/capital.ts";
+import type { LimitChange } from "../control/ventures/limits.ts";
 import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
@@ -131,6 +133,35 @@ export function batchPage(items: BatchItem[], csrf: string): Html {
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
 <dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
 <form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
+}
+
+// G-18's owner-capital limits on the weekly batch: each limit in force and who set it, the owner's form to set or clear
+// an override, which the passkey then signs, and every change the CEO made, newest first.
+const LIMIT_NAME: Record<LimitField, string> = { downside_limit_cents: "Downside", concentration_limit_bps: "Concentration" };
+const LIMIT_BOUNDS: Record<LimitField, string> = {
+	downside_limit_cents: "the loss in the low case of the proposal's capital memo option",
+	concentration_limit_bps: "the venture's share of committed tranche capital after the proposal, when another venture holds some",
+};
+const SETTER: Record<Limit["source"], string> = { owner: "You", ceo: "CEO", default: "Policy default" };
+export const limitValue = (field: LimitField, v: number) => (field === "downside_limit_cents" ? money(v) : `${(v / 100).toFixed(2)}%`);
+export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csrf: string): Html {
+	const ceo = changes.filter((c) => c.by === "ceo").reverse();
+	const row = (field: LimitField) => {
+		const l = limits[field];
+		return h`<tr data-limit="${field}"><td><strong>${LIMIT_NAME[field]}</strong><span class="sub">${LIMIT_BOUNDS[field]}</span></td><td class="n" data-label="In force">${limitValue(field, l.value)}</td><td data-label="Set by"><span class="pill${l.source === "owner" ? " ok" : ""}">${SETTER[l.source]}</span></td><td class="when" data-label="Since">${l.at ? when(l.at) : "Launch policy"}</td></tr>`;
+	};
+	const change = (c: LimitChange) =>
+		h`<tr data-change="${String(c.id)}"><td class="when" data-label="When">${when(c.at)}</td><td data-label="Limit">${LIMIT_NAME[c.field]}</td><td class="n" data-label="Value">${c.value === null ? "Cleared" : limitValue(c.field, c.value)}</td><td class="wide" data-label="Reason">${c.reason}</td></tr>`;
+	return h`<section class="panel" aria-labelledby="limits"><h2 id="limits">Owner-capital limits</h2>
+<p class="meta">The CEO may propose more owner cash only within these. Your value overrides the CEO's. Clearing yours lets the CEO's value, or the launch default, apply again.</p>
+<div class="table-wrap"><table class="limits"><thead><tr><th scope="col">Limit</th><th scope="col">In force</th><th scope="col">Set by</th><th scope="col">Since</th></tr></thead><tbody>${row("downside_limit_cents")}${row("concentration_limit_bps")}</tbody></table></div>
+<form method="post" action="/batch/limits/draft" class="grid">${csrfField(csrf)}
+<label>Limit<select name="field"><option value="downside_limit_cents">Downside, dollars</option><option value="concentration_limit_bps">Concentration, percent</option></select></label>
+<label>New value<input name="value" inputmode="decimal" placeholder="empty clears your override"></label>
+<label class="wide">Reason<input name="reason" required maxlength="500" placeholder="why this limit, for the record"></label>
+<div class="wide"><button class="primary">Review and sign</button></div></form></section>
+<section class="panel" aria-labelledby="ceo-limits"><h2 id="ceo-limits">Limit changes by the CEO ${ceo.length ? h`<span class="pill">${ceo.length}</span>` : ""}</h2>
+${ceo.length ? h`<div class="table-wrap"><table class="limits"><thead><tr><th scope="col">When</th><th scope="col">Limit</th><th scope="col">Value</th><th scope="col">Reason</th></tr></thead><tbody>${ceo.map(change)}</tbody></table></div>` : h`<p class="empty">The CEO has changed no limit. Each change the CEO makes lands here, newest first.</p>`}</section>`;
 }
 
 // The watchdog's checks (docs/spec/14-operating-loop.md#watchdog), named as the owner reads them.

@@ -14,7 +14,9 @@ import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
-import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { effectiveLimits, isLimitField, type LimitField, validLimit } from "../core/ventures/capital.ts";
+import type { OwnerCapitalLimits } from "../control/ventures/limits.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
 import { delta, liveHandoff, officePage, REGIONS } from "./office/page.ts";
@@ -44,12 +46,15 @@ export type ConsoleConfig = {
 	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config, never from a
 	// policy_version document, which holds only treasury keys. The Staffing page states its Workers share and limits, and
 	// the board reads its accountability section.
-	operating: { accountability: BoardPolicy };
+	operating: { accountability: BoardPolicy; ventures: { owner_capital: Record<LimitField, number> } };
 	// The control plane's time zone, an IANA name: the month whose follow-up record the board shows, as G-63 counts it.
 	tz: string;
 	now?: () => Instant;
 	// The owner's transcript reads, through control (PR-09c). Without it the console reads no transcript.
 	transcripts?: TranscriptPort;
+	// The owner's signed change of G-18's owner-capital limits, through control. Without it the weekly batch shows no
+	// limits. Their defaults come from `operating`'s ventures section.
+	capital?: Pick<OwnerCapitalLimits, "setByOwner">;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -76,6 +81,8 @@ function same(a: string, b: string): boolean {
 	return x.length === y.length && timingSafeEqual(x, y);
 }
 const dollars = (s: string | null) => (s && /^\d+(\.\d{1,2})?$/.test(s.trim()) ? Math.round(Number(s.trim()) * 100) : NaN);
+// A percent with at most two decimals, as basis points.
+const percent = (s: string) => (/^\d+(\.\d{1,2})?$/.test(s) ? Math.round(Number(s) * 100) : NaN);
 // A draft document from a form, or NOT_JSON.
 const NOT_JSON = Symbol("not JSON");
 const json = (s: string): unknown => {
@@ -178,8 +185,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					const rows = await cfg.reads.inbox();
 					return show("Approvals", inboxPage(rows, session.csrf, Math.round(performance.now() - t0)));
 				}
-				case "/batch":
-					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf));
+				case "/batch": {
+					const items = batchPage(await cfg.reads.batch(at), session.csrf);
+					if (!cfg.capital) return show("Weekly batch", items);
+					const changes = await cfg.reads.limits();
+					const limits = limitsPanel(effectiveLimits(cfg.operating.ventures.owner_capital, changes), changes, session.csrf);
+					return show("Weekly batch", { html: items.html + limits.html });
+				}
 				case "/loop":
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
 				case "/task-types":
@@ -345,6 +357,23 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const p = parseStanding(JSON.parse(JSON.stringify(body)));
 				if (!p.ok) return back("/standing", { ok: false, reason: `${p.reason}: ${p.errors.join("; ")}` }, "");
 				return show("Sign a standing authorization", signPanel("/standing/sign", canonical(p.value as never), session.csrf, "the standing authorization", await signer()));
+			}
+			case "/batch/limits/draft": {
+				// The owner's change of a G-18 limit: dollars for the downside, a percent for the concentration, and an empty
+				// value to clear the owner's override. The passkey signs exactly the document shown.
+				const field = f.get("field");
+				const raw = (f.get("value") ?? "").trim();
+				const reason = (f.get("reason") ?? "").trim();
+				if (!cfg.capital || !isLimitField(field)) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
+				const value = raw === "" ? null : field === "downside_limit_cents" ? dollars(raw) : percent(raw);
+				if ((value !== null && !validLimit(field, value)) || !reason || reason.length > 500) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
+				const body = canonical({ entity: cfg.entity, field, owner: cfg.owner, reason, signed_at: at, value });
+				return show("Sign a limit change", signPanel("/batch/limits/sign", body, session.csrf, "the limit change", await signer()));
+			}
+			case "/batch/limits/sign": {
+				if (!cfg.capital) return send(404, "text/plain", "not found");
+				const r = await cfg.capital.setByOwner(signed(f), by);
+				return back("/batch", r, "Signed. The limit in force below includes your change.");
 			}
 			case "/standing/sign": {
 				const r = await cfg.control.signStanding(signed(f), by);

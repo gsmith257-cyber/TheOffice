@@ -9,6 +9,7 @@ import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { limitChanges } from "../control/ventures/limits.ts";
 import { staffingView } from "./staffing.ts";
 import { taskTypeRows } from "./tasktypes.ts";
 import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
@@ -234,6 +235,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		metrics: (business: string, at: Instant) => ventureMetrics(pool, entity, business, at),
 		office,
 		audit: () => auditView(pool, entity),
+		// Every change of G-18's owner-capital limits, oldest first, as control records them.
+		limits: () => limitChanges(pool, entity),
 	};
 }
 

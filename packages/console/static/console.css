@@ -391,3 +391,17 @@ code.hash { font-size: 0.85rem; overflow-wrap: anywhere; }
 	table.audit-effects td[data-label]::before, table.audit-runs td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
 }
 pre.transcript { background: oklch(95.5% 0.01 165); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; max-height: 70vh; overflow: auto; margin: 0; }
+
+/* G-18's limits on the weekly batch: what each limit bounds sits under its name, and the CEO's reasons wrap, since an
+   agent writes them. On a phone each row is a card of two columns, and each cell names its column. */
+table.limits .sub { display: block; font-weight: 400; }
+table.limits td.n { text-align: right; white-space: nowrap; }
+table.limits td.wide { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+	table.limits thead { display: none; }
+	table.limits tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.55rem 0; }
+	table.limits td { border: 0; padding: 0; min-width: 0; }
+	table.limits td.n { text-align: start; }
+	table.limits td.wide { grid-column: 1 / -1; }
+	table.limits td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+}

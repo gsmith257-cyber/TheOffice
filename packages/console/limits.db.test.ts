@@ -1,0 +1,73 @@
+// G-18's owner-capital limits on the weekly batch, on Postgres: each limit in force and who set it, the owner's change
+// signed with a passkey, the owner clearing an override, and every change the CEO made, newest first.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/limits.db.test.ts
+import assert from "node:assert/strict";
+import type { RoleId } from "../core/ids.ts";
+import { after, before, test } from "../db/db-test.ts";
+import { client, type Harness, harness } from "./harness.ts";
+
+let w: Harness;
+before(async () => {
+	w = await harness("limits");
+});
+after(() => w.close());
+const field = (html: string, name: string) =>
+	(new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "").replace(/&(quot|#39|lt|gt|amp);/g, (_, e: string) => ({ quot: '"', "#39": "'", lt: "<", gt: ">", amp: "&" })[e] as string);
+// One limit's row on the batch page, as text: name, value in force, who set it.
+const row = (html: string, limit: string) =>
+	(new RegExp(`<tr data-limit="${limit}">([\\s\\S]*?)</tr>`).exec(html)?.[1] ?? "")
+		.replace(/<span class="sub">[^<]*<\/span>/, "")
+		.replace(/<[^>]+>/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+const ceo = (field: string, value: number | null, reason: string) => w.limits.setByCeo({ role: w.role.ceo as RoleId, field, value, reason, at: new Date().toISOString() });
+
+test("G-18: the weekly batch shows each limit in force and who set it, the owner signs a change and clears it, and every CEO change is listed newest first", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	let page = (await c.get("/batch")).html;
+	assert.match(row(page, "downside_limit_cents"), /^Downside \$500\.00 Policy default Launch policy$/);
+	assert.match(row(page, "concentration_limit_bps"), /^Concentration 60\.00% Policy default Launch policy$/);
+	assert.match(page, /The CEO has changed no limit\./);
+
+	// The CEO's changes: each one listed, newest first, its agent-written reason escaped.
+	assert.equal((await ceo("downside_limit_cents", 40_000, "first <b>pass</b>")).ok, true);
+	assert.equal((await ceo("concentration_limit_bps", 7_000, "two strong ventures")).ok, true);
+	page = (await c.get("/batch")).html;
+	assert.match(row(page, "downside_limit_cents"), /^Downside \$400\.00 CEO \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
+	const listed = [...page.matchAll(/<tr data-change="\d+">([\s\S]*?)<\/tr>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, "|"));
+	assert.equal(listed.length, 2);
+	assert.match(listed[0]!, /Concentration\|\|70\.00%\|\|two strong ventures/);
+	assert.match(listed[1]!, /Downside\|\|\$400\.00\|\|first &lt;b&gt;pass&lt;\/b&gt;/);
+	assert.ok(!page.includes("<b>pass</b>"));
+
+	// The owner's change: a value in dollars, shown as the document the passkey signs.
+	const draft = await c.post("/batch/limits/draft", { field: "downside_limit_cents", value: "300", reason: "a tighter downside" });
+	const body = field(draft.html, "body");
+	assert.deepEqual(JSON.parse(body), { entity: w.entity, field: "downside_limit_cents", owner: w.role.owner, reason: "a tighter downside", signed_at: JSON.parse(body).signed_at, value: 30_000 });
+	assert.match((await c.post("/batch/limits/sign", { body, signature: "" })).html, /Control refused: owner signature required\./);
+	assert.match((await c.post("/batch/limits/sign", { body, signature: w.signBody(body, { flags: 0x01 }) })).html, /Control refused: owner signature required\./, "an assertion without user verification");
+	page = (await c.post("/batch/limits/sign", { body, signature: w.signBody(body) })).html;
+	assert.match(page, /Signed\. The limit in force below includes your change\./);
+	assert.match(row(page, "downside_limit_cents"), /^Downside \$300\.00 You /);
+	// The CEO's later change does not move it.
+	assert.equal((await ceo("downside_limit_cents", 45_000, "after the owner")).ok, true);
+	assert.match(row((await c.get("/batch")).html, "downside_limit_cents"), /^Downside \$300\.00 You /);
+
+	// An empty value clears the owner's override: the CEO's latest value applies again.
+	const clear = field((await c.post("/batch/limits/draft", { field: "downside_limit_cents", value: "", reason: "the CEO's figure is fine" })).html, "body");
+	assert.equal(JSON.parse(clear).value, null);
+	page = (await c.post("/batch/limits/sign", { body: clear, signature: w.signBody(clear) })).html;
+	assert.match(row(page, "downside_limit_cents"), /^Downside \$450\.00 CEO /);
+
+	// The page refuses a value out of range or without a reason before it offers a signature.
+	for (const bad of [{ field: "concentration_limit_bps", value: "100.01", reason: "x" }, { field: "downside_limit_cents", value: "-1", reason: "x" }, { field: "downside_limit_cents", value: "5", reason: " " }, { field: "liquidity", value: "5", reason: "x" }]) {
+		const r = await c.post("/batch/limits/draft", bad);
+		assert.match(r.html, /Control refused: invalid limit\./, JSON.stringify(bad));
+		assert.doesNotMatch(r.html, /data-sign/);
+	}
+	// The owner's session is on the owner's change.
+	const sessions = (await w.s.admin.query("select payload from event where type = 'owner_capital.limit_set' and payload ->> 'by' = 'owner' order by seq")).rows;
+	assert.equal(sessions.length, 2);
+	assert.ok(sessions.every((e) => typeof e.payload.session?.id === "string"));
+});
