@@ -1143,3 +1143,22 @@ test("Unit: a daily review between a started step's reservation and its advance 
 	assert.deepEqual(row, { notice_days: 10, step: "data_plan", provisioning_plan: plan });
 });
 
+test("G-40 option (a): a venture's owner exception for a vendor its idea's latest pitch named carries the packet that pitch carried", async () => {
+	const w = await world();
+	const { id: _, ...pitched } = step(w.plan, "data_account");
+	// The venture's idea moved into Incubate on its latest pitch, whose packet for the data provider is the plan's step.
+	// An earlier pitch carried another quote.
+	const idea = newId("idea");
+	await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, w.business]);
+	const pitch = (packet: object) =>
+		s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, ["data-api"], w.role.ceo, { "data-api": { ...pitched, packet } }, T0]);
+	await pitch({ ...(pitched.packet as object), quote_cents: 1 });
+	await pitch(pitched.packet as object);
+	// A plan whose step for that vendor carries another packet is refused by name and stores nothing.
+	const other = structuredClone(w.plan);
+	(step(other, "data_account").packet as { terms_case: string }).terms_case = "case_other_terms";
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: other, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	assert.equal(await countOf(PLANS, w.entity), 0);
+	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+});
+
