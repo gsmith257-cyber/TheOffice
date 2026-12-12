@@ -229,8 +229,9 @@ create index library_search_run on library_search (run);
 
 -- acceptResult (spec/library/library.ts) on the newest `library.search` report of the run, or of the task for a
 -- person's acceptance, then the search it cites: the code it refuses with, or null. The cited search is of the same
--- run (or a run of the task), of the task type's kind, with the record's query; what the record considered and the
--- item it reuses or adapts are among its hits; and a "new" decision considered every approved hit.
+-- run (or a run of the task), logged before that run recorded its result, of the task type's kind, with the record's
+-- query; what the record considered and the item it reuses or adapts are among its hits; and a "new" decision
+-- considered every approved hit.
 create function library_search_problem(p_run text, p_task text) returns text language plpgsql stable set search_path = public, pg_temp as $$
 declare
 	r jsonb;
@@ -263,6 +264,8 @@ begin
 	select * into s from library_search where jsonb_typeof(r -> 'search') = 'string' and id::text = r ->> 'search' and entity = e;
 	if s.id is null then return 'search_not_logged'; end if;
 	if s.run is null or (p_run is not null and s.run <> p_run) or (p_run is null and not exists (select from agent_run where id = s.run and task = p_task)) then return 'search_other_run'; end if;
+	-- The search comes before the work: no report of its run other than the record, its result, was recorded earlier.
+	if exists (select from task_report where run = s.run and kind <> 'library.search' and recorded_at < s.searched_at) then return 'search_after_result'; end if;
 	if s.kind is distinct from (select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = p_task) then return 'search_other_kind'; end if;
 	if s.query <> r ->> 'query' then return 'query_mismatch'; end if;
 	if exists (select from jsonb_array_elements_text(r -> 'considered') c where not s.hits @> jsonb_build_array(jsonb_build_object('item', c)))

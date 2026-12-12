@@ -128,6 +128,8 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search) ? (await q.query("select s.*, a.task from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2", [record.search, entity])).rows[0] : undefined;
 	if (!s) return "search_not_logged";
 	if (s.run === null || (at.run !== null ? s.run !== at.run : s.task !== at.task)) return "search_other_run";
+	// The search comes before the work: a run's report other than its record, its result, recorded before the search.
+	if ((await q.query("select from task_report where run = $1 and kind <> 'library.search' and recorded_at < $2", [s.run, s.searched_at])).rowCount) return "search_after_result";
 	if (s.kind !== (await q.query("select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = $1", [at.task])).rows[0]?.reusable_kind) return "search_other_kind";
 	if (s.query !== record.query) return "query_mismatch";
 	const hits = new Set((s.hits as { item: string }[]).map((h) => h.item));
@@ -331,7 +333,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				const hits = await ranked(pool, { business: reader.business, every: reader.business === null, kind: x.kind, query: x.query, statuses: x.adapt ? ["approved", "deprecated"] : ["approved"], limit });
 				const logged = hits.map((h) => ({ item: h.item, version: h.version, status: h.status }));
 				const search = (
-					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged), x.at ?? new Date().toISOString()])
+					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now())) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged), x.at ?? null])
 				).rows[0].id as string;
 				return { search: String(search), hits: hits.map((h) => ({ ...h, score: Number(h.score) })) };
 			}),

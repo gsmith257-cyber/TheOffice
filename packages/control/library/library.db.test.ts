@@ -602,6 +602,21 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
 });
 
+test("G-81: a record cites only a search its run logged before it recorded its result, in control and the database alike (SEARCH-AFTER-RESULT)", async () => {
+	const w = await world(s, types.dir);
+	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const run = await w.started(t, "compliance");
+	// The result first, then the search, then the record citing it.
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [run, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+	const x = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms", run }));
+	const body = { query: "terms", search: x.search, considered: [], decision: { kind: "new", reason: "made it first" } };
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
+	const v = await w.tc.judgeRun(run);
+	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_after_result", JSON.stringify(v));
+});
+
 test("G-81: a record citing its search id with a leading zero is refused as search_not_logged by control and the database alike (SEARCH-ID-ZERO)", async () => {
 	const w = await world(s, types.dir);
 	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
