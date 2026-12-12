@@ -20,6 +20,9 @@ export const RESEARCH_SKILLS: readonly string[] = ["research-lead", "creative", 
 export const SHARE_BPS = 2500;
 // A treasury review runs weekly (docs/spec/05-treasury.md#treasury-review), so one older than this is stale.
 export const REVIEW_STALE_DAYS = 7;
+// The owner's whole time: the charter's one weekly batch of about 30 minutes, which no policy key holds
+// (docs/spec/01-charter.md), and about 130 minutes in a month of 52/12 weeks.
+const OWNER_TIME = { minutes_per_week: 30, minutes_per_month_about: 130 };
 
 // The sections of spec/policy/operating.launch.json the projection reads.
 export type ConstraintsPolicy = ResearchPolicy & {
@@ -54,6 +57,7 @@ export type Constraints = {
 	fundable_cents: Figure<number>;
 	stages: Record<"screen" | "model" | "test" | "live_pilots", Figure<Stage>>;
 	owner_minutes: Figure<{ committed_per_month: number; ideas: number; unestimated: number }>;
+	owner_time_total: Figure<{ minutes_per_week: number; minutes_per_month_about: number }>;
 	staffing: Figure<readonly { route: string; amount_bps: number; assigned_bps: number; unassigned_bps: number }[]>;
 	usage: Figure<readonly { route: string; used_bps: number; left_before_switch_bps: number; week_resets_at: string | null }[]>;
 	research_usage_share: Figure<number>;
@@ -162,6 +166,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		fundable_cents: "value" in f ? fig(f.value.fundable_cents, f.source) : f,
 		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: fig({ count: incubating, limit: pilots, free: Math.max(0, pilots - incubating) }, "ventures incubating, loop.wip.live_pilots") },
 		owner_minutes: fig({ committed_per_month: minutes.reduce<number>((a, m) => a + (m ?? 0), 0), ideas: minutes.length, unestimated: minutes.filter((m) => m === null).length }, "ideas in Incubate or Scale, their latest evidence pack or memo"),
+		owner_time_total: fig(OWNER_TIME, "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", null),
 		staffing: allowances.length
 			? fig(
 					allowances.map((r) => ({ route: r.route as string, amount_bps: r.amount_bps as number, assigned_bps: r.assigned as number, unassigned_bps: (r.amount_bps as number) - (r.assigned as number) })),
@@ -193,7 +198,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 			forecast_horizon_months: money ? money.policy.forecast_horizon_months : NO_TREASURY,
 			loss_cap: "a test's spend_ceiling_cents is its loss cap; an expected loss above it goes back to Model or is archived",
 			stack: "each stack item starts on the free or lowest tier that does the job",
-			launch_cost: "first test plus the stack at forecast_horizon_months; above fundable_cents is refused over_budget unless the CEO overrides",
+			launch_cost: "first test plus the stack: set-up plus each charge over the longer of forecast_horizon_months and its minimum term; above fundable_cents is refused over_budget unless the CEO overrides",
 		},
 	};
 }

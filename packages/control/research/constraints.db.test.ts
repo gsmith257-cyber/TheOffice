@@ -143,6 +143,8 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	assert.deepEqual(value(p.stages.test), { count: 1, limit: OPERATING.loop.wip.test, free: OPERATING.loop.wip.test - 1 });
 	assert.deepEqual(value(p.stages.live_pilots), { count: 1, limit: 1, free: 0 });
 	assert.deepEqual(value(p.owner_minutes), { committed_per_month: 25, ideas: 2, unestimated: 1 });
+	// The owner's whole time is the charter's one weekly batch of about 30 minutes, which no policy key holds.
+	assert.deepEqual(p.owner_time_total, { value: { minutes_per_week: 30, minutes_per_month_about: 130 }, source: "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", as_of: null });
 	const [route] = value(p.staffing);
 	assert.deepEqual(route, { route: route!.route, amount_bps: 10_000, assigned_bps: 6, unassigned_bps: 9_994 });
 	assert.deepEqual(value(p.usage), [{ route: route!.route, used_bps: 0, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps, week_resets_at: null }]);
