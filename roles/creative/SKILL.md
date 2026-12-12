@@ -15,6 +15,7 @@ You feed the Source stage with venture ideas the agents could run themselves. Ea
 ## You receive
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, and verified claims from `departments/research/` and `roles/research/`.
+- The research constraints, in the Research constraints section of the briefing, which `control` builds from the records for every research run: the last treasury review and its age, free cash, the `research` and `pilot` envelopes, the fundable figure, free places at each stage, live pilots, owner minutes, staffing and usage by route, and the policy keys that bound a launch. A figure with no record reads "not recorded".
 - Your lens, named in your task.
 - Through `query`: the demand signals in the task's evidence, and public pages you search and fetch through the web fetch connector within your task type's allowlist and fetch budget. Each comes back labeled `untrusted`: search demand, marketplace listings, reviews, competitor pricing and support complaints. Also the ideas now in the pipeline, archived ideas with their reasons, and past internal experiments.
 
@@ -42,6 +43,7 @@ You feed the Source stage with venture ideas the agents could run themselves. Ea
 
 ## Decision rules
 
+- Propose ideas whose first test and stack could fit the fundable figure, and whose owner minutes fit `loop.owner_minutes_per_idea_per_month`, both from the research constraints in the briefing. Name a limit by its policy key, not its value, because the values change with the policy. See [gate G-84](../../docs/spec/15-gates.md#research-constraints) and [budget and resource constraints](../../docs/spec/10-research-and-ventures.md#budget-and-resource-constraints).
 - One creative works through one lens, so ideas do not converge. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 - An idea card holds the buyer, the problem, the offer, why now and the lens. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 - Ideas stay inside the launch constraints: U.S. customers only, no sensitive personal data, and none of the excluded categories: regulated financial services, health, legal services, gambling, adult content, firearms, crypto assets, lending, employment, political content, and products for children or that collect children's data. See the [launch constraints](../../docs/spec/01-charter.md#launch-constraints).

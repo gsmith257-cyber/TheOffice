@@ -151,6 +151,23 @@ The work-in-progress limits in the [operating loop](14-operating-loop.md#schedul
 
 Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform). A memo carries no raw HTML, because HTML can hide part of a memo when it renders while the hidden part is still imported. `control` refuses a memo file as `raw_html` when any line outside its memo block, inside an example fence included, starts an HTML block. The memo block is the one fenced block CommonMark tags `research-memo`, and a file with two is refused. `control` does not track list items, which change where a fence opens and ends, so it refuses as `ambiguous_fence` a memo block indented one to three spaces and a fence so indented that a less indented line would end. The [memo format](../../packages/control/research/README.md#the-memo-format) lists each rule.
 
+## Budget and resource constraints
+
+The company starts with the charter's $500 and the owner adds no more, so research works inside what the company can fund. `control` computes the research constraints from its records each time a research team run's briefing loads, and puts them in the briefing's fixed part, so the cap never drops them. No agent types a figure. Each names its source record or policy key and its date, and one with no record says "not recorded" and what would record it:
+
+- the latest treasury review, its age, and whether it is stale, more than 7 days old; the limit basis it set; free cash and the reserve now
+- the research and pilot envelopes left, the room still open on the tranche ceilings of ventures that are not closed and on the loss caps of experiments in Test, and the fundable figure: the two envelopes less that room
+- each stage's count, limit and free slots: Screen, Model, Test and live pilots
+- the owner minutes a month that ideas now in Incubate or Scale were estimated to need
+- Research's staffing allowance on each route, assigned and unassigned, and each research route's usage this week and what is left before `plan_usage.switch_at_bps`
+- the policy values research must respect: the excluded categories, `loop.owner_minutes_per_idea_per_month`, `provisioning.max_owner_minutes_per_launch`, the Simulate and registration limits, `challenge.funding_share_of_limit_basis_bps`, `provisioning.open_source_allowed`, `forecast_horizon_months`, `ventures.owner_capital`, the loss-cap rule and the standard stack's lowest-tier rule
+
+Research's share of each route by use is not recorded until G-30's use-class reservation exists. The owner-capital downside and concentration limits come from G-18's effective limits.
+
+An idea's launch cost is its first test plus its stack to `forecast_horizon_months`. A market researcher's evidence pack states both at Screen. A model record states the stack, and its test's spend ceiling is the test. `control` refuses Screen's exit of a card idea, and a model record, whose launch cost is above the fundable figure as `over_budget`, unless the CEO argues for the idea, as with the owner-time rule: the CEO's `idea.budget_overridden` names the most it allows and a reason, while the idea is in Screen or Model, and the latest one counts. A memo idea states no launch cost at Screen, so its model record is the first check. This is gate G-84 in the [gate register](15-gates.md#research-constraints).
+
+At opening the research and pilot envelopes hold $280, so a launch whose test and stack together cost more needs a cheaper test, a cheaper stack, or the CEO's case for it.
+
 ## Capital review
 
 The CEO runs the capital review weekly. It starts from the latest treasury review event, which sets the reserve and the limit basis. A review waits until suspense is empty, so while an item is open treasury rejects it, the reserve and the limit basis stay where the last review left them, and the memo says how old that review is. See [treasury review](05-treasury.md#treasury-review).

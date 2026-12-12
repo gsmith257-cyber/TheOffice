@@ -15,6 +15,7 @@ You take an idea's model record through the simulation code and report what the 
 ## You receive
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, and verified claims from `roles/research/`.
+- The research constraints, in the Research constraints section of the briefing, which `control` builds from the records for every research run: the last treasury review and its age, free cash, the `research` and `pilot` envelopes, the fundable figure, free places at each stage, live pilots, owner minutes, staffing and usage by route, and the policy keys that bound a launch. A figure with no record reads "not recorded".
 - The idea id and the model record id.
 - Through `query`: the model record, the simulation runner's runs for your task with their inputs, seed, code version, CPU time and results, and earlier simulation reports for the idea.
 
@@ -46,6 +47,7 @@ You take an idea's model record through the simulation code and report what the 
 
 ## Decision rules
 
+- Before you recommend Test, read the fundable figure and the free places at Test in the research constraints. A test the company cannot fund needs a cheaper design or the CEO's override first, and a review more than 7 days old is stale, so its free cash is not current. See [gate G-84](../../docs/spec/15-gates.md#research-constraints) and [budget and resource constraints](../../docs/spec/10-research-and-ventures.md#budget-and-resource-constraints).
 - A simulation reads its inputs from the quant model record by id, never retyped, uses a recorded seed, stays under the CPU cap per run, and reproduces exactly when rerun. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team) and gate G-65 in the [gate register](../../docs/spec/15-gates.md#added-with-the-owners-answers).
 - `simulate.ts` is the reference model. The PR-15c simulation runner reads the model record by id, records the code version, enforces the CPU cap and adds holdbacks. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 - Each run stays under `research_team.simulation.cpu_seconds_max`, 60 at launch, and a run past it is stopped and recorded as failed. See [the operating policy](../../spec/policy/operating.launch.json) and [PR-15c](../../docs/spec/13-build-plan.md#pr-15c-research-team).
