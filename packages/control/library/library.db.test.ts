@@ -603,9 +603,7 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	assert.equal(await legal("terms of service", (x) => ({ query: "Terms  of service", search: x.search, considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "query_mismatch");
 	assert.equal(await legal("中文", (x) => ({ search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "new", reason: "no template is written in Chinese" } })), "reviewer:true");
 	// A search names only its caller's run.
-	const t1 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
-	const x1 = await w.searched(t1, "compliance", "legal", "terms of service");
-	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
+	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x0.run })).ok, false);
 });
 
 test("G-81: a record cites only a search its run logged before it recorded its result, in control and the database alike (SEARCH-AFTER-RESULT)", async () => {

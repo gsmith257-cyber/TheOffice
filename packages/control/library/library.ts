@@ -125,11 +125,18 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	const problem = acceptResult(true, record, items)[0]?.code;
 	if (problem || !record || !d) return problem ?? null;
 	// The log's id as 0039 reads it, its text: no leading zero.
-	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search) ? (await q.query("select s.*, a.task from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2", [record.search, entity])).rows[0] : undefined;
+	// The search comes before the work: `late` when a report of its run other than the record, its result, came first.
+	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search)
+		? (
+				await q.query(
+					"select s.*, a.task, exists (select from task_report r where r.run = s.run and r.kind <> 'library.search' and r.recorded_at < s.searched_at) as late from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2",
+					[record.search, entity],
+				)
+			).rows[0]
+		: undefined;
 	if (!s) return "search_not_logged";
 	if (s.run === null || (at.run !== null ? s.run !== at.run : s.task !== at.task)) return "search_other_run";
-	// The search comes before the work: a run's report other than its record, its result, recorded before the search.
-	if ((await q.query("select from task_report where run = $1 and kind <> 'library.search' and recorded_at < $2", [s.run, s.searched_at])).rowCount) return "search_after_result";
+	if (s.late) return "search_after_result";
 	if (s.kind !== (await q.query("select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = $1", [at.task])).rows[0]?.reusable_kind) return "search_other_kind";
 	if (s.query !== record.query) return "query_mismatch";
 	const hits = new Set((s.hits as { item: string }[]).map((h) => h.item));
@@ -153,6 +160,11 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	}
 	async function event(c: Q, type: string, business: string | null, payload: object, actor: string | null) {
 		await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, actor]);
+	}
+	// One item's submissions and approvals take turns, on a lock named by the item's kind, business and slug, which
+	// exist before its row does.
+	async function lockItem(c: Q, i: { kind: string; business: string | null; slug: string }) {
+		await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library:${entity}:${i.kind}:${i.business ?? ""}:${i.slug}`]);
 	}
 	async function versionOf(q: Q, item: string, version: string, lock = false) {
 		return (await q.query(`${VERSION} where v.item = $1 and v.version = $2 and i.entity = $3${lock ? " for update of v" : ""}`, [item, version, entity])).rows[0] ?? refuse("unknown_item");
@@ -238,7 +250,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		// and description, over what the item's own readers may read, so a company item's card names no venture's item.
 		const near = await ranked(pool, { business: s.business, every: false, kind: s.kind as Kind, query: `${s.title} ${s.description}`, statuses: ["approved"], limit: 4 });
 		return tx(pool, async (c) => {
-			await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library:${entity}:${s.kind}:${s.business ?? ""}:${s.slug}`]);
+			await lockItem(c, s);
 			const existing = (await c.query("select id from library_item where entity = $1 and kind = $2 and coalesce(business, '') = coalesce($3, '') and name = $4", [entity, s.kind, s.business, s.slug])).rows[0]?.id as string | undefined;
 			const item = existing ?? newId("library_item");
 			if (!existing) await c.query("insert into library_item (id, name, entity, kind, business) values ($1, $2, $3, $4, $5)", [item, s.slug, entity, s.kind, s.business]);
@@ -261,7 +273,8 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	async function approveIn(a: { role: RoleId; item: string; version: string; at: Instant }) {
 		return tx(pool, async (c) => {
 			// The item's lock, submit's: two approvals of one item take turns, so the second reads the first's approval.
-			await c.query("select pg_advisory_xact_lock(hashtext('library:' || entity || ':' || kind || ':' || coalesce(business, '') || ':' || name)) from library_item where id = $1 and entity = $2", [a.item, entity]);
+			const i = (await c.query("select kind, business, name as slug from library_item where id = $1 and entity = $2", [a.item, entity])).rows[0];
+			if (i) await lockItem(c, i);
 			const v = await versionOf(c, a.item, a.version, true);
 			if (v.status !== "draft") refuse("wrong_state");
 			// An approved version is current (19), so a draft older than one is never approved.
