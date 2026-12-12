@@ -94,12 +94,14 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		}
 	}
 
-	// The release a failure rolls back: the venture's latest release.deployed within the hour before the check, not yet
-	// rolled back.
+	// The release a failure rolls back: the venture's latest release.deployed not yet rolled back, either within the hour
+	// before the check or with no earlier run of the venture's checks since it, so a missed hourly run still checks it.
 	async function recentRelease(business: string, at: string): Promise<string | null> {
 		const r = await pool.query(
 			`select d.payload ->> 'action_request' as release from event d where d.business = $1 and d.type = 'release.deployed'
-			and (d.payload ->> 'at')::timestamptz > $2::timestamptz - interval '1 hour' and (d.payload ->> 'at')::timestamptz <= $2::timestamptz
+			and (d.payload ->> 'at')::timestamptz <= $2::timestamptz
+			and ((d.payload ->> 'at')::timestamptz > $2::timestamptz - interval '1 hour'
+				or not exists (select from synthetic_run s where s.business = $1 and s.ran_at > (d.payload ->> 'at')::timestamptz and s.ran_at < $2::timestamptz))
 			and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
 			order by d.seq desc limit 1`,
 			[business, at],
@@ -143,49 +145,62 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		return { tickets, filed };
 	}
 
-	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and rolls back a
-	// release of the last hour first, whose S1 is filed from the recorded rollback.
+	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and first rolls back a
+	// release of the last hour, or one no earlier run has checked, whose S1 is filed from the recorded rollback. A
+	// venture whose run fails stops no other venture's: the run fails once every venture has run, naming the ones that
+	// failed.
 	async function hourly(x: { entity: string; at: string; sites: Sites }): Promise<{ failed: string[]; rolled_back: string[]; tickets: string[] }> {
 		const out = { failed: [] as string[], rolled_back: [] as string[], tickets: [] as string[] };
+		const errors: string[] = [];
 		for (const site of await x.sites(x.at)) {
-			out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
-			for (const r of site.results) {
-				const def = cfg.checks.find((d) => d.name === r.check);
-				let ticket: string | null = null;
-				let rolled: string | null = null;
-				if (!r.passed && def) {
-					out.failed.push(`${site.business}/${r.check}`);
-					const release = await recentRelease(site.business, x.at);
-					if (release) {
-						await cfg.rollback({ business: site.business, release, check: r.check, at: x.at });
-						rolled = release;
-						out.rolled_back.push(release);
-						const after = await rollbackTickets(x.entity, site.business, x.at);
-						out.tickets.push(...after.filed);
-						ticket = after.tickets.get(release) ?? null;
-					} else {
-						ticket = (await pool.query("select s.ticket from synthetic_run s join ticket t on t.id = s.ticket where s.business = $1 and s.check_name = $2 and t.state = any($3) order by s.id desc limit 1", [site.business, r.check, OPEN])).rows[0]?.ticket ?? null;
-						if (!ticket) {
-							ticket = await fileCheck({ entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} });
-							out.tickets.push(ticket);
-						}
-					}
-				}
-				const c = await pool.connect();
-				try {
-					await c.query("begin");
-					await c.query("insert into synthetic_run (business, check_name, passed, evidence, ran_at, ticket, rolled_back) values ($1, $2, $3, $4, $5, $6, $7)", [site.business, r.check, r.passed, r.passed ? null : JSON.stringify(r.evidence ?? {}), x.at, ticket, rolled]);
-					await event(c, "synthetic.checked", x.entity, site.business, { check: r.check, passed: r.passed, ticket, rolled_back: rolled }, null);
-					await c.query("commit");
-				} catch (e) {
-					await c.query("rollback").catch(() => {});
-					throw e;
-				} finally {
-					c.release();
-				}
+			try {
+				await checkSite(x, site, out);
+			} catch (e) {
+				errors.push(`${site.business}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 		}
+		if (errors.length) throw new Error(`the hourly checks failed for ${errors.join("; ")}`);
 		return out;
+	}
+
+	// One venture's checks in an hourly run, each recorded.
+	async function checkSite(x: { entity: string; at: string }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
+		out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
+		for (const r of site.results) {
+			const def = cfg.checks.find((d) => d.name === r.check);
+			let ticket: string | null = null;
+			let rolled: string | null = null;
+			if (!r.passed && def) {
+				out.failed.push(`${site.business}/${r.check}`);
+				const release = await recentRelease(site.business, x.at);
+				if (release) {
+					await cfg.rollback({ business: site.business, release, check: r.check, at: x.at });
+					rolled = release;
+					out.rolled_back.push(release);
+					const after = await rollbackTickets(x.entity, site.business, x.at);
+					out.tickets.push(...after.filed);
+					ticket = after.tickets.get(release) ?? null;
+				} else {
+					ticket = (await pool.query("select s.ticket from synthetic_run s join ticket t on t.id = s.ticket where s.business = $1 and s.check_name = $2 and t.state = any($3) order by s.id desc limit 1", [site.business, r.check, OPEN])).rows[0]?.ticket ?? null;
+					if (!ticket) {
+						ticket = await fileCheck({ entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} });
+						out.tickets.push(ticket);
+					}
+				}
+			}
+			const c = await pool.connect();
+			try {
+				await c.query("begin");
+				await c.query("insert into synthetic_run (business, check_name, passed, evidence, ran_at, ticket, rolled_back) values ($1, $2, $3, $4, $5, $6, $7)", [site.business, r.check, r.passed, r.passed ? null : JSON.stringify(r.evidence ?? {}), x.at, ticket, rolled]);
+				await event(c, "synthetic.checked", x.entity, site.business, { check: r.check, passed: r.passed, ticket, rolled_back: rolled }, null);
+				await c.query("commit");
+			} catch (e) {
+				await c.query("rollback").catch(() => {});
+				throw e;
+			} finally {
+				c.release();
+			}
+		}
 	}
 
 	// The check that found a ticket passes on the released code: QA's verify names this run.

@@ -21,7 +21,7 @@ export const DESIGNER: ImageDef = JSON.parse(readFileSync(new URL("./designer.im
 export const THIRD_PARTY: ThirdParty = JSON.parse(readFileSync(new URL("../../../roles/third-party.json", import.meta.url), "utf8"));
 
 // A step that fetches at build or run time. The image copies vendored sources only.
-const FETCH = /\b(npx|curl|wget|npm (i|install)|pnpm (add|dlx)|bunx|git clone|impeccable install)\b|impeccable\.style/;
+const FETCH = /\b(npx|curl|wget|npm (i|install|ci)|pnpm (i|install|add|dlx)|yarn( (add|install|dlx))?|bunx|pip3? install|apt(-get)? install|docker pull|git clone|impeccable install)\b|impeccable\.style/;
 
 export function checkImage(d: ImageDef, pins: ThirdParty = THIRD_PARTY): string[] {
 	const out: string[] = [];

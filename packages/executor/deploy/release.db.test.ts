@@ -315,6 +315,15 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix));
 });
 
+test("Unit: the first hourly run after a release rolls it back when it fails, even when that run comes more than an hour late", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	// The next run is missed: the first check of the release comes 90 minutes after it.
+	v.w.clock.advance(90 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix));
+});
+
 test("Unit: QA's release-check findings become tickets by severity, one per open finding, and a repeat keeps its ticket", async () => {
 	const v = await venture();
 	const { entity, business, role } = v;
@@ -412,6 +421,16 @@ test("S4: control dying between a rollback and its S1 still ends with one S1, fi
 	v.w.clock.advance(60 * 60_000);
 	assert.deepEqual((await v.hourly()).tickets, []);
 	assert.deepEqual(await s1(), [r2.request]);
+});
+
+test("one venture's failing hourly run stops no other venture's checks, and the run fails naming that venture", async () => {
+	const v = await venture();
+	// A venture that control cannot file for comes first; the fixture venture's checkout bug comes after it.
+	const other = newId("business");
+	const sites = async () => [{ business: other, results: [{ check: "checkout", passed: false, evidence: {} }] }, { business: v.business, results: await v.live() }];
+	await assert.rejects(v.rel.hourly({ entity: v.entity, at: v.now(), sites }), (e: unknown) => e instanceof Error && e.message.includes(other) && !e.message.includes(v.business));
+	const runs = (await s.admin.query("select check_name, passed, ticket from synthetic_run where business = $1", [v.business])).rows;
+	assert.ok(runs.some((r) => r.check_name === "checkout" && !r.passed && r.ticket !== null), "the second venture's failure filed its ticket");
 });
 
 test("S6: a release whose rollback is no revision of its app is refused before the switch", async () => {
@@ -536,7 +555,9 @@ test("a synthetic check failing again while its ticket is verifying keeps that t
 	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
 	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
 	assert.equal((await s.admin.query("select state from ticket where id = $1", [x.first])).rows[0].state, "verifying");
-	// Hours later, outside any release's rollback window, the released site loses its price again.
+	// The next run passes on the release. Hours later, outside its rollback window, the released site loses its price again.
+	v.w.clock.advance(20 * 60_000);
+	assert.deepEqual((await v.hourly()).failed, []);
 	v.w.clock.advance(2 * 60 * 60_000);
 	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
 	const tickets = Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count);

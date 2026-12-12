@@ -871,7 +871,8 @@ test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks,
 });
 
 // The pass with every part production wires into it: PR-12f's detection hook, PR-15a's filing of each raised alert and
-// its weekly review's cycle, PR-12h's backups check and coalescing dispatch cycle, and PR-09c's open audit findings. The
+// its weekly review's cycle, PR-12h's backups check and coalescing dispatch cycle, PR-12e's hourly synthetic checks'
+// cycle, and PR-09c's open audit findings. The
 // first pass raises the test above's 10,000 alerts and opens accountability's 10,000 follow-ups at once, and a later one
 // escalates them all. Detection runs inside the pass, so the pass keeps PR-09a's bound: under 10 seconds with 10,000
 // open tasks. Each test gets 30 s, so the seeding and the timed passes are tests of their own on one world.
@@ -879,7 +880,7 @@ let full: { entity: LegalEntityId; ceo: RoleId; t0: number; timed: (t: number) =
 const load = () => loadavg().map((x) => x.toFixed(2)).join(" ");
 test("Perf: every hook set: 10,000 open tasks of one venture, each with its task.created event, and a failed GitLab backup", async () => {
 	const t0 = Date.now();
-	const live = Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants", "improvement.weekly_review", "self_hosted.version_check", "runners.dispatch"].map((c) => [c, at(t0 - 7 * 24 * H)]));
+	const live = Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants", "improvement.weekly_review", "self_hosted.version_check", "runners.dispatch", "synthetic.hourly"].map((c) => [c, at(t0 - 7 * 24 * H)]));
 	const w = await world(live);
 	const gm = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);

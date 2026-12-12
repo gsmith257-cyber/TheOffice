@@ -14,6 +14,7 @@ import { checkImage, DESIGNER, type ImageDef, verifyEngine } from "./image.ts";
 import { allows, checkSandbox, openSandbox, type SandboxToken, sandboxFor } from "./sandbox.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
+const clock = () => NOW;
 const AUTOMATION = "glpat-automation-a";
 
 function venturesOnGitLab() {
@@ -34,7 +35,7 @@ function venturesOnGitLab() {
 test("a developer sandbox clones and pushes to its venture's repository and cannot read another venture's", async () => {
 	const w = venturesOnGitLab();
 	for (const v of [w.a, w.b]) await w.send(calls.createProject(v, w.gl.group.id));
-	const s = await openSandbox(w.mint, { kind: "developer", business: w.a });
+	const s = await openSandbox(w.mint, { kind: "developer", business: w.a }, clock);
 	assert.equal(s.repository, projectPath(w.a));
 	const token = s.env.GITLAB_TOKEN!;
 	assert.ok(w.gl.clone(token, s.repository).has("main"));
@@ -44,13 +45,18 @@ test("a developer sandbox clones and pushes to its venture's repository and cann
 	await assert.rejects(w.gl.api(token, "GET", `/api/v4/projects/${encodeURIComponent(projectPath(w.b))}`), (e: unknown) => e instanceof GitLabError && e.status === 404);
 });
 
-test("checkSandbox refuses another venture's repository, any other credential, another host and impeccable switched on", async () => {
+test("checkSandbox refuses another venture's repository, any other credential, another host, a token outside its expiry and impeccable switched on", async () => {
 	const w = venturesOnGitLab();
 	await w.send(calls.createProject(w.a, w.gl.group.id));
 	const token = await w.mint(w.a);
 	const good = sandboxFor({ kind: "designer", business: w.a, token });
-	assert.deepEqual(checkSandbox(good, token), []);
-	const reasons = (s: typeof good, t: SandboxToken = token) => checkSandbox(s, t).map((p) => p.reason);
+	assert.deepEqual(checkSandbox(good, token, clock), []);
+	const reasons = (s: typeof good, t: SandboxToken = token) => checkSandbox(s, t, clock).map((p) => p.reason);
+	// The tools talk to the internal GitLab, whatever the egress list says.
+	assert.deepEqual(reasons({ ...good, env: { ...good.env, GITLAB_HOST: "gitlab.com" } }), ["network"]);
+	// The token has expired, outlives the sandbox's week, or has no expiry GitLab would accept.
+	for (const expires_at of ["2026-12-11", "2026-12-19", "", "never", "2026-12-15T00:00:00Z"]) assert.deepEqual(reasons(good, { ...token, expires_at }), ["token_expiry"], expires_at);
+	assert.deepEqual(reasons(good, { ...token, expires_at: "2026-12-18" }), []);
 	assert.deepEqual(reasons({ ...good, repository: projectPath(w.b), env: { ...good.env, CI_PROJECT_PATH: projectPath(w.b) } }), ["other_venture", "token_scope"]);
 	assert.deepEqual(reasons({ ...good, env: { ...good.env, CI_PROJECT_PATH: projectPath(w.b) } }), ["other_venture"]);
 	assert.deepEqual(reasons(good, { ...token, project: projectPath(w.b) }), ["token_scope"]);
@@ -65,14 +71,15 @@ test("checkSandbox refuses another venture's repository, any other credential, a
 	const { IMPECCABLE_BIN: _, ...unbaked } = good.env;
 	assert.deepEqual(reasons({ ...good, env: unbaked }), ["impeccable_switch"]);
 	assert.deepEqual(reasons({ ...good, tools: ["file", "shell", "browser"] }), ["tools"]);
-	await assert.rejects(openSandbox(async () => ({ ...token, project: projectPath(w.b) }), { kind: "developer", business: w.a }), /sandbox refused/);
+	await assert.rejects(openSandbox(async () => ({ ...token, project: projectPath(w.b) }), { kind: "developer", business: w.a }, clock), /sandbox refused/);
+	await assert.rejects(openSandbox(w.mint, { kind: "developer", business: w.a }, () => Date.parse("2026-12-15T00:00:00Z")), /sandbox refused: .*expires/);
 });
 
 test("a sandbox request to impeccable.style is refused, and every sandbox runs impeccable with live mode and telemetry off (G-80)", async () => {
 	const w = venturesOnGitLab();
 	await w.send(calls.createProject(w.a, w.gl.group.id));
 	for (const kind of ["developer", "designer", "qa"] as const) {
-		const s = await openSandbox(w.mint, { kind, business: w.a });
+		const s = await openSandbox(w.mint, { kind, business: w.a }, clock);
 		assert.equal(allows(s, "https://impeccable.style/api/directions"), false);
 		assert.equal(allows(s, "https://registry.npmjs.org/impeccable"), false);
 		assert.equal(allows(s, "https://gitlab.office.internal/api/v4/projects"), true);
@@ -95,7 +102,8 @@ test("the designer image bakes impeccable at the pinned commit with its engine's
 	assert.match(bad((d) => void (d.env.IMPECCABLE_LIVE_COPY_AGENT = "on")).join(), /IMPECCABLE_LIVE_COPY_AGENT/);
 	assert.match(bad((d) => void (d.files["/work/.impeccable/config.json"] = '{"telemetry": true}')).join(), /telemetry/);
 	assert.match(bad((d) => void d.steps.push("npx impeccable@latest install")).join(), /fetches/);
-	for (const step of ["npm install -g impeccable", "npm i impeccable", "cd /opt && npm install"]) assert.match(bad((d) => void d.steps.push(step)).join(), /fetches/, step);
+	for (const step of ["npm install -g impeccable", "npm i impeccable", "cd /opt && npm install", "npm ci", "pnpm install", "pnpm i -g x", "yarn add x", "yarn", "pip install x", "pip3 install x", "apt-get install -y x", "apt install x", "docker pull x"])
+		assert.match(bad((d) => void d.steps.push(step)).join(), /fetches/, step);
 	assert.match(bad((d) => void d.network.push("impeccable.style")).join(), /reaches/);
 	const binary = Buffer.from("engine fixture");
 	const sha = createHash("sha256").update(binary).digest("hex");

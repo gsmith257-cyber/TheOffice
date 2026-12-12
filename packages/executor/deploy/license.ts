@@ -9,15 +9,44 @@ import { readFileSync } from "node:fs";
 export type Listed = Readonly<Record<string, readonly { name: string; versions: readonly string[] }[]>>;
 export type Finding = { dependency: string; license: string };
 
-// An SPDX expression against the allowed list. Parentheses group one level, as package licenses write them.
-export function allowedLicense(expr: string, allowed: readonly string[]): boolean {
-	const e = expr.trim().replace(/^\((.*)\)$/, "$1").trim();
-	if (!e) return false;
-	const or = e.split(/\s+OR\s+/);
-	if (or.length > 1) return or.some((x) => allowedLicense(x, allowed));
-	const and = e.split(/\s+AND\s+/);
-	if (and.length > 1) return and.every((x) => allowedLicense(x, allowed));
-	return allowed.includes(e);
+// The license exceptions an allowed license may carry with WITH. None yet: an exception changes the license's terms, so
+// one joins this list only by an owner decision, and until then `X WITH Y` fails CI unless a compliance case allows it.
+export const ALLOWED_EXCEPTIONS: readonly string[] = [];
+
+// An SPDX license expression (SPDX 2.3 Annex D) against the allowed list: OR binds looser than AND, AND looser than
+// WITH, parentheses nest, and identifiers match without regard to case while the operators are upper case. An OR needs
+// one allowed side and an AND both; `id WITH exception` needs both on their lists. Anything that does not parse, an
+// empty expression included, is refused.
+export function allowedLicense(expr: string, allowed: readonly string[], exceptions: readonly string[] = ALLOWED_EXCEPTIONS): boolean {
+	const tokens = expr.match(/\(|\)|[^\s()]+/g) ?? [];
+	const has = (list: readonly string[], id: string) => list.some((x) => x.toLowerCase() === id.toLowerCase());
+	const word = (t: string | undefined): t is string => t !== undefined && !["(", ")", "AND", "OR", "WITH"].includes(t);
+	let i = 0;
+	const term = (): boolean | null => {
+		if (tokens[i] === "(") {
+			i++;
+			const inner = or();
+			return inner !== null && tokens[i++] === ")" ? inner : null;
+		}
+		const id = tokens[i++];
+		if (!word(id)) return null;
+		if (tokens[i] !== "WITH") return has(allowed, id);
+		const exception = tokens[++i];
+		i++;
+		return word(exception) ? has(allowed, id) && has(exceptions, exception) : null;
+	};
+	const chain = (op: "AND" | "OR", next: () => boolean | null): boolean | null => {
+		const sides = [next()];
+		while (tokens[i] === op) {
+			i++;
+			sides.push(next());
+		}
+		return sides.includes(null) ? null : op === "AND" ? sides.every(Boolean) : sides.some(Boolean);
+	};
+	const and = () => chain("AND", term);
+	const or = () => chain("OR", and);
+	const result = or();
+	return result === true && i === tokens.length;
 }
 
 export function checkLicenses(listed: Listed, allowed: readonly string[], exceptions: readonly string[]): Finding[] {

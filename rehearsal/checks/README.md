@@ -8,7 +8,7 @@ Build plan PR-12e. The hourly synthetic checks of [QA and tickets](../../docs/sp
 | `run.ts` | runs the checks against a site through one `get`; a failed check carries the step, the status and the missing text as its ticket's evidence |
 | `site/` | the fixture site, Quiet Hours Audio, that the tests and the nightly rehearsal serve |
 
-The checks run as the `synthetic.hourly` cycle of the [operating loop](../../docs/spec/14-operating-loop.md#cycles): `checkSites` in `packages/control/loop/store.ts` through `releases.hourly` in `packages/control/delivery/release.ts`. A failure files a ticket, or keeps the open one, and a failure within an hour after a release rolls the release back and opens an S1.
+The checks run as the `synthetic.hourly` cycle of the [operating loop](../../docs/spec/14-operating-loop.md#cycles): `checkSites` in `packages/control/loop/store.ts` through `releases.hourly` in `packages/control/delivery/release.ts`. A failure files a ticket, or keeps the open one, and a failure within an hour after a release, or at the first run after it, rolls the release back and opens an S1. One venture whose run fails stops no other venture's checks; the run then fails, naming it.
 
 ## Status
 
