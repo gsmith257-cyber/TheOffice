@@ -335,6 +335,23 @@ const reasons = async (biz: BusinessId, e: World = w) => {
 	const r = await propose(biz, roles.ceo as RoleId, e);
 	return "reasons" in r ? r.reasons : r.ok ? [] : [r.reason];
 };
+// A proposal row for a venture alone in its entity with a $100 tranche, asking $100 and losing $10, within the
+// defaults with nothing set, to insert directly.
+const alone = (e: World, biz: BusinessId, forecast: string, over: Record<string, unknown> = {}) => ({
+	entity: e.entity, business: biz, forecast, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: 10_000, concentration: "single_venture",
+	downside_limit_cents: defaults.downside_limit_cents, downside_source: "default", concentration_limit_bps: defaults.concentration_limit_bps, concentration_source: "default",
+	purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString(), ...over,
+});
+// A soft passkey the owner key enrolled for the entity, and the owner's document signed with it, as the console signs.
+async function passkey(entity: LegalEntityId) {
+	const a = softPasskey("localhost", "http://localhost:5173", entity);
+	await s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [entity, a.passkey.credentialId, signDocument(a.record, owner.privateKey)]);
+	const sign = (over: Record<string, unknown>) => {
+		const body = { entity, field: "downside_limit_cents", owner: roles.owner, reason: "the owner's figure", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 20_000, ...over };
+		return canonical({ ...body, signature: a.sign(canonical(body)) });
+	};
+	return { a, sign };
+}
 const proposals = async (biz: BusinessId) => (await s.admin.query("select * from owner_capital_proposal where business = $1 order by id", [biz])).rows;
 
 test("G-18: a venture alone in the portfolio passes the concentration limit as single_venture, and its downside limit binds at the limit and one cent past it", async () => {
@@ -456,10 +473,8 @@ test("G-18: with nothing set, the database holds a proposal's default to the ope
 	// Probe P1: a low case losing $9,000, recorded against a default of $10,000 the policy does not hold.
 	const f = await option(biz, 10_000, -900_000, e);
 	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
-	const row = { entity: e.entity, business: biz, forecast: f, commitment_cents: 10_000, loss_cents: 900_000, venture_committed_cents: 10_000, portfolio_committed_cents: 10_000, concentration: "single_venture",
-		downside_limit_cents: 1_000_000, downside_source: "default", concentration_limit_bps: defaults.concentration_limit_bps, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString() };
-	assert.equal(await sqlState(insertProposal(row)), "23514", "a downside default the policy does not hold");
-	const within = { ...row, forecast: await option(biz, 10_000, -30_000, e), loss_cents: 30_000, downside_limit_cents: defaults.downside_limit_cents };
+	assert.equal(await sqlState(insertProposal(alone(e, biz, f, { loss_cents: 900_000, downside_limit_cents: 1_000_000 }))), "23514", "a downside default the policy does not hold");
+	const within = alone(e, biz, await option(biz, 10_000, -30_000, e), { loss_cents: 30_000 });
 	assert.equal(await sqlState(insertProposal({ ...within, concentration_limit_bps: defaults.concentration_limit_bps + 1 })), "23514", "a concentration default the policy does not hold");
 	assert.equal(await sqlState(insertProposal(within)), "none");
 	// N4: an option whose forecast has no commitment, or no low case, gives the database nothing to compare, so it
@@ -482,9 +497,7 @@ test("G-18: only an operating venture gets a proposal, and its option is the one
 	await option(other, 10_000, -1_000, e);
 	assert.deepEqual(await reasons(biz, e), ["no_memo_option"]);
 	// Nor does the database take a proposal that cites the older memo's option (plant m14).
-	const cites = { entity: e.entity, business: biz, forecast: older, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: 10_000, concentration: "single_venture",
-		downside_limit_cents: defaults.downside_limit_cents, downside_source: "default", concentration_limit_bps: defaults.concentration_limit_bps, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString() };
-	assert.equal(await sqlState(insertProposal(cites)), "23514", "an older memo's option once the latest memo leaves the venture out");
+	assert.equal(await sqlState(insertProposal(alone(e, biz, older))), "23514", "an older memo's option once the latest memo leaves the venture out");
 	// A memo of both: the venture's option in it is the one compared and recorded.
 	const [f] = await memo([[biz, 10_000, -1_000], [other, 5_000, 0]], e);
 	assert.ok((await propose(biz, roles.ceo as RoleId, e)).ok);
@@ -561,10 +574,7 @@ test("G-18: a row the database took with a forged signature sets no limit, and i
 
 test("G-18: an owner's override signed with an enrolled passkey, as the console signs it, is the limit a proposal is compared with and records", async () => {
 	const { e, own } = await ownEntity();
-	const a = softPasskey("localhost", "http://localhost:5173", e.entity);
-	await s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [e.entity, a.passkey.credentialId, signDocument(a.record, owner.privateKey)]);
-	const body = { entity: e.entity, field: "downside_limit_cents", owner: roles.owner, reason: "the owner's figure", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 20_000 };
-	ok(await own.setByOwner(canonical({ ...body, signature: a.sign(canonical(body)) })));
+	ok(await own.setByOwner((await passkey(e.entity)).sign({})));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
 	await option(biz, 10_000, -15_000, e);
@@ -576,10 +586,8 @@ test("G-18: an owner's override signed with an enrolled passkey, as the console 
 
 test("G-18: an owner row signed with a passkey the owner later removed blocks its field, so control refuses a proposal by name rather than the database by 23514", async () => {
 	const { e, own } = await ownEntity();
-	const a = softPasskey("localhost", "http://localhost:5173", e.entity);
-	await s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [e.entity, a.passkey.credentialId, signDocument(a.record, owner.privateKey)]);
-	const body = { entity: e.entity, field: "downside_limit_cents", owner: roles.owner, reason: "tighter", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 20_000 };
-	ok(await own.setByOwner(canonical({ ...body, signature: a.sign(canonical(body)) })));
+	const { a, sign } = await passkey(e.entity);
+	ok(await own.setByOwner(sign({ reason: "tighter" })));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
 	await option(biz, 10_000, -30_000, e);
