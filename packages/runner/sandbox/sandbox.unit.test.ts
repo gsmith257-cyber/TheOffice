@@ -60,6 +60,10 @@ test("checkSandbox refuses another venture's repository, any other credential, a
 	assert.deepEqual(reasons({ ...good, network: [...good.network, "impeccable.style"] }), ["network"]);
 	assert.deepEqual(reasons({ ...good, env: { ...good.env, IMPECCABLE_LIVE_COPY_AGENT: "claude" } }), ["impeccable_switch"]);
 	assert.deepEqual(reasons({ ...good, env: { ...good.env, DO_NOT_TRACK: "0" } }), ["impeccable_switch"]);
+	// The engine the image baked, never one the sandbox could fetch or write.
+	assert.deepEqual(reasons({ ...good, env: { ...good.env, IMPECCABLE_BIN: "/work/.impeccable/bin/impeccable" } }), ["impeccable_switch"]);
+	const { IMPECCABLE_BIN: _, ...unbaked } = good.env;
+	assert.deepEqual(reasons({ ...good, env: unbaked }), ["impeccable_switch"]);
 	assert.deepEqual(reasons({ ...good, tools: ["file", "shell", "browser"] }), ["tools"]);
 	await assert.rejects(openSandbox(async () => ({ ...token, project: projectPath(w.b) }), { kind: "developer", business: w.a }), /sandbox refused/);
 });
@@ -91,6 +95,7 @@ test("the designer image bakes impeccable at the pinned commit with its engine's
 	assert.match(bad((d) => void (d.env.IMPECCABLE_LIVE_COPY_AGENT = "on")).join(), /IMPECCABLE_LIVE_COPY_AGENT/);
 	assert.match(bad((d) => void (d.files["/work/.impeccable/config.json"] = '{"telemetry": true}')).join(), /telemetry/);
 	assert.match(bad((d) => void d.steps.push("npx impeccable@latest install")).join(), /fetches/);
+	for (const step of ["npm install -g impeccable", "npm i impeccable", "cd /opt && npm install"]) assert.match(bad((d) => void d.steps.push(step)).join(), /fetches/, step);
 	assert.match(bad((d) => void d.network.push("impeccable.style")).join(), /reaches/);
 	const binary = Buffer.from("engine fixture");
 	const sha = createHash("sha256").update(binary).digest("hex");

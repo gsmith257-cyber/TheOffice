@@ -628,11 +628,13 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 	}
 });
 
-test("G-21: office_executor reads only suspense events and the backfill.truncated and backup.finished rows it appends, and every other reader of event reads every row", () => {
+test("G-21: office_executor reads only suspense events, the backfill.truncated and backup.finished rows it appends, and its releases and rollbacks, and every other reader of event reads every row", () => {
 	seed();
-	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created"]) ok(sql(appendSql(type), as("office_control")));
+	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created", "release.checked", "synthetic.checked"]) ok(sql(appendSql(type), as("office_control")));
 	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
-	for (const type of ["backfill.truncated", "backup.finished"]) ok(sql(appendSql(type), as("office_executor")));
+	for (const type of ["backfill.truncated", "backup.finished", "release.previewed", "ci.read", "fix.read"]) ok(sql(appendSql(type), as("office_executor")));
+	// PR-12e: a rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
+	for (const type of ["release.deployed", "release.rolled_back"]) ok(sql(appendSql(type, "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
 	const seen = (role: string, columns = "type") =>
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
 	const all = seen("");
@@ -643,8 +645,9 @@ test("G-21: office_executor reads only suspense events and the backfill.truncate
 	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
 		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
 		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
-	const readable = all.types.filter((t) => t.startsWith("suspense.") || t === "backfill.truncated" || t === "backup.finished");
-	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated', 'backup.finished');"));
+	const readable = all.types.filter((t) => t.startsWith("suspense.") || ["backfill.truncated", "backup.finished", "release.deployed", "release.rolled_back"].includes(t));
+	assert.deepEqual(readable.filter((t) => t.startsWith("release.")), ["release.deployed", "release.rolled_back"]);
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated', 'backup.finished', 'release.deployed', 'release.rolled_back');"));
 	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: readable, rows });
 });
 

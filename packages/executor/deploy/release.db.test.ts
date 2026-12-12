@@ -460,10 +460,11 @@ async function broken(x: Awaited<ReturnType<typeof fixed>>) {
 }
 
 // The executor's deployer over the venture's fakes, with `gitlab` in front of the fake GitLab.
-const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.glSend) =>
+type Recheck = Parameters<typeof deployer>[0]["recheck"];
+const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.glSend, recheck?: Recheck) =>
 	deployer({
 		arm: direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false }), gitlab, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: v.w.clock.now,
-		recheck: async (y) => (await s.control.query("select release_refusal($1::jsonb) as why", [y])).rows[0].why,
+		recheck: recheck ?? (async (y) => (await s.control.query("select release_refusal($1::jsonb) as why", [y])).rows[0].why),
 		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity: v.entity }), record: deliveryRecord({ pool: executor, entity: v.entity }),
 	});
 
@@ -485,4 +486,63 @@ test("G-60 at the claim: an S1 filed after the executor's recheck and before the
 	assert.equal(v.switches(), sent, "nothing switched");
 	assert.equal(v.apps.live(APP), revisionOf(APP, x.fix));
 	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'action_request' = $1", [x.r2.request])).rows[0].count), 0, "the refused claim committed nothing");
+});
+
+const calledRows = async (request: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].count);
+
+test("the claim: a request control expired, or a capability past its expiry by the database's clock, switches nothing", async () => {
+	const x = await fixed();
+	const { v } = x;
+	const sent = v.switches();
+	// control expires the request once its capability's expiry passes unclaimed, and the executor's clock lags.
+	assert.equal(reason(await v.a.issue({ request: x.r1.request, at: new Date(v.w.clock.now() + 11 * 60_000).toISOString() as Instant })), "capability_expired");
+	assert.deepEqual(await v.dep.release(x.r1.cap, x.r1.action), { ok: false, reason: "not_ready" });
+	// The database's clock passed a ready request's capability expiry.
+	v.w.clock.advance(60_000);
+	const r = await v.approve({ commit: x.fix, image: "registry.office.internal/qha:fix", rollback: "qha-web--base", fixes: [x.first] });
+	await s.admin.query("update capability set issued_at = clock_timestamp() - interval '11 minutes', expires_at = clock_timestamp() - interval '1 minute' where id = $1", [r.cap.payload.capability]);
+	assert.deepEqual(await v.dep.release(r.cap, r.action), { ok: false, reason: "expired" });
+	assert.equal(v.switches(), sent, "nothing switched");
+	assert.equal(v.apps.live(APP), "qha-web--base");
+	assert.deepEqual([await calledRows(x.r1.request), await calledRows(r.request)], [0, 0], "a refused claim commits no provider.called row");
+});
+
+test("the executor's own checks before the switch: control's recheck, CI read again from GitLab, and the previewed revision", async () => {
+	const x = await fixed();
+	const { v } = x;
+	const sent = v.switches();
+	// control refuses at the recheck for a reason only it knows, an owner stop here: nothing is read or claimed.
+	const stopped = deployerOf(v, v.w.glSend, async () => "owner_stop");
+	assert.deepEqual(await stopped.release(x.r1.cap, x.r1.action), { ok: false, reason: "refused_by_control", detail: "owner_stop" });
+	// The previewed revision is gone from the app: the release is refused before any claim.
+	const app = v.apps.apps.get(APP)!;
+	const revisions = app.revisions;
+	app.revisions = revisions.filter((q) => q.name !== revisionOf(APP, x.fix));
+	assert.deepEqual(await v.dep.release(x.r1.cap, x.r1.action), { ok: false, reason: "no_preview", detail: `${revisionOf(APP, x.fix)} was never previewed` });
+	app.revisions = revisions;
+	// GitLab now reports the commit's pipeline failed, while the database's last read was green: the executor's own read
+	// refuses it.
+	const pipeline = v.w.gl.pipelines.filter((q) => q.sha === x.fix).at(-1)!;
+	pipeline.status = "failed";
+	assert.deepEqual(await v.dep.release(x.r1.cap, x.r1.action), { ok: false, reason: "ci_not_green" });
+	assert.equal(v.switches(), sent, "nothing switched");
+	assert.equal(await calledRows(x.r1.request), 0, "nothing was claimed");
+});
+
+test("a synthetic check failing again while its ticket is verifying keeps that ticket", async () => {
+	const x = await fixed();
+	const { v } = x;
+	const { entity, business } = v;
+	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
+	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
+	assert.equal((await s.admin.query("select state from ticket where id = $1", [x.first])).rows[0].state, "verifying");
+	// Hours later, outside any release's rollback window, the released site loses its price again.
+	v.w.clock.advance(2 * 60 * 60_000);
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
+	const tickets = Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count);
+	const run = await v.hourly();
+	assert.ok(run.failed.length > 0);
+	assert.deepEqual([run.tickets, run.rolled_back], [[], []]);
+	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count), tickets);
+	assert.equal((await s.admin.query("select ticket from synthetic_run where business = $1 and not passed order by id desc limit 1", [business])).rows[0].ticket, x.first);
 });

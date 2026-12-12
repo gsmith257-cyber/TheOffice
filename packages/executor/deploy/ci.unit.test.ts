@@ -27,6 +27,9 @@ test("the license check passes allowed licenses and SPDX expressions, and refuse
 	assert.ok(allowedLicense("(MIT OR GPL-3.0-only)", ALLOWED));
 	assert.ok(!allowedLicense("MIT AND GPL-3.0-only", ALLOWED));
 	assert.ok(!allowedLicense("UNKNOWN", ALLOWED));
+	// A missing license and an id that only starts with an allowed one are refused.
+	for (const missing of ["", "  ", "()", "MIT OR ", "AND MIT"]) assert.ok(!allowedLicense(missing, ALLOWED), JSON.stringify(missing));
+	for (const near of ["MITX", "MIT-Modern-Variant", "ISC-like", "Apache-2.0-with-patent-retaliation", "LicenseRef-MIT", "BSD-3-Clause-Clear"]) assert.ok(!allowedLicense(near, ALLOWED), near);
 	const deps = JSON.parse(listed({ "left-pad@1.3.0": "MIT", "readline-gpl@2.0.0": "GPL-3.0-only", "odd@0.1.0": "SEE LICENSE IN LICENSE" }));
 	assert.deepEqual(checkLicenses(deps, ALLOWED, []), [{ dependency: "odd@0.1.0", license: "SEE LICENSE IN LICENSE" }, { dependency: "readline-gpl@2.0.0", license: "GPL-3.0-only" }]);
 	assert.deepEqual(checkLicenses(deps, ALLOWED, ["readline-gpl@2.0.0", "odd@0.1.0"]), []);
@@ -136,6 +139,10 @@ test("the executor commits only the CI template and sets only the license variab
 	assert.throws(() => check(req("POST", `${p}/repository/commits`, { branch: "main", commit_message: "x", actions: [{ action: "create", file_path: "deploy.sh", content: "x" }] }), null), Disallowed);
 	assert.throws(() => check(req("POST", `${p}/repository/commits`, { branch: "feature", commit_message: "x", actions: [{ action: "update", file_path: ".gitlab-ci.yml", content: "x" }] }), null), Disallowed);
 	assert.doesNotThrow(() => check(req("POST", `${p}/variables`, { key: "OFFICE_LICENSE_EXCEPTIONS", value: "[]" }), null));
+	assert.doesNotThrow(() => check(req("POST", `${p}/variables`, ciCalls.createVariable(v, "OFFICE_LICENSES_ALLOWED", "MIT").body!), null));
+	// A license input's body holds its key, value, protected and masked, and nothing that would widen or move it.
+	for (const extra of [{ environment_scope: "review/*" }, { variable_type: "file" }, { raw: false }, { description: "x" }, { hidden: true }])
+		assert.throws(() => check(req("POST", `${p}/variables`, { key: "OFFICE_LICENSE_EXCEPTIONS", value: "[]", ...extra }), null), Disallowed, JSON.stringify(extra));
 	assert.throws(() => check(req("POST", `${p}/variables`, { key: "STRIPE_SECRET_KEY", value: "sk" }), null), Disallowed);
 	assert.throws(() => check(req("DELETE", `${p}/variables/AZURE_CLIENT_SECRET`, {}), null), Disallowed);
 });
