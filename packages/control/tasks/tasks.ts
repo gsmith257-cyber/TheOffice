@@ -347,7 +347,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
-		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant) : null;
+		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap) : null;
 		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);
 		const b = compose({ fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
 		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);

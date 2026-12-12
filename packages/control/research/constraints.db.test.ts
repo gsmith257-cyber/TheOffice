@@ -3,7 +3,7 @@
 // CEO argues for the idea.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/constraints.db.test.ts
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BusinessId, type IdeaId, type LegalEntityId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -13,7 +13,7 @@ import { projections } from "../briefings/load.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
-import { type Constraints, type ConstraintsPolicy, OPERATING, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
+import { type Constraints, type ConstraintsPolicy, OPERATING, RESEARCH_SKILLS, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
 import { OPERABILITY } from "./memo.ts";
 import { moveIdea, registerExperiment } from "./research.ts";
 import { digestModel, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
@@ -25,6 +25,7 @@ const CLAIM = "clm_01JF6Q3M8V0000000000000001";
 const PACK = JSON.parse(readFileSync(new URL("../../../task-types/research/evidence_pack.eval.json", import.meta.url), "utf8")).cases[0].output;
 const LADDER = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.ladder;
 const refusal = (reason: string, field: string | null) => ({ ok: false, reason, field });
+const CAP = OPERATING.loop.briefing_max_tokens;
 
 let s: Scratch;
 before(async () => {
@@ -87,6 +88,9 @@ test("G-84 projection: an entity with no treasury, no review, no allowance and n
 	assert.ok("not_recorded" in unreviewed.limit_basis_cents);
 	assert.equal(value(unreviewed.fundable_cents), 0);
 	assert.equal(value(unreviewed.research_envelope_cents), 0);
+	// More promised than the envelopes hold: the figure is a deficit, not zero.
+	await ceiling(await venture(w, "incubating"), "tranche", 5_000);
+	assert.equal(value((await read(w.entity, T0)).fundable_cents), -5_000);
 });
 
 test("G-84 projection: the latest treasury review and its age, the envelopes, the promised room, the stages, the owner's minutes and the research routes", async () => {
@@ -106,6 +110,9 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	const pilot = await venture(w, "incubating");
 	await ceiling(pilot, "tranche", 10_000, 2_500);
 	await ceiling(await venture(w, "financially_closed"), "tranche", 9_000);
+	await ceiling(await venture(w, "commercially_closed"), "tranche", 8_000);
+	// An operating venture is no live pilot.
+	await venture(w, "operating");
 	const research = (await s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true) returning id", [newId("business"), w.entity])).rows[0].id;
 	for (const [stage, limit] of [["test", 4_000], ["archived", 7_000]] as const) {
 		const i = await idea(w, "test");
@@ -120,8 +127,15 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	// Owner minutes: a memo idea in Incubate with its estimate, and an idea in Scale with none.
 	await idea(w, "incubate", { owner_minutes_per_month: 25 });
 	await idea(w, "scale");
-	// A retired worker's allowance went back to Research's.
-	await t.worker("research.idea_card", "creative", "retired");
+	// A card idea in Incubate counts its latest evidence pack's estimate, not an older one's.
+	const card = await screened(t, { first_test_cents: 1, stack_cents: 1 }, 10);
+	await filePack(t, card, { first_test_cents: 1, stack_cents: 1 }, 40);
+	await bypass("update idea set stage = 'incubate' where id = $1", [card]);
+	// A retired worker's allowance went back to Research's, and its own route is no research route.
+	const retired = await t.worker("research.idea_card", "creative", "retired");
+	const own = `research-${process.pid}-retired`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [own, 200_000_000 + (process.pid % 100_000)]);
+	await bypass("update worker set route = $2 where role = $1", [retired.role, own]);
 	// One idea in Screen against a policy whose Screen holds one: the stage shows no room.
 	await idea(w, "screen");
 	const tight = { ...OPERATING, loop: { ...OPERATING.loop, wip: { ...OPERATING.loop.wip, screen: 1 } } };
@@ -142,7 +156,7 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	assert.deepEqual(value(p.stages.screen), { count: 1, limit: 1, free: 0 });
 	assert.deepEqual(value(p.stages.test), { count: 1, limit: OPERATING.loop.wip.test, free: OPERATING.loop.wip.test - 1 });
 	assert.deepEqual(value(p.stages.live_pilots), { count: 1, limit: 1, free: 0 });
-	assert.deepEqual(value(p.owner_minutes), { committed_per_month: 25, ideas: 2, unestimated: 1 });
+	assert.deepEqual(value(p.owner_minutes), { committed_per_month: 25 + 40, ideas: 3, unestimated: 1 });
 	// The owner's whole time is the charter's one weekly batch of about 30 minutes, which no policy key holds.
 	assert.deepEqual(p.owner_time_total, { value: { minutes_per_week: 30, minutes_per_month_about: 130 }, source: "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", as_of: null });
 	const [route] = value(p.staffing);
@@ -170,7 +184,7 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	console.log(`the research constraints section: ${n} tokens`);
 	assert.equal(value((await read(w.entity, T0)).usage).length, 3);
 	assert.ok(n <= (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000, `${n} tokens`);
-	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0), { ok: true, text });
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP), { ok: true, text });
 	// Fifteen routes no longer fit as lists. The section folds them into totals, keeps the money and stage figures, and
 	// names the query that lists them.
 	for (const k of "defghijklmno") {
@@ -189,7 +203,7 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	const [staffing, usage] = [value(p.staffing), value(p.usage)];
 	assert.equal(staffing.length, 15);
 	assert.ok(tokens(render(p)) > share, `${tokens(render(p))} tokens`);
-	const folded = await researchSection(s.control, w.entity as LegalEntityId, T0);
+	const folded = await researchSection(s.control, w.entity as LegalEntityId, T0, CAP);
 	assert.ok(folded.ok, JSON.stringify(folded));
 	assert.ok(tokens(folded.text) <= share);
 	const line = (key: string) => JSON.parse(folded.text.split("\n").find((l) => l.startsWith(`{"${key}"`))!)[key];
@@ -200,25 +214,33 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.deepEqual(line("fundable_cents"), p.fundable_cents);
 	assert.deepEqual(line("stage_screen"), p.stages.screen);
 	assert.doesNotMatch(folded.text, new RegExp(`research-${process.pid}-o`));
-	// Over its share even folded, the section refuses the run rather than drop a figure: a policy with a fifth of the cap.
-	const small = { ...OPERATING, loop: { ...OPERATING.loop, briefing_max_tokens: OPERATING.loop.briefing_max_tokens / 5 } };
-	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, small), { ok: false, tokens: tokens(folded.text), share: (small.loop.briefing_max_tokens * SHARE_BPS) / 10_000 });
+	// Over its share even folded, the section refuses the run rather than drop a figure: the share of the cap in force,
+	// here a fifth of the policy's.
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP / 5), { ok: false, tokens: tokens(folded.text), share: Math.floor((CAP / 5) * SHARE_BPS / 10_000) });
+	// The usage figure is as of the oldest route report, and a report from a past week counts nothing used.
+	const asOf = (c: Constraints) => (c.usage as { as_of: string | null }).as_of;
+	assert.equal(asOf(p), T0);
+	await s.admin.query("update plan_account set reported_at = $2, week_resets_at = $3 where id = $1", [`research-${process.pid}-o`, hoursAfter(T0, -8 * DAY), hoursAfter(T0, -DAY)]);
+	const stale = await read(w.entity, T0);
+	assert.equal(asOf(stale), hoursAfter(T0, -8 * DAY));
+	assert.equal(value(stale.usage).find((r) => r.route === `research-${process.pid}-o`)!.used_bps, 0);
 });
 
 // An evidence pack for the idea whose launch cost is the one given, every operability line yes.
 type Cost = { first_test_cents: number; stack_cents: number };
-const filePack = async (t: Team, i: IdeaId, cost: Cost) => {
+const filePack = async (t: Team, i: IdeaId, cost: Cost, minutes?: number) => {
 	const p = structuredClone(PACK);
 	p.idea = i;
+	if (minutes !== undefined) p.owner_minutes_per_month = minutes;
 	for (const line of OPERABILITY) p.operability[line] = { answer: "yes", evidence: [CLAIM] };
 	p.launch_cost = { ...cost, basis: "fixture" };
 	ok(await fileEvidencePack(s.control, t.market, p, T0));
 };
 // A card idea in Screen with a pack whose launch cost is the one given.
-const screened = async (t: Team, cost: Cost) => {
+const screened = async (t: Team, cost: Cost, minutes?: number) => {
 	const { idea: i } = ok(await fileIdeaCard(s.control, t.creative, { buyer: `buyers ${newId("idea")}`, problem: "a problem", offer: "an offer", why_now: "now", evidence: ["ev"], lens: "a lens" }, T0));
 	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "screen" }));
-	await filePack(t, i, cost);
+	await filePack(t, i, cost, minutes);
 	return i;
 };
 // The ids of an idea's latest evidence pack and latest model record.
@@ -275,11 +297,92 @@ test("G-84 Unit: Model's exit refuses a model record whose test spend and stack 
 	ok(await into());
 	// Past Model, the CEO no longer overrides.
 	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record, up_to_cents: 1, reason: "late" }, T0), refusal("wrong_stage", "simulate"));
-	// A record at exactly the room leaves Model with no override.
+	// A record at exactly the room leaves Model with no override. Its downside's max loss, the test spend plus the
+	// wind-down, is above the test spend: the check counts the test's spend ceiling.
 	const j = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
 	ok(await moveIdea(s.control, t.lead, operating, { idea: j, to: "model" }));
-	ok(await fileModelRecord(s.control, t.quant, digestModel(j, (m) => (m.launch_cost.stack_cents = room - 28_000)), T0));
+	ok(
+		await fileModelRecord(
+			s.control,
+			t.quant,
+			digestModel(j, (m) => {
+				m.launch_cost.stack_cents = room - 28_000;
+				m.downside.max_loss_cents = 30_000;
+			}),
+			T0,
+		),
+	);
 	ok(await moveIdea(s.control, t.lead, operating, { idea: j, to: "simulate" }));
+	// In Source an idea has no launch cost to argue for.
+	const { idea: early } = ok(await fileIdeaCard(s.control, t.creative, { buyer: `buyers ${newId("idea")}`, problem: "a problem", offer: "an offer", why_now: "now", evidence: ["ev"], lens: "a lens" }, T0));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: early, record: "none", up_to_cents: 1, reason: "early" }, T0), refusal("wrong_stage", "source"));
+});
+
+test("G-84 Unit: a stored evidence pack or model record with no launch cost is refused by name, and a deficit funds nothing", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const i = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
+	const pack = await packOf(i);
+	await bypass("update evidence_pack set pack = pack - 'launch_cost' where id = $1", [pack]);
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }), refusal("no_launch_cost", pack));
+	const j = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
+	ok(await moveIdea(s.control, t.lead, operating, { idea: j, to: "model" }));
+	ok(await fileModelRecord(s.control, t.quant, digestModel(j), T0));
+	const model = await modelOf(j);
+	await bypass("update model_record set record = record - 'launch_cost' where id = $1", [model]);
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: j, to: "simulate" }), refusal("no_launch_cost", model));
+	// More promised than the envelopes hold: the figure is a deficit, shown as one, and nothing is fundable.
+	const env = await envelopes(w);
+	const over = env.research! + env.pilot! + 5_000;
+	await ceiling(await venture(w, "incubating"), "tranche", over);
+	const short = await read(w.entity, T0);
+	assert.equal(value(short.fundable_cents), -5_000);
+	assert.match((short.fundable_cents as { source: string }).source, /deficit/);
+	const k = await screened(t, { first_test_cents: 1, stack_cents: 1 });
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: k, to: "model" }), refusal("over_budget", "launch_cost"));
+});
+
+test("G-84 Unit: the research skills are the research lead and the roles that report to it", () => {
+	const dir = join(REPO, "roles");
+	const reports = readdirSync(dir).filter((d) => existsSync(join(dir, d, "SKILL.md")) && /^reports_to: research-lead$/m.test(readFileSync(join(dir, d, "SKILL.md"), "utf8")));
+	assert.deepEqual([...RESEARCH_SKILLS].sort(), ["research-lead", ...reports].sort());
+});
+
+test("G-84 Unit: the section reads one snapshot: a treasury review committed between two of its reads does not show", async () => {
+	const w = await world(s);
+	await fund(w, 50_000, T0);
+	const latest = async () => (await s.admin.query("select id from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [w.entity])).rows[0].id as string;
+	const first = await latest();
+	// A pool whose client commits a deposit and a new review right after the section's first read.
+	let fired = false;
+	const pool = {
+		connect: async () => {
+			const c = await s.control.connect();
+			const [query, release] = [c.query, c.release];
+			c.query = (async (...a: [string, unknown[]?]) => {
+				const r = await query.apply(c, a as never);
+				if (!fired && typeof a[0] === "string" && a[0].startsWith("select limit_basis_cents from treasury")) {
+					fired = true;
+					assert.equal((await w.t.post({ type: "deposit.cleared", id: `${w.entity}/deposit-between`, amount: 30_000, at: hoursAfter(T0, DAY) } as never)).kind, "applied");
+					assert.equal((await w.t.review({ key: `${w.entity}/review-between`, at: hoursAfter(T0, 2 * DAY) })).kind, "applied");
+				}
+				return r;
+			}) as never;
+			c.release = ((e?: Error) => {
+				c.query = query;
+				c.release = release;
+				return release.call(c, e);
+			}) as never;
+			return c;
+		},
+	} as unknown as Parameters<typeof researchSection>[0];
+	const r = await researchSection(pool, w.entity as LegalEntityId, hoursAfter(T0, 3 * DAY), CAP);
+	assert.ok(fired && r.ok);
+	const second = await latest();
+	assert.notEqual(second, first);
+	assert.match(r.text, new RegExp(first));
+	assert.doesNotMatch(r.text, new RegExp(second));
 });
 
 test("G-84 Unit: an override counts only for the stage and record it was argued against, and the latest one for that record counts", async () => {
@@ -396,7 +499,8 @@ test("G-84 briefing: a research run's briefing carries the constraints in its fi
 	assert.ok(full.prompt.indexOf("Policy summary.") < full.prompt.indexOf("## Research constraints"));
 	assert.ok(full.prompt.indexOf("## Research constraints") < full.prompt.indexOf(`## Task ${task}`));
 	assert.match(full.prompt, /## Work/);
-	// The smallest cap that admits the briefing drops every section it can, and still carries the constraints.
+	// The smallest cap that admits the briefing still carries the constraints, within their share of that cap: the share
+	// is of the cap in force. One token less refuses the run by name.
 	let [lo, hi] = [1, OPERATING.loop.briefing_max_tokens];
 	while (lo < hi) {
 		const mid = Math.floor((lo + hi) / 2);
@@ -405,9 +509,11 @@ test("G-84 briefing: a research run's briefing carries the constraints in its fi
 	}
 	const least = await request(lo);
 	assert.ok("prompt" in least);
-	assert.match(least.prompt, /## Research constraints/);
-	assert.doesNotMatch(least.prompt, /## Work/);
-	assert.deepEqual(await request(lo - 1), { ok: false, reason: "briefing_over_cap", message: (await request(lo - 1) as { message: string }).message });
+	const section = least.prompt.slice(least.prompt.indexOf("## Research constraints"), least.prompt.indexOf(`## Task ${task}`)).trim();
+	assert.match(section, /^## Research constraints/);
+	assert.ok(tokens(section) <= Math.floor((lo * SHARE_BPS) / 10_000), `${tokens(section)} tokens at a cap of ${lo}`);
+	const below = await request(lo - 1);
+	assert.ok("reason" in below && ["constraints_over_share", "briefing_over_cap"].includes(below.reason as string), JSON.stringify(below));
 
 	// A CEO task: no constraints, and the briefing is the one control built before.
 	const ceoTask = await open("ceo.review_manager", t.ceo.role, { manager: t.lead.role, month: T0.slice(0, 7), lapses: 3 });

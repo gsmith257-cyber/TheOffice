@@ -29,7 +29,7 @@ export type ConstraintsPolicy = ResearchPolicy & {
 	loop: ResearchPolicy["loop"] & { briefing_max_tokens: number };
 	challenge: { funding_share_of_limit_basis_bps: number };
 	provisioning: { max_owner_minutes_per_launch: number; open_source_allowed: readonly string[] };
-	plan_usage: { switch_at_bps: number };
+	plan_usage: { switch_at_bps: number; p3_after_week_bps: number };
 	ventures: { owner_capital: Record<string, number> };
 };
 // The operating policy: the launch file is the version in force, since a signed policy version holds only the treasury's
@@ -88,7 +88,7 @@ export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise
 	const test_loss_caps = await room("experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test')");
 	const [research_cents, pilot_cents] = [left("research"), left("pilot")];
 	return {
-		value: { fundable_cents: Math.max(0, research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents), research_cents, pilot_cents, tranches, test_loss_caps },
+		value: { fundable_cents: research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents, research_cents, pilot_cents, tranches, test_loss_caps },
 		source: "envelope research and pilot, less open tranche and Test loss-cap ceilings",
 		as_of: null,
 	};
@@ -150,6 +150,8 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		await c.query("select route from staffing_allowance where entity = $1 and department = 'research' union select route from worker where entity = $1 and department = 'research' and state <> 'retired' order by 1", [entity])
 	).rows.map((r) => r.route as string);
 	const accounts = routes.length ? await readAccounts(c, now, routes) : [];
+	// When each route's tool last reported its usage, which dates the usage figure.
+	const reportedAt = (await c.query("select reported_at from plan_account where id = any($1) and reported_at is not null", [routes])).rows.map((r) => new Date(r.reported_at).getTime());
 
 	return {
 		at,
@@ -163,7 +165,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		pilot_envelope_cents: "value" in f ? fig(f.value.pilot_cents, "envelope pilot") : f,
 		open_tranches: "value" in f ? fig(f.value.tranches, "ceiling kind tranche of ventures not closed") : f,
 		open_test_loss_caps: "value" in f ? fig(f.value.test_loss_caps, "ceiling kind experiment_loss of experiments in Test") : f,
-		fundable_cents: "value" in f ? fig(f.value.fundable_cents, f.source) : f,
+		fundable_cents: "value" in f ? fig(f.value.fundable_cents, f.value.fundable_cents < 0 ? `${f.source}; negative: a deficit, more is promised than the envelopes hold, so nothing is fundable` : f.source) : f,
 		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: fig({ count: incubating, limit: pilots, free: Math.max(0, pilots - incubating) }, "ventures incubating, loop.wip.live_pilots") },
 		owner_minutes: fig({ committed_per_month: minutes.reduce<number>((a, m) => a + (m ?? 0), 0), ideas: minutes.length, unestimated: minutes.filter((m) => m === null).length }, "ideas in Incubate or Scale, their latest evidence pack or memo"),
 		owner_time_total: fig(OWNER_TIME, "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", null),
@@ -180,7 +182,8 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 						const used = usedBps(a, now);
 						return { route: a.id as string, used_bps: used, left_before_switch_bps: Math.max(0, policy.plan_usage.switch_at_bps - used), week_resets_at: a.reported && a.reported.week_resets_at > now ? iso(a.reported.week_resets_at) : null };
 					}),
-					"plan_usage and each route's last report, plan_usage.switch_at_bps",
+					"plan_usage and each route's last report, plan_usage.switch_at_bps; as of the oldest report",
+					reportedAt.length ? iso(Math.min(...reportedAt)) : null,
 				)
 			: { not_recorded: "no research route: a research allowance or worker names one" },
 		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which no build-plan entry builds yet` },
@@ -195,6 +198,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 			"challenge.funding_share_of_limit_basis_bps": policy.challenge.funding_share_of_limit_basis_bps,
 			"provisioning.open_source_allowed": policy.provisioning.open_source_allowed,
 			"ventures.owner_capital": policy.ventures.owner_capital,
+			"plan_usage.p3_after_week_bps": policy.plan_usage.p3_after_week_bps,
 			forecast_horizon_months: money ? money.policy.forecast_horizon_months : NO_TREASURY,
 			loss_cap: "a test's spend_ceiling_cents is its loss cap; an expected loss above it goes back to Model or is archived",
 			stack: "each stack item starts on the free or lowest tier that does the job",
@@ -222,15 +226,21 @@ export function render(x: Constraints, fold = false): string {
 	return [HEADER, lines.map((l) => JSON.stringify(l)).join("\n")].join("\n\n");
 }
 
-// The section for a research run's briefing, read in one read-only snapshot, within its share of the policy's cap: whole
+// The section for a research run's briefing, read in one read-only snapshot, within its share of the cap in force: whole
 // if it fits, else folded, else refused.
-export async function researchSection(pool: pg.Pool, entity: LegalEntityId, at: Instant, policy: ConstraintsPolicy = OPERATING): Promise<{ ok: true; text: string } | { ok: false; tokens: number; share: number }> {
+export async function researchSection(
+	pool: pg.Pool,
+	entity: LegalEntityId,
+	at: Instant,
+	cap: number,
+	policy: ConstraintsPolicy = OPERATING,
+): Promise<{ ok: true; text: string } | { ok: false; tokens: number; share: number }> {
 	const c = await pool.connect();
 	try {
 		await c.query("begin isolation level repeatable read read only");
 		const x = await researchConstraints(c, entity, policy, at);
 		await c.query("commit");
-		const share = Math.floor((policy.loop.briefing_max_tokens * SHARE_BPS) / 10_000);
+		const share = Math.floor((cap * SHARE_BPS) / 10_000);
 		const [whole, fold] = [render(x), render(x, true)];
 		if (tokens(whole) <= share) return { ok: true, text: whole };
 		return tokens(fold) <= share ? { ok: true, text: fold } : { ok: false, tokens: tokens(fold), share };

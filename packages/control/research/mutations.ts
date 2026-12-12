@@ -394,6 +394,11 @@ const all: Mutation[] = [
 	{ name: "G-84 S3 an override for another record of the idea counts", file: CN, from: "and payload ->> 'record' = $3 order", to: "and $3::text <> '' order" },
 	{ name: "G-84 S4 a memo idea's test spend is not checked at Screen", file: R, from: "\t\treturn withinBudget(c, idea.id, idea.facts.test.spend_ceiling_cents, idea.id);\n", to: "\t\treturn;\n" },
 	{ name: "G-84 S5 a registration is not re-checked", file: R, from: "\t\tawait withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n", to: "" },
+	{ name: "G-84 N1 the share taken of the policy's cap, not the cap in force", file: CN, from: "const share = Math.floor((cap * SHARE_BPS) / 10_000);", to: "const share = Math.floor((policy.loop.briefing_max_tokens * SHARE_BPS) / 10_000);" },
+	{ name: "G-84 N2 a pack with no launch cost read without a named refusal", file: R, from: '\tif (!pack.launch_cost) throw new Refusal("no_launch_cost", latest.id);\n', to: "" },
+	{ name: "G-84 N2 a model record with no launch cost read without a named refusal", file: R, from: '\tif (!m.record.launch_cost) throw new Refusal("no_launch_cost", m.id);\n', to: "" },
+	{ name: "G-84 N3 a deficit shown as zero", file: CN, from: "value: { fundable_cents: research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents,", to: "value: { fundable_cents: Math.max(0, research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents)," },
+	{ name: "G-84 N4 the usage figure dated now, not by its reports", file: CN, from: "reportedAt.length ? iso(Math.min(...reportedAt)) : null,", to: "at," },
 	{ name: "G-84 S3 an override names a record that is not the idea's current one", file: T, from: '\t\tif (r.record !== record) throw new Refusal("invalid_field", "record");\n', to: "" },
 	{
 		name: "G-84 V14 the Research lead may override",

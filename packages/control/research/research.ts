@@ -62,7 +62,8 @@ export type Reason =
 	| "already_graded"
 	| "test_changed"
 	| "base_run_exists"
-	| "over_budget";
+	| "over_budget"
+	| "no_launch_cost";
 export type Result<T, R extends string = Reason> = { ok: true; value: T } | { ok: false; reason: R; field: string | null };
 
 export class Refusal<R extends string = Reason> extends Error {
@@ -175,6 +176,8 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 		if (answer !== "yes") throw new Refusal(answer === "no" ? "operability_no" : "operability_open", line);
 	}
 	screened(pack, policy, idea.owner_minutes_override);
+	// A pack filed before packs stated a launch cost has none to check: it needs a new pack.
+	if (!pack.launch_cost) throw new Refusal("no_launch_cost", latest.id);
 	await withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents, latest.id);
 }
 
@@ -224,6 +227,7 @@ async function modeledForSimulate(c: Db, _policy: ResearchPolicy, idea: IdeaRow)
 	if (!m) throw new Refusal("no_model_record", idea.id);
 	if (m.record.shape !== "subscription") throw new Refusal("no_simulation_code", m.record.shape);
 	if (m.passes !== null) throw new Refusal("model_already_simulated", m.id);
+	if (!m.record.launch_cost) throw new Refusal("no_launch_cost", m.id);
 	await withinBudget(c, idea.id, m.record.test.spend_ceiling_cents + m.record.launch_cost.stack_cents, m.id);
 }
 // Out of Simulate: back to Model with the report, or into Test, by registration, only with a report that passed (G-66).
