@@ -193,6 +193,7 @@ grant select on table library_instance to office_runner;
 grant select on table library_item to office_console;
 grant select, insert on table library_item to office_control;
 grant select on table library_item to office_runner;
+grant select, insert on table library_search to office_control;
 grant select on table library_update to office_console;
 grant select, insert, update (superseded_by) on table library_update to office_control;
 grant select on table library_version to office_console;

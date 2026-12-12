@@ -134,6 +134,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `library_version` | `control`, when a role submits a version of a [library item](19-company-library.md#item-cards), as a draft | `control`, only `status`, `reviewer`, `counsel`, `approved_at` and `withdrawn_reason`, through the item lifecycle. A trigger allows only its moves and keeps the content and the approval fixed. |
 | `library_instance` | `control`, when a venture takes an approved version | nobody. A move to another version is a new instance. |
 | `library_update` | `control`, with the update task a new or withdrawn version opens | `control`, only `superseded_by`, when a newer target cancels the open task of the same instance and urgency |
+| `library_search` | `control`, as it serves a [library search](19-company-library.md#reuse-before-you-create), with its caller, run, query and hits | nobody |
 
 ## Untrusted input
 

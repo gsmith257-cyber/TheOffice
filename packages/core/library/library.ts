@@ -24,7 +24,8 @@ export type Item = {
 };
 export type Instance = { business: string; item: string; version: string };
 export type Decision = { kind: "reuse" | "adapt"; item: string; version: string } | { kind: "new"; reason: string };
-export type SearchRecord = { query: string; considered: string[]; decision: Decision };
+// `search` is the id of control's log of the search the record cites (19, reuse before you create).
+export type SearchRecord = { query: string; considered: string[]; decision: Decision; search?: string };
 export type Update = { business: string; item: string; from: string; to: string | null; due_days: number; blocks_checkout: boolean };
 export type Problem = { code: string; detail?: string };
 export type LibraryPolicy = { legal_update_days: number; update_days: number };
@@ -98,8 +99,9 @@ export function parseRecord(raw: unknown): SearchRecord | undefined {
 	if (typeof o !== "object" || o === null || typeof o.query !== "string" || !Array.isArray(o.considered) || !o.considered.every((c) => typeof c === "string")) return undefined;
 	const d = o.decision as Record<string, unknown> | null;
 	if (typeof d !== "object" || d === null) return undefined;
-	if (d.kind === "new" && typeof d.reason === "string") return { query: o.query, considered: o.considered as string[], decision: { kind: "new", reason: d.reason } };
-	if ((d.kind === "reuse" || d.kind === "adapt") && typeof d.item === "string" && typeof d.version === "string") return { query: o.query, considered: o.considered as string[], decision: { kind: d.kind, item: d.item, version: d.version } };
+	const base = { query: o.query, considered: o.considered as string[], ...(typeof o.search === "string" ? { search: o.search } : {}) };
+	if (d.kind === "new" && typeof d.reason === "string") return { ...base, decision: { kind: "new", reason: d.reason } };
+	if ((d.kind === "reuse" || d.kind === "adapt") && typeof d.item === "string" && typeof d.version === "string") return { ...base, decision: { kind: d.kind, item: d.item, version: d.version } };
 	return undefined;
 }
 

@@ -91,13 +91,25 @@ export async function world(s: Scratch, dir: string, o: { brainDir?: string; rev
 		if (!t.ok) throw new Error(`open ${type}: ${t.reason} ${t.message}`);
 		return t.task;
 	}
-	async function ran(taskId: string, by: string, record?: unknown): Promise<string> {
+	async function started(taskId: string, by: string): Promise<string> {
 		const run = newId("agent_run");
-		await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, taskId, role(by), entity]);
+		await s.admin.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [run, taskId, role(by), entity]);
+		return run;
+	}
+	// A run of the task that searches the library for its kind, as `by`, and cites the search in its record.
+	async function searched(taskId: string, by: string, kind: string, query: string) {
+		const run = await started(taskId, by);
+		const r = await lib.search({ role: role(by), kind: kind as never, query, run });
+		if (!r.ok) throw new Error(`search: ${r.reason}`);
+		return { run, search: r.value.search, hits: r.value.hits };
+	}
+	async function ran(taskId: string, by: string, record?: unknown, existing?: string): Promise<string> {
+		const run = existing ?? (await started(taskId, by));
+		await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
 		const reports: [string, unknown][] = [[OUTPUT, { summary: "ok" }], ...(record === undefined ? [] : [["library.search", record] as [string, unknown]])];
 		for (const [i, [kind, body]] of reports.entries())
 			await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, $2, $3, $4, $5, $6)", [run, i + 1, taskId, kind, JSON.stringify(body), sha256(JSON.stringify(body))]);
 		return run;
 	}
-	return { entity, biz, role, registry, tc, lib, brain: b, task, ran };
+	return { entity, biz, role, registry, tc, lib, brain: b, task, ran, started, searched };
 }

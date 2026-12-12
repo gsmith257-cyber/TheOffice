@@ -110,7 +110,8 @@
 		"simulation_report": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"library_version": {"office_control": ["SELECT", "INSERT", "UPDATE (status, reviewer, counsel, approved_at, withdrawn_reason)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"library_instance": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
-		"library_update": {"office_control": ["SELECT", "INSERT", "UPDATE (superseded_by)"], "office_console": ["SELECT"]}
+		"library_update": {"office_control": ["SELECT", "INSERT", "UPDATE (superseded_by)"], "office_console": ["SELECT"]},
+		"library_search": {"office_control": ["SELECT", "INSERT"]}
 	},
 	"functions": {"restore_events": ["office_audit"], "lock_chain_heads": ["office_control", "office_executor"], "append_events": ["office_control"], "objective_verdict": ["office_control"], "checkout_held": ["office_control", "office_console"], "purge_general_events": ["office_audit"], "library_search_problem": ["office_control"], "library_files_pinned": ["office_control"], "library_update_problem": ["office_control"]},
 	"action_request_types": ["action.requested", "approval.requested", "approval.decided", "action.transitioned", "capability.issued", "action.executed", "action.ambiguous"],

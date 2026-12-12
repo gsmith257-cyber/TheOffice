@@ -118,7 +118,12 @@ function onPostgres() {
 			const map = (id: string) => ids.get(id) ?? id;
 			const mapped = record && { ...record, considered: record.considered.map(map), decision: record.decision.kind === "new" ? record.decision : { ...record.decision, item: map(record.decision.item) } };
 			const t = await w.task(reusable ? "compliance.legal_documents" : "compliance.memo", w.biz.biz_a, "compliance");
-			const run = await w.ran(t, "compliance", mapped);
+			// The model's record cites a logged search of its run that returned what it considered, so the model's own
+			// rules decide; the search log's checks have their own test.
+			const started = await w.started(t, "compliance");
+			const hits = JSON.stringify((mapped?.considered ?? []).map((item) => ({ item, version: "1.0.0", status: "approved" })));
+			const search = mapped && (await s.admin.query("insert into library_search (entity, role, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, 'legal', $4, true, $5, now()) returning id", [w.entity, w.role("compliance"), started, mapped.query, hits])).rows[0].id;
+			const run = await w.ran(t, "compliance", mapped && { ...mapped, search: String(search) }, started);
 			const sql = (await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p;
 			const v = await w.tc.judgeRun(run);
 			assert.ok(v.ok, JSON.stringify(v));
@@ -321,6 +326,49 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
 });
 
+test("G-81: a search record cites control's log of its run's search, and is refused when it departs from it (PROBE-5)", async () => {
+	const w = await world(s, types.dir);
+	const terms = await publishLegal(w, "terms-of-service", ["1.0.0"]);
+	const kit = okOf(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "kit-a", business: w.biz.biz_a, version: "1.0.0", title: "Quiet Hours kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("logo") }], provenance: { task: null, from: [] }, at: AT })).item;
+	okOf(await w.lib.approve({ role: w.role("gm@biz_a"), item: kit, version: "1.0.0", at: AT }));
+	const verdict = async (run: string) => {
+		const v = await w.tc.judgeRun(run);
+		return v.ok ? (v.verdict.via === "library" ? v.verdict.reason : `${v.verdict.via}:${"accepted" in v.verdict && v.verdict.accepted}`) : `refused:${v.reason}`;
+	};
+	const legal = async (query: string, record: (x: { search: string; hits: { item: string }[] }) => object) => {
+		const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+		const x = await w.searched(t, "compliance", "legal", query);
+		return verdict(await w.ran(t, "compliance", { query, ...record(x) }, x.run));
+	};
+	// The log holds the caller, its business, its run, the query and the hits in order.
+	const t0 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const x0 = await w.searched(t0, "compliance", "legal", "terms of service");
+	assert.deepEqual((await s.admin.query("select role, business, run, kind, query, hits from library_search where id = $1", [x0.search])).rows[0], { role: w.role("compliance"), business: null, run: x0.run, kind: "legal", query: "terms of service", hits: [{ item: terms, version: "1.0.0", status: "approved" }] });
+	// A "new" decision beside an approved hit it never considered.
+	assert.equal(await legal("terms of service", (x) => ({ search: x.search, considered: [], decision: { kind: "new", reason: "I prefer my own" } })), "hits_not_considered");
+	// A considered list, and a reuse, that the search never returned.
+	assert.equal(await legal("zzzz qqqq", (x) => ({ search: x.search, considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "not_in_search");
+	// Another venture's private kit, which biz_b's search cannot return.
+	const tb = await w.task("designer.brand_kit", w.biz.biz_b, "designer@biz_b");
+	const xb = await w.searched(tb, "designer@biz_b", "brand", "quiet hours kit");
+	assert.deepEqual(xb.hits, []);
+	assert.equal(await verdict(await w.ran(tb, "designer@biz_b", { query: "quiet hours kit", search: xb.search, considered: [kit], decision: { kind: "reuse", item: kit, version: "1.0.0" } }, xb.run)), "not_in_search");
+	// A query that is not the logged one, a search of another run, and no search at all.
+	assert.equal(await legal("terms of service", (x) => ({ query: "terms", search: x.search, considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "query_mismatch");
+	assert.equal(await legal("terms of service", () => ({ search: x0.search, considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "search_other_run");
+	assert.equal(await legal("terms of service", () => ({ considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "search_not_logged");
+	// A record that matches its search is accepted, a reuse of the hit or a "new" that considered it.
+	assert.equal(await legal("terms of service", (x) => ({ search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "reuse", item: terms, version: "1.0.0" } })), "reviewer:true");
+	assert.equal(await legal("terms of service", (x) => ({ search: x.search, considered: [terms], decision: { kind: "new", reason: "these terms do not cover a physical good" } })), "reviewer:true");
+	// The database's own check gives the same answers.
+	const t1 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const x1 = await w.searched(t1, "compliance", "legal", "terms of service");
+	const r1 = await w.ran(t1, "compliance", { query: "terms of service", search: x1.search, considered: [], decision: { kind: "new", reason: "mine" } }, x1.run);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [r1, t1])).rows[0].p, "hits_not_considered");
+	// A search names only its caller's run.
+	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
+});
+
 // A card's frontmatter as its keys, each value parsed as JSON, which YAML reads too: no value adds a key.
 const frontmatter = (text: string) => text.split("\n---\n")[0]!.split("\n").slice(1).map((l) => {
 	const i = l.indexOf(": ");
@@ -438,26 +486,31 @@ test("Result: a second venture launches with the first one's legal templates, br
 	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
 	const gitlabAdapter = gitlab();
 	const tags = libraryTags(direct(gitlabAdapter.parsed, gl, { credential: () => "glpat-library-a", stopped: () => false, check: gitlabAdapter.check }));
-	const accepted = async (task: string, by: string, record: unknown) => {
-		const v = await w.tc.judgeRun(await w.ran(task, by, record));
+	const accepted = async (task: string, by: string, record: unknown, run: string) => {
+		const v = await w.tc.judgeRun(await w.ran(task, by, record, run));
 		assert.ok(v.ok && v.verdict.via === "reviewer" && v.verdict.accepted, JSON.stringify(v));
 	};
-	const none = (query: string) => ({ query, considered: [], decision: { kind: "new", reason: "the library holds no item of this kind yet" } });
+	// A's tasks search first, find nothing of their kind, and make it new.
+	const none = async (task: string, by: string, kind: string, query: string) => {
+		const x = await w.searched(task, by, kind, query);
+		assert.deepEqual(x.hits, []);
+		await accepted(task, by, { query, search: x.search, considered: [], decision: { kind: "new", reason: "the library holds no item of this kind yet" } }, x.run);
+	};
 
 	// Venture A: PR-14's templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
 	const aLegal = await w.task("compliance.legal_documents", A, "compliance");
-	await accepted(aLegal, "compliance", none("terms of service, privacy notice, refund policy"));
+	await none(aLegal, "compliance", "legal", "terms of service, privacy notice, refund policy");
 	for (const t of loadLibrary().templates.values()) {
 		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
 		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
 		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counsel(file.sha256), at: AT }));
 	}
 	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
-	await accepted(aBrand, "designer@biz_a", none("brand kit"));
+	await none(aBrand, "designer@biz_a", "brand", "brand kit");
 	const brand = ok(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "agentic-first", business: null, version: "1.0.0", title: "Agentic First brand kit", description: "The company brand kit: logo, colors, type and voice, with the venture's name as its variable.", owner_role: w.role("ceo"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("<svg/>") }, { path: "BRAND.md", sha256: sha256("# Brand\n") }], variables: ["business_name"], provenance: { task: aBrand, from: [] }, at: AT }));
 	ok(await w.lib.approve({ role: w.role("ceo"), item: brand.item, version: "1.0.0", at: AT }));
 	const aSite = await w.task("developer.site", A, "developer@biz_a");
-	await accepted(aSite, "developer@biz_a", none("site starter"));
+	await none(aSite, "developer@biz_a", "code", "site starter");
 	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" });
 	const tag = ok(await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit }));
 	const site = ok(await w.lib.submit({ role: w.role("developer@biz_a"), kind: "code", slug: "site-starter", business: null, version: "1.0.0", title: "Site starter", description: "A static site starter with its GitLab CI pipeline.", owner_role: w.role("platform-lead"), license: "company-owned", files: [tag.file], variables: ["business_name"], provenance: { task: aSite, from: [] }, at: AT }));
@@ -466,10 +519,10 @@ test("Result: a second venture launches with the first one's legal templates, br
 	// Venture B: each reusable task searches, reuses the hit it names, is accepted, and records its instance.
 	const reuse = async (o: { type: string; owner: string; recorder: string; kind: "legal" | "brand" | "code"; query: string; slug: string; variables: Record<string, string> }) => {
 		const task = await w.task(o.type, B, o.owner);
-		const found = ok(await w.lib.search({ role: w.role(o.owner), kind: o.kind, query: o.query }));
+		const found = await w.searched(task, o.owner, o.kind, o.query);
 		const hit = found.hits.find((h) => h.slug === o.slug);
 		assert.ok(hit, `${o.query} finds ${o.slug}`);
-		await accepted(task, o.owner, { query: o.query, considered: found.hits.map((h) => h.item), decision: { kind: "reuse", item: hit.item, version: hit.version } });
+		await accepted(task, o.owner, { query: o.query, search: found.search, considered: found.hits.map((h) => h.item), decision: { kind: "reuse", item: hit.item, version: hit.version } }, found.run);
 		ok(await w.lib.record({ role: w.role(o.recorder), business: B, item: hit.item, version: hit.version, variables: o.variables, task, at: AT }));
 		return { task, item: hit.item as string, version: hit.version as string };
 	};

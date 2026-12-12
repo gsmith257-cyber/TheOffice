@@ -108,13 +108,24 @@ const VERSION = "select v.*, i.kind, i.business, i.name as slug, i.entity from l
 const DOC = "to_tsvector('english', v.title || ' ' || v.description || ' ' || v.fits::text)";
 
 // G-81 for one accepted result: acceptResult on the newest `library.search` report of the run, or of the task for a
-// person's acceptance, with the versions of the item its decision names. The code it refuses with, or null.
+// person's acceptance, with the versions of the item its decision names, then the logged search the record cites, as
+// migration 0039's library_search_problem checks it. The code it refuses with, or null.
 export async function reuseProblem(q: Q, entity: string, at: { run: string | null; task: string }): Promise<string | null> {
 	const body = (await q.query(`select body from task_report where kind = 'library.search' and ${at.run === null ? "task = $1" : "run = $1"} order by recorded_at desc, n desc limit 1`, [at.run ?? at.task])).rows[0]?.body;
 	const record = parseRecord(body);
 	const d = record?.decision;
 	const items = d && d.kind !== "new" ? (await q.query(`${VERSION} where v.item = $1 and i.entity = $2`, [d.item, entity])).rows.map(asItem) : [];
-	return acceptResult(true, record, items)[0]?.code ?? null;
+	const problem = acceptResult(true, record, items)[0]?.code;
+	if (problem || !record || !d) return problem ?? null;
+	const s = record.search && /^\d{1,18}$/.test(record.search) ? (await q.query("select s.*, a.task from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2", [record.search, entity])).rows[0] : undefined;
+	if (!s) return "search_not_logged";
+	if (s.run === null || (at.run !== null ? s.run !== at.run : s.task !== at.task)) return "search_other_run";
+	if (s.kind !== (await q.query("select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = $1", [at.task])).rows[0]?.reusable_kind) return "search_other_kind";
+	if (s.query !== record.query) return "query_mismatch";
+	const hits = new Set((s.hits as { item: string }[]).map((h) => h.item));
+	if (!record.considered.every((c) => hits.has(c)) || (d.kind !== "new" && !hits.has(d.item))) return "not_in_search";
+	if (d.kind === "new" && (s.hits as { item: string; status: string }[]).some((h) => h.status === "approved" && !record.considered.includes(h.item))) return "hits_not_considered";
+	return null;
 }
 
 export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: readonly string[]; policy: LibraryPolicy; brain?: CardWriter; open?: OpenTask }) {
@@ -238,10 +249,13 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		// ranked by the query's words, with deprecated versions too when the caller is adapting. A business's own items
 		// show only to its roles and to roles over no business. Words of the query are OR'd; a query with no word lists the
 		// kind's items by title.
-		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number }) =>
+		// Every search is logged with its caller, business, run, query and hits in order (G-81): a search record cites the
+		// log's id as `search`. A run named is the caller's own run.
+		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number; run?: string; at?: Instant }) =>
 			run(async () => {
 				const reader = await roleOf(pool, x.role);
 				if (!KINDS.includes(x.kind)) refuse("unknown_kind");
+				if (x.run !== undefined && !(await pool.query("select from agent_run where id = $1 and role = $2 and entity = $3", [x.run, reader.id, entity])).rowCount) refuse("not_your_run");
 				const limit = x.limit ?? 20;
 				if (!Number.isInteger(limit) || limit < 1 || limit > 100) refuse("invalid_limit");
 				const words = [...new Set(x.query.toLowerCase().match(/[a-z0-9]+/g) ?? [])].slice(0, 32);
@@ -255,7 +269,11 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 					limit $6`,
 					[entity, x.kind, x.adapt ? ["approved", "deprecated"] : ["approved"], reader.business, words.join(" | "), limit],
 				);
-				return { hits: hits.rows.map((h) => ({ ...h, score: Number(h.score) })) };
+				const logged = hits.rows.map((h) => ({ item: h.item, version: h.version, status: h.status }));
+				const search = (
+					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged), x.at ?? new Date().toISOString()])
+				).rows[0].id as string;
+				return { search: String(search), hits: hits.rows.map((h) => ({ ...h, score: Number(h.score) })) };
 			}),
 
 		// A venture takes an approved version (G-83): its task belongs to the business, and a legal template's variables are
