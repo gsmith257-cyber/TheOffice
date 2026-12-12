@@ -110,8 +110,8 @@ const asItem = (r: Record<string, any>): Item => ({
 	files: r.files,
 });
 const VERSION = "select v.*, i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item";
-// A version's searchable text, exactly as migration 0039's library_version_search index writes it, so the index serves it.
-const DOC = "to_tsvector('english', v.title || ' ' || v.description || ' ' || v.fits::text)";
+// A version's searchable text: its item's slug, with its words apart, its title, description and fit.
+const DOC = "to_tsvector('english', replace(i.name, '-', ' ') || ' ' || v.title || ' ' || v.description || ' ' || v.fits::text)";
 
 // G-81 for one accepted result: acceptResult on the newest `library.search` report of the run, or of the task for a
 // person's acceptance, with the versions of the item its decision names, then the logged search the record cites, as
@@ -168,7 +168,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	// read, ranked by the query's words, OR'd. A business's own items show only to its roles and to roles over no
 	// business. A query with no word lists the kind's items by title.
 	async function ranked(q: Q, x: { business: string | null; kind: Kind; query: string; statuses: readonly string[]; limit: number }) {
-		const words = [...new Set(x.query.toLowerCase().match(/[a-z0-9]+/g) ?? [])].slice(0, 32);
+		const words = [...new Set(x.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 32);
 		return (
 			await q.query(
 				`select i.id as item, i.name as slug, i.business, v.version, v.status, v.title, v.description, v.fits,

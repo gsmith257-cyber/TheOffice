@@ -7,7 +7,7 @@ The company builds things once. When one venture makes something another could u
 - how a change reaches every venture that uses an item
 - what is kept when a venture closes
 
-`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 9 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
+`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 10 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
 
 ## What the library holds
 
@@ -54,10 +54,11 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 ## Reuse before you create
 
 - Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision.
+- A record whose query holds no letter or decimal digit searched for nothing, and is no record.
 - The decision is one of three: reuse an approved item at a named version; adapt an approved or deprecated version into a new version; or create something new, with the reason no item fits.
 - `control` refuses the result without the record. It also refuses the result when the decision names an item the search did not consider, a draft, a withdrawn version, or, for a plain reuse, a deprecated one. That is `acceptResult` in the model.
 - `control` logs every library search it serves: the caller, its business, its run, the query and the hits in order. The record cites that log, and `control` and the database refuse it unless the search is of the same run and of the task type's kind, the record's query is the logged one, everything it considered and the item it reuses or adapts are among the hits, and a "new" decision considered every approved hit.
-- Agents search the library through `control`, which ranks each version's title, description and fit with Postgres full-text search, filtered by kind and by the scopes the caller may read. The cards in the brain are written from the same rows. An `approved` item is current, and a search for adapting also returns `deprecated` ones. Library cards are parsed as items, not claims, so the claim rules in [the brain](09-memory.md#search) do not apply to them.
+- Agents search the library through `control`, which ranks each version's slug, title, description and fit with Postgres full-text search, on the query's words in any script, filtered by kind and by the scopes the caller may read. The cards in the brain are written from the same rows. An `approved` item is current, and a search for adapting also returns `deprecated` ones. Library cards are parsed as items, not claims, so the claim rules in [the brain](09-memory.md#search) do not apply to them.
 - When a task makes something another venture could use, its role submits it to the library as the task closes. The publisher shows the reviewer the three nearest existing items, and the reviewer decides whether it is a new item or a new version of one of them. At submission `control` runs the library search with the version's title and description, stores the three nearest other approved items on the version, and the item's card shows them.
 - The bill of materials in a model record names the library items it reuses, so a reused item costs no set-up time. See [venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 

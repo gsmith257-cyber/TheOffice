@@ -33,6 +33,7 @@ export const ITEM_CASES: [string, Partial<Item>, string][] = [
 	["approved with no reviewer", { reviewer: undefined }, "unreviewed"],
 	["a legal template approved before counsel confirmed it", { counsel_confirmed: false }, "legal_unconfirmed"],
 	["a version that is not semver", { version: "v2" }, "bad_version"],
+	["a version with a leading zero, which semver forbids", { version: "01.0.0" }, "bad_version"],
 	["a license outside the allowed list", { license: "GPL-3.0-only" }, "license_not_allowed"],
 	["a third-party asset with no terms case", { license: "commercial font license", terms_case: undefined }, "license_not_allowed"],
 	["a file without a hash", { files: [{ path: "terms.md", sha256: "" }] }, "file_unpinned"],

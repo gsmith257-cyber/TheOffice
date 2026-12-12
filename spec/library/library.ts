@@ -31,7 +31,8 @@ export type Update = { business: string; item: string; from: string; to: string 
 export type Problem = { code: string; detail?: string };
 export type LibraryPolicy = { legal_update_days: number; update_days: number };
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
+// Semver 2.0.0's numbers: no leading zero, and at most nine digits, which the database's integer comparison holds.
+const SEMVER = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 export function compareVersions(a: string, b: string): number {
 	const x = a.match(SEMVER)!.slice(1).map(Number);
 	const y = b.match(SEMVER)!.slice(1).map(Number);
@@ -60,7 +61,8 @@ const find = (items: Item[], id: string, version: string) => items.find((i) => i
 // search record whose decision points at a usable item, or says why nothing fit.
 export function acceptResult(reusableKind: boolean, record: SearchRecord | undefined, items: Item[]): Problem[] {
 	if (!reusableKind) return [];
-	if (!record || !record.query.trim()) return [{ code: "missing_search" }];
+	// A query with no letter or decimal digit, Unicode's L and Nd, searched for nothing.
+	if (!record || !/[\p{L}\p{Nd}]/u.test(record.query)) return [{ code: "missing_search" }];
 	const d = record.decision;
 	if (d.kind === "new") return d.reason.trim() ? [] : [{ code: "new_without_reason" }];
 	const item = find(items, d.item, d.version);

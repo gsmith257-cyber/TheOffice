@@ -56,6 +56,12 @@ const all: Mutation[] = [
 	{ name: "check-any-tag-name", file: GITLAB, from: `t.startsWith("v") && SEMVER.test(t.slice(1));`, to: `t.startsWith("v");`, suite: "tags" },
 	{ name: "check-any-project", file: GITLAB, from: "if (!isLibraryProject(project)) throw", to: "if (project === null) throw", suite: "tags" },
 	{ name: "check-tag-from-branch", file: GITLAB, from: "if (typeof b.ref !== \"string\" || !COMMIT.test(b.ref)) throw", to: "if (typeof b.ref !== \"string\") throw", suite: "tags" },
+	// N2, N3, N8: search reads any letter and the slug, a blank query is refused alike, and no venture takes another's item.
+	{ name: "control-ascii-words", file: CONTROL, from: "match(/[\\p{L}\\p{N}]+/gu)", to: "match(/[a-z0-9]+/g)" },
+	{ name: "control-search-skips-slug", file: CONTROL, from: "replace(i.name, '-', ' ') || ' ' || v.title", to: "v.title" },
+	{ name: "core-blank-query-trimmed", file: CORE, from: "!/[\\p{L}\\p{Nd}]/u.test(record.query)", to: "!record.query.trim()", suite: "core" },
+	{ name: "db-blank-query-spaces", file: DB, from: `or not ((r ->> 'query') collate "und-x-icu" ~ '[[:alnum:]]')`, to: `or r ->> 'query' ~ '^\\s*$'` },
+	{ name: "db-instance-any-business", file: DB, from: "if coalesce((select business from library_item where id = new.item), new.business) <> new.business then", to: "if false then" },
 	// G-49 and G-83: the launch digest covers the legal instances, and a version is the template it renders.
 	{ name: "gate-digest-skips-library", file: GATE, from: "legal.length ? ({ ...o, library } as Offer) : o", to: "o" },
 	{ name: "gate-no-template-mismatch", file: GATE, from: "f.sha256 !== templateSha(t.text)) failures.push", to: "f.sha256 !== templateSha(t.text) && false) failures.push" },

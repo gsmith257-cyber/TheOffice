@@ -60,7 +60,9 @@ const find = (items: readonly Item[], id: string, version: string) => items.find
 // points at a usable item, or says why nothing fit.
 export function acceptResult(reusableKind: boolean, record: SearchRecord | undefined, items: readonly Item[]): Problem[] {
 	if (!reusableKind) return [];
-	if (!record || !record.query.trim()) return [{ code: "missing_search" }];
+	// A query with no letter or decimal digit, Unicode's L and Nd, searched for nothing; migration 0039 tests the same
+	// with ICU's [[:alnum:]] on any cluster locale.
+	if (!record || !/[\p{L}\p{Nd}]/u.test(record.query)) return [{ code: "missing_search" }];
 	const d = record.decision;
 	if (d.kind === "new") return d.reason.trim() ? [] : [{ code: "new_without_reason" }];
 	const item = find(items, d.item, d.version);

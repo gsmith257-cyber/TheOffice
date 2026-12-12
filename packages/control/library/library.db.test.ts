@@ -478,6 +478,31 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
 });
 
+test("search reads any letter and the slug, a query with no letter or digit is no search in control and the database alike, and the database refuses another venture's private item (N2, N3, N8)", async () => {
+	const w = await world(s, types.dir);
+	const privacy = okOf(await w.lib.submit({ ...legalOf(w, "lfpdppp-notice")("1.0.0"), title: "Aviso de privacidad", description: "Nuestra política de privacidad." })).item;
+	w.confirm(sha256("lfpdppp-notice@1.0.0"));
+	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item: privacy, version: "1.0.0", at: AT }));
+	for (const query of ["política", "lfpdppp"]) {
+		const r = await w.lib.search({ role: w.role("compliance"), kind: "legal", query });
+		assert.deepEqual(r.ok && r.value.hits.map((h) => h.item), [privacy], query);
+	}
+	// A record whose query holds no letter or digit, a no-break space or an em space, is no search record anywhere.
+	for (const query of [" ", " ", " - "]) {
+		const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+		const x = await w.searched(t, "compliance", "legal", query);
+		const run = await w.ran(t, "compliance", { query, search: x.search, considered: [], decision: { kind: "new", reason: "nothing" } }, x.run);
+		const v = await w.tc.judgeRun(run);
+		assert.equal(v.ok && v.verdict.via === "library" ? v.verdict.reason : JSON.stringify(v), "missing_search", JSON.stringify(query));
+		assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "missing_search", JSON.stringify(query));
+	}
+	// A direct write of biz_b's instance of biz_a's own brand kit.
+	const kit = okOf(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "kit-a", business: w.biz.biz_a, version: "1.0.0", title: "Kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256("logo") }], provenance: { task: null, from: [] }, at: AT })).item;
+	okOf(await w.lib.approve({ role: w.role("gm@biz_a"), item: kit, version: "1.0.0", at: AT }));
+	const tb = await w.task("compliance.memo", w.biz.biz_b, "compliance");
+	await assert.rejects(s.control.query("insert into library_instance (business, item, version, task, recorded_at) values ($1, $2, '1.0.0', $3, now())", [w.biz.biz_b, kit, tb]), /another business's item/);
+});
+
 // A card's frontmatter as its keys, each value parsed as JSON, which YAML reads too: no value adds a key.
 const frontmatter = (text: string) => text.split("\n---\n")[0]!.split("\n").slice(1).map((l) => {
 	const i = l.indexOf(": ");

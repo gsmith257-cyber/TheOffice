@@ -134,6 +134,9 @@ begin
 	if (select business from task where id = new.task) is distinct from new.business then
 		raise exception 'library %@%: the instance''s task is not of business %', new.item, new.version, new.business using errcode = '23514';
 	end if;
+	if coalesce((select business from library_item where id = new.item), new.business) <> new.business then
+		raise exception 'library %@%: unknown_item: another business''s item is not %''s to take', new.item, new.version, new.business using errcode = '23514';
+	end if;
 	return new;
 end $$;
 create trigger library_instance_approved before insert on library_instance for each row execute function library_instance_approved();
@@ -227,7 +230,8 @@ begin
 		or jsonb_typeof(d) is distinct from 'object'
 		or not ((d ->> 'kind' = 'new' and jsonb_typeof(d -> 'reason') = 'string')
 			or (d ->> 'kind' in ('reuse', 'adapt') and jsonb_typeof(d -> 'item') = 'string' and jsonb_typeof(d -> 'version') = 'string'))
-		or r ->> 'query' ~ '^\s*$' then
+		-- A query with no letter or decimal digit: ICU's [[:alnum:]] is Unicode's L and Nd on any cluster locale, as core's.
+		or not ((r ->> 'query') collate "und-x-icu" ~ '[[:alnum:]]') then
 		return 'missing_search';
 	end if;
 	if d ->> 'kind' = 'new' then
