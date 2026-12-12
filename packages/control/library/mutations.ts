@@ -38,6 +38,7 @@ const all: Mutation[] = [
 	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", suite: "core" },
 	// G-81: a reusable result is accepted only with its search record, in control and in the database.
 	{ name: "control-no-search-record", file: TASKS, from: "const reuse = t.reusable_kind && output", to: "const reuse = false && output" },
+	{ name: "control-person-no-search-record", file: TASKS, from: "const reuse = x.accepted && t?.reusable_kind ?", to: "const reuse = false && t?.reusable_kind ?" },
 	{ name: "db-no-search-record", file: DB, from: "\tif k is null then return new; end if;\n\tp := library_search_problem", to: "\treturn new;\n\tp := library_search_problem" },
 	// G-83: a new version opens an update task for every older instance.
 	{ name: "control-no-update-task", file: CONTROL, from: "for (const u of updatesFor(s.items, s.instances, cfg.policy)) {", to: "for (const u of updatesFor(s.items, s.instances, cfg.policy).filter(() => false)) {" },

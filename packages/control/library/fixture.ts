@@ -1,6 +1,6 @@
 // Fixtures for the library's database tests: a scratch database, an entity with the launch policies, the roles the
-// spec's cases name, the task types (the registry's own plus three whose output the library holds and one that holds
-// none), task control, and the library itself.
+// spec's cases name, the task types (the registry's own plus four whose output the library holds, one of them accepted
+// by a person, and one that holds none), task control, and the library itself.
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +27,8 @@ const FIXTURE_TYPES = [
 	{ name: "designer.brand_kit", role: "worker", skill: "designer", opens_with: "/pstack:poteto-mode", reusable_kind: "brand" },
 	{ name: "developer.site", role: "worker", skill: "developer", opens_with: "/pstack:poteto-mode", reusable_kind: "code" },
 	{ name: "compliance.memo", role: "compliance", skill: "compliance", opens_with: null, reusable_kind: null },
+	// Counsel accepts this one's result, so its G-81 check runs in acceptByPerson rather than judgeRun.
+	{ name: "compliance.counsel_terms", role: "compliance", skill: "compliance", opens_with: null, reusable_kind: "legal", acceptance: { kind: "person", role: "counsel" } },
 ];
 export const OUTPUT = "fixture.result";
 
@@ -38,8 +40,8 @@ export function taskTypesDir(): { dir: string; done(): void } {
 		const [area, task] = t.name.split(".") as [string, string];
 		mkdirSync(join(dir, area), { recursive: true });
 		const file = {
-			...t, sandbox: t.opens_with !== null, tier: "strong", budget: { calls: 10, tokens: 20000, usage_bps: 10 }, tools: ["query", "report"],
-			input: object({ business: text }), output: { kind: OUTPUT, schema: object({ summary: text }) }, acceptance: { kind: "reviewer", tier: "strong" },
+			acceptance: { kind: "reviewer", tier: "strong" }, ...t, sandbox: t.opens_with !== null, tier: "strong", budget: { calls: 10, tokens: 20000, usage_bps: 10 }, tools: ["query", "report"],
+			input: object({ business: text }), output: { kind: OUTPUT, schema: object({ summary: text }) },
 			eval_set: `${area}/${task}.eval.json`, playbook: `${area}/${task}.md`,
 		};
 		writeFileSync(join(dir, area, `${task}.json`), JSON.stringify(file));
@@ -61,6 +63,7 @@ export async function world(s: Scratch, dir: string, o: { brainDir?: string; rev
 		["compliance", null, "compliance"], ["independent-reviewer", null, "independent_reviewer"], ["ceo", null, "ceo"], ["platform-lead", null, "platform_lead"],
 		["controller", null, "controller"], ["designer@company", null, "worker"], ["developer@biz_a", biz.biz_a, "worker"], ["designer@biz_a", biz.biz_a, "worker"],
 		["gm@biz_a", biz.biz_a, "gm"], ["gm@biz_b", biz.biz_b, "gm"], ["developer@biz_b", biz.biz_b, "worker"], ["designer@biz_b", biz.biz_b, "worker"],
+		["counsel", null, "counsel"],
 	];
 	const roles = new Map<string, RoleId>();
 	for (const [name, business, title] of spec) {

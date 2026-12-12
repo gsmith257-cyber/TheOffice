@@ -478,6 +478,37 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
 });
 
+test("G-81: a person accepts a reusable result only with a valid search record of its task, and rejects one without", async () => {
+	const w = await world(s, types.dir);
+	const terms = await publishLegal(w, "terms-of-service", ["1.0.0"]);
+	const reuse = { kind: "reuse", item: terms, version: "1.0.0" };
+	const answer = async (task: string, accepted = true) => {
+		const r = await w.tc.acceptByPerson({ task, by: w.role("counsel"), accepted, reason: accepted ? null : "no search" });
+		return r.ok ? "ok" : r.reason;
+	};
+	const searchedTask = async () => {
+		const t = await w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
+		return { t, ...(await w.searched(t, "compliance", "legal", "terms of service")) };
+	};
+	// No search record, then a record that cites another task's search: both refused, and nothing is recorded.
+	const bare = await w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
+	await w.ran(bare, "compliance");
+	assert.equal(await answer(bare), "missing_search");
+	const a = await searchedTask();
+	const b = await searchedTask();
+	await w.ran(b.t, "compliance", { query: "terms of service", search: a.search, considered: [terms], decision: reuse }, b.run);
+	assert.equal(await answer(b.t), "search_other_run");
+	assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where task = any($1)", [[bare, b.t]])).rows[0].n, 0);
+	// A record of the task's own search that reuses its hit is accepted, and a rejection needs no record.
+	await w.ran(a.t, "compliance", { query: "terms of service", search: a.search, considered: [terms], decision: reuse }, a.run);
+	assert.equal(await answer(a.t), "ok");
+	assert.equal(await answer(bare, false), "ok");
+	assert.deepEqual((await s.admin.query("select task, via, accepted from task_acceptance where task = any($1) order by accepted", [[bare, a.t]])).rows, [
+		{ task: bare, via: "person", accepted: false },
+		{ task: a.t, via: "person", accepted: true },
+	]);
+});
+
 test("search reads any letter and the slug, a query with no letter or digit is no search in control and the database alike, and the database refuses another venture's private item (N2, N3, N8)", async () => {
 	const w = await world(s, types.dir);
 	const privacy = okOf(await w.lib.submit({ ...legalOf(w, "lfpdppp-notice")("1.0.0"), title: "Aviso de privacidad", description: "Nuestra política de privacidad." })).item;
