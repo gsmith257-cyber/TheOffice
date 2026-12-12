@@ -105,24 +105,26 @@ export function parseRecord(raw: unknown): SearchRecord | undefined {
 	return undefined;
 }
 
-// Who approves an item of each kind (19, what the library holds). A role is its title and its business. `scope` is the
-// business an item belongs to, or null for a company item. The author never approves, whatever its title.
-export type Who = { title: RoleTitle; business: string | null };
+// Who approves an item of each kind (19, what the library holds). A role is its title, its business, and the skill of
+// its active worker, if it is one. `scope` is the business an item belongs to, or null for a company item. The author
+// never approves, whatever its title. A support item that states a policy also needs Compliance, which control records
+// before the GM approves.
+export type Who = { title: RoleTitle; business: string | null; skill: string | null };
 const own = (r: Who, scope: string | null) => scope !== null && r.business === scope;
 export const REVIEWERS: Record<Kind, (r: Who, author: Who, scope: string | null) => boolean> = {
 	// The independent reviewer, with counsel's confirmation. Compliance writes legal items, so it never approves one.
 	legal: (r) => r.title === "independent_reviewer",
 	// The venture's GM for its kit, the CEO for the company brand.
 	brand: (r, _, scope) => (scope === null ? r.title === "ceo" : r.title === "gm" && own(r, scope)),
-	// A designer other than the author: a worker, as roles hold no skill.
-	design: (r) => r.title === "worker",
+	// A designer other than the author: an active worker whose skill is designer.
+	design: (r) => r.title === "worker" && r.skill === "designer",
 	// The Platform lead, or the independent reviewer when the Platform lead wrote it.
 	code: (r, author) => (author.title === "platform_lead" ? r.title === "independent_reviewer" : r.title === "platform_lead"),
 	// The Controller or the independent reviewer: the review board's members other than the Platform lead.
 	infra: (r) => r.title === "controller" || r.title === "independent_reviewer",
 	vendor: (r) => r.title === "controller",
-	// The GM of the venture that wrote it, and Compliance when it states a policy.
-	support: (r, _, scope) => (r.title === "gm" && own(r, scope)) || r.title === "compliance",
+	// The GM of the venture that wrote it, and Compliance before it when it states a policy.
+	support: (r, _, scope) => r.title === "gm" && own(r, scope),
 };
 
 // Where an item's card lives in the brain: library/<kind>/<slug>/ITEM.md, or under its venture for a business's item.
@@ -137,6 +139,7 @@ export type CardVersion = {
 	owner_role: string;
 	author: string;
 	reviewer: string | null;
+	policy_reviewer: string | null;
 	counsel: { confirmed_by: string; confirmed_on: string; sha256: string } | null;
 	license: string;
 	terms_case: string | null;
@@ -155,7 +158,7 @@ export function card(c: { id: string; kind: Kind; slug: string; business: string
 	const head = Object.entries({
 		id: c.id, kind: c.kind, title: v.title, version: v.version, status: v.status, owner_role: v.owner_role, scope: c.business ?? "company",
 		license: v.license, terms_case: v.terms_case, provenance: v.provenance, variables: v.variables, fits: v.fits,
-		approvals: { reviewer: v.reviewer, counsel: v.counsel }, files: v.files,
+		approvals: { reviewer: v.reviewer, policy_reviewer: v.policy_reviewer, counsel: v.counsel }, files: v.files,
 	}).map(([k, x]) => `${k}: ${JSON.stringify(x)}`);
 	const rows = sorted.map((x) => `| ${x.version} | ${x.status} |`);
 	return `---\n${head.join("\n")}\n---\n\n${v.description.trim()}\n\n## Versions\n\n| Version | Status |\n|---|---|\n${rows.join("\n")}\n`;

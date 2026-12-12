@@ -46,6 +46,8 @@ export type Submission = {
 	variables?: string[];
 	fits?: Record<string, string[]>;
 	provenance: { task: string | null; from: string[] };
+	// Required for a support item: whether it states a policy, which Compliance then approves too.
+	states_policy?: boolean;
 	at: Instant;
 };
 // The update task's port: control/tasks' `open`, which joins the caller's transaction.
@@ -139,8 +141,8 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	const templates = cfg.templates ?? repositoryTemplates();
 
 	async function roleOf(q: Q, id: string | null | undefined): Promise<Who & { id: string }> {
-		const r = id ? (await q.query("select name, business from role where id = $1", [id])).rows[0] : undefined;
-		return r && isTitle(r.name) ? { id: id!, title: r.name, business: r.business } : refuse("unknown_role");
+		const r = id ? (await q.query("select r.name, r.business, w.skill from role r left join worker w on w.role = r.id and w.state = 'active' where r.id = $1", [id])).rows[0] : undefined;
+		return r && isTitle(r.name) ? { id: id!, title: r.name, business: r.business, skill: r.skill } : refuse("unknown_role");
 	}
 	async function event(c: Q, type: string, business: string | null, payload: object, actor: string | null) {
 		await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, actor]);
@@ -175,6 +177,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		if (s.owner_role) await roleOf(pool, s.owner_role);
 		// The card writes every value as JSON; a control character in a one-line field is refused all the same.
 		if (CONTROL.test(s.title) || CONTROL.test(s.license)) refuse("invalid_item", ["the title and the license hold no control character"]);
+		if ((s.kind === "support") !== (typeof s.states_policy === "boolean")) refuse("invalid_item", ["a support item says whether it states a policy"]);
 		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
 		const problems = checkItem(draft, cfg.allowed);
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
@@ -192,9 +195,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			const versions = (await c.query("select version from library_version where item = $1", [item])).rows.map((r) => r.version as string);
 			if (versions.some((v) => compareVersions(v, s.version) >= 0)) refuse("version_not_newer");
 			await c.query(
-				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at)
-				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at],
+				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy)
+				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null],
 			);
 			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug }, s.role);
 			return { item, version: s.version };
@@ -216,7 +219,15 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			const counsel = v.kind === "legal" ? (templates.find((t) => t.counsel?.sha256 === t.sha256 && v.files.some((f: { sha256: string }) => f.sha256 === t.sha256))?.counsel ?? null) : null;
 			const problems = checkItem({ ...asItem(v), status: "approved", reviewer: reviewer.id, counsel_confirmed: counsel !== null }, cfg.allowed);
 			if (problems.length) refuse(problems[0]!.code);
+			// A support item that states a policy: Compliance approves it first, which leaves it a draft for its GM.
+			if (v.states_policy && reviewer.title === "compliance" && reviewer.id !== v.author) {
+				if (v.policy_reviewer) refuse("wrong_state");
+				await c.query("update library_version set policy_reviewer = $3 where item = $1 and version = $2", [a.item, a.version, reviewer.id]);
+				await event(c, "library.approved", v.business, { item: a.item, version: a.version, reviewer: reviewer.id, pending: "gm" }, reviewer.id);
+				return { item: a.item, version: a.version, deprecated: [] as string[], pending: "gm" as const };
+			}
 			if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");
+			if (v.states_policy && !v.policy_reviewer) refuse("policy_unreviewed");
 			await c.query("update library_version set status = 'approved', reviewer = $3, counsel = $4, approved_at = $5 where item = $1 and version = $2", [a.item, a.version, reviewer.id, counsel, a.at]);
 			await event(c, "library.approved", v.business, { item: a.item, version: a.version, reviewer: reviewer.id }, reviewer.id);
 			const older = (await c.query("update library_version set status = 'deprecated' where item = $1 and status = 'approved' and string_to_array(version, '.')::integer[] < string_to_array($2::text, '.')::integer[] returning version", [a.item, a.version])).rows;

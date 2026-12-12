@@ -41,8 +41,11 @@ create table library_version (
 	submitted_at timestamptz not null,
 	approved_at timestamptz,
 	withdrawn_reason text check (length(withdrawn_reason) between 1 and 500),
+	-- A support item says whether it states a policy; Compliance then approves it before its GM does.
+	states_policy boolean,
+	policy_reviewer text references role,
 	primary key (item, version),
-	constraint library_version_not_self check (reviewer is distinct from author),
+	constraint library_version_not_self check (reviewer is distinct from author and policy_reviewer is distinct from author),
 	constraint library_version_reviewed check ((status = 'draft') = (reviewer is null)),
 	check ((status = 'draft') = (approved_at is null)),
 	check ((status = 'withdrawn') = (withdrawn_reason is not null))
@@ -65,17 +68,29 @@ begin
 		if exists (select from library_version where item = new.item and string_to_array(version, '.')::integer[] >= string_to_array(new.version, '.')::integer[]) then
 			raise exception 'library %@%: version_not_newer', new.item, new.version using errcode = '23514';
 		end if;
+		if (k = 'support') <> (new.states_policy is not null) or new.policy_reviewer is not null then
+			raise exception 'library %@%: a support version, and only one, says whether it states a policy', new.item, new.version using errcode = '23514';
+		end if;
 		return new;
 	end if;
-	if (new.item, new.version, new.title, new.description, new.owner_role, new.author, new.license, new.terms_case, new.files, new.variables, new.fits, new.provenance, new.submitted_at)
-		is distinct from (old.item, old.version, old.title, old.description, old.owner_role, old.author, old.license, old.terms_case, old.files, old.variables, old.fits, old.provenance, old.submitted_at) then
+	if (new.item, new.version, new.title, new.description, new.owner_role, new.author, new.license, new.terms_case, new.files, new.variables, new.fits, new.provenance, new.submitted_at, new.states_policy)
+		is distinct from (old.item, old.version, old.title, old.description, old.owner_role, old.author, old.license, old.terms_case, old.files, old.variables, old.fits, old.provenance, old.submitted_at, old.states_policy) then
 		raise exception 'library %@%: a version''s content never changes; submit a new version (G-82)', old.item, old.version using errcode = '23514';
+	end if;
+	-- Compliance's approval of a policy-stating support draft is recorded once, and the draft stays a draft.
+	if old.status = 'draft' and new.status = 'draft' and old.states_policy and old.policy_reviewer is null and new.policy_reviewer is not null
+		and (new.reviewer, new.counsel, new.approved_at) is not distinct from (old.reviewer, old.counsel, old.approved_at)
+		and (select name from role where id = new.policy_reviewer) = 'compliance' then
+		return new;
 	end if;
 	if not ((old.status, new.status) in (('draft', 'approved'), ('approved', 'deprecated'), ('approved', 'withdrawn'), ('deprecated', 'withdrawn'))) then
 		raise exception 'library %@%: wrong_state % to %', old.item, old.version, old.status, new.status using errcode = '23514';
 	end if;
-	if old.status <> 'draft' and (new.reviewer, new.counsel, new.approved_at) is distinct from (old.reviewer, old.counsel, old.approved_at) then
+	if new.policy_reviewer is distinct from old.policy_reviewer or (old.status <> 'draft' and (new.reviewer, new.counsel, new.approved_at) is distinct from (old.reviewer, old.counsel, old.approved_at)) then
 		raise exception 'library %@%: its approval never changes', old.item, old.version using errcode = '23514';
+	end if;
+	if new.status = 'approved' and old.status = 'draft' and new.states_policy and new.policy_reviewer is null then
+		raise exception 'library %@%: policy_unreviewed', new.item, new.version using errcode = '23514';
 	end if;
 	if old.status = 'draft' and new.status = 'approved' and exists (select from library_version where item = new.item and status = 'approved' and string_to_array(version, '.')::integer[] > string_to_array(new.version, '.')::integer[]) then
 		raise exception 'library %@%: older_than_approved', new.item, new.version using errcode = '23514';

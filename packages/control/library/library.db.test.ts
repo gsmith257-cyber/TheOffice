@@ -333,6 +333,33 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
 });
 
+test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer (PROBE-8)", async () => {
+	const w = await world(s, types.dir);
+	const sup = (slug: string, states_policy: boolean) => ({ role: w.role("designer@biz_a"), kind: "support", slug, business: w.biz.biz_a, version: "1.0.0", title: "Refund answer", description: "We refund within 30 days.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "a.md", sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT, states_policy });
+	const approve = (by: string, item: string) => w.lib.approve({ role: w.role(by), item, version: "1.0.0", at: AT });
+	assert.deepEqual(await w.lib.submit({ ...sup("answer-x", false), states_policy: undefined } as never), { ok: false, reason: "invalid_item", errors: ["a support item says whether it states a policy"] });
+	const a = okOf(await w.lib.submit(sup("answer-a", false))).item;
+	assert.deepEqual(await approve("compliance", a), { ok: false, reason: "not_reviewer" });
+	okOf(await approve("gm@biz_a", a));
+	const b = okOf(await w.lib.submit(sup("answer-b", true))).item;
+	assert.deepEqual(await approve("gm@biz_a", b), { ok: false, reason: "policy_unreviewed" });
+	await assert.rejects(s.control.query("update library_version set status = 'approved', reviewer = $2, approved_at = now() where item = $1", [b, w.role("gm@biz_a")]), /policy_unreviewed/);
+	assert.deepEqual(okOf(await approve("compliance", b)), { item: b, version: "1.0.0", deprecated: [], pending: "gm" });
+	assert.equal((await s.admin.query("select status from library_version where item = $1", [b])).rows[0].status, "draft");
+	okOf(await approve("gm@biz_a", b));
+	assert.deepEqual((await s.admin.query("select status, reviewer, policy_reviewer from library_version where item = $1", [b])).rows[0], { status: "approved", reviewer: w.role("gm@biz_a"), policy_reviewer: w.role("compliance") });
+	// A design item: a worker whose skill is designer, while active.
+	// The worker rows go in with foreign keys off: their plan account and staffing request are not this test's subject.
+	const route = "route_x";
+	const hire = (role: string, skill: string, state: string) =>
+		`insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at, retired_at, retired_reason) values ('${w.role(role)}', '${w.entity}', '${w.biz.biz_a}', '${skill}', '{x.y}', 'fast', '${route}', 1, '${state}', '${w.role("gm@biz_a")}', 'stf_x', now(), ${state === "retired" ? "now(), 'idle'" : "null, null"});`;
+	await s.admin.query(`set session_replication_role = replica; ${hire("designer@biz_a", "designer", "active")} ${hire("developer@biz_a", "developer", "active")} ${hire("designer@biz_b", "designer", "retired")} set session_replication_role = origin;`);
+	const design = okOf(await w.lib.submit({ role: w.role("designer@company"), kind: "design", slug: "system", business: null, version: "1.0.0", title: "Design system", description: "Tokens and components.", owner_role: w.role("designer@company"), license: "company-owned", files: [{ path: "gitlab:library/system@v1.0.0", sha256: sha256("system") }], provenance: { task: null, from: [] }, at: AT })).item;
+	assert.deepEqual(await approve("developer@biz_a", design), { ok: false, reason: "not_reviewer" });
+	assert.deepEqual(await approve("designer@biz_b", design), { ok: false, reason: "not_reviewer" });
+	okOf(await approve("designer@biz_a", design));
+});
+
 test("G-82: a legal approval takes counsel's confirmation from the template registry for that version's file, never from the reviewer", async () => {
 	const w = await world(s, types.dir);
 	const v1 = legalOf(w, "privacy")("1.0.0");

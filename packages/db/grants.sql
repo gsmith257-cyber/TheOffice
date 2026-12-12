@@ -197,7 +197,7 @@ grant select, insert on table library_search to office_control;
 grant select on table library_update to office_console;
 grant select, insert, update (superseded_by) on table library_update to office_control;
 grant select on table library_version to office_console;
-grant select, insert, update (status, reviewer, counsel, approved_at, withdrawn_reason) on table library_version to office_control;
+grant select, insert, update (status, reviewer, counsel, approved_at, withdrawn_reason, policy_reviewer) on table library_version to office_control;
 grant select on table library_version to office_runner;
 grant select on table mail_body to office_console;
 grant select, insert on table mail_body to office_control;

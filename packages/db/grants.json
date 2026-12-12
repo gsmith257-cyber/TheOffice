@@ -108,7 +108,7 @@
 		"model_record": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"simulation_run": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT", "UPDATE (state, code_version, inputs, result, cpu_ms, failure, finished_at)"], "office_console": ["SELECT"]},
 		"simulation_report": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
-		"library_version": {"office_control": ["SELECT", "INSERT", "UPDATE (status, reviewer, counsel, approved_at, withdrawn_reason)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
+		"library_version": {"office_control": ["SELECT", "INSERT", "UPDATE (status, reviewer, counsel, approved_at, withdrawn_reason, policy_reviewer)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"library_instance": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"library_update": {"office_control": ["SELECT", "INSERT", "UPDATE (superseded_by)"], "office_console": ["SELECT"]},
 		"library_search": {"office_control": ["SELECT", "INSERT"]}

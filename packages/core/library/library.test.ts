@@ -23,7 +23,11 @@ test("a search record is parsed at the boundary, and anything else is no record"
 });
 
 test("each kind names who reviews it, and versions compare numerically", () => {
-	const r = (title: port.Who["title"], business: string | null = null): port.Who => ({ title, business });
+	const r = (title: port.Who["title"], business: string | null = null, skill: string | null = null): port.Who => ({ title, business, skill });
+	assert.ok(port.REVIEWERS.design(r("worker", "biz_a", "designer"), r("worker"), null));
+	assert.ok(!port.REVIEWERS.design(r("worker", "biz_a", "developer"), r("worker"), null));
+	assert.ok(port.REVIEWERS.support(r("gm", "biz_a"), r("worker", "biz_a"), "biz_a"));
+	assert.ok(!port.REVIEWERS.support(r("compliance"), r("worker", "biz_a"), "biz_a"));
 	assert.ok(port.REVIEWERS.legal(r("independent_reviewer"), r("compliance"), null));
 	assert.ok(!port.REVIEWERS.legal(r("compliance"), r("compliance"), null));
 	assert.ok(port.REVIEWERS.brand(r("ceo"), r("worker"), null));

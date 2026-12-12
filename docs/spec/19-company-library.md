@@ -15,11 +15,11 @@ The company builds things once. When one venture makes something another could u
 |---|---|---|---|
 | `legal` | terms of service, privacy notice, refund policy, AI disclosure text, the commercial email footer, automatic-renewal terms, shipping policy, service terms | the independent reviewer, with counsel's confirmation before launch-gate use. Compliance writes legal items, so it never approves them. | a template with named variables |
 | `brand` | the company brand, and one kit per venture: name, logo files, colors, type, voice, and its trademark case | the venture's GM. The CEO for the company brand. | a card, with files in object storage |
-| `design` | design systems with their `DESIGN.md`, page templates, components | a designer other than the author | a tag of a project in the internal GitLab's `library` group |
+| `design` | design systems with their `DESIGN.md`, page templates, components | a designer other than the author: an active worker whose skill is `designer` | a tag of a project in the internal GitLab's `library` group |
 | `code` | starter projects, modules, CI templates | the Platform lead, or the independent reviewer when the Platform lead wrote it | a tag of a project in the `library` group |
 | `infra` | change plan templates for a runner job, an app, a database, DNS, and the company GitLab | the Controller or the independent reviewer, the review board members other than the Platform lead | a JSON template |
 | `vendor` | onboarding packets and evaluations of vendors the company has used | the Controller. Procurement writes vendor items. | a card |
-| `support` | verified answers and message templates | the GM of the venture that wrote it, and Compliance when it states a policy | a card |
+| `support` | verified answers and message templates | the GM of the venture that wrote it. A version says whether it states a policy, and one that does is approved by Compliance first, then by the GM. | a card |
 
 Idea cards, pattern cards and model records already live in the brain's research directories. The library links to them and does not copy them.
 
