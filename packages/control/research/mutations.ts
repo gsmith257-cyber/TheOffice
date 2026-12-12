@@ -21,6 +21,8 @@ const SQL = "db/migrations/0026_research.sql";
 const P = "control/research/power.ts";
 const T = "control/research/team.ts";
 const RT = "db/migrations/0034_research_team.sql";
+const CN = "control/research/constraints.ts";
+const K = "control/tasks/tasks.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
 // The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
@@ -279,7 +281,12 @@ const all: Mutation[] = [
 	{ name: "G-40 an excluded category leaves Screen", file: R, from: '\tif (pack.launch_constraints.excluded_category !== "none") throw new Refusal("excluded_category", pack.launch_constraints.excluded_category);\n', to: "" },
 	{ name: "G-40 the first evidence pack decides, not the latest", file: R, from: "order by e.seq desc limit 1\", [idea.id]", to: "order by e.seq asc limit 1\", [idea.id]" },
 	{ name: "G-40 the CEO's override is ignored", file: R, from: "\tif (override) return;\n", to: "" },
-	{ name: "G-40 the Research lead may override the owner's minutes", file: T, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
+	{
+		name: "G-40 the Research lead may override the owner's minutes",
+		file: T,
+		from: 'await actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
+		to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
+	},
 	{ name: "G-40 Pitch needs no passing grade", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: graded }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
 	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = g.paid_orders >= x.registration.pass_at_least;", to: "const passed = g.paid_orders > 0;" },
 	{ name: "G-40 an experiment is graded twice", file: T, from: '\t\tif (x.graded_by) throw new Refusal("already_graded", g.experiment);\n', to: "" },
@@ -301,10 +308,117 @@ const all: Mutation[] = [
 		to: 'const changed = FROM_TEST.find((k) => k !== "hypothesis" && k !== "refund_policy" && given[k] !== undefined && given[k] !== test[k]);',
 		also: { from: "\t\trefund_policy: test.refund_policy,\n\t};", to: "\t\trefund_policy: test.refund_policy,\n\t\t...given,\n\t};" },
 	},
+	// G-84: the research constraints, the builder's plants (P) and the verifier's (V).
+	{ name: "G-84 P1 the review figure from the first review, not the latest", file: CN, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq limit 1" },
+	{ name: "G-84 P2 a full stage shown as open", file: CN, from: "free: Math.max(0, limit - count) }, `idea stages", to: "free: limit }, `idea stages" },
+	{ name: "G-84 P3 the live-pilot stage shown as open", file: CN, from: "free: Math.max(0, pilots - incubating)", to: "free: pilots" },
+	{ name: "G-84 P4 a closed venture's tranche counted as promised", file: CN, from: "not b.research and b.state not in ('commercially_closed', 'financially_closed')", to: "not b.research" },
+	{ name: "G-84 P5 a loss cap of an idea that left Test counted as promised", file: CN, from: "and i.stage = 'test')", to: ")" },
+	{ name: "G-84 P6 the stale rule a day late", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: "> (REVIEW_STALE_DAYS + 1) * 86_400_000" },
+	{ name: "G-84 P7 owner minutes from Incubate only", file: CN, from: "i.stage in ('incubate', 'scale')", to: "i.stage = 'incubate'" },
+	{ name: "G-84 P8 retired workers count as assigned", file: CN, from: "w.department = 'research' and w.state <> 'retired'), 0)::int as assigned", to: "w.department = 'research'), 0)::int as assigned" },
+	{ name: "G-84 P9 the limit basis read as free cash now", file: CN, from: "fig(money.state.limitBasis, ", to: "fig(d!.freeCash, " },
+	{ name: "G-84 P10 the check compares the envelopes without the promised room", file: CN, from: 'const allowed = "value" in f ? f.value.fundable_cents : 0;', to: 'const allowed = "value" in f ? f.value.research_cents + f.value.pilot_cents : 0;' },
+	{
+		name: "G-84 P11 the check compares the limit basis",
+		file: CN,
+		from: 'const allowed = "value" in f ? f.value.fundable_cents : 0;',
+		to: 'const allowed = (await c.query("select limit_basis_cents from treasury where entity = $1", [entity])).rows[0].limit_basis_cents;',
+	},
+	{ name: "G-84 P12 Screen's launch cost leaves out the stack", file: R, from: "pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents", to: "pack.launch_cost.first_test_cents" },
+	{ name: "G-84 P13 Screen's exit not checked", file: R, from: "\tawait withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents);\n", to: "" },
+	{ name: "G-84 P14 a model record's launch cost leaves out the stack", file: T, from: "m.test.spend_ceiling_cents + m.launch_cost.stack_cents", to: "m.test.spend_ceiling_cents" },
+	{ name: "G-84 P15 a model record's launch cost leaves out the test", file: T, from: "m.test.spend_ceiling_cents + m.launch_cost.stack_cents", to: "m.launch_cost.stack_cents" },
+	{
+		name: "G-84 P16 the override accepted from another role",
+		file: T,
+		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead", "worker"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+	},
+	{ name: "G-84 P17 any override covers any cost", file: CN, from: "if (o.rows[0] && costCents <= Number(o.rows[0].up_to)) return;", to: "if (o.rows[0]) return;" },
+	{ name: "G-84 P18 the first override counts, not the latest", file: CN, from: "payload ->> 'idea' = $2 order by seq desc limit 1", to: "payload ->> 'idea' = $2 order by seq limit 1" },
+	{ name: "G-84 P19 the override allowed past Model", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model") throw', to: 'if (idea.stage === "archived") throw' },
+	{
+		name: "G-84 P20 the section dropped at the cap",
+		file: K,
+		from: 'x.policy, research?.text ?? "", `## Task',
+		to: "x.policy, `## Task",
+		also: { from: "\t\t\tprompt: b.briefing.text,\n", to: "\t\t\tprompt: b.briefing.dropped.length || !research ? b.briefing.text : `${b.briefing.text}\\n\\n${research.text}`,\n" },
+	},
+	{ name: "G-84 P21 a research skill left out of the team", file: CN, from: '"pattern-analyst", "quant-analyst",', to: '"pattern-analyst",' },
+	{ name: "G-84 P22 every briefing carries the section", file: K, from: "RESEARCH_SKILLS.includes(t.skill) ? await", to: "true ? await" },
+	{
+		name: "G-84 P23 the section placed after the task",
+		file: K,
+		from: 'x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`]',
+		to: 'x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`, research?.text ?? ""]',
+	},
+	{
+		name: "G-84 P24 no treasury reads as nothing to fund but a figure",
+		file: CN,
+		from: "if (env.length !== 2) return { not_recorded: NO_TREASURY };",
+		to: 'if (env.length !== 2) return { value: { fundable_cents: 0, research_cents: 0, pilot_cents: 0, tranches: { ceilings: 0, room_cents: 0 }, test_loss_caps: { ceilings: 0, room_cents: 0 } }, source: "none", as_of: null };',
+	},
+	{ name: "G-84 P25 the share not enforced", file: CN, from: "return size <= share ?", to: "return true ?" },
+	{ name: "G-84 V1 the review figure from an older review", file: CN, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq desc limit 1 offset 1" },
+	{ name: "G-84 V2 free cash shown with the reserve left in", file: CN, from: 'fig(d.freeCash, "treasury state")', to: 'fig(d.freeCash + d.reserveTarget, "treasury state")' },
+	{ name: "G-84 V3 a commercially closed venture's tranche counted as promised", file: CN, from: "b.state not in ('commercially_closed', 'financially_closed')", to: "b.state not in ('financially_closed')" },
+	{
+		name: "G-84 V4 a retired worker's route counted in usage",
+		file: CN,
+		from: "union select route from worker where entity = $1 and department = 'research' and state <> 'retired' order by 1",
+		to: "union select route from worker where entity = $1 and department = 'research' order by 1",
+	},
+	{ name: "G-84 V5 usage read from the last report whatever its week", file: CN, from: "const used = usedBps(a, now);", to: "const used = a.reported ? a.reported.used_bps : 0;" },
+	{ name: "G-84 V6 Test's places counted from Model", file: CN, from: 'test: await stage("test")', to: 'test: await stage("model")' },
+	{ name: "G-84 V7 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, `idea stages", to: "free: Math.max(1, limit - count) }, `idea stages" },
+	{ name: "G-84 V8 live pilots counting operating ventures", file: CN, from: "and not research and state = 'incubating'", to: "and not research and state in ('incubating', 'operating')" },
+	{ name: "G-84 V9 owner minutes from the oldest evidence pack", file: CN, from: "where p.idea = i.id order by e.seq desc limit 1)", to: "where p.idea = i.id order by e.seq limit 1)" },
+	{ name: "G-84 V10 the share doubled", file: CN, from: "export const SHARE_BPS = 2500;", to: "export const SHARE_BPS = 5000;" },
+	{ name: "G-84 V11 a cost equal to the fundable figure refused", file: CN, from: "if (costCents <= allowed) return;", to: "if (costCents < allowed) return;" },
+	{ name: "G-84 V12 an override for another idea counts", file: CN, from: "and payload ->> 'idea' = $2 order by seq desc limit 1\", [entity, idea]", to: "and $2::text <> '' order by seq desc limit 1\", [entity, idea]" },
+	{
+		name: "G-84 V13 the largest override counts, so an older one outlives a newer, smaller one",
+		file: CN,
+		from: "\"select (payload ->> 'up_to_cents')::bigint as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 order by seq desc limit 1\"",
+		to: "\"select max((payload ->> 'up_to_cents')::bigint) as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2\"",
+	},
+	{
+		name: "G-84 V14 the Research lead may override",
+		file: T,
+		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+	},
+	{ name: "G-84 V15 the section given to the CEO's runs too", file: CN, from: 'RESEARCH_SKILLS: readonly string[] = ["research-lead",', to: 'RESEARCH_SKILLS: readonly string[] = ["ceo", "research-lead",' },
+	{ name: "G-84 V16 the section given to a non-research worker skill too", file: CN, from: 'RESEARCH_SKILLS: readonly string[] = ["research-lead",', to: 'RESEARCH_SKILLS: readonly string[] = ["developer", "procurement", "research-lead",' },
+	{
+		name: "G-84 V17 the section placed in the droppable part",
+		file: K,
+		from: 'fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded),',
+		to: 'fixed: [t.playbook.text, x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded).map((q) => (research && q.name === "claims" ? { ...q, text: `${research.text}\\n\\n${q.text}` } : q)),',
+	},
+	{ name: "G-84 V18 Model compares the downside's max loss, not the test's spend ceiling", file: T, from: "m.test.spend_ceiling_cents + m.launch_cost.stack_cents", to: "m.downside.max_loss_cents + m.launch_cost.stack_cents" },
+	{ name: "G-84 V19 Screen compares the larger of test and stack, not their sum", file: R, from: "pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents", to: "Math.max(pack.launch_cost.first_test_cents, pack.launch_cost.stack_cents)" },
+	{ name: "G-84 V20 the section read outside a read-only repeatable-read snapshot", file: CN, from: 'await c.query("begin isolation level repeatable read read only");', to: 'await c.query("begin");' },
+	{ name: "G-84 V21 the override allowed in Source", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model") throw', to: 'if (idea.stage !== "source" && idea.stage !== "screen" && idea.stage !== "model") throw' },
+	{
+		name: "G-84 V22 a negative override accepted",
+		file: T,
+		from: "if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0)",
+		to: "if (!Number.isSafeInteger(r.up_to_cents))",
+		equivalent: "no launch cost is below 0 (the schemas' minimum), so a negative override covers what 0 covers",
+	},
+	{ name: "G-84 V23 stale at exactly seven days", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: ">= REVIEW_STALE_DAYS * 86_400_000" },
+	{
+		name: "G-84 V24 an override without a reason accepted",
+		file: T,
+		from: '\tif (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+		to: '\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+	},
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and
-// playbook files they read.
+// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
+// playbook and role skill files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
 	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
@@ -314,7 +428,7 @@ function copy(): string {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	for (const d of ["spec", "task-types", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	for (const d of ["spec", "task-types", "playbooks", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 
