@@ -87,6 +87,7 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 }
 
 const DAY_MS = 86_400_000;
+const UPDATE_TASK = "gm.library_update";
 const asItem = (r: Record<string, any>): Item => ({
 	id: r.item,
 	version: r.version,
@@ -296,10 +297,20 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 					await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library-update:${u.business}:${u.item}`]);
 					if ((await c.query("select from library_update where business = $1 and item = $2 and from_version = $3 and coalesce(to_version, '') = coalesce($4, '') and blocks_checkout = $5", [u.business, u.item, u.from, u.to, u.blocks_checkout])).rowCount) return null;
 					const input = { business: u.business, item: u.item, from: u.from, ...(u.to ? { to: u.to } : {}), blocks_checkout: u.blocks_checkout };
-					const t = await open({ type: "gm.library_update", entity, business: u.business, owner: gm, creator: null, input, deadline: due, priority: u.due_days === 0 ? "P1" : "P2" }, c);
+					const t = await open({ type: UPDATE_TASK, entity, business: u.business, owner: gm, creator: null, input, deadline: due, priority: u.due_days === 0 ? "P1" : "P2" }, c);
 					if (!t.ok) return t;
 					await c.query("insert into library_update (business, item, from_version, to_version, task, due_at, blocks_checkout, opened_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [u.business, u.item, u.from, u.to, t.task, due, u.blocks_checkout, at]);
 					await event(c, "library.update_opened", u.business, { ...input, task: t.task, due_at: due }, null);
+					// One open task per instance and urgency: the new target supersedes the open task to an older one.
+					const older = await c.query(
+						`update task set state = 'cancelled' where state in ('open', 'claimed', 'waiting') and id in
+						(select task from library_update where business = $1 and item = $2 and from_version = $3 and blocks_checkout = $4 and task <> $5) returning id`,
+						[u.business, u.item, u.from, u.blocks_checkout, t.task],
+					);
+					for (const o of older.rows) {
+						await c.query("update library_update set superseded_by = $2 where task = $1", [o.id, t.task]);
+						await event(c, "task.cancelled", u.business, { task: o.id, task_type: UPDATE_TASK, reason: "superseded", by: t.task }, null);
+					}
 					return t;
 				});
 				if (r?.ok) opened.push({ ...u, task: r.task });

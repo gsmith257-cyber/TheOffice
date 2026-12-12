@@ -115,7 +115,8 @@ create trigger library_instance_approved before insert on library_instance for e
 
 -- G-83: the update task a new or withdrawn version opens, once per instance, target and urgency: a venture with a
 -- routine update open whose version is then withdrawn gets a second, urgent one. `to_version` is null for a withdrawn
--- version with no approved successor yet.
+-- version with no approved successor yet. A newer target supersedes the open task of the same instance and urgency:
+-- control cancels that task and names the new one in `superseded_by`.
 create table library_update (
 	business text not null references business,
 	item text not null references library_item,
@@ -125,10 +126,35 @@ create table library_update (
 	due_at timestamptz not null,
 	blocks_checkout boolean not null,
 	opened_at timestamptz not null,
+	superseded_by text references task check (superseded_by <> task),
 	foreign key (item, from_version) references library_version,
 	foreign key (item, to_version) references library_version
 );
 create unique index library_update_once on library_update (business, item, from_version, coalesce(to_version, ''), blocks_checkout);
+
+-- G-83: an update task is met only when the venture's newest instance of the item is at the task's `to` version or a
+-- newer one, never on the GM's report alone. The reason it is not met, or null.
+create function library_update_problem(p_task text) returns text language sql stable set search_path = public, pg_temp as $$
+	select case
+		when t.input ->> 'to' is null then 'no_successor'
+		when n.version is null or string_to_array(n.version, '.')::integer[] < string_to_array(t.input ->> 'to', '.')::integer[] then 'not_moved'
+	end
+	from task t left join lateral (select version from library_instance where business = t.business and item = t.input ->> 'item' order by seq desc limit 1) n on true
+	where t.id = p_task
+$$;
+
+create function task_acceptance_library_update() returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare
+	p text;
+begin
+	if (select name from task_type where id = new.task_type) is distinct from 'gm.library_update' then return new; end if;
+	p := library_update_problem(new.task);
+	if p is not null then
+		raise exception 'task %: an update task is met only once the venture records the new version (G-83): %', new.task, p using errcode = '23514';
+	end if;
+	return new;
+end $$;
+create trigger task_acceptance_library_update before insert on task_acceptance for each row when (new.accepted) execute function task_acceptance_library_update();
 
 -- G-81: a task type whose output the library holds, which control writes as it loads the registry.
 alter table task_type add column reusable_kind text check (reusable_kind in ('legal', 'brand', 'design', 'code', 'infra', 'vendor', 'support'));

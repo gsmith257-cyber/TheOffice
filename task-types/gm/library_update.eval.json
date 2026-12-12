@@ -44,6 +44,21 @@
 				"version": "1.0.0"
 			},
 			"accepted": false
+		},
+		{
+			"name": "a move to a version approved since the task opened finishes it",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000001",
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"from": "1.0.0",
+				"to": "1.1.0",
+				"blocks_checkout": false
+			},
+			"output": {
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"version": "1.2.0"
+			},
+			"accepted": true
 		}
 	]
 }

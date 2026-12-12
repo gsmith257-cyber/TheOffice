@@ -243,6 +243,70 @@ test("G-83: a new version opens one update task per venture, due in its window, 
 	assert.deepEqual(events, ["library.submitted", "library.approved", "library.instance_recorded", "library.submitted", "library.approved", "library.deprecated", "library.update_opened", "library.withdrawn", "library.update_opened", "library.instance_recorded"]);
 });
 
+// A legal item's version through control, and a finished run of an update task whose report says the venture moved.
+const legalOf = (w: World, slug: string) => (v: string) => ({ role: w.role("compliance"), kind: "legal", slug, business: null, version: v, title: "Terms of service", description: "The terms of service.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: `${slug}.md`, sha256: sha256(`${slug}@${v}`) }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
+const okOf = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(JSON.stringify(r)));
+async function publishLegal(w: World, slug: string, versions: string[]): Promise<string> {
+	let item = "";
+	for (const v of versions) {
+		item = okOf(await w.lib.submit(legalOf(w, slug)(v))).item;
+		okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: v, counsel: counsel(sha256(`${slug}@${v}`)), at: AT }));
+	}
+	return item;
+}
+async function updateRun(w: World, task: string, body: { item: string; version: string }): Promise<string> {
+	const run = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, task, w.role("gm@biz_b"), w.entity]);
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.update', $3, $4)", [run, task, JSON.stringify(body), sha256(JSON.stringify(body))]);
+	return run;
+}
+
+test("G-83: an update task is accepted only once the venture's newest instance is at its version or a newer one, never on the GM's word (PROBE-6)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "terms", ["1.0.0"]);
+	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
+	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "B" }, task: memo, at: AT }));
+	okOf(await w.lib.submit(legalOf(w, "terms")("1.1.0")));
+	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", counsel: counsel(sha256("terms@1.1.0")), at: AT }));
+	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT }));
+	const task = (await w.lib.updates(AT)).opened[0]!.task;
+	// The GM reports the move without recording it: refused, and checkout stays held with the task still open.
+	await assert.rejects(w.tc.judgeRun(await updateRun(w, task, { item, version: "1.1.0" })), /\(G-83\): not_moved$/);
+	assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where task = $1", [task])).rows[0].n, 0);
+	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), [`${item}@1.0.0`]);
+	assert.equal((await w.lib.due()).length, 1);
+	// Once the venture records 1.1.0, the same report is accepted, and nothing is due or held.
+	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.1.0", variables: { business_name: "B" }, task: memo, at: AT }));
+	const v = await w.tc.judgeRun(await updateRun(w, task, { item, version: "1.1.0" }));
+	assert.ok(v.ok && v.verdict.via === "check" && v.verdict.accepted, JSON.stringify(v));
+	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), []);
+	assert.deepEqual(await w.lib.due(), []);
+});
+
+test("G-83: a newer approved version supersedes the open update task for the same instance, and a withdrawal's P1 task opens beside it (PROBE-4)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "refund-policy", ["1.0.0"]);
+	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
+	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.0.0", variables: { business_name: "B" }, task: memo, at: AT }));
+	await publishLegal(w, "refund-policy", ["1.1.0"]);
+	const first = (await w.lib.updates(AT)).opened[0]!.task;
+	await publishLegal(w, "refund-policy", ["1.2.0"]);
+	const second = (await w.lib.updates(AT)).opened;
+	assert.deepEqual(second.map((u) => [u.to, u.blocks_checkout]), [["1.2.0", false]]);
+	const open = (state: string) => s.admin.query("select t.id, t.input ->> 'to' as to from task t join task_type tt on tt.id = t.task_type where tt.name = 'gm.library_update' and t.business = $1 and t.state = $2 order by t.input ->> 'to'", [w.biz.biz_b, state]);
+	assert.deepEqual((await open("open")).rows, [{ id: second[0]!.task, to: "1.2.0" }]);
+	assert.deepEqual((await open("cancelled")).rows, [{ id: first, to: "1.1.0" }]);
+	assert.equal((await s.admin.query("select superseded_by from library_update where task = $1", [first])).rows[0].superseded_by, second[0]!.task);
+	const cancelled = (await s.admin.query("select payload from event where entity = $1 and type = 'task.cancelled'", [w.entity])).rows.map((r) => r.payload);
+	assert.deepEqual(cancelled, [{ task: first, task_type: "gm.library_update", reason: "superseded", by: second[0]!.task }]);
+	assert.deepEqual((await w.lib.updates(AT)).opened, [], "a third run opens nothing");
+	// A withdrawal of the version in use opens the urgent task beside the routine one.
+	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a law changed", at: AT }));
+	const urgent = (await w.lib.updates(AT)).opened;
+	assert.deepEqual(urgent.map((u) => [u.to, u.blocks_checkout, u.due_days]), [["1.2.0", true, 0]]);
+	assert.equal((await open("open")).rows.length, 2);
+});
+
 test("item cards: each item's ITEM.md in the brain's library/ directory follows its rows, the replay passes over them, and the scan refuses before anything is stored", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
 	try {

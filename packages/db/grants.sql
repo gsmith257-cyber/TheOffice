@@ -194,7 +194,7 @@ grant select on table library_item to office_console;
 grant select, insert on table library_item to office_control;
 grant select on table library_item to office_runner;
 grant select on table library_update to office_console;
-grant select, insert on table library_update to office_control;
+grant select, insert, update (superseded_by) on table library_update to office_control;
 grant select on table library_version to office_console;
 grant select, insert, update (status, reviewer, counsel, approved_at, withdrawn_reason) on table library_version to office_control;
 grant select on table library_version to office_runner;
@@ -347,6 +347,7 @@ grant execute on function checkout_held to office_console, office_control;
 grant execute on function purge_general_events to office_audit;
 grant execute on function library_search_problem to office_control;
 grant execute on function library_files_pinned to office_control;
+grant execute on function library_update_problem to office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),

@@ -9,7 +9,7 @@ The company library on Postgres (build plan PR-13a, [the company library](../../
 | `withdraw` | an approved or deprecated version, by its owner role or a reviewer of its kind, with a reason |
 | `search` | approved versions of a kind, ranked by Postgres full-text search, with deprecated ones too when adapting |
 | `record` | a venture's instance of an approved version. A legal template's variables are exactly the template's. |
-| `updates` | opens one `gm.library_update` task per venture behind the newest version, due in `library.legal_update_days` or `library.update_days`, or at once and P1 for a withdrawn version |
+| `updates` | opens one `gm.library_update` task per venture behind the newest version, due in `library.legal_update_days` or `library.update_days`, or at once and P1 for a withdrawn version. A newer target cancels the open task of the same instance and urgency as `superseded` (`library_update.superseded_by`, `task.cancelled`). Migration 0039's `library_update_problem` refuses to accept the task until the venture's newest instance is at its `to` or newer |
 
 `reuseProblem` is G-81 for `control/tasks`: a result of a `reusable_kind` type is judged `library` without its `library.search` report. `withdrawnLegal` gives the launch gate its `library_withdrawn` blockers. Each change rewrites the item's `ITEM.md` in the brain when a brain is configured.
 

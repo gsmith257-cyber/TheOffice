@@ -4,5 +4,5 @@ Task type `gm.library_update`, the task `control`'s library update job opens for
 
 1. Call `query` with the `task` view, and read the item's card: what changed between `from` and `to`, and the variables the new version takes.
 2. Move the venture to `to`: fill the same variables into the new version, or the new ones it names. Never edit the text. A document customers already agreed to, such as the terms of service, goes to Compliance first, which opens a case for the notice they get.
-3. `control` records the new instance as the venture takes the version.
-4. Call `report` once, with kind `library.update` and the body `item` and `version`. The check `library.update` in [`accept.ts`](../../packages/core/tasks/accept.ts) accepts it when `version` is the task's `to`. A task whose input has no `to` waits: no approved version replaces the withdrawn one yet, and the job opens a new task once one is approved.
+3. `control` records the new instance as the venture takes the version. Record it before you report: the task is accepted only once the venture's newest instance is at `to` or a newer version.
+4. Call `report` once, with kind `library.update` and the body `item` and `version`. The check `library.update` in [`accept.ts`](../../packages/core/tasks/accept.ts) accepts it when `version` is the task's `to` or newer. A task whose input has no `to` waits: no approved version replaces the withdrawn one yet, and the job opens a new task once one is approved. A newer approved version cancels this task as `superseded` and opens one to it.
