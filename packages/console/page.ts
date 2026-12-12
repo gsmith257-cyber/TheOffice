@@ -146,10 +146,11 @@ const LIMIT_BOUNDS: Record<LimitField, string> = {
 const SETTER: Record<Limit["source"], string> = { owner: "You", ceo: "CEO", default: "Policy default" };
 export const limitValue = (field: LimitField, v: number) => (field === "downside_limit_cents" ? money(v) : `${(v / 100).toFixed(2)}%`);
 // The owner's change in a sentence, shown above the document the passkey signs: 5500 basis points read as 55%.
-export const limitSentence = (field: LimitField, v: number | null) =>
-	v === null
-		? `Clear your ${LIMIT_NAME[field].toLowerCase()} limit, so the CEO's value, or the launch default, applies again.`
-		: `Set the ${LIMIT_NAME[field].toLowerCase()} limit to ${field === "downside_limit_cents" ? money(v) : `${v / 100}%`}.`;
+export function limitSentence(field: LimitField, v: number | null): string {
+	const name = LIMIT_NAME[field].toLowerCase();
+	if (v === null) return `Clear your ${name} limit, so the CEO's value, or the launch default, applies again.`;
+	return `Set the ${name} limit to ${field === "downside_limit_cents" ? money(v) : `${v / 100}%`}.`;
+}
 export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csrf: string): Html {
 	const ceo = changes.filter((c) => c.by === "ceo").reverse();
 	const row = (field: LimitField) => {

@@ -188,7 +188,8 @@ test("G-18: a CEO run of the registered ceo.capital_review task type sets a limi
 	assert.equal((await changes()).length, before);
 	const review = await run(roles.ceo as string, w.entity, granted("ceo.capital_review"));
 	ok(await review(limit));
-	assert.deepEqual([(await inForce()).downside_limit_cents.value, (await inForce()).downside_limit_cents.source], [45_000, "ceo"]);
+	const downside = (await inForce()).downside_limit_cents;
+	assert.deepEqual([downside.value, downside.source], [45_000, "ceo"]);
 	ok(await review({ ...limit, value: null, reason: "back to the default" }));
 	assert.equal((await changes()).length, before + 2);
 });
