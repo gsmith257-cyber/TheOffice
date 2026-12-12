@@ -606,3 +606,39 @@ test("a synthetic check failing again while its ticket is verifying keeps that t
 	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count), tickets);
 	assert.equal((await s.admin.query("select ticket from synthetic_run where business = $1 and not passed order by id desc limit 1", [business])).rows[0].ticket, x.first);
 });
+
+// The re-verifier's findings N1 to N4 and the nits on releases (build plan PR-12e, G-60).
+const ranAt = async (business: string, at: string) => Number((await s.admin.query("select count(*) from synthetic_run where business = $1 and ran_at = $2", [business, at])).rows[0].count);
+
+test("N1: a run whose rollback throws records no synthetic_run row, so the next run judges the release and rolls it back", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	const { entity, business } = v;
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	v.w.clock.advance(50 * 60_000);
+	const at = v.now();
+	const down = releases({ pool: s.control, delivery: v.d, checks: CHECKS, rollback: async () => Promise.reject(new Error("executor unreachable")) });
+	await assert.rejects(down.hourly({ entity, at, sites: async () => [{ business, results: await v.live() }] }), /executor unreachable/);
+	assert.equal(await ranAt(business, at), 0, "the run whose rollback failed records none of its checks");
+	// The next run, 70 minutes after the release: no run checked it, so this one judges it.
+	v.w.clock.advance(20 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});
+
+test("N1: a run that stops after filing one check's ticket records no row, and the next run keeps that ticket", async () => {
+	const v = await venture();
+	const { entity, business } = v;
+	// The live site's home page loses its heading as well, so page_loads fails before checkout.
+	const base = v.apps.sites.get("registry.office.internal/qha:base")!;
+	v.apps.sites.set("registry.office.internal/qha:base", { ...base, "index.html": base["index.html"]!.replace(/<h1>/g, "<h2>") });
+	let filed = 0;
+	const dying = { ...v.d, file: async (y: Parameters<typeof v.d.file>[0]) => (++filed === 2 ? Promise.reject(new Error("control died")) : v.d.file(y)) };
+	const at = v.now();
+	await assert.rejects(releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) }).hourly({ entity, at, sites: async () => [{ business, results: await v.live() }] }), /control died/);
+	assert.equal(await ranAt(business, at), 0);
+	v.w.clock.advance(60 * 60_000);
+	const next = await v.hourly();
+	assert.deepEqual(next.failed, [`${business}/page_loads`, `${business}/checkout`]);
+	assert.equal(next.tickets.length, 1, "page_loads keeps the ticket the stopped run filed; checkout files its own");
+	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count), 2);
+});
