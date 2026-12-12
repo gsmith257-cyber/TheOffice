@@ -398,8 +398,7 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	assert.equal(await sqlState(row({ portfolio_committed_cents: committed + 1 })), "23514", "committed capital that is not the ceilings'");
 	assert.equal(await sqlState(row({ concentration: "single_venture" })), "23514", "single_venture while another venture holds capital");
 	// Each limit it records is the one in force, by effectiveLimits' rule, with its source. With nothing set, that is the
-	// default: a setter that set nothing is refused. The database cannot read the operating policy, so it takes a
-	// default's value as recorded; control reads it (plant p20).
+	// default: a setter that set nothing is refused, and so is a default the policy does not hold (the next test).
 	assert.equal(await sqlState(row({ downside_source: "ceo" })), "23514", "a downside source that set nothing");
 	assert.equal(await sqlState(row({ concentration_source: "owner" })), "23514", "a concentration source that set nothing");
 	// The CEO's values in force: the default recorded instead is refused, and a proposal past them is refused.
@@ -424,6 +423,22 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	ok(await byCeo({ field: "concentration_limit_bps", value: null }));
 	assert.equal(await sqlState(row({})), "none");
 	assert.equal(await sqlState(s.admin.query("delete from owner_capital_proposal")), "55000");
+});
+
+test("G-18: with nothing set, the database holds a proposal's default to the operating policy's, which grants.sql writes into owner_capital_default", async () => {
+	const { e, own } = await ownEntity();
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "concentration_limit_bps", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
+	const biz = await eligible(e);
+	await tranche(biz, 10_000);
+	// Probe P1: a low case losing $9,000, recorded against a default of $10,000 the policy does not hold.
+	const f = await option(biz, 10_000, -900_000, e);
+	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
+	const row = { entity: e.entity, business: biz, forecast: f, commitment_cents: 10_000, loss_cents: 900_000, venture_committed_cents: 10_000, portfolio_committed_cents: 10_000, concentration: "single_venture",
+		downside_limit_cents: 1_000_000, downside_source: "default", concentration_limit_bps: defaults.concentration_limit_bps, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString() };
+	assert.equal(await sqlState(insertProposal(row)), "23514", "a downside default the policy does not hold");
+	const within = { ...row, forecast: await option(biz, 10_000, -30_000, e), loss_cents: 30_000, downside_limit_cents: defaults.downside_limit_cents };
+	assert.equal(await sqlState(insertProposal({ ...within, concentration_limit_bps: defaults.concentration_limit_bps + 1 })), "23514", "a concentration default the policy does not hold");
+	assert.equal(await sqlState(insertProposal(within)), "none");
 });
 
 test("G-18: only an operating venture gets a proposal, and its option is the one in the entity's latest capital memo", async () => {

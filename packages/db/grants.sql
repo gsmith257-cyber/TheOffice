@@ -219,6 +219,8 @@ grant select on table objective to office_runner;
 grant select on table obligation to office_console;
 grant select, insert, update (closed_at) on table obligation to office_control;
 grant select on table obligation to office_executor;
+grant select on table owner_capital_default to office_console;
+grant select on table owner_capital_default to office_control;
 grant select on table owner_capital_limit to office_console;
 grant select, insert (entity, field, value, set_by, title, set_at, reason, document) on table owner_capital_limit to office_control;
 grant select on table owner_capital_proposal to office_console;
@@ -489,3 +491,5 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting, needs_action_request = excluded.needs_action_request;
 insert into fan_out_limit (id, children_per_task, tree_depth) values (true, 5, 3)
 on conflict (id) do update set children_per_task = excluded.children_per_task, tree_depth = excluded.tree_depth;
+insert into owner_capital_default (field, value) values ('downside_limit_cents', 50000), ('concentration_limit_bps', 6000)
+on conflict (field) do update set value = excluded.value;

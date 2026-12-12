@@ -109,7 +109,8 @@
 		"simulation_run": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT", "UPDATE (state, code_version, inputs, result, cpu_ms, failure, finished_at)"], "office_console": ["SELECT"]},
 		"simulation_report": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},
 		"owner_capital_limit": {"office_control": ["SELECT", "INSERT (entity, field, value, set_by, title, set_at, reason, document)"], "office_console": ["SELECT"]},
-		"owner_capital_proposal": {"office_control": ["SELECT", "INSERT (entity, business, forecast, commitment_cents, loss_cents, venture_committed_cents, portfolio_committed_cents, concentration, downside_limit_cents, downside_source, concentration_limit_bps, concentration_source, purpose, stop_condition, proposed_by, proposed_at)"], "office_console": ["SELECT"]}
+		"owner_capital_proposal": {"office_control": ["SELECT", "INSERT (entity, business, forecast, commitment_cents, loss_cents, venture_committed_cents, portfolio_committed_cents, concentration, downside_limit_cents, downside_source, concentration_limit_bps, concentration_source, purpose, stop_condition, proposed_by, proposed_at)"], "office_console": ["SELECT"]},
+		"owner_capital_default": {"office_control": ["SELECT"], "office_console": ["SELECT"]}
 	},
 	"functions": {"restore_events": ["office_audit"], "lock_chain_heads": ["office_control", "office_executor"], "append_events": ["office_control"], "objective_verdict": ["office_control"], "checkout_held": ["office_control", "office_console"], "purge_general_events": ["office_audit"]},
 	"action_request_types": ["action.requested", "approval.requested", "approval.decided", "action.transitioned", "capability.issued", "action.executed", "action.ambiguous"],

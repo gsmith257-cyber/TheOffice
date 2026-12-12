@@ -83,11 +83,17 @@ create table owner_capital_proposal (
 		or (venture_committed_cents + commitment_cents)::numeric * 10000 <= concentration_limit_bps::numeric * (portfolio_committed_cents + commitment_cents))
 );
 
+-- Each limit's default, from `ventures.owner_capital` in spec/policy/operating.launch.json: grants.sql writes both rows on
+-- every migration run, as it writes fan_out_limit, and `grants.ts --check` keeps it in step with the policy.
+create table owner_capital_default (
+	field text primary key check (field in ('downside_limit_cents', 'concentration_limit_bps')),
+	value bigint not null check (value >= 0 and (field = 'downside_limit_cents' or value <= 10000))
+);
+
 -- The database checks what it can read: the proposer is the CEO, the option is the venture's latest capital forecast and
 -- gives the commitment and the loss, the committed capital is the tranche ceilings of the entity's ventures that are
 -- not financially closed, and each limit it records is the one in force with its source, by core's effectiveLimits:
--- the owner's latest row when it holds a value, else the CEO's, else the default. The operating policy is not in the
--- database, so a default's value is control's to read.
+-- the owner's latest row when it holds a value, else the CEO's, else the default in owner_capital_default.
 create function owner_capital_proposal_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	f public.forecast;
@@ -102,7 +108,8 @@ begin
 		select l.value, l.title into lim
 		from (select distinct on (title) title, value from owner_capital_limit where entity = new.entity and field = fld order by title, id desc) l
 		where l.value is not null order by l.title = 'owner' desc limit 1;
-		if (found and (val, src) is distinct from (lim.value, lim.title)) or (not found and src <> 'default') then
+		if (found and (val, src) is distinct from (lim.value, lim.title))
+			or (not found and (src <> 'default' or val is distinct from (select d.value from owner_capital_default d where d.field = fld))) then
 			raise exception 'owner-capital proposal %: % is not the limit in force (G-18)', new.business, fld using errcode = '23514';
 		end if;
 	end loop;
