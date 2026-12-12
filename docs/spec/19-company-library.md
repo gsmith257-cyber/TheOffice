@@ -43,7 +43,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 | From | Trigger | To |
 |---|---|---|
 | none | submitted with `submit` | `draft` |
-| `draft` | a reviewer of its kind, never its author, approves it. A legal item also needs counsel's confirmation. | `approved` |
+| `draft` | a reviewer of its kind, never its author, approves it. A legal item also needs counsel's confirmation. A draft older than the item's newest approved version is never approved. | `approved` |
 | `approved` | a newer version is approved | `deprecated` |
 | `approved`, `deprecated` | it is found wrong: a law changed, a license fails, or it misstates a fact | `withdrawn` |
 

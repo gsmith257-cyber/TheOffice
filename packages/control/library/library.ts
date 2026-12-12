@@ -177,6 +177,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		return tx(pool, async (c) => {
 			const v = await versionOf(c, a.item, a.version, true);
 			if (v.status !== "draft") refuse("wrong_state");
+			// An approved version is current (19), so a draft older than one is never approved.
+			const approved = (await c.query("select version from library_version where item = $1 and status = 'approved'", [a.item])).rows;
+			if (approved.some((o) => compareVersions(o.version, a.version) > 0)) refuse("older_than_approved");
 			const reviewer = await roleOf(c, a.role);
 			const author = await roleOf(c, v.author);
 			const confirmed = !!a.counsel && v.files.some((f: { sha256: string }) => f.sha256 === a.counsel!.sha256);

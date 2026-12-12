@@ -307,6 +307,20 @@ test("G-83: a newer approved version supersedes the open update task for the sam
 	assert.equal((await open("open")).rows.length, 2);
 });
 
+const codeOf1 = (w: World, slug: string) => (v: string) => ({ role: w.role("developer@biz_a"), kind: "code", slug, business: null, version: v, title: `Starter ${v}`, description: "A starter.", owner_role: w.role("platform-lead"), license: "MIT", files: [{ path: `gitlab:library/${slug}@v${v}`, sha256: sha256(`${slug}@${v}`) }], provenance: { task: null, from: [] }, at: AT });
+
+test("G-82: a draft older than the item's newest approved version is never approved, in control or the database (PROBE-1)", async () => {
+	const w = await world(s, types.dir);
+	const code = codeOf1(w, "starter");
+	const item = okOf(await w.lib.submit(code("1.0.0"))).item;
+	okOf(await w.lib.submit(code("1.1.0")));
+	okOf(await w.lib.approve({ role: w.role("platform-lead"), item, version: "1.1.0", at: AT }));
+	assert.deepEqual(await w.lib.approve({ role: w.role("platform-lead"), item, version: "1.0.0", at: AT }), { ok: false, reason: "older_than_approved" });
+	await assert.rejects(s.control.query("update library_version set status = 'approved', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("platform-lead")]), /older_than_approved/);
+	const hits = okOf(await w.lib.search({ role: w.role("developer@biz_b"), kind: "code", query: "starter" })).hits;
+	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
+});
+
 test("item cards: each item's ITEM.md in the brain's library/ directory follows its rows, the replay passes over them, and the scan refuses before anything is stored", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
 	try {

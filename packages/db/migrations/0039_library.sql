@@ -77,6 +77,9 @@ begin
 	if old.status <> 'draft' and (new.reviewer, new.counsel, new.approved_at) is distinct from (old.reviewer, old.counsel, old.approved_at) then
 		raise exception 'library %@%: its approval never changes', old.item, old.version using errcode = '23514';
 	end if;
+	if old.status = 'draft' and new.status = 'approved' and exists (select from library_version where item = new.item and status = 'approved' and string_to_array(version, '.')::integer[] > string_to_array(new.version, '.')::integer[]) then
+		raise exception 'library %@%: older_than_approved', new.item, new.version using errcode = '23514';
+	end if;
 	if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists (select from jsonb_array_elements(new.files) f where f ->> 'sha256' = new.counsel ->> 'sha256') then
 		raise exception 'library %@%: legal_unconfirmed', new.item, new.version using errcode = '23514';
 	end if;
