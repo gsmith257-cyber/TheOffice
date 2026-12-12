@@ -23,6 +23,7 @@ import { readFileSync } from "node:fs";
 import type { Action } from "../../core/authority/action.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
 import type { BusinessId } from "../../core/ids.ts";
+import { SEMVER, SLUG } from "../../core/library/library.ts";
 import { type Adapter, type Call, Disallowed, type Effect, type Request } from "../../executor/connector.ts";
 
 // An error answer from GitLab, with its HTTP status: the transport throws it, and the fake answers with it.
@@ -107,7 +108,8 @@ export type CheckConfig = { now: () => number };
 // G-77 and the token and runner rules above, on a request as built. It throws Disallowed, and the executor then sends
 // nothing and records no provider.called row.
 export function check(r: Request, action: Action | null, cfg: CheckConfig = { now: Date.now }): void {
-	if (TAG_ROUTE.test(r.path)) return checkLibrary(r);
+	const tagRoute = TAG_ROUTE.exec(r.path);
+	if (tagRoute) return checkLibrary(r, tagRoute[1]!, tagRoute[2]);
 	const project = projectOf(r);
 	if (project !== null) {
 		const business = businessOf(project);
@@ -174,12 +176,14 @@ export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> }
 // prevents update or deletion; deleting a protected tag needs the Maintainer role and a place in its Allowed to create
 // list, and only through the UI or API) and doc/api/protected_tags.md (create_access_level 0 is No access).
 export const LIBRARY_GROUP = "library";
-const LIBRARY_PATH = /^library\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const TAG = /^v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const TAG_ROUTE = /^\/api\/v4\/projects\/[^/]+\/(?:repository\/tags|protected_tags)(?:\/|$)/;
+// A tag or protected-tag route, with the tag it names, if any. A deeper path names a tag with a slash, which no tag has.
+const TAG_ROUTE = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/(.*))?$/;
 export const libraryPath = (slug: string): string => `${LIBRARY_GROUP}/${slug}`;
 export const tagOf = (version: string): string => `v${version}`;
+// The library's own rules for a slug and a version (packages/core/library).
+const isLibraryProject = (p: string | null): boolean => p !== null && p.startsWith(`${LIBRARY_GROUP}/`) && SLUG.test(p.slice(LIBRARY_GROUP.length + 1));
+const isTag = (t: unknown): t is string => typeof t === "string" && t.startsWith("v") && SEMVER.test(t.slice(1));
 
 export const libraryCalls = {
 	tag: (slug: string, tag: string): Call => ({ operation: "library.tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
@@ -188,22 +192,20 @@ export const libraryCalls = {
 	protectTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.create", params: { project: libraryPath(slug) }, query: {}, body: { name: tag, create_access_level: 0 }, key: `${libraryPath(slug)}@${tag}` }),
 };
 
-function checkLibrary(r: Request): void {
+function checkLibrary(r: Request, route: string, tag: string | undefined): void {
 	const project = projectOf(r);
-	if (project === null || !LIBRARY_PATH.test(project)) throw new Disallowed(`${PROVIDER}: tags are written only in the ${LIBRARY_GROUP} group, not in ${project}`);
+	if (!isLibraryProject(project)) throw new Disallowed(`${PROVIDER}: tags are written only in the ${LIBRARY_GROUP} group, not in ${project}`);
 	if (r.method !== "GET" && r.method !== "POST") throw new Disallowed(`${PROVIDER}: a published library tag and its protection are never deleted or changed`);
-	const m = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(r.path);
-	if (!m) throw new Disallowed(`${PROVIDER}: ${r.method} ${r.path} is not a library tag call`);
-	if (m[2] !== undefined && (r.method !== "GET" || !TAG.test(decodeURIComponent(m[2])))) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>`);
+	if (tag !== undefined && (r.method !== "GET" || !isTag(decodeURIComponent(tag)))) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>`);
 	if (r.method === "GET") return;
 	const b = (r.body ?? {}) as Record<string, unknown>;
-	if (m[1] === "repository/tags") {
+	if (route === "repository/tags") {
 		only(r.body, ["tag_name", "ref"], "a library tag");
-		if (typeof b.tag_name !== "string" || !TAG.test(b.tag_name)) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>, not ${JSON.stringify(b.tag_name)}`);
+		if (!isTag(b.tag_name)) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>, not ${JSON.stringify(b.tag_name)}`);
 		if (typeof b.ref !== "string" || !COMMIT.test(b.ref)) throw new Disallowed(`${PROVIDER}: a library tag is made from a commit id, not ${JSON.stringify(b.ref)}`);
 	} else {
 		only(r.body, ["name", "create_access_level"], "a protected tag");
-		if (typeof b.name !== "string" || !TAG.test(b.name)) throw new Disallowed(`${PROVIDER}: a protected library tag names one v<semver> tag, not ${JSON.stringify(b.name)}`);
+		if (!isTag(b.name)) throw new Disallowed(`${PROVIDER}: a protected library tag names one v<semver> tag, not ${JSON.stringify(b.name)}`);
 		if (b.create_access_level !== 0) throw new Disallowed(`${PROVIDER}: a library tag is protected with create_access_level 0, so nobody may create, move or delete it`);
 	}
 }

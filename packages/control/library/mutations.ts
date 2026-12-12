@@ -14,8 +14,9 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
-// suite: core's library unit tests, or the executor's library tag tests, instead of this package's database tests.
-type Mutation = { name: string; file: string; from: string; to: string; core?: true; suite?: "tags" };
+// The suites a plant can run instead of this package's database tests: a package folder and its test files.
+const SUITES = { core: ["packages/core", ["library/library.test.ts"]], tags: ["packages/executor", ["library/tags.unit.test.ts"]] } as const;
+type Mutation = { name: string; file: string; from: string; to: string; suite?: keyof typeof SUITES };
 
 const CORE = "core/library/library.ts";
 const CONTROL = "control/library/library.ts";
@@ -26,14 +27,14 @@ const TAGS = "executor/library/tags.ts";
 const MANIFEST = "connectors/gitlab/manifest.json";
 const all: Mutation[] = [
 	// G-82: the author never approves its own item.
-	{ name: "core-self-approval", file: CORE, from: `else if (item.reviewer === item.author) out.push({ code: "self_approved" });`, to: "", core: true },
+	{ name: "core-self-approval", file: CORE, from: `else if (item.reviewer === item.author) out.push({ code: "self_approved" });`, to: "", suite: "core" },
 	{ name: "db-self-approval", file: DB, from: "constraint library_version_not_self check (reviewer is distinct from author),", to: "constraint library_version_not_self check (true)," },
 	{ name: "control-any-reviewer", file: CONTROL, from: `if (!REVIEWERS[v.kind as Kind](reviewer, author, v.business)) refuse("not_reviewer");`, to: "" },
 	// G-82: a legal item is approved only with counsel's confirmation of one of its files.
 	{ name: "control-legal-without-counsel", file: CONTROL, from: "const confirmed = !!a.counsel && v.files.some(", to: "const confirmed = true || v.files.some(" },
 	{ name: "db-legal-without-counsel", file: DB, from: "if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists", to: "if false and not exists" },
 	// G-82: versions are semver.
-	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", core: true },
+	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", suite: "core" },
 	// G-81: a reusable result is accepted only with its search record, in control and in the database.
 	{ name: "control-no-search-record", file: TASKS, from: "const reuse = t.reusable_kind && output", to: "const reuse = false && output" },
 	{ name: "db-no-search-record", file: DB, from: "\tif k is null then return new; end if;\n\tp := library_search_problem", to: "\treturn new;\n\tp := library_search_problem" },
@@ -48,8 +49,8 @@ const all: Mutation[] = [
 	{ name: "tags-left-unprotected", file: TAGS, from: "if (!protectedTags.some((p) => p.name === tag)) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
 	{ name: "check-allows-delete", file: GITLAB, from: `if (r.method !== "GET" && r.method !== "POST") throw new Disallowed(`, to: `if (false) throw new Disallowed(`, suite: "tags" },
 	{ name: "manifest-lists-delete", file: MANIFEST, from: `"library.tags.get": {`, to: `"library.tags.delete": { "effect": "write", "method": "DELETE", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags/{tag}" },\n\t\t"library.tags.get": {`, suite: "tags" },
-	{ name: "check-any-tag-name", file: GITLAB, from: "const TAG = /^v(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "const TAG = /^v.+$/;", suite: "tags" },
-	{ name: "check-any-project", file: GITLAB, from: "if (project === null || !LIBRARY_PATH.test(project)) throw", to: "if (project === null) throw", suite: "tags" },
+	{ name: "check-any-tag-name", file: GITLAB, from: `t.startsWith("v") && SEMVER.test(t.slice(1));`, to: `t.startsWith("v");`, suite: "tags" },
+	{ name: "check-any-project", file: GITLAB, from: "if (!isLibraryProject(project)) throw", to: "if (project === null) throw", suite: "tags" },
 	{ name: "check-tag-from-branch", file: GITLAB, from: "if (typeof b.ref !== \"string\" || !COMMIT.test(b.ref)) throw", to: "if (typeof b.ref !== \"string\") throw", suite: "tags" },
 	{ name: "check-any-protection", file: GITLAB, from: "if (b.create_access_level !== 0) throw", to: "if (false) throw", suite: "tags" },
 ];
@@ -68,8 +69,9 @@ function copy(): string {
 }
 
 async function suite(dir: string, m: Mutation): Promise<string | null> {
-	const cwd = join(dir, m.core ? "packages/core" : m.suite === "tags" ? "packages/executor" : "packages/control/library");
-	const files = m.core ? ["library/library.test.ts"] : m.suite === "tags" ? ["library/tags.unit.test.ts"] : readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"));
+	const [folder, tests] = m.suite ? SUITES[m.suite] : ["packages/control/library", null];
+	const cwd = join(dir, folder);
+	const files = tests ?? readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"));
 	try {
 		// The search plant is caught by the Perf test's completeness check, so the Perf test runs here too.
 		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd, env: process.env, maxBuffer: 1 << 26 });

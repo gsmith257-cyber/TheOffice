@@ -318,7 +318,6 @@ test("Result: a second venture launches with the first one's legal templates, br
 		assert.ok(v.ok && v.verdict.via === "reviewer" && v.verdict.accepted, JSON.stringify(v));
 	};
 	const none = (query: string) => ({ query, considered: [], decision: { kind: "new", reason: "the library holds no item of this kind yet" } });
-	const counselOf = (sha: string) => ({ confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-10", sha256: sha });
 
 	// Venture A: PR-14's templates, each confirmed by counsel once, the company brand the CEO approves, and the starter.
 	const aLegal = await w.task("compliance.legal_documents", A, "compliance");
@@ -326,7 +325,7 @@ test("Result: a second venture launches with the first one's legal templates, br
 	for (const t of loadLibrary().templates.values()) {
 		const file = { path: `playbooks/${t.file}`, sha256: sha256(t.text) };
 		const item = ok(await w.lib.submit({ role: w.role("compliance"), kind: "legal", slug: t.id, business: null, version: "1.0.0", title: t.id.replace(/-/g, " "), description: `PR-14's ${t.id} template, which the ${t.check} launch-gate check reads.`, owner_role: w.role("compliance"), license: "company-owned", files: [file], variables: [...t.variables], provenance: { task: aLegal, from: [] }, at: AT })).item;
-		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counselOf(file.sha256), at: AT }));
+		ok(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", counsel: counsel(file.sha256), at: AT }));
 	}
 	const aBrand = await w.task("designer.brand_kit", A, "designer@biz_a");
 	await accepted(aBrand, "designer@biz_a", none("brand kit"));
