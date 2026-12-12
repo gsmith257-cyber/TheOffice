@@ -338,14 +338,14 @@ test("G-18: with a second venture holding committed capital the concentration li
 	assert.equal(alone.comparison.concentration, "single_venture");
 });
 
-test("G-18: the database records a proposal only from the CEO, with its venture's latest option and the tranche ceilings, within the limits it names", async () => {
+test("G-18: the database records a proposal only from the CEO, with its venture's latest option and the tranche ceilings, within the limits in force", async () => {
 	const biz = await eligible();
 	await tranche(biz, 10_000);
 	const old = await option(biz, 10_000, -1_000);
 	const latest = await option(biz, 10_000, -1_000);
 	const committed = Number((await s.admin.query("select coalesce(sum(c.limit_cents), 0) as n from ceiling c join business b on b.id = c.business where b.entity = $1 and c.kind = 'tranche' and not b.research and b.state <> 'financially_closed'", [w.entity])).rows[0].n);
 	const row = (over: Record<string, unknown>) => {
-		const r = { entity: w.entity, business: biz, forecast: latest, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: committed, concentration: "checked", downside_limit_cents: 50_000, downside_source: "default", concentration_limit_bps: 10_000, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString(), ...over };
+		const r = { entity: w.entity, business: biz, forecast: latest, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: committed, concentration: "checked", downside_limit_cents: 50_000, downside_source: "default", concentration_limit_bps: 6_000, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString(), ...over };
 		return s.control.query(`insert into owner_capital_proposal (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
 	};
 	assert.equal(await sqlState(row({})), "none");
@@ -354,9 +354,33 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	assert.equal(await sqlState(row({ loss_cents: 999 })), "23514", "a loss that is not the option's");
 	assert.equal(await sqlState(row({ commitment_cents: 9_999 })), "23514", "an ask that is not the option's");
 	assert.equal(await sqlState(row({ portfolio_committed_cents: committed + 1 })), "23514", "committed capital that is not the ceilings'");
-	assert.equal(await sqlState(row({ downside_limit_cents: 999 })), "23514", "a loss past the limit it names");
-	assert.equal(await sqlState(row({ concentration_limit_bps: 0 })), "23514", "a share past the limit it names");
 	assert.equal(await sqlState(row({ concentration: "single_venture" })), "23514", "single_venture while another venture holds capital");
+	// Each limit it records is the one in force, by effectiveLimits' rule, with its source. With nothing set, that is the
+	// default: a setter that set nothing is refused. The database cannot read the operating policy, so it takes a
+	// default's value as recorded; control reads it (plant p20).
+	assert.equal(await sqlState(row({ downside_source: "ceo" })), "23514", "a downside source that set nothing");
+	assert.equal(await sqlState(row({ concentration_source: "owner" })), "23514", "a concentration source that set nothing");
+	// The CEO's values in force: the default recorded instead is refused, and a proposal past them is refused.
+	const ceoK = { concentration_limit_bps: 10_000, concentration_source: "ceo" };
+	ok(await byCeo({ field: "concentration_limit_bps", value: 10_000 }));
+	assert.equal(await sqlState(row(ceoK)), "none");
+	assert.equal(await sqlState(row({})), "23514", "the default concentration while the CEO's is in force");
+	ok(await byCeo({ value: 999 }));
+	assert.equal(await sqlState(row(ceoK)), "23514", "the default downside while the CEO's is in force");
+	assert.equal(await sqlState(row({ ...ceoK, downside_limit_cents: 999, downside_source: "ceo" })), "23514", "a loss past the limit in force");
+	ok(await byCeo({ value: null }));
+	ok(await byCeo({ field: "concentration_limit_bps", value: 0 }));
+	assert.equal(await sqlState(row({ concentration_limit_bps: 0, concentration_source: "ceo" })), "23514", "a share past the limit in force");
+	// Probe D: the owner's value overrides the CEO's, so a row recording the CEO's or the default is refused.
+	ok(await limits.setByOwner(ownerDoc({ field: "concentration_limit_bps", value: 9_000 })));
+	assert.equal(await sqlState(row({ concentration_limit_bps: 0, concentration_source: "ceo" })), "23514", "the CEO's value under the owner's");
+	assert.equal(await sqlState(row({})), "23514", "the default under the owner's");
+	assert.equal(await sqlState(row({ concentration_limit_bps: 9_000, concentration_source: "owner" })), "none");
+	// The owner's clear lets the CEO's value apply again, and the CEO's clear the default.
+	ok(await limits.setByOwner(ownerDoc({ field: "concentration_limit_bps", value: null })));
+	assert.equal(await sqlState(row({ concentration_limit_bps: 9_000, concentration_source: "owner" })), "23514", "a cleared override");
+	ok(await byCeo({ field: "concentration_limit_bps", value: null }));
+	assert.equal(await sqlState(row({})), "none");
 	assert.equal(await sqlState(s.admin.query("delete from owner_capital_proposal")), "55000");
 });
 

@@ -84,14 +84,28 @@ create table owner_capital_proposal (
 );
 
 -- The database checks what it can read: the proposer is the CEO, the option is the venture's latest capital forecast and
--- gives the commitment and the loss, and the committed capital is the tranche ceilings of the entity's ventures that are
--- not financially closed.
+-- gives the commitment and the loss, the committed capital is the tranche ceilings of the entity's ventures that are
+-- not financially closed, and each limit it records is the one in force with its source, by core's effectiveLimits:
+-- the owner's latest row when it holds a value, else the CEO's, else the default. The operating policy is not in the
+-- database, so a default's value is control's to read.
 create function owner_capital_proposal_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	f public.forecast;
 	mine bigint;
 	all_ventures bigint;
+	fld text;
+	val bigint;
+	src text;
+	lim record;
 begin
+	for fld, val, src in values ('downside_limit_cents', new.downside_limit_cents, new.downside_source), ('concentration_limit_bps', new.concentration_limit_bps, new.concentration_source) loop
+		select l.value, l.title into lim
+		from (select distinct on (title) title, value from owner_capital_limit where entity = new.entity and field = fld order by title, id desc) l
+		where l.value is not null order by l.title = 'owner' desc limit 1;
+		if (found and (val, src) is distinct from (lim.value, lim.title)) or (not found and src <> 'default') then
+			raise exception 'owner-capital proposal %: % is not the limit in force (G-18)', new.business, fld using errcode = '23514';
+		end if;
+	end loop;
 	if not exists (select from role where id = new.proposed_by and name = 'ceo' and business is null) then
 		raise exception 'owner-capital proposal: only the CEO proposes (G-18)' using errcode = '42501';
 	end if;
