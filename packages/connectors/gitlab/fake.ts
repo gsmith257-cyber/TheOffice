@@ -3,7 +3,7 @@
 // project, and a public project is readable by any token; a project runner gets only the jobs of the projects it is
 // assigned to. It keeps projects, tokens, runners, branches, merge requests, pipelines and jobs. `reachable` says
 // whether the VM answers at all: while it says no, every request is lost (NoResponse), as from a deallocated VM.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport } from "../../executor/connector.ts";
 import { GitLabError } from "./gitlab.ts";
 
@@ -15,6 +15,9 @@ type Runner = { id: number; token: string; projects: number[]; locked: boolean; 
 type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string };
 type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[] };
 type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null };
+// A library project's git history (build plan PR-13a): its commits by id, each branch's head, its tags, and its tag
+// protections by exact name, each with its create_access_level.
+type Repo = { commits: Map<string, Record<string, string>>; heads: Map<string, string>; tags: Map<string, string>; protectedTags: Map<string, number> };
 
 export class FakeGitLab implements Transport {
 	readonly version: string;
@@ -28,11 +31,16 @@ export class FakeGitLab implements Transport {
 	readonly received: Request[] = [];
 	reachable: () => boolean = () => true;
 	private next = 100;
+	// The library group, its projects' git histories, and, when given, its own group access token (Maintainer, api).
+	readonly library = { id: 8, path: "library" };
+	readonly repos = new Map<number, Repo>();
 
-	constructor(o: { automationToken: string; version?: string }) {
+	constructor(o: { automationToken: string; version?: string; libraryToken?: string }) {
 		this.version = o.version ?? "17.5.2";
 		this.tokens.push({ id: this.next++, name: "automation", value: o.automationToken, group: this.group.id, project: null, scopes: ["api", "create_runner"], access_level: 50, expires_at: null, revoked: false });
+		if (o.libraryToken) this.tokens.push({ id: this.next++, name: "library", value: o.libraryToken, group: this.library.id, project: null, scopes: ["api"], access_level: 40, expires_at: null, revoked: false });
 	}
+	private groupPath = (namespace: number) => (namespace === this.library.id ? this.library.path : this.group.path);
 
 	// The executor's transport: its automation token is the request's credential.
 	async send(r: Request): Promise<unknown> {
@@ -47,7 +55,7 @@ export class FakeGitLab implements Transport {
 	}
 	private project(ref: string): Project | undefined {
 		const decoded = decodeURIComponent(ref);
-		return /^\d+$/.test(decoded) ? this.projects.get(Number(decoded)) : [...this.projects.values()].find((p) => `${this.group.path}/${p.path}` === decoded);
+		return /^\d+$/.test(decoded) ? this.projects.get(Number(decoded)) : [...this.projects.values()].find((p) => `${this.groupPath(p.namespace)}/${p.path}` === decoded);
 	}
 	// What a token may do in a project: a member's role, or a Guest's read of a public project.
 	private role(t: Token, p: Project): number {
@@ -63,7 +71,7 @@ export class FakeGitLab implements Transport {
 		if (!ok) throw new GitLabError(403, `insufficient_scope ${scope}`);
 		return p;
 	}
-	private json = (p: Project) => ({ id: p.id, path: p.path, path_with_namespace: `${this.group.path}/${p.path}`, namespace: { id: p.namespace }, visibility: p.visibility, archived: p.archived });
+	private json = (p: Project) => ({ id: p.id, path: p.path, path_with_namespace: `${this.groupPath(p.namespace)}/${p.path}`, namespace: { id: p.namespace }, visibility: p.visibility, archived: p.archived });
 
 	// The REST API, for any client: the executor, a sandbox with its project access token, or a runner.
 	async api(credential: string, method: string, path: string, query: Readonly<Record<string, string>> = {}, body: Readonly<Record<string, unknown>> | null = null): Promise<unknown> {
@@ -156,7 +164,99 @@ export class FakeGitLab implements Transport {
 			this.mergeRequests.push(mr);
 			return { iid: mr.iid, project_id: p.id, state: mr.state, pipeline: mr.pipeline === null ? null : { id: mr.pipeline } };
 		}
+		const tags = /^\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(rest);
+		if (tags) return this.tagApi(t, ref, method, tags[1]!, tags[2] === undefined ? null : decodeURIComponent(tags[2]), b);
 		throw new GitLabError(404, "404 Not Found");
+	}
+
+	// Tags and protected tags on a library project, as GitLab answers them (doc/api/tags.md, doc/api/protected_tags.md and
+	// doc/user/project/protected_tags.md): an existing name is never created again; a protected tag is deleted only by a
+	// Maintainer its create_access_level admits, so never under level 0; unprotecting one takes a Maintainer.
+	private tagApi(t: Token, ref: string, method: string, route: string, name: string | null, b: Record<string, any>): unknown {
+		const p = this.visible(t, ref, method === "GET" ? "read_api" : "api", route === "protected_tags" ? 40 : method === "GET" ? 20 : 30);
+		const repo = this.repos.get(p.id);
+		if (!repo) throw new GitLabError(404, "404 Not Found");
+		const role = this.role(t, p);
+		const tagJson = (n: string) => ({ name: n, commit: { id: repo.tags.get(n) }, protected: repo.protectedTags.has(n) });
+		if (route === "repository/tags") {
+			if (method === "GET" && name !== null) {
+				if (!repo.tags.has(name)) throw new GitLabError(404, "404 Tag Not Found");
+				return tagJson(name);
+			}
+			if (method === "POST" && name === null) {
+				const tag = String(b.tag_name);
+				if (repo.tags.has(tag)) throw new GitLabError(400, `Tag ${tag} already exists`);
+				const level = repo.protectedTags.get(tag);
+				if (level !== undefined && (level === 0 || role < level)) throw new GitLabError(403, "You are not allowed to create this tag as it is protected.");
+				const commit = repo.commits.has(String(b.ref)) ? String(b.ref) : repo.heads.get(String(b.ref));
+				if (!commit) throw new GitLabError(400, "Target is invalid");
+				repo.tags.set(tag, commit);
+				return tagJson(tag);
+			}
+			if (method === "DELETE" && name !== null) {
+				if (!repo.tags.has(name)) throw new GitLabError(404, "404 Tag Not Found");
+				const level = repo.protectedTags.get(name);
+				if (level !== undefined && (level === 0 || role < Math.max(level, 40))) throw new GitLabError(403, "You are not allowed to delete this protected tag.");
+				repo.tags.delete(name);
+				return null;
+			}
+		} else {
+			if (method === "GET" && name === null) return [...repo.protectedTags].map(([n, level]) => ({ name: n, create_access_levels: [{ access_level: level }] }));
+			if (method === "POST" && name === null) {
+				const n = String(b.name);
+				if (repo.protectedTags.has(n)) throw new GitLabError(409, `Protected tag '${n}' already exists`);
+				repo.protectedTags.set(n, Number(b.create_access_level ?? 40));
+				return { name: n, create_access_levels: [{ access_level: repo.protectedTags.get(n) }] };
+			}
+			if (method === "DELETE" && name !== null) {
+				if (!repo.protectedTags.delete(name)) throw new GitLabError(404, "404 Not Found");
+				return null;
+			}
+		}
+		throw new GitLabError(404, "404 Not Found");
+	}
+
+	// A library project with its first commit on main, as the operator or a publishing sandbox makes it: the manifest lists
+	// no call that creates one.
+	libraryProject(slug: string, files: Record<string, string>): { id: number; commit: string } {
+		const p: Project = { id: this.next++, path: slug, namespace: this.library.id, visibility: "private", archived: false, branches: new Map() };
+		this.projects.set(p.id, p);
+		this.repos.set(p.id, { commits: new Map(), heads: new Map(), tags: new Map(), protectedTags: new Map() });
+		p.branches.set("main", { ...files });
+		return { id: p.id, commit: this.commit(p, "main", files) };
+	}
+	private commit(p: Project, branch: string, files: Record<string, string>): string {
+		const repo = this.repos.get(p.id)!;
+		const id = createHash("sha1").update(`${p.id}:${repo.commits.size}:${JSON.stringify(files)}`).digest("hex");
+		repo.commits.set(id, { ...files });
+		repo.heads.set(branch, id);
+		return id;
+	}
+
+	// `git push` of a tag, `<commit>:refs/tags/<tag>` or, with commit null, `--delete`. A protected tag is never moved
+	// by a push, and is deleted only through the UI or API.
+	pushTag(credential: string, path: string, tag: string, commit: string | null): void {
+		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
+		const t = this.token(credential);
+		const p = this.visible(t, path, "write_repository", 30);
+		const repo = this.repos.get(p.id);
+		if (!repo) throw new GitLabError(404, "404 Project Not Found");
+		const level = repo.protectedTags.get(tag);
+		if (level !== undefined && commit === null) throw new GitLabError(403, "You can only delete protected tags using the web interface.");
+		if (level !== undefined && repo.tags.has(tag)) throw new GitLabError(403, "You are not allowed to change existing tags on this project.");
+		if (level !== undefined && (level === 0 || this.role(t, p) < level)) throw new GitLabError(403, "You are not allowed to create this tag as it is protected.");
+		if (commit === null) repo.tags.delete(tag);
+		else if (repo.commits.has(commit)) repo.tags.set(tag, commit);
+		else throw new GitLabError(400, "unknown commit");
+	}
+
+	// `git clone --branch <tag>`: the tag's commit and its files.
+	cloneTag(credential: string, path: string, tag: string): { commit: string; files: Record<string, string> } {
+		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
+		const p = this.visible(this.token(credential), path, "read_repository");
+		const commit = this.repos.get(p.id)?.tags.get(tag);
+		if (!commit) throw new GitLabError(404, `Remote branch ${tag} not found`);
+		return { commit, files: { ...this.repos.get(p.id)!.commits.get(commit)! } };
 	}
 
 	private mint(b: Record<string, any>, group: number | null, project: number | null) {
@@ -209,5 +309,6 @@ export class FakeGitLab implements Transport {
 		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
 		const p = this.visible(this.token(credential), path, "write_repository", 30);
 		p.branches.set(branch, { ...files });
+		if (this.repos.has(p.id)) this.commit(p, branch, files);
 	}
 }

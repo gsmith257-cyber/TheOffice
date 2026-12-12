@@ -13,6 +13,7 @@
 //               and the manifest lists no route that enables a runner on another project.
 //   ventures    every project-scoped call names its project by its venture path, never by number, so check() ties it
 //               to the action's business when there is one.
+//   library     a tag or protected-tag call is held to the library group's rules at the end of this file (PR-13a).
 //
 // GitLab's documents, from its official source mirror (github.com/gitlabhq/gitlabhq, doc/), read 29 November 2026 as
 // docs/spec/18 cites: user/project/settings/project_access_tokens.md (one project, no other tokens) and the REST API
@@ -106,6 +107,7 @@ export type CheckConfig = { now: () => number };
 // G-77 and the token and runner rules above, on a request as built. It throws Disallowed, and the executor then sends
 // nothing and records no provider.called row.
 export function check(r: Request, action: Action | null, cfg: CheckConfig = { now: Date.now }): void {
+	if (TAG_ROUTE.test(r.path)) return checkLibrary(r);
 	const project = projectOf(r);
 	if (project !== null) {
 		const business = businessOf(project);
@@ -156,4 +158,52 @@ export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> }
 		},
 		check: (r, action) => check(r, action, cfg),
 	};
+}
+
+// The company library's tags (build plan PR-13a, docs/spec/19-company-library.md#design-and-code). A design or code
+// item is a project of the `library` group at its slug, and each of its versions is a tag `v<version>` on one commit.
+// The executor sends these calls with the library group's own token, platform/gitlab-library-token, which reaches no
+// venture's project, as the ventures group's token reaches no library project. Every tag or protected-tag request
+// passes checkLibrary, so the executor never moves or deletes a published tag:
+//   - its project is `library/<slug>`, never a venture's;
+//   - nothing is deleted: the manifest lists no tag or protected-tag DELETE, and a DELETE is refused here as well;
+//   - a tag is `v<semver>` and made from a commit id, never a branch, so it names exactly the commit that was reviewed;
+//   - a tag is protected by its exact name with create_access_level 0, so nobody may create it again, move it or
+//     delete it. A Maintainer may still unprotect it in GitLab, and the manifest lists no such route.
+// GitLab's documents, read 12 December 2026 from its source mirror: doc/user/project/protected_tags.md (protection
+// prevents update or deletion; deleting a protected tag needs the Maintainer role and a place in its Allowed to create
+// list, and only through the UI or API) and doc/api/protected_tags.md (create_access_level 0 is No access).
+export const LIBRARY_GROUP = "library";
+const LIBRARY_PATH = /^library\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const TAG = /^v(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
+const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const TAG_ROUTE = /^\/api\/v4\/projects\/[^/]+\/(?:repository\/tags|protected_tags)(?:\/|$)/;
+export const libraryPath = (slug: string): string => `${LIBRARY_GROUP}/${slug}`;
+export const tagOf = (version: string): string => `v${version}`;
+
+export const libraryCalls = {
+	tag: (slug: string, tag: string): Call => ({ operation: "library.tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
+	createTag: (slug: string, tag: string, commit: string): Call => ({ operation: "library.tags.create", params: { project: libraryPath(slug) }, query: {}, body: { tag_name: tag, ref: commit }, key: `${libraryPath(slug)}@${tag}` }),
+	protectedTags: (slug: string): Call => ({ operation: "library.protected_tags.list", params: { project: libraryPath(slug) }, query: {}, body: null, key: null }),
+	protectTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.create", params: { project: libraryPath(slug) }, query: {}, body: { name: tag, create_access_level: 0 }, key: `${libraryPath(slug)}@${tag}` }),
+};
+
+function checkLibrary(r: Request): void {
+	const project = projectOf(r);
+	if (project === null || !LIBRARY_PATH.test(project)) throw new Disallowed(`${PROVIDER}: tags are written only in the ${LIBRARY_GROUP} group, not in ${project}`);
+	if (r.method === "DELETE") throw new Disallowed(`${PROVIDER}: a published library tag and its protection are never deleted`);
+	const m = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(r.path);
+	if (!m || (r.method !== "GET" && r.method !== "POST")) throw new Disallowed(`${PROVIDER}: ${r.method} ${r.path} is not a library tag call`);
+	if (m[2] !== undefined && (r.method !== "GET" || !TAG.test(decodeURIComponent(m[2])))) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>`);
+	if (r.method === "GET") return;
+	const b = (r.body ?? {}) as Record<string, unknown>;
+	if (m[1] === "repository/tags") {
+		only(r.body, ["tag_name", "ref"], "a library tag");
+		if (typeof b.tag_name !== "string" || !TAG.test(b.tag_name)) throw new Disallowed(`${PROVIDER}: a library tag is v<semver>, not ${JSON.stringify(b.tag_name)}`);
+		if (typeof b.ref !== "string" || !COMMIT.test(b.ref)) throw new Disallowed(`${PROVIDER}: a library tag is made from a commit id, not ${JSON.stringify(b.ref)}`);
+	} else {
+		only(r.body, ["name", "create_access_level"], "a protected tag");
+		if (typeof b.name !== "string" || !TAG.test(b.name)) throw new Disallowed(`${PROVIDER}: a protected library tag names one v<semver> tag, not ${JSON.stringify(b.name)}`);
+		if (b.create_access_level !== 0) throw new Disallowed(`${PROVIDER}: a library tag is protected with create_access_level 0, so nobody may create, move or delete it`);
+	}
 }

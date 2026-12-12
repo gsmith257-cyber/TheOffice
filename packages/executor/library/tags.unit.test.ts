@@ -1,0 +1,108 @@
+// The library group's tags (build plan PR-13a, Unit: moving or deleting a published tag is refused; gate G-82). Every
+// call goes through `direct`, the executor's request path, with the GitLab connector's check and the library group's
+// own token. Our code refuses first; the fake GitLab, which keeps GitLab's protected-tag rules, refuses again.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
+import { calls, gitlab, HOST, libraryCalls, libraryPath } from "../../connectors/gitlab/gitlab.ts";
+import { newId } from "../../core/ids.ts";
+import { Disallowed, guard, type Request } from "../connector.ts";
+import { direct } from "../infra/send.ts";
+import { libraryTags, tagFile } from "./tags.ts";
+
+const AUTOMATION = "glpat-automation-a";
+const LIBRARY = "glpat-library-a";
+const adapter = gitlab({ now: () => Date.parse("2026-12-12T09:00:00Z") });
+const m = adapter.parsed;
+const enc = (p: string) => encodeURIComponent(p);
+
+function world() {
+	const gl = new FakeGitLab({ automationToken: AUTOMATION, libraryToken: LIBRARY });
+	const send = direct(m, gl, { credential: () => LIBRARY, stopped: () => false, check: adapter.check });
+	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n" });
+	const repo = gl.repos.get(starter.id)!;
+	const writes = () => gl.received.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
+	// A sandbox's git token on the project: a Developer that may push (build plan PR-12e's sandboxes).
+	const developer = async () =>
+		String(((await gl.api(LIBRARY, "POST", `/api/v4/projects/${enc("library/site-starter")}/access_tokens`, {}, { name: "sandbox-a", scopes: ["read_repository", "write_repository"], access_level: 30, expires_at: "2026-12-19" })) as { token: string }).token);
+	return { gl, send, tags: libraryTags(send), starter, repo, writes, developer };
+}
+const raw = (method: Request["method"], path: string, body: Record<string, unknown> | null = null): Request => ({ method, host: HOST, path, query: {}, body, key: null, credential: LIBRARY });
+
+test("publish tags a library project's commit, protects the tag so nobody may create, move or delete it, and a retry sends no write", async () => {
+	const { tags, starter, repo, writes } = world();
+	const r = await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit });
+	assert.deepEqual(r, { ok: true, value: { project: "library/site-starter", tag: "v1.0.0", commit: starter.commit, file: tagFile("site-starter", "1.0.0", starter.commit) } });
+	assert.match(r.ok ? r.value.file.sha256 : "", /^[0-9a-f]{64}$/);
+	assert.equal(repo.tags.get("v1.0.0"), starter.commit);
+	assert.equal(repo.protectedTags.get("v1.0.0"), 0);
+	const sent = writes();
+	assert.deepEqual(sent, [`POST /api/v4/projects/${enc("library/site-starter")}/repository/tags`, `POST /api/v4/projects/${enc("library/site-starter")}/protected_tags`]);
+	assert.deepEqual(await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit }), r);
+	assert.deepEqual(writes(), sent, "a second publish of the same tag at the same commit writes nothing");
+});
+
+test("a publish cut off between the tag and its protection protects it on the retry", async () => {
+	const { send, tags, starter, repo } = world();
+	await send(libraryCalls.createTag("site-starter", "v1.0.0", starter.commit));
+	assert.equal(repo.protectedTags.has("v1.0.0"), false);
+	assert.ok((await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit })).ok);
+	assert.equal(repo.protectedTags.get("v1.0.0"), 0);
+});
+
+test("moving a published tag is refused: our code answers tag_exists and sends nothing, and GitLab refuses the move too", async () => {
+	const { gl, tags, starter, repo, writes, developer } = world();
+	assert.ok((await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit })).ok);
+	const dev = await developer();
+	gl.push(dev, "library/site-starter", "main", { "index.html": "<h1>changed</h1>\n" });
+	const moved = repo.heads.get("main")!;
+	assert.notEqual(moved, starter.commit);
+	const before = writes();
+	assert.deepEqual(await tags.publish({ slug: "site-starter", version: "1.0.0", commit: moved }), { ok: false, reason: "tag_exists", commit: starter.commit });
+	assert.deepEqual(writes(), before, "nothing is written after the read");
+	// The second wall: GitLab itself, reached without our code.
+	const path = `/api/v4/projects/${enc("library/site-starter")}`;
+	await assert.rejects(gl.api(LIBRARY, "POST", `${path}/repository/tags`, {}, { tag_name: "v1.0.0", ref: moved }), { status: 400 });
+	assert.throws(() => gl.pushTag(dev, "library/site-starter", "v1.0.0", moved), /not allowed to change existing tags/);
+	assert.equal(repo.tags.get("v1.0.0"), starter.commit);
+});
+
+test("deleting a published tag is refused: the manifest lists no DELETE, the check refuses one, and GitLab refuses it under create_access_level 0", async () => {
+	const { gl, tags, starter, repo, developer } = world();
+	assert.ok((await tags.publish({ slug: "site-starter", version: "1.0.0", commit: starter.commit })).ok);
+	const path = `/api/v4/projects/${enc("library/site-starter")}`;
+	for (const p of [`${path}/repository/tags/v1.0.0`, `${path}/protected_tags/v1.0.0`]) {
+		assert.throws(() => guard(m, raw("DELETE", p)), Disallowed, "the manifest lists no such route");
+		assert.throws(() => adapter.check!(raw("DELETE", p), null), /never deleted/);
+	}
+	assert.ok(!Object.values(m.operations).some((op) => op.method === "DELETE" && /tags/.test(op.path)));
+	await assert.rejects(gl.api(LIBRARY, "DELETE", `${path}/repository/tags/v1.0.0`), /not allowed to delete this protected tag/);
+	const dev = await developer();
+	assert.throws(() => gl.pushTag(dev, "library/site-starter", "v1.0.0", null), /only delete protected tags using the web interface/);
+	assert.equal(repo.tags.get("v1.0.0"), starter.commit);
+});
+
+test("a tag that is not v<semver>, a tag made from a branch, and a protection anyone may create under are refused before anything leaves", async () => {
+	const { gl, send, tags, starter } = world();
+	for (const version of ["1.0", "01.0.0", "1.0.0-beta", "latest"]) await assert.rejects(tags.publish({ slug: "site-starter", version, commit: starter.commit }), /v<semver>/);
+	await assert.rejects(send(libraryCalls.createTag("site-starter", "v1.0.0", "main")), /commit id/);
+	await assert.rejects(send({ ...libraryCalls.protectTag("site-starter", "v1.0.0"), body: { name: "v1.0.0", create_access_level: 40 } }), /create_access_level 0/);
+	await assert.rejects(send({ ...libraryCalls.protectTag("site-starter", "v1.0.0"), body: { name: "v*", create_access_level: 0 } }), /v<semver>/);
+	assert.deepEqual(gl.received, []);
+});
+
+test("a tag on a non-library project is refused, and each group's token reaches only its own group's projects", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const venture = `/api/v4/projects/${enc(`ventures/${b.toLowerCase()}`)}`;
+	assert.throws(() => adapter.check!(raw("POST", `${venture}/repository/tags`, { tag_name: "v1.0.0", ref: "a".repeat(40) }), null), /only in the library group/);
+	assert.throws(() => adapter.check!(raw("POST", `${venture}/protected_tags`, { name: "v1.0.0", create_access_level: 0 }), null), /only in the library group/);
+	await assert.rejects(send({ ...libraryCalls.tag("site-starter", "v1.0.0"), params: { project: `ventures/${b.toLowerCase()}`, tag: "v1.0.0" } }), /only in the library group/);
+	// A venture call never names a library project, so the ventures token's calls never reach one.
+	await assert.rejects(send({ ...calls.project(b), params: { project: libraryPath("site-starter") } }), /not a venture's project path/);
+	assert.deepEqual(gl.received, []);
+	// And GitLab keeps the two groups apart: neither token sees the other group's projects.
+	await gl.api(AUTOMATION, "POST", "/api/v4/projects", {}, { name: b.toLowerCase(), path: b.toLowerCase(), namespace_id: gl.group.id, visibility: "private" });
+	await assert.rejects(gl.api(AUTOMATION, "GET", `/api/v4/projects/${enc("library/site-starter")}`), { status: 404 });
+	await assert.rejects(gl.api(LIBRARY, "GET", venture), { status: 404 });
+});

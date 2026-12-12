@@ -182,4 +182,8 @@ begin
 end $$;
 create trigger task_acceptance_reuse before insert on task_acceptance for each row when (new.accepted) execute function task_acceptance_reuse();
 
+-- The library group's tag writes are GitLab writes like any other (0035): a provider.called row for one needs its
+-- action request.
+insert into capability_operation values ('gitlab', 'library.tags.create'), ('gitlab', 'library.protected_tags.create');
+
 reset role;
