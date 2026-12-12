@@ -155,6 +155,22 @@ test("G-18: each limit in force is the owner's latest value, else the CEO's, els
 	assert.deepEqual(effectiveLimits(defaults, [set(C, "owner", 5_000, 1), set(C, "owner", null, 2)])[C], { value: 6_000, source: "default", at: null });
 });
 
+test("G-18: a field whose latest owner row no longer verifies holds no limit until the owner signs again, whatever the CEO set", () => {
+	const D = "downside_limit_cents";
+	const C = "concentration_limit_bps";
+	const unverified = (s: LimitSetting): LimitSetting => ({ ...s, unverified: true });
+	const resign = (s: LimitSetting) => ({ value: null, source: "owner_resign_required", at: s.at });
+	// The owner's latest value, or clear, signed with a passkey since removed: neither the CEO's value nor the default.
+	const removed = unverified(set(D, "owner", 30_000, 2));
+	assert.deepEqual(effectiveLimits(defaults, [set(D, "ceo", 40_000, 1), removed])[D], resign(removed));
+	const clear = unverified(set(D, "owner", null, 3));
+	assert.deepEqual(effectiveLimits(defaults, [set(D, "owner", 30_000, 2), clear, set(D, "ceo", 40_000, 4)])[D], resign(clear));
+	// The owner signs again: that row decides. The other field never moved.
+	const again = set(D, "owner", 20_000, 5);
+	const limits = effectiveLimits(defaults, [removed, clear, again]);
+	assert.deepEqual([limits[D], limits[C]], [{ value: 20_000, source: "owner", at: again.at }, { value: 6_000, source: "default", at: null }]);
+});
+
 test("G-18: a limit is whole cents from zero, or basis points from 0 to 10,000, and its change gives a reason of 1 to 500 characters", () => {
 	assert.deepEqual(
 		[0, 1, 50_000, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "1", null].map((v) => validLimit("downside_limit_cents", v)),

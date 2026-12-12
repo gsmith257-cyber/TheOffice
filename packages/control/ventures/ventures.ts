@@ -7,7 +7,7 @@ import type pg from "pg";
 import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import { readMetric, readMetrics, type Reading, type Scope, syncRegistry as syncMetrics } from "../../core/metrics/registry.ts";
-import { type CapitalFacts, type CapitalRefusal, type Comparison, type Limits, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
+import { type CapitalFacts, type CapitalRefusal, type Comparison, type Limit, LIMIT_FIELDS, type LimitField, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
 import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
 import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
@@ -283,8 +283,12 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 
 	// G-18: the CEO proposes more owner cash for this venture. The conditions come from its records, the loss and the ask
 	// from its latest capital memo option, the committed capital from the tranche ceilings, and the limits in force from
-	// their settings. A proposal that passes is recorded, with what it was compared with, and its event.
-	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"]; at: string }): Promise<{ ok: true; proposal: number; comparison: Comparison; limits: Limits } | { ok: false; reasons: CapitalRefusal[] } | Refusal> {
+	// their settings. A proposal that passes is recorded, with what it was compared with, and its event. A limit whose
+	// owner's latest row no longer verifies refuses as owner_resign_required, naming its field: the database still
+	// counts that row, so no proposal passes until the owner signs again.
+	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"]; at: string }): Promise<
+		{ ok: true; proposal: number; comparison: Comparison; limits: Record<LimitField, Limit> } | { ok: false; reasons: CapitalRefusal[] } | { ok: false; reason: "owner_resign_required"; fields: LimitField[] } | Refusal
+	> {
 		return tx(async (c) => {
 			await c.query("select lock_chain_heads()");
 			// More owner cash is a tranche release, which only an operating venture takes (docs/spec/03-domain-model.md).
@@ -302,6 +306,9 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 			).rows[0];
 			if (!cfg.ownerKey) throw new Error("ventures: ownerCapital reads the owner's limits, so it needs cfg.ownerKey");
 			const limits = await limitsInForce(c, x.entity, policy.owner_capital, await ownerKeys(c, cfg.ownerKey, x.entity));
+			const { downside_limit_cents: d, concentration_limit_bps: k } = limits;
+			if (d.source === "owner_resign_required" || k.source === "owner_resign_required")
+				return { ok: false as const, reason: "owner_resign_required" as const, fields: LIMIT_FIELDS.filter((f) => limits[f].source === "owner_resign_required") };
 			const decision = mayProposeOwnerCapital(
 				{
 					paying_customers: await sources.payingCustomers(c, x.business),
@@ -315,11 +322,10 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 					committed: { venture_cents: Number(committed.venture), portfolio_cents: Number(committed.portfolio) },
 				},
 				policy.owner_capital,
-				{ downside_limit_cents: limits.downside_limit_cents.value, concentration_limit_bps: limits.concentration_limit_bps.value },
+				{ downside_limit_cents: d.value, concentration_limit_bps: k.value },
 				x.at,
 			);
 			if (!decision.ok || !option || !x.use) return decision as { ok: false; reasons: CapitalRefusal[] };
-			const { downside_limit_cents: d, concentration_limit_bps: k } = limits;
 			const proposal = Number(
 				(
 					await c.query(
@@ -337,7 +343,7 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 				{ proposal, forecast: option.forecast, commitment_cents: option.commitment_cents, ...decision.comparison, downside_limit_cents: d.value, concentration_limit_bps: k.value },
 				x.by,
 			]);
-			return { ok: true as const, proposal, comparison: decision.comparison, limits };
+			return { ok: true as const, proposal, comparison: decision.comparison, limits: { downside_limit_cents: d, concentration_limit_bps: k } };
 		});
 	}
 

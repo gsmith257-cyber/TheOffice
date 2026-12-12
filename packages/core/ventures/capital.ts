@@ -8,10 +8,14 @@ export type LimitField = (typeof LIMIT_FIELDS)[number];
 // Who may set a limit, in the order their values win: the owner's overrides the CEO's.
 export const LIMIT_SETTERS = ["owner", "ceo"] as const;
 export type LimitSetter = (typeof LIMIT_SETTERS)[number];
-// One row of the append-only settings record, oldest first. A null value clears that setter's own value.
-export type LimitSetting = { field: LimitField; value: number | null; by: LimitSetter; at: string };
+// One row of the append-only settings record, oldest first. A null value clears that setter's own value. An owner's
+// row whose document no longer verifies, forged or signed with a passkey the owner has since removed, is `unverified`.
+export type LimitSetting = { field: LimitField; value: number | null; by: LimitSetter; at: string; unverified?: true };
 export type Limit = { value: number; source: LimitSetter | "default"; at: string | null };
-export type Limits = Record<LimitField, Limit>;
+// A field whose owner's latest row is unverified holds no limit until the owner signs again: the database's proposal
+// trigger still counts that row, so neither the CEO's value nor the default may stand in for it.
+export type Unsigned = { value: null; source: "owner_resign_required"; at: string };
+export type Limits = Record<LimitField, Limit | Unsigned>;
 
 export const isLimitField = (v: unknown): v is LimitField => LIMIT_FIELDS.includes(v as LimitField);
 // Whole cents from zero, or basis points from 0 to 10,000.
@@ -23,7 +27,9 @@ export const validReason = (v: unknown): v is string => typeof v === "string" &&
 // Each limit in force: the owner's latest value, else the CEO's latest value, else the policy's default. A setter's
 // latest row decides for that setter alone, so the owner clearing an override lets the CEO's value or the default apply.
 export function effectiveLimits(defaults: Record<LimitField, number>, settings: readonly LimitSetting[]): Limits {
-	const limit = (field: LimitField): Limit => {
+	const limit = (field: LimitField): Limit | Unsigned => {
+		const own = settings.findLast((x) => x.field === field && x.by === "owner");
+		if (own?.unverified) return { value: null, source: "owner_resign_required", at: own.at };
 		for (const by of LIMIT_SETTERS) {
 			const s = settings.findLast((x) => x.field === field && x.by === by);
 			if (s && s.value !== null) return { value: s.value, source: by, at: s.at };

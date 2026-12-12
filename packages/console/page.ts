@@ -6,7 +6,7 @@ import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
-import { type Limit, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
+import { type Limit, LIMIT_FIELDS, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
 import type { LimitChange } from "../control/ventures/limits.ts";
 import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
 
@@ -153,14 +153,18 @@ export function limitSentence(field: LimitField, v: number | null): string {
 }
 export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csrf: string): Html {
 	const ceo = changes.filter((c) => c.by === "ceo").reverse();
+	// A limit whose latest change of yours no longer verifies is in force for nobody until you sign it again.
+	const resign = LIMIT_FIELDS.filter((f) => limits[f].source === "owner_resign_required").map((f) => LIMIT_NAME[f].toLowerCase());
 	const row = (field: LimitField) => {
 		const l = limits[field];
-		return h`<tr data-limit="${field}"><td><strong>${LIMIT_NAME[field]}</strong><span class="sub">${LIMIT_BOUNDS[field]}</span></td><td class="n" data-label="In force">${limitValue(field, l.value)}</td><td data-label="Set by"><span class="pill${l.source === "owner" ? " ok" : ""}">${SETTER[l.source]}</span></td><td class="when" data-label="Since">${l.at ? when(l.at) : "Launch policy"}</td></tr>`;
+		const [value, setter] = l.source === "owner_resign_required" ? ["None", h`<span class="pill warn">Sign again</span>`] : [limitValue(field, l.value), h`<span class="pill${l.source === "owner" ? " ok" : ""}">${SETTER[l.source]}</span>`];
+		return h`<tr data-limit="${field}"><td><strong>${LIMIT_NAME[field]}</strong><span class="sub">${LIMIT_BOUNDS[field]}</span></td><td class="n" data-label="In force">${value}</td><td data-label="Set by">${setter}</td><td class="when" data-label="Since">${l.at ? when(l.at) : "Launch policy"}</td></tr>`;
 	};
 	const change = (c: LimitChange) =>
 		h`<tr data-change="${String(c.id)}"><td class="when" data-label="When">${when(c.at)}</td><td data-label="Limit">${LIMIT_NAME[c.field]}</td><td class="n" data-label="Value">${c.value === null ? "Cleared" : limitValue(c.field, c.value)}</td><td class="wide" data-label="Reason">${c.reason}</td></tr>`;
 	return h`<section class="panel" aria-labelledby="limits"><h2 id="limits">Owner-capital limits</h2>
 <p class="meta">The CEO may propose more owner cash only within these. Your value overrides the CEO's. Clearing yours lets the CEO's value, or the launch default, apply again.</p>
+${resign.length ? h`<p class="banner refused" role="alert">Your latest change to the ${resign.join(" and ")} ${resign.length === 1 ? "limit no longer verifies" : "limits no longer verify"}: the passkey that signed it was removed, or the signature is not yours. The CEO can propose no more owner cash until you sign the ${resign.join(" and ")} ${resign.length === 1 ? "limit" : "limits"} again, with a value or a clear.</p>` : ""}
 <div class="table-wrap"><table class="limits"><thead><tr><th scope="col">Limit</th><th scope="col">In force</th><th scope="col">Set by</th><th scope="col">Since</th></tr></thead><tbody>${row("downside_limit_cents")}${row("concentration_limit_bps")}</tbody></table></div>
 <h3>Set or clear your value</h3>
 <form method="post" action="/batch/limits/draft" class="grid">${csrfField(csrf)}

@@ -5,8 +5,10 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { canonical } from "../../core/authority/digest.ts";
 import type { OwnerKeys } from "../../core/authority/owner-key.ts";
 import { signDocument } from "../../core/authority/signed.ts";
+import { softPasskey } from "../../core/authority/soft-passkey.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { VenturePolicy } from "../../core/ventures/triggers.ts";
@@ -504,20 +506,46 @@ test("G-18: staleness is per entity and field, a CEO clear leaves the owner's va
 	assert.deepEqual([Number(last.loss_cents), Number(last.venture_committed_cents), Number(last.portfolio_committed_cents)], [0, 10_000, 10_000]);
 });
 
-test("G-18: control reads an owner's row only when its document verifies, so a row the database took with a forged signature sets no limit", async () => {
+test("G-18: a row the database took with a forged signature sets no limit, and its field waits for the owner to sign again", async () => {
 	const { e, own } = await ownEntity();
 	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 20_000 })));
 	const forged = JSON.stringify({ ...JSON.parse(ownerDoc({ entity: e.entity, value: 60_000 })), signature: "Zm9yZ2Vk" });
 	const strangers = ownerDoc({ entity: e.entity, value: 70_000 }, stranger.privateKey);
-	// The database cannot check an ed25519 signature, so both rows go in, and control's reads leave both out.
+	// The database cannot check an ed25519 signature, so both rows go in and its proposal trigger counts the latest.
+	// Control reads neither as a limit: the field holds none until the owner signs again.
 	assert.equal(await sqlState(insertLimit(ownerRow(forged))), "none");
 	assert.equal(await sqlState(insertLimit(ownerRow(strangers))), "none");
 	const d = (await inForce(e.entity)).downside_limit_cents;
-	assert.deepEqual([d.value, d.source], [20_000, "owner"]);
-	assert.deepEqual((await changes(e.entity)).map((c) => c.value), [20_000]);
-	// The comparison reads the same limits: a low case losing $300 is over the owner's $200, not within a forged $600.
+	assert.deepEqual([d.value, d.source], [null, "owner_resign_required"]);
+	assert.deepEqual((await changes(e.entity)).map((c) => [c.value, c.unverified ?? false]), [[20_000, false], [60_000, true], [70_000, true]]);
+	const biz = await eligible(e);
+	await tranche(biz, 10_000);
+	await option(biz, 10_000, -30_000, e);
+	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["downside_limit_cents"] });
+	// The owner signs again: a low case losing $300 is over the owner's $200, not within a forged $600.
+	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 20_000 })));
+	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
+});
+
+test("G-18: an owner row signed with a passkey the owner later removed blocks its field, so control refuses a proposal by name rather than the database by 23514", async () => {
+	const { e, own } = await ownEntity();
+	const a = softPasskey("localhost", "http://localhost:5173", e.entity);
+	await s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'enrolled', $3)", [e.entity, a.passkey.credentialId, signDocument(a.record, owner.privateKey)]);
+	const body = { entity: e.entity, field: "downside_limit_cents", owner: roles.owner, reason: "tighter", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 20_000 };
+	ok(await own.setByOwner(canonical({ ...body, signature: a.sign(canonical(body)) })));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
 	await option(biz, 10_000, -30_000, e);
 	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
+	// Probe P2: the passkey is removed. A $300 loss is within the $500 default, but the database still counts the
+	// owner's $200, so control holds the field for the owner's signature.
+	await s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [
+		e.entity,
+		a.passkey.credentialId,
+		signDocument({ credential_id: a.passkey.credentialId, entity: e.entity, removed_at: new Date().toISOString() }, owner.privateKey),
+	]);
+	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["downside_limit_cents"] });
+	assert.equal((await proposals(biz)).length, 0);
+	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 30_000 })));
+	assert.ok((await propose(biz, roles.ceo as RoleId, e)).ok);
 });

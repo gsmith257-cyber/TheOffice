@@ -36,12 +36,18 @@ const refuse = (reason: LimitRefusal): never => {
 
 // Every change of the entity's limits, oldest first. An owner's row counts only while its document verifies under the
 // owner's keys, as every signed owner read does: the database holds a row to the document, but cannot check the
-// signature.
+// signature, so a row that fails is marked `unverified`, and effectiveLimits holds its field for the owner to sign again.
 export async function limitChanges(c: pg.ClientBase | pg.Pool, entity: LegalEntityId, owner: OwnerKeys): Promise<LimitChange[]> {
 	const rows = (await c.query("select id, field, value, title, set_at, reason, document from owner_capital_limit where entity = $1 order by id", [entity])).rows;
-	return rows
-		.filter((r) => r.title !== "owner" || verifyDocument(r.document, owner, LIMIT_DOCUMENT_KEYS).ok)
-		.map((r) => ({ id: Number(r.id), field: r.field, value: r.value === null ? null : Number(r.value), by: r.title, at: iso(r.set_at), reason: r.reason }));
+	return rows.map((r) => ({
+		id: Number(r.id),
+		field: r.field,
+		value: r.value === null ? null : Number(r.value),
+		by: r.title,
+		at: iso(r.set_at),
+		reason: r.reason,
+		...(r.title === "owner" && !verifyDocument(r.document, owner, LIMIT_DOCUMENT_KEYS).ok ? { unverified: true as const } : {}),
+	}));
 }
 
 export async function limitsInForce(c: pg.ClientBase, entity: LegalEntityId, defaults: Record<LimitField, number>, owner: OwnerKeys): Promise<Limits> {

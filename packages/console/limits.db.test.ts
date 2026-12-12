@@ -95,3 +95,19 @@ test("G-18: the weekly batch shows each limit in force and who set it, the owner
 	assert.equal(sessions.length, 2);
 	assert.ok(sessions.every((e) => typeof e.payload.session?.id === "string"));
 });
+
+// Last in this file: it removes the harness's passkey.
+test("G-18: once the passkey that signed the owner's latest change is removed, the batch marks that limit for signing again, not the CEO's value or the default", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const body = field((await c.post("/batch/limits/draft", { field: "concentration_limit_bps", value: "50", reason: "half at most" })).html, "body");
+	assert.match(row((await c.post("/batch/limits/sign", { body, signature: w.signBody(body) })).html, "concentration_limit_bps"), /^Concentration 50\.00% You /);
+	assert.equal((await ceo("concentration_limit_bps", 7_000, "after the owner")).ok, true);
+	const removal = w.operatorSigns({ credential_id: w.authenticator.passkey.credentialId, entity: w.entity, removed_at: new Date().toISOString() });
+	assert.match((await c.post("/passkey/remove", { document: removal })).html, /Removed\./);
+	// The owner's last downside change, a clear, was signed with the same passkey, so both limits wait for the owner.
+	const page = (await c.get("/batch")).html;
+	assert.match(row(page, "concentration_limit_bps"), /^Concentration None Sign again \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
+	assert.match(row(page, "downside_limit_cents"), /^Downside None Sign again /);
+	assert.match(page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), /The CEO can propose no more owner cash until you sign the downside and concentration limits again/);
+});
