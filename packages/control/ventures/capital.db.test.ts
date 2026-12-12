@@ -222,14 +222,16 @@ test("G-18: the database takes an owner's row only as the document signed, at it
 	const { e, own } = await ownEntity();
 	const doc = (over: Record<string, unknown> = {}) => ownerDoc({ entity: e.entity, value: 1, ...over });
 	const count = async () => (await s.admin.query("select count(*)::int as n from owner_capital_limit where entity = $1", [e.entity])).rows[0].n;
-	const { signature: _, ...unsigned } = JSON.parse(doc());
+	// The unsigned copy and its row come from one document, so the missing signature is the row's only mismatch.
+	const signed = doc();
+	const { signature: _, ...unsigned } = JSON.parse(signed);
 	const mismatches: [Record<string, unknown>, string][] = [
 		[ownerRow(doc({ value: 2 }), { value: 1 }), "a value the document does not hold"],
 		[ownerRow(doc(), { reason: "a reason the owner did not sign" }), "a reason the document does not hold"],
 		[ownerRow(doc({ entity: newId("legal_entity") }), { entity: e.entity }), "a document for another entity"],
 		[ownerRow(doc({ owner: roles.ceo }), { set_by: roles.owner }), "a document naming another role as the owner"],
 		[ownerRow(doc(), { set_at: "2001-01-01T00:00:00Z" }), "a set_at other than the document's signed_at"],
-		[ownerRow(doc(), { document: JSON.stringify(unsigned) }), "a document with no signature"],
+		[ownerRow(signed, { document: JSON.stringify(unsigned) }), "a document with no signature"],
 	];
 	for (const [r, why] of mismatches) assert.equal(await sqlState(insertLimit(r)), "23514", why);
 	assert.equal(await count(), 0);
