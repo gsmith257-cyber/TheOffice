@@ -45,7 +45,7 @@ const all: Mutation[] = [
 	// Reuse before create: the search returns every approved item that matches.
 	{ name: "control-search-skips-approved", file: CONTROL, from: `x.adapt ? ["approved", "deprecated"] : ["approved"]`, to: `x.adapt ? ["approved", "deprecated"] : ["deprecated"]` },
 	// Result: a venture's roles find the company's items.
-	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or $4::text is null or i.business = $4)", to: "($4::text is null or i.business = $4)" },
+	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or i.business = $4 or $7)", to: "(i.business = $4 or $7)" },
 	// Unit and G-82: moving or deleting a published tag is refused, and a tag is v<semver> in the library group only.
 	{ name: "tags-move-published", file: TAGS, from: `if (commit !== x.commit) return { ok: false, reason: "tag_exists", commit: String(commit) };`, to: "", suite: "tags" },
 	{ name: "tags-left-unprotected", file: TAGS, from: "if (protection === null) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
