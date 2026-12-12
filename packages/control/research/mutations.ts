@@ -334,6 +334,9 @@ const all: Mutation[] = [
 	{ name: "incubate: control inserts a bare business", file: "db/migrations/0041_incubate.sql", from: "if current_user = 'office_control' and not new.research and (", to: "if false and (" },
 	{ name: "incubate: an idea in Incubate names no venture", file: "db/migrations/0041_incubate.sql", from: "check (stage not in ('incubate', 'scale') or business is not null);", to: "check (true);" },
 	{ name: "incubate: a material decision without its challenger is stored", file: "db/migrations/0041_incubate.sql", from: "\tcheck (not material or challenger is not null),\n", to: "" },
+	{ name: "f1: the database opens a venture with no fund on the idea's latest pitch", file: "db/migrations/0041_incubate.sql", from: ") = 'fund'\n", to: ") is distinct from 'none'\n" },
+	{ name: "f1: the database reads a decision on a superseded pitch", file: "db/migrations/0041_incubate.sql", from: "where d.pitch = (select max(p.id) from public.pitch p where p.idea = i.id) order by d.id desc limit 1", to: "join public.pitch p on p.id = d.pitch where p.idea = i.id order by d.id desc limit 1" },
+	{ name: "f1: a material decision names a challenger with no challenge", file: "db/migrations/0041_incubate.sql", from: "\tforeign key (pitch, challenger) references funding_challenge\n", to: "\tcheck (true)\n" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and

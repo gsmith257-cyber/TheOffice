@@ -57,7 +57,9 @@ create table funding_decision (
 	decided_by text not null references role,
 	decided_at timestamptz not null,
 	check (not material or challenger is not null),
-	check (not material or outcome = 'fund')
+	check (not material or outcome = 'fund'),
+	-- A material decision names a challenge filed on its pitch. With a null challenger, MATCH SIMPLE skips the key.
+	foreign key (pitch, challenger) references funding_challenge
 );
 create index funding_decision_pitch on funding_decision (pitch, id);
 
@@ -93,12 +95,17 @@ alter table idea add column business text unique references business;
 alter table idea add constraint idea_incubated_business check (stage not in ('incubate', 'scale') or business is not null);
 
 -- No second creation path: a venture control opens commits with the lifecycle's funded transition and the idea that
--- moved into Incubate naming it. The research business is not a venture.
+-- moved into Incubate naming it, whose latest pitch's latest decision is fund. The research business is not a venture.
 create function venture_opened_funded() returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
 	if current_user = 'office_control' and not new.research and (
 		not exists (select from public.venture_transition where business = new.id and from_state = 'none' and event = 'funded' and to_state = 'incubating')
-		or not exists (select from public.idea where business = new.id and stage = 'incubate')
+		or not exists (
+			select from public.idea i where i.business = new.id and i.stage = 'incubate' and (
+				select d.outcome from public.funding_decision d
+				where d.pitch = (select max(p.id) from public.pitch p where p.idea = i.id) order by d.id desc limit 1
+			) = 'fund'
+		)
 	) then
 		raise exception 'business %: a venture opens only from a funded idea moving into Incubate (G-40)', new.id using errcode = '23514';
 	end if;

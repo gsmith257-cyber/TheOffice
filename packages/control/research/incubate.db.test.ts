@@ -269,4 +269,41 @@ test("G-40 database: control opens a venture only with its funded transition and
 	}
 	// An idea in Incubate names its venture.
 	await assert.rejects(s.admin.query("update idea set stage = 'incubate' where id = $1", [x.idea]), { code: "23514" });
+	// A venture with its funded transition and an idea in Incubate naming it, but no fund on the idea's latest pitch:
+	// refused with no decision, with a defer as the latest decision, and with a fund only on a superseded pitch.
+	const m = await memo(x, { [x.idea]: 4_000 });
+	const sideDoor = async () => {
+		const c2 = await s.control.connect();
+		try {
+			await c2.query("begin");
+			const b2 = newId("business");
+			await c2.query("insert into business (id, entity, name) values ($1, $2, 'Side door')", [b2, x.w.entity]);
+			await c2.query("insert into venture_transition (business, from_state, event, to_state, decided_by, at) values ($1, 'none', 'funded', 'incubating', $2, now())", [b2, x.t.ceo.role]);
+			await c2.query("update idea set stage = 'incubate', business = $2 where id = $1", [x.idea, b2]);
+			await c2.query("commit");
+		} catch (e) {
+			await c2.query("rollback");
+			throw e;
+		} finally {
+			c2.release();
+		}
+	};
+	ok(await filePitch(s.control, x.t.lead, pitchOf(x.idea), T1));
+	await assert.rejects(sideDoor(), { code: "23514" });
+	ok(await decide(x, x.idea, m));
+	ok(await decide(x, x.idea, m, "defer"));
+	await assert.rejects(sideDoor(), { code: "23514" });
+	ok(await decide(x, x.idea, m));
+	ok(await filePitch(s.control, x.t.lead, pitchOf(x.idea, { name: "Receipt chaser, revised" }), T1));
+	await assert.rejects(sideDoor(), { code: "23514" });
+	assert.deepEqual(await stageOf(x.idea), { stage: "pitch", business: null });
+	// A material decision names a challenge filed on its pitch, not just a challenger.
+	const latest = (await s.admin.query("select max(id) as id from pitch where idea = $1", [x.idea])).rows[0].id;
+	await assert.rejects(
+		s.admin.query(
+			"insert into funding_decision (pitch, idea, outcome, memo, forecast, tranche_cents, limit_basis_cents, material, challenger, reason, decided_by, decided_at) select $2, idea, 'fund', memo, forecast, tranche_cents, limit_basis_cents, true, $3, reason, decided_by, decided_at from funding_decision where idea = $1 limit 1",
+			[x.idea, latest, x.t.reviewer.role],
+		),
+		{ code: "23503" },
+	);
 });
