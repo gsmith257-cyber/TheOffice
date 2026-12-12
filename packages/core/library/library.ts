@@ -147,6 +147,7 @@ export type CardVersion = {
 	variables: readonly string[];
 	fits: Readonly<Record<string, readonly string[]>>;
 	provenance: { task: string | null; from: readonly string[] };
+	nearest: readonly string[];
 };
 
 // An item's ITEM.md: the frontmatter of its newest approved version, or of its newest version while none is approved,
@@ -158,7 +159,7 @@ export function card(c: { id: string; kind: Kind; slug: string; business: string
 	const head = Object.entries({
 		id: c.id, kind: c.kind, title: v.title, version: v.version, status: v.status, owner_role: v.owner_role, scope: c.business ?? "company",
 		license: v.license, terms_case: v.terms_case, provenance: v.provenance, variables: v.variables, fits: v.fits,
-		approvals: { reviewer: v.reviewer, policy_reviewer: v.policy_reviewer, counsel: v.counsel }, files: v.files,
+		approvals: { reviewer: v.reviewer, policy_reviewer: v.policy_reviewer, counsel: v.counsel }, files: v.files, nearest: v.nearest,
 	}).map(([k, x]) => `${k}: ${JSON.stringify(x)}`);
 	const rows = sorted.map((x) => `| ${x.version} | ${x.status} |`);
 	return `---\n${head.join("\n")}\n---\n\n${v.description.trim()}\n\n## Versions\n\n| Version | Status |\n|---|---|\n${rows.join("\n")}\n`;

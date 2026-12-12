@@ -46,6 +46,8 @@ create table library_version (
 	policy_reviewer text references role,
 	-- A code item lists its dependencies, each with its name, version and licence (control checks each licence).
 	dependencies jsonb check (jsonb_typeof(dependencies) = 'array'),
+	-- The three nearest other items control's search found at submission, which the publisher shows the reviewer.
+	nearest text[] not null default '{}' check (cardinality(nearest) <= 3),
 	primary key (item, version),
 	constraint library_version_not_self check (reviewer is distinct from author and policy_reviewer is distinct from author),
 	constraint library_version_reviewed check ((status = 'draft') = (reviewer is null)),
@@ -78,8 +80,8 @@ begin
 		end if;
 		return new;
 	end if;
-	if (new.item, new.version, new.title, new.description, new.owner_role, new.author, new.license, new.terms_case, new.files, new.variables, new.fits, new.provenance, new.submitted_at, new.states_policy, new.dependencies)
-		is distinct from (old.item, old.version, old.title, old.description, old.owner_role, old.author, old.license, old.terms_case, old.files, old.variables, old.fits, old.provenance, old.submitted_at, old.states_policy, old.dependencies) then
+	if (new.item, new.version, new.title, new.description, new.owner_role, new.author, new.license, new.terms_case, new.files, new.variables, new.fits, new.provenance, new.submitted_at, new.states_policy, new.dependencies, new.nearest)
+		is distinct from (old.item, old.version, old.title, old.description, old.owner_role, old.author, old.license, old.terms_case, old.files, old.variables, old.fits, old.provenance, old.submitted_at, old.states_policy, old.dependencies, old.nearest) then
 		raise exception 'library %@%: a version''s content never changes; submit a new version (G-82)', old.item, old.version using errcode = '23514';
 	end if;
 	-- Compliance's approval of a policy-stating support draft is recorded once, and the draft stays a draft.

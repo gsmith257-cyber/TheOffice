@@ -153,6 +153,35 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	async function versionOf(q: Q, item: string, version: string, lock = false) {
 		return (await q.query(`${VERSION} where v.item = $1 and v.version = $2 and i.entity = $3${lock ? " for update of v" : ""}`, [item, version, entity])).rows[0] ?? refuse("unknown_item");
 	}
+	// A dependency's licence outside the list stands on a terms case of the entity that is decided with an allowing
+	// outcome and whose facts (its case.opened payload) name that dependency and that licence (19, design and code).
+	async function allows(d: { name: string; license: string; terms_case?: string }): Promise<boolean> {
+		const r = await pool.query(
+			`select from compliance_case k join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id and o.entity = $2
+			where k.id = $1 and k.state = 'decided' and o.payload ->> 'dependency' = $3 and o.payload ->> 'license' = $4
+				and (select d.payload ->> 'outcome' from event d where d.type = 'case.decided' and d.payload ->> 'case' = k.id order by d.seq desc limit 1) in ('allow', 'allow_with_conditions')`,
+			[d.terms_case ?? null, entity, d.name, d.license],
+		);
+		return r.rowCount === 1;
+	}
+	// The library search's ranking: the entity's versions of a kind in the given states that a caller of `business` may
+	// read, ranked by the query's words, OR'd. A business's own items show only to its roles and to roles over no
+	// business. A query with no word lists the kind's items by title.
+	async function ranked(q: Q, x: { business: string | null; kind: Kind; query: string; statuses: readonly string[]; limit: number }) {
+		const words = [...new Set(x.query.toLowerCase().match(/[a-z0-9]+/g) ?? [])].slice(0, 32);
+		return (
+			await q.query(
+				`select i.id as item, i.name as slug, i.business, v.version, v.status, v.title, v.description, v.fits,
+					case when $5 = '' then 0 else ts_rank(${DOC}, to_tsquery('english', $5)) end as score
+				from library_item i join library_version v on v.item = i.id
+				where i.entity = $1 and i.kind = $2 and v.status = any($3) and (i.business is null or $4::text is null or i.business = $4)
+					and ($5 = '' or numnode(to_tsquery('english', $5)) = 0 or ${DOC} @@ to_tsquery('english', $5))
+				order by score desc, v.title, i.id, string_to_array(v.version, '.')::integer[] desc
+				limit $6`,
+				[entity, x.kind, x.statuses, x.business, words.join(" | "), x.limit],
+			)
+		).rows;
+	}
 
 	// The item's card from its rows, written to the brain: null, or the brain's refusal. A refused write leaves the rows
 	// as they are, the caller hears of it, and `cards` repairs it.
@@ -187,8 +216,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (!Array.isArray(s.dependencies) || !s.dependencies.every((d) => typeof d === "object" && d !== null && field(d.name) && field(d.version) && field(d.license) && (d.terms_case === undefined || typeof d.terms_case === "string")))
 				refuse("invalid_item", ["a code item lists its dependencies, each with its name, version and licence"]);
 			const outside: string[] = [];
-			for (const d of s.dependencies!)
-				if (!cfg.allowed.includes(d.license) && (await pool.query("select state from compliance_case where id = $1", [d.terms_case ?? null])).rows[0]?.state !== "decided") outside.push(`${d.name}@${d.version}: ${d.license}`);
+			for (const d of s.dependencies!) if (!cfg.allowed.includes(d.license) && !(await allows(d))) outside.push(`${d.name}@${d.version}: ${d.license}`);
 			if (outside.length) refuse("dependency_license_not_allowed", outside);
 		}
 		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
@@ -200,6 +228,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance, s.dependencies ?? []].map((x) => JSON.stringify(x))].join("\n");
 		const found = scan(text);
 		if (found.length) refuse("scan", found);
+		// The publisher shows the reviewer the three nearest other items (19): the library search, as the author would run
+		// it, with the version's title and description.
+		const near = await ranked(pool, { business: author.business, kind: s.kind as Kind, query: `${s.title} ${s.description}`, statuses: ["approved"], limit: 4 });
 		return tx(pool, async (c) => {
 			await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library:${entity}:${s.kind}:${s.business ?? ""}:${s.slug}`]);
 			const existing = (await c.query("select id from library_item where entity = $1 and kind = $2 and coalesce(business, '') = coalesce($3, '') and name = $4", [entity, s.kind, s.business, s.slug])).rows[0]?.id as string | undefined;
@@ -207,13 +238,14 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (!existing) await c.query("insert into library_item (id, name, entity, kind, business) values ($1, $2, $3, $4, $5)", [item, s.slug, entity, s.kind, s.business]);
 			const versions = (await c.query("select version from library_version where item = $1", [item])).rows.map((r) => r.version as string);
 			if (versions.some((v) => compareVersions(v, s.version) >= 0)) refuse("version_not_newer");
+			const nearest = near.map((h) => h.item as string).filter((i) => i !== item).slice(0, 3);
 			await c.query(
-				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies)
-				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null],
+				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies, nearest)
+				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null, nearest],
 			);
-			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug }, s.role);
-			return { item, version: s.version };
+			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug, nearest }, s.role);
+			return { item, version: s.version, nearest };
 		});
 	}
 
@@ -277,12 +309,10 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		approve: async (a: { role: RoleId; item: string; version: string; at: Instant }) => withCard(await run(() => approveIn(a)), (v) => v.item, a.at),
 		withdraw: async (w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) => withCard(await run(() => withdrawIn(w)), (v) => v.item, w.at),
 
-		// The library search (19, reuse before you create): the entity's approved items of a kind that the caller may read,
-		// ranked by the query's words, with deprecated versions too when the caller is adapting. A business's own items
-		// show only to its roles and to roles over no business. Words of the query are OR'd; a query with no word lists the
-		// kind's items by title.
-		// Every search is logged with its caller, business, run, query and hits in order (G-81): a search record cites the
-		// log's id as `search`. A run named is the caller's own run.
+		// The library search (19, reuse before you create): `ranked` over the approved items of a kind that the caller may
+		// read, with deprecated versions too when the caller is adapting. Every search is logged with its caller, business,
+		// run, query and hits in order (G-81): a search record cites the log's id as `search`. A run named is the caller's
+		// own run.
 		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number; run?: string; at?: Instant }) =>
 			run(async () => {
 				const reader = await roleOf(pool, x.role);
@@ -290,22 +320,12 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				if (x.run !== undefined && !(await pool.query("select from agent_run where id = $1 and role = $2 and entity = $3", [x.run, reader.id, entity])).rowCount) refuse("not_your_run");
 				const limit = x.limit ?? 20;
 				if (!Number.isInteger(limit) || limit < 1 || limit > 100) refuse("invalid_limit");
-				const words = [...new Set(x.query.toLowerCase().match(/[a-z0-9]+/g) ?? [])].slice(0, 32);
-				const hits = await pool.query(
-					`select i.id as item, i.name as slug, i.business, v.version, v.status, v.title, v.description, v.fits,
-						case when $5 = '' then 0 else ts_rank(${DOC}, to_tsquery('english', $5)) end as score
-					from library_item i join library_version v on v.item = i.id
-					where i.entity = $1 and i.kind = $2 and v.status = any($3) and (i.business is null or $4::text is null or i.business = $4)
-						and ($5 = '' or numnode(to_tsquery('english', $5)) = 0 or ${DOC} @@ to_tsquery('english', $5))
-					order by score desc, v.title, i.id, string_to_array(v.version, '.')::integer[] desc
-					limit $6`,
-					[entity, x.kind, x.adapt ? ["approved", "deprecated"] : ["approved"], reader.business, words.join(" | "), limit],
-				);
-				const logged = hits.rows.map((h) => ({ item: h.item, version: h.version, status: h.status }));
+				const hits = await ranked(pool, { business: reader.business, kind: x.kind, query: x.query, statuses: x.adapt ? ["approved", "deprecated"] : ["approved"], limit });
+				const logged = hits.map((h) => ({ item: h.item, version: h.version, status: h.status }));
 				const search = (
 					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged), x.at ?? new Date().toISOString()])
 				).rows[0].id as string;
-				return { search: String(search), hits: hits.rows.map((h) => ({ ...h, score: Number(h.score) })) };
+				return { search: String(search), hits: hits.map((h) => ({ ...h, score: Number(h.score) })) };
 			}),
 
 		// A venture takes an approved version (G-83): its task belongs to the business, and a legal template's variables are

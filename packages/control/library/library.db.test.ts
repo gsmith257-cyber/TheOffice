@@ -334,22 +334,57 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
 });
 
-test("G-82: a code item lists its dependencies, each under an allowed licence or a decided terms case (S8)", async () => {
+test("G-82: a code item lists its dependencies, each under an allowed licence or a terms case decided to allow that dependency and licence (S8)", async () => {
 	const w = await world(s, types.dir);
 	const code = (slug: string, dependencies: unknown) => ({ ...codeOf1(w, slug)("1.0.0"), dependencies }) as never;
-	const terms = async (state: string) => {
+	const policy = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
+	const append = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), type, w.entity, w.biz.biz_a, policy, payload, w.role("compliance")]);
+	// A terms case as the compliance module records it: its facts on case.opened, then each decision on case.decided.
+	const terms = async (subject: { dependency: string; license: string }, outcomes: string[], state = outcomes.length ? "decided" : "open") => {
 		const id = newId("compliance_case");
 		await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, $3)", [id, w.biz.biz_a, state]);
+		await append("case.opened", { case: id, reason: "dependency_license", activity: "library", authorities: [], affected: null, review_on: "2027-06-01", ...subject });
+		for (const outcome of outcomes) await append("case.decided", { case: id, outcome, conditions: [], review_on: "2027-06-01", playbooks: [] });
 		return id;
 	};
 	assert.deepEqual(await w.lib.submit(code("a", undefined)), { ok: false, reason: "invalid_item", errors: ["a code item lists its dependencies, each with its name, version and licence"] });
 	assert.deepEqual(await w.lib.submit({ ...legalOf(w, "deps")("1.0.0"), dependencies: [] } as never), { ok: false, reason: "invalid_item", errors: ["only a code item lists dependencies"] });
 	const closed = { name: "closed-lib", version: "2.1.0", license: "LicenseRef-closed" };
-	assert.deepEqual(await w.lib.submit(code("b", [{ name: "left-pad", version: "1.3.0", license: "MIT" }, closed])), { ok: false, reason: "dependency_license_not_allowed", errors: ["closed-lib@2.1.0: LicenseRef-closed"] });
-	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms("open") }])), { ok: false, reason: "dependency_license_not_allowed", errors: ["closed-lib@2.1.0: LicenseRef-closed"] });
-	okOf(await w.lib.submit(code("d", [{ ...closed, terms_case: await terms("decided") }])));
+	const refused = { ok: false, reason: "dependency_license_not_allowed", errors: ["closed-lib@2.1.0: LicenseRef-closed"] };
+	const subject = { dependency: "closed-lib", license: "LicenseRef-closed" };
+	assert.deepEqual(await w.lib.submit(code("b", [{ name: "left-pad", version: "1.3.0", license: "MIT" }, closed])), refused);
+	// An open case, a decided refusal, a case decided to allow something else, and an allowing case reopened and then
+	// refused allow nothing.
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms(subject, []) }])), refused);
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms(subject, ["block"]) }])), refused);
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms({ dependency: "other-lib", license: "LicenseRef-closed" }, ["allow"]) }])), refused);
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms({ dependency: "closed-lib", license: "LicenseRef-other" }, ["allow"]) }])), refused);
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms(subject, ["allow", "block"]) }])), refused);
+	okOf(await w.lib.submit(code("d", [{ ...closed, terms_case: await terms(subject, ["allow_with_conditions"]) }])));
 	okOf(await w.lib.submit(code("e", [])));
 	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
+});
+
+test("G-82: at submit, control stores the three nearest other items of its kind on the version, and the card shows them to the reviewer", async () => {
+	const w = await world(s, types.dir);
+	const written = new Map<string, string>();
+	const lib = library({ pool: s.control, entity: w.entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library, brain: { card: async (c) => (written.set(c.path, c.text), { ok: true }) } });
+	const approved = async (slug: string, title: string, description: string) => {
+		const item = okOf(await lib.submit({ ...codeOf1(w, slug)("1.0.0"), title, description })).item;
+		okOf(await lib.approve({ role: w.role("platform-lead"), item, version: "1.0.0", at: AT }));
+		return item;
+	};
+	const shop = await approved("shop-starter", "Shop starter", "A checkout page with a hosted payment form and a cart.");
+	const pay = await approved("pay-form", "Payment form", "A hosted payment form for a checkout.");
+	const cart = await approved("cart", "Cart", "A cart for a checkout page.");
+	const blog = await approved("blog", "Blog starter", "Posts, tags and a feed.");
+	const store = okOf(await lib.submit({ ...codeOf1(w, "store")("1.0.0"), title: "Store starter", description: "A checkout page with a cart and a hosted payment form." }));
+	assert.deepEqual(new Set(store.nearest), new Set([shop, pay, cart]));
+	assert.deepEqual((await s.admin.query("select nearest from library_version where item = $1", [store.item])).rows[0].nearest, store.nearest);
+	assert.deepEqual(frontmatter(written.get("library/code/store/ITEM.md") ?? "").find(([k]) => k === "nearest"), ["nearest", store.nearest]);
+	// A new version of an item names three other items, never its own.
+	const next = okOf(await lib.submit({ ...codeOf1(w, "shop-starter")("1.1.0"), title: "Shop starter", description: "A checkout page with a hosted payment form and a cart." }));
+	assert.deepEqual(new Set(next.nearest), new Set([pay, cart, blog]));
 });
 
 test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer (PROBE-8)", async () => {
