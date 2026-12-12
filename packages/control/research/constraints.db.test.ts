@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { type BusinessId, type IdeaId, type LegalEntityId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { compose, sections } from "../briefings/briefing.ts";
+import { compose, sections, tokens } from "../briefings/briefing.ts";
 import { projections } from "../briefings/load.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
@@ -169,9 +169,38 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.equal(value((await read(w.entity, T0)).usage).length, 3);
 	assert.ok(n <= (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000, `${n} tokens`);
 	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0), { ok: true, text });
-	// Over its share, the section refuses the run rather than shrink: a policy with half the cap.
-	const half = { ...OPERATING, loop: { ...OPERATING.loop, briefing_max_tokens: OPERATING.loop.briefing_max_tokens / 2 } };
-	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, half), { ok: false, tokens: n, share: (half.loop.briefing_max_tokens * SHARE_BPS) / 10_000 });
+	// Fifteen routes no longer fit as lists. The section folds them into totals, keeps the money and stage figures, and
+	// names the query that lists them.
+	for (const k of "defghijklmno") {
+		const route = `research-${process.pid}-${k}`;
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, reported_at) values ($1, 'codex', $2, $3, $4, $5)", [
+			route,
+			2_000_000 + (process.pid % 100_000) * 10 + k.charCodeAt(0),
+			k === "o" ? 7_000 : null,
+			k === "o" ? hoursAfter(T0, 3 * DAY) : null,
+			k === "o" ? T0 : null,
+		]);
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, department, amount_bps, set_by, set_at) values ($1, $2, 'department', 'research', 5000, $3, now())", [w.entity, route, t.ceo.role]);
+	}
+	const share = (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000;
+	const p = await read(w.entity, T0);
+	const [staffing, usage] = [value(p.staffing), value(p.usage)];
+	assert.equal(staffing.length, 15);
+	assert.ok(tokens(render(p)) > share, `${tokens(render(p))} tokens`);
+	const folded = await researchSection(s.control, w.entity as LegalEntityId, T0);
+	assert.ok(folded.ok, JSON.stringify(folded));
+	assert.ok(tokens(folded.text) <= share);
+	const line = (key: string) => JSON.parse(folded.text.split("\n").find((l) => l.startsWith(`{"${key}"`))!)[key];
+	assert.deepEqual(line("staffing").value, { routes: 15, amount_bps: staffing.reduce((a, r) => a + r.amount_bps, 0), unassigned_bps: staffing.reduce((a, r) => a + r.unassigned_bps, 0) });
+	assert.deepEqual(line("usage").value, { routes: 15, least_left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 7_000, earliest_week_resets_at: hoursAfter(T0, 3 * DAY) });
+	assert.equal(usage.length, 15);
+	assert.match(line("per_route"), /query/);
+	assert.deepEqual(line("fundable_cents"), p.fundable_cents);
+	assert.deepEqual(line("stage_screen"), p.stages.screen);
+	assert.doesNotMatch(folded.text, new RegExp(`research-${process.pid}-o`));
+	// Over its share even folded, the section refuses the run rather than drop a figure: a policy with a fifth of the cap.
+	const small = { ...OPERATING, loop: { ...OPERATING.loop, briefing_max_tokens: OPERATING.loop.briefing_max_tokens / 5 } };
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, small), { ok: false, tokens: tokens(folded.text), share: (small.loop.briefing_max_tokens * SHARE_BPS) / 10_000 });
 });
 
 // An evidence pack for the idea whose launch cost is the one given, every operability line yes.

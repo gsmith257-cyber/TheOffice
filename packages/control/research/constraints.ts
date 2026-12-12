@@ -200,23 +200,35 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 
 const HEADER = "## Research constraints\n\nComputed by control from its records. Each figure names its source and date; not_recorded says what would record it.";
 
-// The section's text: one figure a line.
-export function render(x: Constraints): string {
-	const { stages, policy, ...rest } = x;
+// The per-route staffing and usage lists folded into totals, for a section over its share: the routes, the unassigned
+// allowance summed, the least left before the switch and the earliest reset. The money and stage figures stay whole.
+function folded(x: Constraints) {
+	const staffing = "value" in x.staffing ? { ...x.staffing, value: { routes: x.staffing.value.length, amount_bps: sum(x.staffing.value.map((r) => r.amount_bps)), unassigned_bps: sum(x.staffing.value.map((r) => r.unassigned_bps)) } } : x.staffing;
+	const resets = "value" in x.usage ? x.usage.value.flatMap((r) => (r.week_resets_at ? [r.week_resets_at] : [])).sort() : [];
+	const usage = "value" in x.usage ? { ...x.usage, value: { routes: x.usage.value.length, least_left_before_switch_bps: Math.min(...x.usage.value.map((r) => r.left_before_switch_bps)), earliest_week_resets_at: resets[0] ?? null } } : x.usage;
+	return { ...x, staffing, usage, per_route: "the per-route staffing and usage lists are folded to fit the share: query the research department's staffing allowances and plan usage by route for them" };
+}
+const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+// The section's text: one figure a line, the per-route lists folded into totals if `fold`.
+export function render(x: Constraints, fold = false): string {
+	const { stages, policy, ...rest } = fold ? folded(x) : x;
 	const lines = [...Object.entries(rest).map(([k, v]) => ({ [k]: v })), ...Object.entries(stages).map(([k, v]) => ({ [`stage_${k}`]: v })), { policy }];
 	return [HEADER, lines.map((l) => JSON.stringify(l)).join("\n")].join("\n\n");
 }
 
-// The section for a research run's briefing, read in one read-only snapshot, within its share of the policy's cap.
+// The section for a research run's briefing, read in one read-only snapshot, within its share of the policy's cap: whole
+// if it fits, else folded, else refused.
 export async function researchSection(pool: pg.Pool, entity: LegalEntityId, at: Instant, policy: ConstraintsPolicy = OPERATING): Promise<{ ok: true; text: string } | { ok: false; tokens: number; share: number }> {
 	const c = await pool.connect();
 	try {
 		await c.query("begin isolation level repeatable read read only");
-		const text = render(await researchConstraints(c, entity, policy, at));
+		const x = await researchConstraints(c, entity, policy, at);
 		await c.query("commit");
 		const share = Math.floor((policy.loop.briefing_max_tokens * SHARE_BPS) / 10_000);
-		const size = tokens(text);
-		return size <= share ? { ok: true, text } : { ok: false, tokens: size, share };
+		const [whole, fold] = [render(x), render(x, true)];
+		if (tokens(whole) <= share) return { ok: true, text: whole };
+		return tokens(fold) <= share ? { ok: true, text: fold } : { ok: false, tokens: tokens(fold), share };
 	} catch (e) {
 		await c.query("rollback").catch(() => {});
 		throw e;
