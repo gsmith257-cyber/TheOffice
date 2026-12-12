@@ -331,18 +331,34 @@ test("Unit: QA's release-check findings become tickets by severity, one per open
 	assert.deepEqual(await rows(first.tickets), [["S2", "release_check", "bug", "focus-visible in checkout.html form"], ["S4", "release_check", "bug", "cream-palette in checkout.html"]]);
 
 	// The next check with the same findings keeps their tickets, and a new finding files its own.
-	const again = await check([audit, detector, { rule: "low-contrast", severity: "P2", where: "index.html", summary: "body text at 3.9:1" }]);
+	const again = await check([audit, detector, { rule: "tap-target", severity: "P2", where: "index.html", summary: "the nav links are 18px tall" }]);
 	assert.ok(again.ok);
 	assert.deepEqual(again.tickets.slice(0, 2), [first.tickets[1], first.tickets[0]]);
-	assert.deepEqual(await rows(again.tickets.slice(2)), [["S3", "release_check", "bug", "low-contrast in index.html"]]);
+	assert.deepEqual(await rows(again.tickets.slice(2)), [["S3", "release_check", "bug", "tap-target in index.html"]]);
 	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1 and source = 'release_check'", [business])).rows[0].count), 3);
 
-	// A finding closed as won't fix is no longer open, so the same finding on a later check files a new ticket.
+	// The detector's WCAG AA rule is the audit's P1, "WCAG AA violation. Fix before release": S2 at a warning too.
+	const wcag = await check([{ rule: "low-contrast", severity: "warning", where: "index.html", summary: "body text at 3.9:1" }, { rule: "low-contrast", severity: "P2", where: "signup.html", summary: "labels at 4.1:1" }]);
+	assert.ok(wcag.ok);
+	assert.deepEqual(await rows(wcag.tickets), [["S2", "release_check", "bug", "low-contrast in index.html"], ["S2", "release_check", "bug", "low-contrast in signup.html"]]);
+
+	// A finding the GM closed as won't fix stays closed for the same rule and place: a later check files nothing new.
+	const count = async () => Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count);
 	done(await v.d.wontFix({ entity, ticket: first.tickets[0]!, by: role.gm, reason: "the palette is the brand's", at: v.now() }));
-	const later = await check([detector]);
+	const before = await count();
+	const later = await check([detector, { ...detector, severity: "advisory" }]);
 	assert.ok(later.ok);
-	assert.notEqual(later.tickets[0], first.tickets[0]);
-	assert.deepEqual(await rows(later.tickets), [["S4", "release_check", "bug", "cream-palette in checkout.html"]]);
+	assert.deepEqual(later.tickets, [first.tickets[0], first.tickets[0]]);
+	assert.equal(await count(), before);
+	// Until its severity rises: the same finding as a detector error, S3, files a new ticket, which the next check keeps.
+	const risen = await check([{ ...detector, severity: "error" }]);
+	assert.ok(risen.ok);
+	assert.notEqual(risen.tickets[0], first.tickets[0]);
+	assert.deepEqual(await rows(risen.tickets), [["S3", "release_check", "bug", "cream-palette in checkout.html"]]);
+	const kept = await check([{ ...detector, severity: "error" }, detector]);
+	assert.ok(kept.ok);
+	assert.deepEqual(kept.tickets, [risen.tickets[0], risen.tickets[0]]);
+	assert.equal(await count(), before + 1);
 
 	// A severity outside the table is refused before anything is recorded.
 	const checks = Number((await s.admin.query("select count(*) from preview_check where business = $1", [business])).rows[0].count);

@@ -16,7 +16,7 @@
 
 `release.ts` is `control`'s side of [releases](../../../docs/spec/16-objectives-and-delivery.md#releases):
 
-- `checkPreview` records QA's release check of a commit on its preview revision. Only a QA worker of the venture may, in `control` and in the database. Each finding then becomes a `release_check` ticket by its severity (`FINDING_SEVERITY`: an audit's P0 and P1 are S2, P2 and a detector error S3, P3 and the detector's warnings and advisories S4), or keeps the open ticket for the same rule and place.
+- `checkPreview` records QA's release check of a commit on its preview revision. Only a QA worker of the venture may, in `control` and in the database. Each finding then becomes a `release_check` ticket by its severity (`FINDING_SEVERITY`: an audit's P0 and P1 are S2, P2 and a detector error S3, P3 and the detector's warnings and advisories S4; a WCAG rule in `WCAG_RULES`, `low-contrast`, S2 at any severity). It keeps the open ticket for the same rule and place, or the GM's `wont_fix` closure of it until the finding's severity rises.
 - `hourly` runs every operating venture's synthetic checks, rolls back through the executor's port a release of the last hour that fails one, files a ticket once per open problem, and records each run as `synthetic_run` and `synthetic.checked`. The loop runs it as the `synthetic.hourly` cycle.
 - G-60's four checks are `releaseGate` in `packages/core/authority/release.ts`, which authority applies at submission, at the decision and before it issues the capability. Migration 0038's `release_refusal()` and its `decision_release_gate` trigger hold the same rule for a decision written by any path.
 

@@ -6,7 +6,7 @@
 // what it breaks: the check's own, or checkout when the check names none, since the site's journeys failed with it.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
-import type { Breaks, Severity } from "../../core/tickets/tickets.ts";
+import { type Breaks, SEVERITIES, type Severity } from "../../core/tickets/tickets.ts";
 import type { Delivery } from "./delivery.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
@@ -20,6 +20,11 @@ export type Finding = { rule: string; severity: string; where: string; summary: 
 // minor function, S3; P3 and the detector's warnings and advisories are cosmetic, S4; a detector error is S3. An S1
 // names what it breaks, which only triage decides, so no finding files one.
 export const FINDING_SEVERITY: Readonly<Record<string, Severity>> = { P0: "S2", P1: "S2", P2: "S3", P3: "S4", error: "S3", warning: "S4", advisory: "S4" };
+// The pinned detector's rules that test a WCAG A or AA criterion, whatever severity it reports them at: the audit rates
+// a WCAG AA violation P1, "Fix before release", so each is S2. At 89dd7ea, `detect --list-rules --json` tags only
+// low-contrast so ("Text does not meet WCAG AA contrast requirements"; undersized-ui-text says WCAG sets no floor).
+export const WCAG_RULES: ReadonlySet<string> = new Set(["low-contrast"]);
+export const severityOf = (f: Finding): Severity => (WCAG_RULES.has(f.rule) ? "S2" : FINDING_SEVERITY[f.severity]!);
 const findingKey = (f: Finding) => `${f.rule} in ${f.where}`;
 const badFinding = (f: Finding) =>
 	![f.rule, f.where, f.summary].every((s) => typeof s === "string" && s.trim().length > 0 && s.length <= 200) || !Object.hasOwn(FINDING_SEVERITY, f.severity);
@@ -41,7 +46,8 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	// a QA worker of the venture records one, and only of a preview the executor made: the commit's latest CI read is
 	// green, and its release.previewed event names this revision, <app>--<the commit's first 12 digits>. The database
 	// refuses the same rows. Each finding becomes a ticket by its severity, filed by QA, or keeps the open ticket a check
-	// of an earlier commit filed for the same rule and place.
+	// of an earlier commit filed for the same rule and place, or the won't-fix ticket the GM closed it with, until the
+	// finding's severity rises.
 	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
 		if (x.findings.some(badFinding)) return { ok: false, reason: "bad_finding", message: `a finding names its rule, place and summary, and a severity of ${Object.keys(FINDING_SEVERITY).join(", ")}` };
 		const c = await pool.connect();
@@ -65,8 +71,14 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 					tickets.push(open);
 					continue;
 				}
+				// The GM's won't-fix of the same finding holds until the finding's severity rises above the one it closed at.
+				const closed = (await c.query("select id, evidence from ticket where business = $1 and source = 'release_check' and state = 'wont_fix' and evidence ->> 'finding' = $2 order by id desc limit 1", [x.business, findingKey(f)])).rows[0];
+				if (closed && SEVERITIES.indexOf(severityOf(f)) >= SEVERITIES.indexOf(severityOf(closed.evidence as Finding))) {
+					tickets.push(closed.id);
+					continue;
+				}
 				const filed = await cfg.delivery.fileIn(c, {
-					entity: x.entity, business: x.business, by: x.by, kind: "bug", severity: FINDING_SEVERITY[f.severity]!, breaks: [], summary: `${f.rule}: ${f.summary}`.slice(0, 200),
+					entity: x.entity, business: x.business, by: x.by, kind: "bug", severity: severityOf(f), breaks: [], summary: `${f.rule}: ${f.summary}`.slice(0, 200),
 					source: "release_check", found_by: `release check of ${x.revision}`.slice(0, 200), evidence: { finding: findingKey(f), ...f, preview_check: id, commit: x.commit }, key_result: null, at: x.at,
 				});
 				if (!filed.ok) return await refused(filed);
