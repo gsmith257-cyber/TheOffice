@@ -23,7 +23,7 @@ export const shaOf = (files: Readonly<Record<string, string>>): string => create
 const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
 // The top-level job names of a .gitlab-ci.yml; a file with none is one job.
 const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
-type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string };
+type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string; merged_at?: string };
 
 export class FakeGitLab implements Transport {
 	readonly version: string;
@@ -36,6 +36,8 @@ export class FakeGitLab implements Transport {
 	readonly mergeRequests: MergeRequest[] = [];
 	readonly received: Request[] = [];
 	reachable: () => boolean = () => true;
+	// The clock a merge request's merged_at reads.
+	now: () => number = () => Date.now();
 	private next = 100;
 
 	constructor(o: { automationToken: string; version?: string }) {
@@ -228,7 +230,8 @@ export class FakeGitLab implements Transport {
 			mr.sha = shaOf(p.branches.get(mr.source_branch)!);
 			this.commit(p, mr.target_branch, { ...p.branches.get(mr.source_branch)! });
 			mr.state = "merged";
-			return { iid: mr.iid, state: mr.state, sha: mr.sha, merge_commit_sha: null, squash_commit_sha: null };
+			mr.merged_at = new Date(this.now()).toISOString();
+			return { iid: mr.iid, state: mr.state, sha: mr.sha, merge_commit_sha: null, squash_commit_sha: null, merged_at: mr.merged_at };
 		}
 		const one = /^\/merge_requests\/(\d+)$/.exec(rest);
 		if (method === "GET" && one) {
@@ -236,13 +239,13 @@ export class FakeGitLab implements Transport {
 			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(one[1]));
 			if (!mr) throw new GitLabError(404, "404 Not found");
 			const head = p.branches.get(mr.source_branch);
-			return { iid: mr.iid, state: mr.state, sha: mr.sha ?? (head ? shaOf(head) : null), merge_commit_sha: null, squash_commit_sha: null };
+			return { iid: mr.iid, state: mr.state, sha: mr.sha ?? (head ? shaOf(head) : null), merge_commit_sha: null, squash_commit_sha: null, merged_at: mr.merged_at ?? null };
 		}
 		if (method === "GET" && rest === "/repository/compare") {
 			const p = this.visible(t, ref, "read_api", 20);
 			if (!p.commits?.has(String(query.from)) || !p.commits.has(String(query.to))) throw new GitLabError(404, "404 Ref Not Found");
 			const from = this.ancestry(p, String(query.from));
-			return { commits: [...this.ancestry(p, String(query.to))].filter((c) => !from.has(c)).map((id) => ({ id })), compare_same_ref: query.from === query.to };
+			return { commits: [...this.ancestry(p, String(query.to))].filter((c) => !from.has(c)).map((id) => ({ id })), compare_timeout: false, compare_same_ref: query.from === query.to };
 		}
 		throw new GitLabError(404, "404 Not Found");
 	}

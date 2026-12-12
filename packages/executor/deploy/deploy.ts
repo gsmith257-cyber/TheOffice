@@ -90,10 +90,16 @@ export function deployer(cfg: {
 		// The commit the merge put on the target branch: the merge commit, else the squashed commit, else, for a
 		// fast-forward merge, the source branch's head. GitLab documents merge_commit_sha as null and squash_commit_sha as
 		// empty when there is none (doc/api/merge_requests.md, read 12 December 2026), so an empty string counts as none.
-		const mr = (await cfg.gitlab(ciCalls.mergeRequest(x.business, x.merge_request))) as { state?: string; merge_commit_sha?: string | null; squash_commit_sha?: string | null; sha?: string | null };
+		const mr = (await cfg.gitlab(ciCalls.mergeRequest(x.business, x.merge_request))) as { state?: string; merge_commit_sha?: string | null; squash_commit_sha?: string | null; sha?: string | null; merged_at?: string | null };
 		const merged = mr.state === "merged" ? mr.merge_commit_sha || mr.squash_commit_sha || mr.sha || null : null;
-		const fixed = merged !== null && ((await cfg.gitlab(ciCalls.compare(x.business, x.commit, merged))) as { commits?: unknown[] }).commits?.length === 0;
-		await cfg.record({ type: "fix.read", business: x.business, payload: { ticket: x.ticket, merge_request: x.merge_request, commit: x.commit, merge_commit: merged, fixed, at: iso() } });
+		// When the merge happened, which control holds against the ticket's filing: a merge request merged before the ticket
+		// was filed fixes nothing it names. A merged read without it fixes nothing either.
+		const merged_at = merged !== null && typeof mr.merged_at === "string" && !Number.isNaN(Date.parse(mr.merged_at)) ? mr.merged_at : null;
+		// A compare that timed out may list only some commits (compare_timeout, doc/api/repositories.md at 17.5), so it
+		// proves nothing.
+		const compared = merged_at === null ? null : ((await cfg.gitlab(ciCalls.compare(x.business, x.commit, merged!))) as { commits?: unknown[]; compare_timeout?: boolean });
+		const fixed = compared !== null && compared.compare_timeout === false && compared.commits?.length === 0;
+		await cfg.record({ type: "fix.read", business: x.business, payload: { ticket: x.ticket, merge_request: x.merge_request, commit: x.commit, merge_commit: merged, merged_at, fixed, at: iso() } });
 		return { fixed, merge_commit: merged };
 	}
 

@@ -338,7 +338,14 @@ export function authority(cfg: Config) {
 		const open = (
 			await c.query(
 				`select t.id from ticket t where t.business = $1 and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')
-				and not (t.id = any($2) and t.state = 'in_review' and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = $3 and f.fixed and t.pull_request = '!' || f.merge_request)) order by t.id`,
+				and not (t.id = any($2) and t.state = 'in_review' and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = $3 and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at > t.filed_at)) order by t.id`,
+				[a.business, a.fixes, a.commit],
+			)
+		).rows;
+		const predates = (
+			await c.query(
+				`select distinct t.id from ticket t join fix_merge f on f.ticket = t.id and f.business = t.business where t.business = $1 and t.severity in ('S1', 'S2') and t.state = 'in_review' and t.id = any($2)
+				and f.release_commit = $3 and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at <= t.filed_at order by t.id`,
 				[a.business, a.fixes, a.commit],
 			)
 		).rows;
@@ -346,6 +353,7 @@ export function authority(cfg: Config) {
 			ci: ci ? { pipeline: Number(ci.pipeline), green: ci.green === true } : null,
 			preview: preview ? { id: String(preview.id), passed: preview.passed === true } : null,
 			open_s1_s2: open.map((r) => String(r.id)),
+			fix_predates: predates.map((r) => String(r.id)),
 			rollback: a.rollback,
 			revision: a.revision,
 			serving: serving ? String(serving.revision) : null,

@@ -112,8 +112,12 @@ async function venture() {
 		}
 		return w.gl.pipelines.at(-1)!.sha!;
 	};
-	// The change's merge request !iid merged into main.
-	const merge = (iid: number) => w.gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${iid}/merge`, {}, {});
+	// The change's merge request !iid merged into main, a minute later, on the world's clock.
+	w.gl.now = w.clock.now;
+	const merge = (iid: number) => {
+		w.clock.advance(60_000);
+		return w.gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${iid}/merge`, {}, {});
+	};
 
 	// Container Apps: the app's live revision serves the site with the fixture bug, a checkout page without its price.
 	const apps = new FakeContainerApps(ARM_TOKEN, w.clock.now);
@@ -222,7 +226,7 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	await v.merge(2);
 	assert.deepEqual(await v.dep.readFix({ business, ticket, merge_request: 2, commit: red }), { fixed: false, merge_commit: fix });
 	assert.deepEqual(await named(), blocked, "merged, but the read was of another commit, which the merge is not in");
-	const read = (mr: number, commit: string) => s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, fixed, read_at) values ($1, $2, $3, $4, $4, true, now())", [business, ticket, mr, commit]);
+	const read = (mr: number, commit: string) => s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, merged_at, fixed, read_at) values ($1, $2, $3, $4, $4, $5, true, now())", [business, ticket, mr, commit, v.now()]);
 	await read(3, fix);
 	assert.deepEqual(await named(), blocked, "a merged read of a merge request other than the ticket's !2");
 	await read(2, red);
@@ -719,4 +723,32 @@ test("N3: a release whose rollback is not the revision serving is refused by con
 	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "bad_rollback_revision", detail: `${revisionOf(APP, fix)} is not the revision serving ${APP}, qha-web--base` });
 	assert.equal(v.switches(), sent);
 	assert.equal(await calledRows(r2.request), 0, "nothing was claimed");
+});
+
+test("N4: a merge request merged before its ticket was filed fixes nothing, and readFix trusts no compare that timed out", async () => {
+	const v = await venture();
+	const { entity, business, role } = v;
+	// An unrelated change, merged as !1 a minute before the checkout bug is found.
+	const other = await v.change({ "about.html": "<p>About</p>\n" });
+	await v.merge(1);
+	v.w.clock.advance(60_000);
+	await v.hourly();
+	const t = (await s.admin.query("select id from ticket where business = $1", [business])).rows[0].id as string;
+	done(await v.d.triage({ entity, ticket: t, by: role.qa, severity: "S1", breaks: ["checkout"], owner: role.dev, at: v.now() }));
+	done(await v.d.claim({ entity, ticket: t, by: role.dev, at: v.now() }));
+	done(await v.d.openReview({ entity, ticket: t, by: role.dev, pull_request: "!1", at: v.now() }));
+	assert.equal((await v.dep.readFix({ business, ticket: t, merge_request: 1, commit: other })).fixed, true, "merged into the release commit");
+	v.apps.sites.set("registry.office.internal/qha:other", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
+	assert.equal((await v.dep.preview({ business, app: APP, commit: other, image: "registry.office.internal/qha:other" })).ok, true);
+	done(await v.rel.checkPreview({ entity, business, commit: other, revision: revisionOf(APP, other), by: role.qa, passed: true, findings: [], at: v.now() }));
+	const draft = { commit: other, image: "registry.office.internal/qha:other", rollback: "qha-web--base", fixes: [t] };
+	assert.equal(reason(await v.a.submit({ requester: role.dev, task: v.task, draft: v.draft(draft), at: v.now() })), "fix_predates_ticket");
+	assert.equal((await s.control.query("select release_refusal($1::jsonb) as why", [{ ...v.draft(draft), revision: revisionOf(APP, other) }])).rows[0].why, "fix_predates_ticket");
+
+	// GitLab's compare stopped early: its commits list may be partial, so the read finds nothing fixed.
+	const timedOut = deployerOf(v, async (c) => {
+		const got = await v.w.glSend(c);
+		return c.operation === "repository.compare" ? { ...(got as object), compare_timeout: true } : got;
+	});
+	assert.equal((await timedOut.readFix({ business, ticket: t, merge_request: 1, commit: other })).fixed, false);
 });

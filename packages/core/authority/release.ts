@@ -13,6 +13,9 @@ export type ReleaseFacts = {
 	// `fixes`, in review, and their merge request read merged into the release commit (fix_merge), so a fix can ship
 	// past the ticket it fixes.
 	open_s1_s2: readonly string[];
+	// Of those, the ones the release names in `fixes`, in review, whose merge request was read merged into the release
+	// commit but merged before the ticket was filed, so it fixes nothing the ticket names.
+	fix_predates: readonly string[];
 	rollback: string | null;
 	revision: string;
 	// The revision of the app's latest release.deployed that is not rolled back, other than this release's own, or null
@@ -22,11 +25,12 @@ export type ReleaseFacts = {
 
 // bad_revision: the database's release_refusal() on a stored action whose revision is not revisionOf its app and commit;
 // control derives the revision itself, so releaseGate never returns it.
-export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "open_ticket" | "no_rollback" | "bad_revision" | "bad_rollback_revision";
+export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "fix_predates_ticket" | "open_ticket" | "no_rollback" | "bad_revision" | "bad_rollback_revision";
 
 export function releaseGate(f: ReleaseFacts): ReleaseRefusal | null {
 	if (!f.ci?.green) return "ci_not_green";
 	if (!f.preview?.passed) return "no_preview_pass";
+	if (f.fix_predates.length) return "fix_predates_ticket";
 	if (f.open_s1_s2.length) return "open_ticket";
 	if (!f.rollback || f.rollback === f.revision) return "no_rollback";
 	if (f.serving !== null && f.rollback !== f.serving) return "bad_rollback_revision";

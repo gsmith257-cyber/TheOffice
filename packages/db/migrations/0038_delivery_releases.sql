@@ -89,7 +89,9 @@ create table fix_merge (
 	merge_request bigint not null check (merge_request > 0),
 	release_commit text not null check (release_commit ~ '^[0-9a-f]{40}$'),
 	merge_commit text check (merge_commit ~ '^[0-9a-f]{40}$'),
-	fixed boolean not null check (not fixed or merge_commit is not null),
+	-- GitLab's merged_at: a merge request merged before the ticket was filed fixes nothing the ticket names.
+	merged_at timestamptz,
+	fixed boolean not null check (not fixed or (merge_commit is not null and merged_at is not null)),
 	read_at timestamptz not null
 );
 create index fix_merge_ticket on fix_merge (ticket, release_commit);
@@ -100,14 +102,17 @@ create index fix_merge_ticket on fix_merge (ticket, release_commit);
 -- digits>: the rollback is not it, and a stored revision that differs is refused. Tickets carry their venture and no
 -- narrower component, so the release's scope is its venture. A
 -- ticket the release fixes does not block it: named in its `fixes`, in review, its pull request the merge request
--- !<iid>, and a fix_merge read of that merge request found it merged into the release commit. Security definer, so the executor,
+-- !<iid>, and a fix_merge read of that merge request found it merged into the release commit after the ticket was filed;
+-- merged before, it is fix_predates_ticket. Security definer, so the executor,
 -- which reads no ticket, can run it inside the transaction that claims a release's capability (record.ts).
 create function release_refusal(a jsonb) returns text language sql stable security definer set search_path = public, pg_temp as $$
 	select case
 		when coalesce((select c.green from ci_result c where c.business = a ->> 'business' and c.commit_sha = a ->> 'commit' order by c.id desc limit 1), false) is not true then 'ci_not_green'
 		when coalesce((select p.passed from preview_check p where p.business = a ->> 'business' and p.commit_sha = a ->> 'commit' order by p.id desc limit 1), false) is not true then 'no_preview_pass'
+		when exists (select from ticket t join fix_merge f on f.ticket = t.id and f.business = t.business where t.business = a ->> 'business' and t.severity in ('S1', 'S2') and t.state = 'in_review'
+			and a -> 'fixes' ? t.id and f.release_commit = a ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at <= t.filed_at) then 'fix_predates_ticket'
 		when exists (select from ticket t where t.business = a ->> 'business' and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')
-			and not (t.state = 'in_review' and a -> 'fixes' ? t.id and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = a ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request))) then 'open_ticket'
+			and not (t.state = 'in_review' and a -> 'fixes' ? t.id and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = a ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at > t.filed_at))) then 'open_ticket'
 		when coalesce(a ->> 'rollback', '') = '' or a ->> 'rollback' = (a ->> 'app') || '--' || left(a ->> 'commit', 12) then 'no_rollback'
 		when a ->> 'revision' is distinct from (a ->> 'app') || '--' || left(a ->> 'commit', 12) then 'bad_revision'
 		when a ->> 'rollback' <> coalesce((select d.payload ->> 'revision' from event d where d.type = 'release.deployed' and d.business = a ->> 'business' and d.payload ->> 'app' = a ->> 'app'
