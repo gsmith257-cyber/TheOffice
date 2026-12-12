@@ -353,7 +353,7 @@ export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: 
 
 // G-84: the CEO argues for an idea whose launch cost is over what the constraints allow, with a reason and the most it
 // allows, while the idea is in Screen or Model. The override names the record the cost came from, which must be the
-// idea's current one (`costRecord`), and counts only for that stage and record; the latest for them counts.
+// idea's current one (`costRecord`), and counts only for that record; the latest for it counts.
 export async function overrideBudget(pool: pg.Pool, ctx: Ctx, r: { idea: IdeaId; record: string; up_to_cents: number; reason: string }, _at: Instant): Promise<Result<IdeaId>> {
 	if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0) return { ok: false, reason: "invalid_field", field: "up_to_cents" };
 	if (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };

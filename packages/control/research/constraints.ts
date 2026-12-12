@@ -16,7 +16,7 @@ import { IN_STAGE, Refusal, type ResearchPolicy } from "./research.ts";
 
 // The skills of the research team, whose runs carry the section (docs/spec/10-research-and-ventures.md#the-research-team).
 export const RESEARCH_SKILLS: readonly string[] = ["research-lead", "creative", "market-researcher", "pattern-analyst", "quant-analyst", "simulation-analyst"];
-// The section's share of loop.briefing_max_tokens: 2,000 tokens at launch.
+// The section's share of the briefing cap in force: 2,000 tokens of launch's loop.briefing_max_tokens.
 export const SHARE_BPS = 2500;
 // A treasury review runs weekly (docs/spec/05-treasury.md#treasury-review), so one older than this is stale.
 export const REVIEW_STALE_DAYS = 7;
@@ -241,8 +241,9 @@ export async function researchSection(
 		const x = await researchConstraints(c, entity, policy, at);
 		await c.query("commit");
 		const share = Math.floor((cap * SHARE_BPS) / 10_000);
-		const [whole, fold] = [render(x), render(x, true)];
+		const whole = render(x);
 		if (tokens(whole) <= share) return { ok: true, text: whole };
+		const fold = render(x, true);
 		return tokens(fold) <= share ? { ok: true, text: fold } : { ok: false, tokens: tokens(fold), share };
 	} catch (e) {
 		await c.query("rollback").catch(() => {});
