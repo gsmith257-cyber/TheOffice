@@ -116,9 +116,12 @@ export function deployer(cfg: {
 		if (refused) return { ok: false, reason: "refused_by_control", detail: refused };
 		if (!(await readCi(a.business, a.commit)).green) return { ok: false, reason: "ci_not_green" };
 		const r = ref(a.business, a.app);
-		const { names } = await revisionsOf(r);
+		const { names, serving } = await revisionsOf(r);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
 		if (!names.includes(a.rollback ?? "")) return { ok: false, reason: "no_rollback_revision", detail: `${a.rollback} is no revision of ${a.app}` };
+		// The rollback brings back what serves now, not an older revision a later release replaced. A release whose own
+		// revision serves is a replay, which its claim refuses.
+		if (serving !== a.revision && a.rollback !== serving) return { ok: false, reason: "bad_rollback_revision", detail: `${a.rollback} is not the revision serving ${a.app}, ${serving ?? "none (traffic is split)"}` };
 		const call = switchTo(r, a.revision, v.value.idempotency_key);
 		const claim = { capability: v.value.capability, nonce: v.value.nonce };
 		const unclaimed = await cfg.called({ business: a.business, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });

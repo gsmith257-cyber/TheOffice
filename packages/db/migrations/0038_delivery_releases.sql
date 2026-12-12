@@ -94,8 +94,9 @@ create table fix_merge (
 );
 create index fix_merge_ticket on fix_merge (ticket, release_commit);
 
--- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, open_ticket, no_rollback and
--- bad_revision that holds, or null. The revision is derived as core's revisionOf does, <app>--<the commit's first 12
+-- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, open_ticket, no_rollback,
+-- bad_revision and bad_rollback_revision that holds, or null. The rollback is the revision of the app's latest
+-- release.deployed that is not rolled back, other than the release's own, when the app has one. The revision is derived as core's revisionOf does, <app>--<the commit's first 12
 -- digits>: the rollback is not it, and a stored revision that differs is refused. Tickets carry their venture and no
 -- narrower component, so the release's scope is its venture. A
 -- ticket the release fixes does not block it: named in its `fixes`, in review, its pull request the merge request
@@ -109,6 +110,10 @@ create function release_refusal(a jsonb) returns text language sql stable securi
 			and not (t.state = 'in_review' and a -> 'fixes' ? t.id and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = a ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request))) then 'open_ticket'
 		when coalesce(a ->> 'rollback', '') = '' or a ->> 'rollback' = (a ->> 'app') || '--' || left(a ->> 'commit', 12) then 'no_rollback'
 		when a ->> 'revision' is distinct from (a ->> 'app') || '--' || left(a ->> 'commit', 12) then 'bad_revision'
+		when a ->> 'rollback' <> coalesce((select d.payload ->> 'revision' from event d where d.type = 'release.deployed' and d.business = a ->> 'business' and d.payload ->> 'app' = a ->> 'app'
+			and d.payload ->> 'revision' <> a ->> 'revision'
+			and not exists (select from event b where b.type = 'release.rolled_back' and b.business = a ->> 'business' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
+			order by d.seq desc limit 1), a ->> 'rollback') then 'bad_rollback_revision'
 	end
 $$;
 

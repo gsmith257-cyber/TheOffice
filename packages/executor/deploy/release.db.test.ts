@@ -704,3 +704,19 @@ test("N2: a rollback that finds its release already rolled back when it records 
 	assert.equal(v.switches(), sent, "the second rollback sends nothing");
 	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r2.request])).rows[0].count), 1);
 });
+
+test("N3: a release whose rollback is not the revision serving is refused by control, by the database and by the executor", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	const { role } = v;
+	// r1 serves. A release that names the first revision, whose checkout bug r1 fixed, as its rollback.
+	const older = { commit: r2.action.commit, image: "registry.office.internal/qha:bad", rollback: "qha-web--base", fixes: [] };
+	assert.equal(reason(await v.a.submit({ requester: role.dev, task: v.task, draft: v.draft(older), at: v.now() })), "bad_rollback_revision");
+	assert.equal((await s.control.query("select release_refusal($1::jsonb) as why", [{ ...r2.action, rollback: "qha-web--base" }])).rows[0].why, "bad_rollback_revision");
+	assert.equal((await s.control.query("select release_refusal($1::jsonb) as why", [r2.action])).rows[0].why, null);
+	// The executor reads the app's traffic itself: on the first revision, not the r1 that r2 names, it refuses r2.
+	v.apps.apps.get(APP)!.traffic = [{ revisionName: "qha-web--base", weight: 100 }];
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "bad_rollback_revision", detail: `${revisionOf(APP, fix)} is not the revision serving ${APP}, qha-web--base` });
+	assert.equal(v.switches(), sent);
+	assert.equal(await calledRows(r2.request), 0, "nothing was claimed");
+});

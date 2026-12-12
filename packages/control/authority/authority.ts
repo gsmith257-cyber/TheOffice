@@ -326,7 +326,13 @@ export function authority(cfg: Config) {
 	// G-60's facts for a release (PR-12e): the commit's latest pipeline as the executor read it, QA's latest release
 	// check of the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again
 	// before the capability, so a ticket filed or a check failed in between stops the release.
-	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }): Promise<ReleaseFacts> {
+	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; app: string; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }): Promise<ReleaseFacts> {
+		const serving = await one(
+			c,
+			`select d.payload ->> 'revision' as revision from event d where d.type = 'release.deployed' and d.business = $1 and d.payload ->> 'app' = $2 and d.payload ->> 'revision' <> $3
+			and not exists (select from event b where b.type = 'release.rolled_back' and b.business = $1 and b.payload ->> 'action_request' = d.payload ->> 'action_request') order by d.seq desc limit 1`,
+			[a.business, a.app, a.revision],
+		);
 		const ci = await one(c, "select pipeline, green from ci_result where business = $1 and commit_sha = $2 order by id desc limit 1", [a.business, a.commit]);
 		const preview = await one(c, "select id, passed from preview_check where business = $1 and commit_sha = $2 order by id desc limit 1", [a.business, a.commit]);
 		const open = (
@@ -342,6 +348,7 @@ export function authority(cfg: Config) {
 			open_s1_s2: open.map((r) => String(r.id)),
 			rollback: a.rollback,
 			revision: a.revision,
+			serving: serving ? String(serving.revision) : null,
 		};
 	}
 

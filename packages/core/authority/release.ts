@@ -15,17 +15,21 @@ export type ReleaseFacts = {
 	open_s1_s2: readonly string[];
 	rollback: string | null;
 	revision: string;
+	// The revision of the app's latest release.deployed that is not rolled back, other than this release's own, or null
+	// when the app has none: the revision serving, which a rollback must bring back.
+	serving: string | null;
 };
 
 // bad_revision: the database's release_refusal() on a stored action whose revision is not revisionOf its app and commit;
 // control derives the revision itself, so releaseGate never returns it.
-export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "open_ticket" | "no_rollback" | "bad_revision";
+export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "open_ticket" | "no_rollback" | "bad_revision" | "bad_rollback_revision";
 
 export function releaseGate(f: ReleaseFacts): ReleaseRefusal | null {
 	if (!f.ci?.green) return "ci_not_green";
 	if (!f.preview?.passed) return "no_preview_pass";
 	if (f.open_s1_s2.length) return "open_ticket";
 	if (!f.rollback || f.rollback === f.revision) return "no_rollback";
+	if (f.serving !== null && f.rollback !== f.serving) return "bad_rollback_revision";
 	return null;
 }
 
