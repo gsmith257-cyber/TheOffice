@@ -144,11 +144,11 @@ test("G-18: the owner's change takes the owner's signature on exactly this entit
 test("G-18: the runtime CEO changes a limit with submit inside the tool call's transaction, and the owner's or another role's run cannot", async () => {
 	const tt = newId("task_type");
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tt]);
-	const run = async (role: string) => {
+	const run = async (role: string, entity: LegalEntityId = w.entity) => {
 		const task = newId("task");
 		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, null, $2, $3, now() + interval '1 day')", [task, tt, role]);
 		const id = newId("agent_run");
-		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [id, task, role, w.entity, createHash("sha256").update(`key-${id}`).digest("hex"), [...TOOL_NAMES]]);
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [id, task, role, entity, createHash("sha256").update(`key-${id}`).digest("hex"), [...TOOL_NAMES]]);
 		return (record: Record<string, unknown>) => tools.call({ run: id, key: `key-${id}`, tool: "submit", input: { record } });
 	};
 	const tools = toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant, limits });
@@ -163,6 +163,8 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "not_built");
 	assert.deepEqual(((await (await run(roles.owner as string))(limit)) as { refused: string }).refused, "owner_signature_required");
 	assert.deepEqual(((await (await run(roles.controller as string))(limit)) as { refused: string }).refused, "not_permitted");
+	// v23: the CEO's run in another entity cannot change this entity's limits.
+	assert.deepEqual(((await (await run(roles.ceo as string, (await world(s)).entity))(limit)) as { refused: string }).refused, "unavailable");
 	ok(await ceo({ ...limit, value: null, reason: "back to the default" }));
 	assert.equal((await changes()).length, before + 2);
 	assert.equal((await inForce()).concentration_limit_bps.source, "default");
@@ -428,6 +430,49 @@ test("G-18: only an operating venture gets a proposal, and its option is the one
 	const insert = s.control.query(`insert into owner_capital_proposal (${Object.keys(again).join(", ")}) values (${Object.keys(again).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(again));
 	assert.equal(await sqlState(insert), "23514", "a proposal for a venture that is not operating");
 	assert.equal((await proposals(biz)).length, 1);
+});
+
+const insertProposal = (r: Record<string, unknown>) =>
+	s.control.query(`insert into owner_capital_proposal (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
+
+test("G-18: staleness is per entity and field, a CEO clear leaves the owner's value, a business role named ceo acts nowhere, and only tranches and losses count", async () => {
+	const { e, own } = await ownEntity();
+	const { e: e2, own: own2 } = await ownEntity();
+	const now = new Date().toISOString();
+	const D = "downside_limit_cents";
+	// v01: a document signed at the same instant as the field's latest is stale, not a tie.
+	const t = NOW + ++clock * 1000;
+	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 1_000, signed_at: new Date(t).toISOString() })));
+	assert.deepEqual(await own.setByOwner(ownerDoc({ entity: e.entity, value: 2_000, signed_at: new Date(t).toISOString() })), { ok: false, reason: "stale_setting" });
+	// v02: another entity's newer document does not make this entity's stale.
+	ok(await own2.setByOwner(ownerDoc({ entity: e2.entity, value: 3_000, signed_at: new Date(t + 1_000).toISOString() })));
+	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 40_000, signed_at: new Date(t + 500).toISOString() })));
+	// v06: the CEO clearing its own value leaves the owner's in force.
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: D, value: 9_000, reason: "the CEO's", at: now }));
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: D, value: null, reason: "the CEO's cleared", at: now }));
+	assert.deepEqual([(await inForce(e.entity))[D].value, (await inForce(e.entity))[D].source], [40_000, "owner"]);
+	// v09: a business role named ceo sets no limit, in control or in the database.
+	const biz = await eligible(e);
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'ceo')", [gm, biz]);
+	assert.deepEqual(await own.setByCeo({ role: gm, field: D, value: 1, reason: "r", at: now }), { ok: false, reason: "not_permitted" });
+	assert.equal(await sqlState(insertLimit({ entity: e.entity, field: D, value: 1, set_by: gm, title: "ceo", set_at: now, reason: "r", document: null })), "42501");
+	// v07, v08: nor does it propose: control answers not_permitted, and the database refuses its row.
+	await tranche(biz, 10_000);
+	await option(biz, 10_000, -1_000, e);
+	assert.deepEqual(await propose(biz, gm, e), { ok: false, reason: "not_permitted" });
+	assert.ok((await propose(biz, roles.ceo as RoleId, e)).ok);
+	const { id: _, ...row } = (await proposals(biz))[0];
+	assert.equal(await sqlState(insertProposal({ ...row, proposed_by: gm })), "42501");
+	// v13: a vendor or experiment-loss ceiling caps spending that a reservation draws on beside the tranche
+	// (docs/spec/05-treasury.md#ceilings), so it is no committed capital: only the tranche counts.
+	await s.admin.query("insert into ceiling (id, business, kind, limit_cents, vendor) values ($1, $2, 'vendor', 3_000, 'fixture-vendor')", [newId("ceiling"), biz]);
+	// v21: a low case that gains loses nothing, through control and the database.
+	await option(biz, 10_000, 5_000, e);
+	const gain = await propose(biz, roles.ceo as RoleId, e);
+	assert.ok(gain.ok, JSON.stringify(gain));
+	const last = (await proposals(biz)).at(-1);
+	assert.deepEqual([Number(last.loss_cents), Number(last.venture_committed_cents), Number(last.portfolio_committed_cents)], [0, 10_000, 10_000]);
 });
 
 test("G-18: control reads an owner's row only when its document verifies, so a row the database took with a forged signature sets no limit", async () => {

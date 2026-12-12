@@ -59,6 +59,13 @@ test("G-18: the weekly batch shows each limit in force and who set it, the owner
 	assert.equal(JSON.parse(clear).value, null);
 	page = (await c.post("/batch/limits/sign", { body: clear, signature: w.signBody(clear) })).html;
 	assert.match(row(page, "downside_limit_cents"), /^Downside \$450\.00 CEO /);
+	// Every CEO change is listed, a clear and a second change to one limit included, newest first.
+	assert.equal((await ceo("downside_limit_cents", null, "back to the default")).ok, true);
+	const all = [...(await c.get("/batch")).html.matchAll(/<tr data-change="\d+">([\s\S]*?)<\/tr>/g)].map((m) => m[1]!.replace(/<[^>]+>/g, "|"));
+	assert.equal(all.length, 4);
+	assert.match(all[0]!, /Downside\|\|Cleared\|\|back to the default/);
+	assert.match(all[1]!, /Downside\|\|\$450\.00\|\|after the owner/);
+	assert.match(all[3]!, /Downside\|\|\$400\.00/);
 
 	// The page refuses a value out of range or without a reason before it offers a signature.
 	for (const bad of [{ field: "concentration_limit_bps", value: "100.01", reason: "x" }, { field: "downside_limit_cents", value: "-1", reason: "x" }, { field: "downside_limit_cents", value: "5", reason: " " }, { field: "liquidity", value: "5", reason: "x" }]) {
