@@ -172,7 +172,8 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	assert.ok(set.ok, JSON.stringify(set));
 	assert.deepEqual([(await inForce()).concentration_limit_bps.value, (await inForce()).concentration_limit_bps.source], [7_000, "ceo"]);
 	assert.deepEqual(await ceo({ ...limit, value: 10_001 }), { ok: false, refused: "invalid_limit", message: "control refused the change: invalid_limit" });
-	assert.equal((await ceo({ ...limit, approved_by: "owner" })).ok, false);
+	// By name: a run's second change to a field is refused too, so `ok: false` alone would not show the keys are checked.
+	assert.equal(((await ceo({ ...limit, approved_by: "owner" })) as { refused: string }).refused, "bad_input");
 	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "not_built");
 	// N5: one change per field per run, so the run's report lists at most one setting per field.
 	assert.deepEqual(await ceo({ ...limit, value: null, reason: "changed again" }), { ok: false, refused: "changed_this_run", message: "control refused the change: changed_this_run" });
