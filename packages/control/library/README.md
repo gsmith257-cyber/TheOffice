@@ -15,5 +15,7 @@ The company library on Postgres (build plan PR-13a, [the company library](../../
 
 Migration 0039 holds the same rules for a direct write: the lifecycle moves, a fixed content, no self-approval, counsel for a legal approval, versions in order, and an accepted reusable result with its record.
 
-- `node --test library.db.test.ts` with `DATABASE_URL` runs every case of `spec/library/check.ts` against Postgres, the database's own refusals, the update job, the cards and the search's 500 ms bound for 1,000 items.
+- `node --test library.db.test.ts` with `DATABASE_URL` runs every case of `spec/library/check.ts` against Postgres, the database's own refusals, the update job, the cards, the search's 500 ms bound for 1,000 items, and the Result: a second venture launches from the first one's legal templates, brand and site starter.
 - `node mutations.ts` with `DATABASE_URL` plants one defect at a time and checks that a suite fails.
+
+A design or code version names its GitLab tag as a file, `gitlab:library/<slug>@v<version>`, pinned by the SHA-256 of the tag's commit id. The executor publishes that tag before the version is submitted, with `packages/executor/library/tags.ts`, which refuses to move a published tag. The tags' rules and the `library` group's own token are in [the GitLab connector](../../connectors/gitlab/README.md#the-library-groups-tags), and the operator's steps in [the runbook](../../../docs/runbooks/gitlab.md#the-library-group).

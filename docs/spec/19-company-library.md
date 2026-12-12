@@ -81,6 +81,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 ## Design and code
 
 - A design system, a component or a code module is published as a tag of a project in the internal GitLab's `library` group, and its card points at that tag. The executor refuses to move or delete a published tag.
+- The tag is `v<version>`, made from one commit, and the card pins the SHA-256 of that commit's id. The executor protects the tag by its exact name with Allowed to create set to No one, so GitLab itself refuses a push that moves or deletes it, and a deletion through its API. The executor reaches the group with the group's own access token, `platform/gitlab-library-token`, which reaches no venture's project, as the ventures group's token reaches no library project. See [protected tags](https://github.com/gitlabhq/gitlabhq/blob/master/doc/user/project/protected_tags.md), read on 12 December 2026.
 - A code item lists its dependencies' licenses. Each is in `provisioning.open_source_allowed`, or a compliance case allows it.
 - A venture that reuses a component keeps the item's id in its provenance, so a fix to the item reaches it as an update task.
 

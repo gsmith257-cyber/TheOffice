@@ -48,3 +48,12 @@ An upgrade is a change plan. It takes a backup first and names the restore as it
 2. Copy the latest `data/` archive into `/var/opt/gitlab/backups/` and unpack the latest `config/` archive into `/etc/gitlab/`.
 3. Write `gitlab-secrets.json` and the TLS key and certificate from Key Vault into `/etc/gitlab/`, then run `gitlab-ctl reconfigure` and `gitlab-backup restore BACKUP=<name>`.
 4. Run `gitlab-rake gitlab:check SANITIZE=true`, then redeploy with `upgradeEgress` false.
+
+## The library group
+
+Build plan [PR-13a](../spec/13-build-plan.md#pr-13a-company-library): the [company library](../spec/19-company-library.md#design-and-code)'s design and code items are tags of projects in a `library` group. The executor's calls are proved against the fake in `packages/executor/library/tags.unit.test.ts`. These steps are the operator's.
+
+1. Create the `library` group, private, beside `ventures`.
+2. Create a group access token on `library` with the Maintainer role and the `api` scope only, and store it in the executor's platform vault scope as `platform/gitlab-library-token`. It is not the automation token, so a library call cannot reach a venture's project. Rotate it before GitLab's 365-day maximum.
+3. Create each library project, `library/<slug>`, when its first version is ready. No executor call creates one.
+4. Check, from a fixture project, that the executor's publish creates `v1.0.0` on a commit and protects it with Allowed to create set to No one; that a `git push` moving the tag and a `git push --delete` are refused; and that a DELETE of the tag through the API with the library token answers 403. Record each answer and the date.
