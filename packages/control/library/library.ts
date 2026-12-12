@@ -94,8 +94,8 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 
 const DAY_MS = 86_400_000;
 const UPDATE_TASK = "gm.library_update";
-// Postgres's [[:cntrl:]], as migration 0039 checks the title and the license.
-const CONTROL = /[\u0000-\u001f\u007f]/;
+// Postgres's [[:cntrl:]], as migration 0039 checks the title and the license: C0, DEL and C1, on either cluster locale.
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 const asItem = (r: Record<string, any>): Item => ({
 	id: r.item,
 	version: r.version,
@@ -124,7 +124,8 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	const items = d && d.kind !== "new" ? (await q.query(`${VERSION} where v.item = $1 and i.entity = $2`, [d.item, entity])).rows.map(asItem) : [];
 	const problem = acceptResult(true, record, items)[0]?.code;
 	if (problem || !record || !d) return problem ?? null;
-	const s = record.search && /^\d{1,18}$/.test(record.search) ? (await q.query("select s.*, a.task from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2", [record.search, entity])).rows[0] : undefined;
+	// The log's id as 0039 reads it, its text: no leading zero.
+	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search) ? (await q.query("select s.*, a.task from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2", [record.search, entity])).rows[0] : undefined;
 	if (!s) return "search_not_logged";
 	if (s.run === null || (at.run !== null ? s.run !== at.run : s.task !== at.task)) return "search_other_run";
 	if (s.kind !== (await q.query("select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = $1", [at.task])).rows[0]?.reusable_kind) return "search_other_kind";

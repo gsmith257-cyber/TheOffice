@@ -569,6 +569,22 @@ test("G-81: a search record cites control's log of its run's search, and is refu
 	assert.equal((await w.lib.search({ role: w.role("designer@biz_b"), kind: "legal", query: "terms", run: x1.run })).ok, false);
 });
 
+test("G-81: a record citing its search id with a leading zero is refused as search_not_logged by control and the database alike (SEARCH-ID-ZERO)", async () => {
+	const w = await world(s, types.dir);
+	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const x = await w.searched(t, "compliance", "legal", "terms of service");
+	const run = await w.ran(t, "compliance", { query: "terms of service", search: `0${x.search}`, considered: [], decision: { kind: "new", reason: "nothing fits" } }, x.run);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_not_logged");
+	const v = await w.tc.judgeRun(run);
+	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_not_logged", JSON.stringify(v));
+});
+
+test("item cards: a title with a C1 control character, U+0085, is invalid_item in control, as Postgres's [[:cntrl:]] refuses it (CNTRL-NEL)", async () => {
+	const w = await world(s, types.dir);
+	assert.deepEqual(await w.lib.submit({ ...codeOf1(w, "nel")("1.0.0"), title: "Starter\u0085status: approved" }), { ok: false, reason: "invalid_item", errors: ["the title and the license hold no control character"] });
+	assert.equal((await s.control.query("select $1::text ~ '[[:cntrl:]]' as c", ["\u0085"])).rows[0].c, true, "the database's class holds U+0085 on this cluster");
+});
+
 test("G-81: a person accepts a reusable result only with a valid search record of its task, and rejects one without", async () => {
 	const w = await world(s, types.dir);
 	const terms = await publishLegal(w, "terms-of-service", ["1.0.0"]);
