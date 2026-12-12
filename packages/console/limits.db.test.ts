@@ -67,12 +67,29 @@ test("G-18: the weekly batch shows each limit in force and who set it, the owner
 	assert.match(all[1]!, /Downside\|\|\$450\.00\|\|after the owner/);
 	assert.match(all[3]!, /Downside\|\|\$400\.00/);
 
-	// The page refuses a value out of range or without a reason before it offers a signature.
-	for (const bad of [{ field: "concentration_limit_bps", value: "100.01", reason: "x" }, { field: "downside_limit_cents", value: "-1", reason: "x" }, { field: "downside_limit_cents", value: "5", reason: " " }, { field: "liquidity", value: "5", reason: "x" }]) {
+	// The page refuses a value out of range or without a reason before it offers a signature, and names the input.
+	for (const [bad, names] of [
+		[{ field: "concentration_limit_bps", value: "100.01", reason: "x" }, "the new value is a percent from 0 to 100"],
+		[{ field: "downside_limit_cents", value: "-1", reason: "x" }, "the new value is dollars and cents"],
+		[{ field: "downside_limit_cents", value: "5", reason: " " }, "the reason is required"],
+		[{ field: "liquidity", value: "5", reason: "x" }, "choose the downside or the concentration limit"],
+	] as const) {
 		const r = await c.post("/batch/limits/draft", bad);
-		assert.match(r.html, /Control refused: invalid limit\./, JSON.stringify(bad));
+		assert.ok(r.html.includes(`Control refused: invalid limit: ${names}`), JSON.stringify(bad));
 		assert.doesNotMatch(r.html, /data-sign/);
 	}
+	// The sign page says the change in a sentence above the document the passkey signs.
+	for (const [draft, says] of [
+		[{ field: "concentration_limit_bps", value: "55", reason: "x" }, "Set the concentration limit to 55%."],
+		[{ field: "downside_limit_cents", value: "300", reason: "x" }, "Set the downside limit to $300.00."],
+		[{ field: "downside_limit_cents", value: "", reason: "x" }, "Clear your downside limit, so the CEO's value, or the launch default, applies again."],
+	] as const) {
+		const html = (await c.post("/batch/limits/draft", draft)).html;
+		const at = html.indexOf(says.replaceAll("'", "&#39;"));
+		assert.ok(at > 0 && at < html.indexOf('<pre class="doc">'), `${says}: ${html.slice(html.indexOf("<h2>Sign"), html.indexOf('<pre class="doc">'))}`);
+	}
+	// How to clear is visible text on the form, not only a placeholder.
+	assert.match((await c.get("/batch")).html.replace(/<[^>]+>/g, " "), /Leave the new value empty to clear yours/);
 	// The owner's session is on the owner's change.
 	const sessions = (await w.s.admin.query("select payload from event where type = 'owner_capital.limit_set' and payload ->> 'by' = 'owner' order by seq")).rows;
 	assert.equal(sessions.length, 2);

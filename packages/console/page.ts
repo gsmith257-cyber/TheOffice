@@ -145,6 +145,11 @@ const LIMIT_BOUNDS: Record<LimitField, string> = {
 };
 const SETTER: Record<Limit["source"], string> = { owner: "You", ceo: "CEO", default: "Policy default" };
 export const limitValue = (field: LimitField, v: number) => (field === "downside_limit_cents" ? money(v) : `${(v / 100).toFixed(2)}%`);
+// The owner's change in a sentence, shown above the document the passkey signs: 5500 basis points read as 55%.
+export const limitSentence = (field: LimitField, v: number | null) =>
+	v === null
+		? `Clear your ${LIMIT_NAME[field].toLowerCase()} limit, so the CEO's value, or the launch default, applies again.`
+		: `Set the ${LIMIT_NAME[field].toLowerCase()} limit to ${field === "downside_limit_cents" ? money(v) : `${v / 100}%`}.`;
 export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csrf: string): Html {
 	const ceo = changes.filter((c) => c.by === "ceo").reverse();
 	const row = (field: LimitField) => {
@@ -156,9 +161,11 @@ export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csr
 	return h`<section class="panel" aria-labelledby="limits"><h2 id="limits">Owner-capital limits</h2>
 <p class="meta">The CEO may propose more owner cash only within these. Your value overrides the CEO's. Clearing yours lets the CEO's value, or the launch default, apply again.</p>
 <div class="table-wrap"><table class="limits"><thead><tr><th scope="col">Limit</th><th scope="col">In force</th><th scope="col">Set by</th><th scope="col">Since</th></tr></thead><tbody>${row("downside_limit_cents")}${row("concentration_limit_bps")}</tbody></table></div>
+<h3>Set or clear your value</h3>
 <form method="post" action="/batch/limits/draft" class="grid">${csrfField(csrf)}
 <label>Limit<select name="field"><option value="downside_limit_cents">Downside, dollars</option><option value="concentration_limit_bps">Concentration, percent</option></select></label>
-<label>New value<input name="value" inputmode="decimal" placeholder="empty clears your override"></label>
+<label>New value<input name="value" inputmode="decimal" aria-describedby="limit-clear"></label>
+<p class="sub wide" id="limit-clear">Leave the new value empty to clear yours.</p>
 <label class="wide">Reason<input name="reason" required maxlength="${LIMIT_REASON_MAX}" placeholder="why this limit, for the record"></label>
 <div class="wide"><button class="primary">Review and sign</button></div></form></section>
 <section class="panel" aria-labelledby="ceo-limits"><h2 id="ceo-limits">Limit changes by the CEO ${ceo.length ? h`<span class="pill">${ceo.length}</span>` : ""}</h2>
@@ -215,10 +222,12 @@ ${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.busines
 
 // The body the owner signs, shown in full. The browser asks the owner's passkey for an assertion whose challenge is
 // the SHA-256 of exactly this text, and control verifies it against the owner's enrolled passkeys.
-export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer): Html {
+// `says` is the change in a sentence, above the document, for a document a person cannot read at a glance.
+export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer, says: string | null = null): Html {
+	const sentence = says ? h`<p class="says">${says}</p>` : "";
 	if (!signer.credentials.length)
-		return h`<section class="panel sign"><h2>Sign ${what}</h2><pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
-	return h`<section class="panel sign"><h2>Sign ${what}</h2><p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
+		return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
+	return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
 <pre class="doc">${body}</pre>${signForm(action, body, csrf, signer, "Sign with passkey")}</section>`;
 }
 

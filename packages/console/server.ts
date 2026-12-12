@@ -14,8 +14,8 @@ import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
-import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
-import { effectiveLimits, isLimitField, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
+import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { effectiveLimits, isLimitField, LIMIT_REASON_MAX, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
 import type { OwnerCapitalLimits } from "../control/ventures/limits.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
 import { after, formatCursor, parseCursor } from "./office/project.ts";
@@ -362,11 +362,14 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const field = f.get("field");
 				const raw = (f.get("value") ?? "").trim();
 				const reason = (f.get("reason") ?? "").trim();
-				if (!cfg.capital || !isLimitField(field)) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
+				const refused = (input: string) => back("/batch", { ok: false, reason: `invalid_limit: ${input}` }, "");
+				if (!cfg.capital || !isLimitField(field)) return refused("choose the downside or the concentration limit");
 				const value = raw === "" ? null : dollars(raw);
-				if ((value !== null && !validLimit(field, value)) || !validReason(reason)) return back("/batch", { ok: false, reason: "invalid_limit" }, "");
+				if (value !== null && !validLimit(field, value))
+					return refused(field === "downside_limit_cents" ? "the new value is dollars and cents, 0 or more, or empty to clear yours" : "the new value is a percent from 0 to 100, to two decimals, or empty to clear yours");
+				if (!validReason(reason)) return refused(`the reason is required, in at most ${LIMIT_REASON_MAX} characters`);
 				const body = canonical({ entity: cfg.entity, field, owner: cfg.owner, reason, signed_at: at, value });
-				return show("Sign a limit change", signPanel("/batch/limits/sign", body, session.csrf, "the limit change", await signer()));
+				return show("Sign a limit change", signPanel("/batch/limits/sign", body, session.csrf, "the limit change", await signer(), limitSentence(field, value)));
 			}
 			case "/batch/limits/sign": {
 				if (!cfg.capital) return send(404, "text/plain", "not found");

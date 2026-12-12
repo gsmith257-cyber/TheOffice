@@ -46,8 +46,14 @@ test("Console: the batch's limit tables wrap the CEO's reasons at every width an
 	for (const tr of html.matchAll(/<tr data-(?:limit|change)="[^"]+">([\s\S]*?)<\/tr>/g)) assert.deepEqual([...tr[1]!.matchAll(/<td([^>]*)>/g)].slice(1).filter((td) => !/data-label="/.test(td[1]!)), []);
 	const wide = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
 	assert.match(wide, /table\.limits td\.wide \{[^}]*overflow-wrap: anywhere/);
+	// A setter's pill stays on one line, and the owner's form starts under a heading of its own, not flush on the table.
+	assert.match(wide, /table\.limits \.pill \{[^}]*white-space: nowrap/);
+	assert.match(html, /<\/table><\/div>\s*<h3>[^<]+<\/h3>\s*<form method="post" action="\/batch\/limits\/draft"/);
+	assert.match(wide, /\nh3 \{[^}]*margin: [1-9][.\d]*rem 0/);
 	const phone = [...css.matchAll(/@media \(max-width: 760px\) \{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)].map((m) => m[1]).join("\n");
 	assert.match(phone, /table\.limits thead \{ display: none; \}/);
-	assert.match(phone, /table\.limits tr \{[^}]*display: grid; grid-template-columns: minmax\(0, 1fr\) auto/);
+	// Two equal tracks, so the second column starts at the same place on every card: an auto track took each card's
+	// own content width, and the column moved from card to card.
+	assert.match(phone, /table\.limits tr \{[^}]*display: grid; grid-template-columns: minmax\(0, 1fr\) minmax\(0, 1fr\)/);
 	assert.match(phone, /table\.limits td\[data-label\]::before \{ content: attr\(data-label\)/);
 });

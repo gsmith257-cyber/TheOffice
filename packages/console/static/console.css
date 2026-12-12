@@ -397,9 +397,12 @@ pre.transcript { background: oklch(95.5% 0.01 165); border: 1px solid var(--line
 table.limits .sub { display: block; font-weight: 400; }
 table.limits td.n { text-align: right; white-space: nowrap; }
 table.limits td.wide { overflow-wrap: anywhere; }
+table.limits .pill { white-space: nowrap; }
+#limit-clear { margin: 0; }
+.sign .says { font-size: 1.05rem; font-weight: 600; margin: 0.25rem 0 0.5rem; }
 @media (max-width: 760px) {
 	table.limits thead { display: none; }
-	table.limits tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.55rem 0; }
+	table.limits tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.55rem 0; }
 	table.limits td { border: 0; padding: 0; min-width: 0; }
 	table.limits td.n { text-align: start; }
 	table.limits td.wide { grid-column: 1 / -1; }
