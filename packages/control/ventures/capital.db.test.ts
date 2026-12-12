@@ -174,6 +174,8 @@ test("G-18: the database lets only the owner or the CEO set a limit, holds an ow
 	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner" })), "23514", "an owner's row needs the signed document");
 	assert.equal(await sqlState(row({ set_by: roles.ceo, document: "{}" })), "23514", "a CEO's row carries none");
 	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner", value: 1, reason: "the owner's own figure", document: ownerDoc({ value: 2 }) })), "23514");
+	const { signature: _, ...unsigned } = JSON.parse(ownerDoc({ value: 1 }));
+	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner", value: 1, reason: "the owner's own figure", document: JSON.stringify(unsigned) })), "23514", "an owner's document with no signature");
 	assert.equal(await sqlState(row({ field: "concentration_limit_bps", value: 10_001 })), "23514");
 	assert.equal(await sqlState(s.control.query("update owner_capital_limit set value = 1")), "42501");
 	assert.equal(await sqlState(s.admin.query("update owner_capital_limit set value = 1")), "55000");
