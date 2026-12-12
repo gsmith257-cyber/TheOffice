@@ -108,7 +108,7 @@ const all: Mutation[] = [
 	{ name: "V6 the live-pilot flag applies to expansions", file: C, from: 'if (r.subject.startsWith("idea_") && pilots <= 0)', to: "if (pilots <= 0)" },
 	{ name: "V7 an archived import needs room in Screen", file: R, from: 'if (!archived) await room(c, ctx.entity, "screen", policy);', to: 'await room(c, ctx.entity, "screen", policy);' },
 	{ name: "V8 a registration may be half-written", file: SQL, from: "num_nulls(idea, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) in (0, 6)", to: "true" },
-	{ name: "V9 control may rewrite an idea's facts", file: "db/grants.sql", from: "grant select, insert, update (stage, archived_reason, owner_minutes_override) on table idea to office_control;", to: "grant select, insert, update on table idea to office_control;" },
+	{ name: "V9 control may rewrite an idea's facts", file: "db/grants.sql", from: "grant select, insert, update (stage, archived_reason, owner_minutes_override, business) on table idea to office_control;", to: "grant select, insert, update on table idea to office_control;" },
 	{ name: "V10 owner minutes at the limit are refused", file: R, from: "m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month", to: "m.owner_minutes_per_month >= policy.loop.owner_minutes_per_idea_per_month" },
 	{ name: "V11 a rate of exactly the limit is refused", file: R, from: "if (rates.false_pass_bps > policy.experiments.max_false_pass_bps)", to: "if (rates.false_pass_bps >= policy.experiments.max_false_pass_bps)" },
 	{ name: "V12 rates round down", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.floor(x * 10_000)" },
