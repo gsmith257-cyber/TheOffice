@@ -105,6 +105,9 @@ export async function failures(impl: Implementation): Promise<{ cases: number; f
 	expect("a new code version is due in the general window", u?.due_days === policy.update_days && u?.blocks_checkout === false && u?.to === "1.2.0", JSON.stringify(u));
 	const n = (await impl.updatesFor([...items, ...starterAt("1.10.0", "1.9.0")], instances, policy)).find((x: Update) => x.item === "lib_starter");
 	expect("versions compare numerically, not as text", n?.to === "1.10.0", JSON.stringify(n));
+	const withdrawn = [...items.filter((i) => i.id !== "lib_starter"), { ...items[5]!, status: "withdrawn" as const }, ...starterAt("1.1.0")];
+	const x = (await impl.updatesFor(withdrawn, instances, policy)).find((y: Update) => y.item === "lib_starter");
+	expect("a withdrawn code version is due now and holds no checkout", x?.due_days === 0 && x?.blocks_checkout === false && x?.to === "1.1.0", JSON.stringify(x));
 	return { cases, failures };
 }
 

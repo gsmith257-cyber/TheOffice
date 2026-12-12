@@ -322,6 +322,60 @@ test("G-83: a newer approved version supersedes the open update task for the sam
 });
 
 const codeOf1 = (w: World, slug: string) => (v: string) => ({ role: w.role("developer@biz_a"), kind: "code", slug, business: null, version: v, title: `Starter ${v}`, description: "A starter.", owner_role: w.role("platform-lead"), license: "MIT", files: [{ path: `gitlab:library/${slug}@v${v}`, sha256: sha256(`${slug}@${v}`) }], provenance: { task: null, from: [] }, dependencies: [], at: AT });
+// A code item at its first approved version, which biz_b takes, and the steps on it: approve and take a version, and
+// biz_b's update tasks as [state, priority, from, to, deadline, blocks_checkout], ordered.
+async function codeTaken(w: World, slug: string) {
+	const code = codeOf1(w, slug);
+	const item = okOf(await w.lib.submit(code("1.0.0"))).item;
+	const memo = await w.task("compliance.memo", w.biz.biz_b, "compliance");
+	const approve = async (v: string) => {
+		if (v !== "1.0.0") okOf(await w.lib.submit(code(v)));
+		okOf(await w.lib.approve({ role: w.role("platform-lead"), item, version: v, at: AT }));
+	};
+	const take = async (v: string) => okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: v, variables: {}, task: memo, at: AT }));
+	await approve("1.0.0");
+	await take("1.0.0");
+	const tasks = async () =>
+		(
+			await s.admin.query(
+				"select t.state, t.priority, t.input ->> 'from' as from, t.input ->> 'to' as to, t.deadline, t.input -> 'blocks_checkout' as blocks from task t join task_type tt on tt.id = t.task_type where tt.name = 'gm.library_update' and t.business = $1 order by t.priority, t.input ->> 'from', t.state",
+				[w.biz.biz_b],
+			)
+		).rows.map((r) => [r.state, r.priority, r.from, r.to, Math.round((r.deadline.getTime() - Date.parse(AT)) / DAY), r.blocks]);
+	return { item, approve, take, tasks };
+}
+
+test("G-83: a withdrawn version of a code item opens its P1 task due at once beside the open routine one, and it holds no checkout (G83-URGENT)", async () => {
+	const w = await world(s, types.dir);
+	const c = await codeTaken(w, "widget");
+	await c.approve("1.1.0");
+	assert.deepEqual((await w.lib.updates(AT)).opened.map((u) => [u.to, u.due_days, u.blocks_checkout]), [["1.1.0", 30, false]]);
+	okOf(await w.lib.withdraw({ role: w.role("platform-lead"), item: c.item, version: "1.0.0", reason: "a dependency's license fails", at: AT }));
+	assert.deepEqual((await w.lib.updates(AT)).opened.map((u) => [u.to, u.due_days, u.blocks_checkout]), [["1.1.0", 0, false]]);
+	assert.deepEqual(await c.tasks(), [
+		["open", "P1", "1.0.0", "1.1.0", 0, false],
+		["open", "P2", "1.0.0", "1.1.0", 30, false],
+	]);
+	assert.deepEqual((await w.lib.updates(AT)).opened, [], "a second run opens nothing");
+	assert.deepEqual(await withdrawnOf(w.biz.biz_b), [], "a code item holds no checkout");
+});
+
+test("G-83: the next routine task supersedes an open routine one opened from an older instance (STALE-ROUTINE)", async () => {
+	const w = await world(s, types.dir);
+	const c = await codeTaken(w, "gadget");
+	await c.approve("1.1.0");
+	const first = (await w.lib.updates(AT)).opened[0]!.task;
+	// The venture moves to 1.1.0 and leaves its task open; 1.2.0 then opens the next routine task from 1.1.0.
+	await c.take("1.1.0");
+	await c.approve("1.2.0");
+	const next = (await w.lib.updates(AT)).opened;
+	assert.deepEqual(next.map((u) => [u.from, u.to]), [["1.1.0", "1.2.0"]]);
+	assert.deepEqual(await c.tasks(), [
+		["cancelled", "P2", "1.0.0", "1.1.0", 30, false],
+		["open", "P2", "1.1.0", "1.2.0", 30, false],
+	]);
+	assert.equal((await s.admin.query("select superseded_by from library_update where task = $1", [first])).rows[0].superseded_by, next[0]!.task);
+});
 
 test("G-82: a draft older than the item's newest approved version is never approved, in control or the database (PROBE-1)", async () => {
 	const w = await world(s, types.dir);

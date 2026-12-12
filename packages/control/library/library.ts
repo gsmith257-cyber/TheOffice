@@ -354,8 +354,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			return updatesFor(s.items, s.instances, cfg.policy);
 		},
 		// control's update job (G-83): an update task for each update due that has none yet, for the venture's GM, due in the
-		// update's days from `at`, in one transaction with its library_update row and library.update_opened. A withdrawn
-		// version's task opens as P1, any other as P2. A venture with no GM is named in `skipped`.
+		// update's days from `at`, in one transaction with its library_update row and library.update_opened. An update due
+		// at once, a withdrawn version's, is urgent and opens as P1, any other as P2. A venture with no GM is named in
+		// `skipped`.
 		updates: async (at: Instant) => {
 			const s = await state(pool);
 			const opened: (Update & { task: string })[] = [];
@@ -368,19 +369,21 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				}
 				const open = cfg.open;
 				const due = new Date(Date.parse(at) + u.due_days * DAY_MS).toISOString();
+				const urgent = u.due_days === 0;
 				const r = await tx(pool, async (c) => {
 					await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library-update:${u.business}:${u.item}`]);
-					if ((await c.query("select from library_update where business = $1 and item = $2 and from_version = $3 and coalesce(to_version, '') = coalesce($4, '') and blocks_checkout = $5", [u.business, u.item, u.from, u.to, u.blocks_checkout])).rowCount) return null;
+					if ((await c.query("select from library_update where business = $1 and item = $2 and from_version = $3 and coalesce(to_version, '') = coalesce($4, '') and urgent = $5", [u.business, u.item, u.from, u.to, urgent])).rowCount) return null;
 					const input = { business: u.business, item: u.item, from: u.from, ...(u.to ? { to: u.to } : {}), blocks_checkout: u.blocks_checkout };
-					const t = await open({ type: UPDATE_TASK, entity, business: u.business, owner: gm, creator: null, input, deadline: due, priority: u.due_days === 0 ? "P1" : "P2" }, c);
+					const t = await open({ type: UPDATE_TASK, entity, business: u.business, owner: gm, creator: null, input, deadline: due, priority: urgent ? "P1" : "P2" }, c);
 					if (!t.ok) return t;
-					await c.query("insert into library_update (business, item, from_version, to_version, task, due_at, blocks_checkout, opened_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [u.business, u.item, u.from, u.to, t.task, due, u.blocks_checkout, at]);
+					await c.query("insert into library_update (business, item, from_version, to_version, task, due_at, urgent, blocks_checkout, opened_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [u.business, u.item, u.from, u.to, t.task, due, urgent, u.blocks_checkout, at]);
 					await event(c, "library.update_opened", u.business, { ...input, task: t.task, due_at: due }, null);
-					// One open task per instance and urgency: the new target supersedes the open task to an older one.
+					// One open task per instance and urgency: the new target supersedes the open task to an older one, from
+					// whichever version the venture was on when it opened.
 					const older = await c.query(
 						`update task set state = 'cancelled' where state in ('open', 'claimed', 'waiting') and id in
-						(select task from library_update where business = $1 and item = $2 and from_version = $3 and blocks_checkout = $4 and task <> $5) returning id`,
-						[u.business, u.item, u.from, u.blocks_checkout, t.task],
+						(select task from library_update where business = $1 and item = $2 and urgent = $3 and task <> $4) returning id`,
+						[u.business, u.item, urgent, t.task],
 					);
 					for (const o of older.rows) {
 						await c.query("update library_update set superseded_by = $2 where task = $1", [o.id, t.task]);

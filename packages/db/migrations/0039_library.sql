@@ -155,9 +155,11 @@ end $$;
 create trigger library_instance_approved before insert on library_instance for each row execute function library_instance_approved();
 
 -- G-83: the update task a new or withdrawn version opens, once per instance, target and urgency: a venture with a
--- routine update open whose version is then withdrawn gets a second, urgent one. `to_version` is null for a withdrawn
--- version with no approved successor yet. A newer target supersedes the open task of the same instance and urgency:
--- control cancels that task and names the new one in `superseded_by`.
+-- routine update open whose version is then withdrawn gets a second, urgent one, whatever the item's kind. Urgent is
+-- due at once, a withdrawn version's task; `blocks_checkout` is data, true for a withdrawn legal version. `to_version`
+-- is null for a withdrawn version with no approved successor yet. A newer target supersedes the open task of the same
+-- business, item and urgency, whichever version it was opened from: control cancels that task and names the new one in
+-- `superseded_by`.
 create table library_update (
 	business text not null references business,
 	item text not null references library_item,
@@ -165,13 +167,15 @@ create table library_update (
 	to_version text,
 	task text not null unique references task,
 	due_at timestamptz not null,
+	urgent boolean not null,
 	blocks_checkout boolean not null,
 	opened_at timestamptz not null,
 	superseded_by text references task check (superseded_by <> task),
 	foreign key (item, from_version) references library_version,
-	foreign key (item, to_version) references library_version
+	foreign key (item, to_version) references library_version,
+	check (urgent = (due_at = opened_at))
 );
-create unique index library_update_once on library_update (business, item, from_version, coalesce(to_version, ''), blocks_checkout);
+create unique index library_update_once on library_update (business, item, from_version, coalesce(to_version, ''), urgent);
 
 -- G-83: an update task is met only when the venture's newest instance of the item is at the task's `to` version or a
 -- newer one, never on the GM's report alone. The reason it is not met, or null.
