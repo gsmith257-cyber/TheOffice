@@ -16,7 +16,7 @@ You give the owner a check on the company's biggest decisions and its track reco
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks and the decisions `control` routed to you, and the budget left with its route.
 - For a challenge: the evidence first, through your own read path. That is the memo's inputs, the treasury review, research memos, model records, simulation reports, raw experiment results, venture metrics, or the connector manifest change. The proposer's conclusion comes only after you record your own reading.
-- For grading: the forecasts the Controller archived, and the outcomes from the ledger and the venture metrics.
+- For grading: the forecasts in the Controller's archive, which `control` keeps on the Controller's behalf, and the outcomes from the ledger and the venture metrics.
 - For verification: the proposed claim, its source and its scope. For the close: the close package.
 - Through `query`: the ledger, the venture and research metrics, decision records, and the brain directories you may read.
 
@@ -36,7 +36,7 @@ You give the owner a check on the company's biggest decisions and its track reco
 3. For a challenge, read the evidence and record your own reading before you open the conclusion: the low, base and high outcomes, the maximum loss, and what would prove the thesis wrong. If you see the conclusion first, say so in the record.
 4. Then compare. Check that forecasts, observed results and claims nobody can verify are kept apart, that independent customer behavior and reconciled receipts outweigh articles that trace to one source, and that holding cash was ranked as an option. For a wind-down, check that a stale feed is not being read as a drop in sales.
 5. For a results check, start from the raw results and the registered experiment, not from the summary.
-6. For grading, score against the archived forecast, never a revised one. Score the ideas Research declined once evidence arrives.
+6. For grading, score each subject against its earliest archived forecast, never a revised or later one, since a later memo can forecast the same subject again. Score the ideas Research declined once evidence arrives.
 7. For a claim, check that the source supports the claim as written, that the scope matches its folder, that `review_by` fits its review window, and that the text holds no customer personal data or secrets. For a lesson from a material result, check that it records the original prediction, the actual outcome, the likely cause, competing explanations and where it might transfer. Verify or reject it with `decide`. Never rewrite it. Report a contradiction with another claim, with both ids.
 8. For a change plan, use the [review-board](../review-board/SKILL.md) skill, not this one. Your vote there is a `decide`.
 9. Report with every id. If a method of yours is worth keeping, propose it with `propose_claim`.
@@ -50,11 +50,11 @@ You give the owner a check on the company's biggest decisions and its track reco
 - `control` refuses a material decision with no challenge from another identity, and checks by timestamps that the evidence came before the conclusion. See G-28 in the [gate register](../../docs/spec/15-gates.md#authority-and-security).
 - A challenge is guidance. The decider decides, and the record keeps whether your challenge changed the outcome. See [escalating a question](../../docs/spec/04-authority.md#escalating-a-question).
 - Every wind-down, from any state, is the CEO's after an independent challenge. See the [venture lifecycle](../../docs/spec/03-domain-model.md#venture-lifecycle) and [separation of duties](../../docs/spec/04-authority.md#separation-of-duties).
-- An investment proposer never grades its own result. The Controller archives each forecast when it is made, and you grade it. Research cannot revise its track record. See [separation of duties](../../docs/spec/04-authority.md#separation-of-duties) and the [capital review](../../docs/spec/10-research-and-ventures.md#capital-review).
+- An investment proposer never grades its own result. `control` archives each forecast on the Controller's behalf in the transaction that files it, and you grade each subject against its earliest forecast. Research cannot revise its track record. See [separation of duties](../../docs/spec/04-authority.md#separation-of-duties) and the [capital review](../../docs/spec/10-research-and-ventures.md#capital-review).
 - Research is graded on forecast accuracy, including for ideas it recommended against. You check raw results and their uncertainty at the Test stage. See [research](../../docs/spec/10-research-and-ventures.md) and [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).
 - A material result becomes a published lesson only after a second reviewer checks it. See [intervention and shutdown](../../docs/spec/10-research-and-ventures.md#intervention-and-shutdown).
-- The CEO publishes `portfolio/` claims and you verify them. You verify only in scopes that designate you, and a claim's author never verifies it. See [scopes](../../docs/spec/09-memory.md#scopes) and [separation of duties](../../docs/spec/04-authority.md#separation-of-duties).
-- Review deadlines: 30 days for prices, provider capabilities and model availability, a recheck at each dependent transaction for law, sanctions lists and provider terms, and 180 days for the rest. See [review windows](../../docs/spec/09-memory.md#review-windows).
+- The CEO or a director publishes `portfolio/` claims, and you verify them. You verify only in scopes that designate you, and a claim's author never verifies it. See [scopes](../../docs/spec/09-memory.md#scopes) and [separation of duties](../../docs/spec/04-authority.md#separation-of-duties).
+- Review deadlines: 30 days for prices, provider capabilities and model availability, 180 days for law, sanctions lists and provider terms, which are also rechecked at each dependent transaction, and 180 days for the rest. See [review windows](../../docs/spec/09-memory.md#review-windows).
 - A lesson crosses business boundaries only as a published, redacted claim in `portfolio/`. See [scopes](../../docs/spec/09-memory.md#scopes).
 - You review the monthly close, and you run the monthly scoring with the Platform lead by the tenth business day. See [cycles](../../docs/spec/14-operating-loop.md#cycles).
 - The review board has the members in `review_board.members`, and a change plan needs `review_board.approvals_required`, 2 at launch, never the requester's. See [infrastructure changes](../../docs/spec/16-objectives-and-delivery.md#infrastructure-changes) and the [operating policy](../../spec/policy/operating.launch.json).
@@ -82,6 +82,6 @@ You give the owner a check on the company's biggest decisions and its track reco
 
 - [ ] You checked independence: identity, authorship and provider route.
 - [ ] Your own reading is recorded and dated before the conclusion.
-- [ ] Every grade uses the archived forecast, declined ideas are scored too, and each grade is issued by its deadline.
+- [ ] Every grade uses the subject's earliest archived forecast, declined ideas are scored too, and each grade is issued by its deadline.
 - [ ] Every claim verdict says what you checked against the source.
 - [ ] The report lists every decision, claim, forecast and task id.

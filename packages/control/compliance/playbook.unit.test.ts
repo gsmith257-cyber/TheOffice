@@ -106,7 +106,11 @@ test("G-49: a gate run's record of the digest passes every playbook its checks r
 	assert.deepEqual(passedUnder(null, "d1"), []);
 });
 
-test("A review date is the UTC day the given number of days after the instant", () => {
-	assert.equal(dayAfter("2026-12-07T23:30:00.000Z" as Instant, 7), "2026-12-14");
-	assert.equal(dayAfter("2026-12-07T00:00:00.000Z" as Instant, 30), "2027-01-06");
+test("A review date is the local day the given number of days after the instant's day in the loop's time zone", () => {
+	assert.equal(dayAfter("2026-12-07T23:30:00.000Z" as Instant, 7, "UTC"), "2026-12-14");
+	assert.equal(dayAfter("2026-12-07T00:00:00.000Z" as Instant, 30, "UTC"), "2027-01-06");
+	// 1 January local in each zone: 22:30 in New York, 20:00 in Los Angeles, 08:00 in Tokyo.
+	assert.equal(dayAfter("2027-01-02T03:30:00.000Z" as Instant, 30, "America/New_York"), "2027-01-31");
+	assert.equal(dayAfter("2027-01-02T04:00:00.000Z" as Instant, 30, "America/Los_Angeles"), "2027-01-31");
+	assert.equal(dayAfter("2026-12-31T23:00:00.000Z" as Instant, 30, "Asia/Tokyo"), "2027-01-31");
 });

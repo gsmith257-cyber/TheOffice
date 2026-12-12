@@ -7,7 +7,6 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import type http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import pg from "pg";
 import { type LegalEntityId, newId } from "../core/ids.ts";
@@ -15,7 +14,7 @@ import type { Instant } from "../core/treasury/keys.ts";
 import { close, type Scratch, scratch } from "../control/treasury/fixture.ts";
 import { authority } from "../control/authority/authority.ts";
 import { toolServer, Unrecorded } from "../control/tools/server.ts";
-import { test } from "../db/db-test.ts";
+import { after, before, test } from "../db/db-test.ts";
 import { type AccountConfig, dbLedger, type Ledger, passedEvaluation } from "./ledger.ts";
 import { launchFor } from "./launch.ts";
 import { parseRegistry } from "./registry.ts";
@@ -92,7 +91,7 @@ before(async () => {
 	// control with its database unreachable (G-70).
 	const unreachable = new pg.Pool({ connectionString: "postgresql://office_control@127.0.0.1:1/none", connectionTimeoutMillis: 200 });
 	down = await toolServer({ pool: unreachable, authority: null, now: () => new Date().toISOString() as Instant }).listen(0);
-	for (const [id, tool, order] of [["claude-1", "claude-code", 1], ["claude-2", "claude-code", 2], ["chatgpt", "codex", 3]] as const) {
+	for (const [id, tool, order] of [["claude-a", "claude-code", 1], ["claude-b", "claude-code", 2], ["chatgpt", "codex", 3]] as const) {
 		mkdirSync(join(tmp, "accounts", id), { recursive: true });
 		accounts.push({ id, tool, order, home: join(tmp, "accounts", id) });
 	}
@@ -205,7 +204,7 @@ test("Result: a GM daily review runs on a fixture venture and files its report, 
 	const answers = lines(o.run).filter((l) => l.message?.content?.[0]?.type === "tool_result").map((l) => l.message.content[0].content.content[0].text);
 	assert.deepEqual(answered.map((e) => e.payload.result_sha256), answers.map((a: string) => sha256(JSON.stringify(JSON.parse(a)))));
 	assert.equal(ev[0]!.payload.skill_sha256, loadSkill(join(repo, "roles"), "gm").sha256);
-	assert.equal(ev[0]!.payload.route, "claude-1");
+	assert.equal(ev[0]!.payload.route, "claude-a");
 });
 
 test("each transcript streams to the write-once store, and its SHA-256 and size are in agent_run.finished (G-72)", async () => {
@@ -339,8 +338,8 @@ test("the API-key route stays off: no key reaches a session, and a registry that
 test("new work moves to the next account past 80%, P2 queues and P0 runs when every account is past it, and a limit signal pauses the account until its reset (G-56)", async () => {
 	await resetAccounts();
 	const reset = new Date(Date.now() + 3 * 86_400_000);
-	await s.admin.query("update plan_account set used_bps = 8100, week_resets_at = $1 where id = 'claude-1'", [reset]);
-	assert.equal(finished(await runAgent(gmRun([{ print: "x" }], { priority: "P2" }), deps())).account, "claude-2");
+	await s.admin.query("update plan_account set used_bps = 8100, week_resets_at = $1 where id = 'claude-a'", [reset]);
+	assert.equal(finished(await runAgent(gmRun([{ print: "x" }], { priority: "P2" }), deps())).account, "claude-b");
 	await s.admin.query("update plan_account set used_bps = 8500, week_resets_at = $1", [reset]);
 	assert.deepEqual(await runAgent(gmRun([], { priority: "P2" }), deps()), { kind: "queued", reason: "past_switch" });
 	const p0 = finished(await runAgent(gmRun([{ print: "x" }], { priority: "P0" }), deps()));
@@ -349,16 +348,16 @@ test("new work moves to the next account past 80%, P2 queues and P0 runs when ev
 	await resetAccounts();
 	const resetsAt = Math.floor(Date.now() / 1000) + 3600;
 	const hit = finished(await runAgent(gmRun([{ rate_limit: { status: "rejected", resetsAt, rateLimitType: "five_hour" } }]), deps()));
-	assert.equal(hit.account, "claude-1");
-	const row = (await s.admin.query("select paused_until from plan_account where id = 'claude-1'")).rows[0];
+	assert.equal(hit.account, "claude-a");
+	const row = (await s.admin.query("select paused_until from plan_account where id = 'claude-a'")).rows[0];
 	assert.equal(row.paused_until.getTime(), resetsAt * 1000);
-	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps())).account, "claude-2");
-	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps({ now: () => resetsAt * 1000 + 1 }))).account, "claude-1");
+	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps())).account, "claude-b");
+	assert.equal(finished(await runAgent(gmRun([{ print: "x" }]), deps({ now: () => resetsAt * 1000 + 1 }))).account, "claude-a");
 	// The week's usage the tool reports lands in the ledger; a suspension takes the account out of routing.
 	await resetAccounts();
 	const week = Math.floor(Date.now() / 1000) + 5 * 86_400;
 	finished(await runAgent(gmRun([{ rate_limit: { status: "allowed", resetsAt: week, rateLimitType: "seven_day", utilization: 0.42 } }, { retry_error: "account_on_hold" }]), deps()));
-	assert.deepEqual((await s.admin.query("select used_bps, removed from plan_account where id = 'claude-1'")).rows[0], { used_bps: 4200, removed: "suspended" });
+	assert.deepEqual((await s.admin.query("select used_bps, removed from plan_account where id = 'claude-a'")).rows[0], { used_bps: 4200, removed: "suspended" });
 	const usage = (await s.admin.query("select account, priority, estimate_bps, used_bps from plan_usage where run = $1", [p0.run])).rows[0];
 	assert.deepEqual(usage, { account: p0.account, priority: "P0", estimate_bps: 20, used_bps: 20 });
 });
@@ -380,6 +379,118 @@ test("a run starts only when its evaluation key passed replay, shadow and canary
 test("input data beyond the binding's data terms is refused before the session starts (G-37)", async () => {
 	const r = await runAgent(gmRun([], { data_classes: ["business_internal", "payment_reference"] }), deps());
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "data_terms"]);
+});
+
+// Batch 2 combine (PR-12c's part of G-37, docs/spec/06-agents-and-models.md#limits-and-retirement): a hired worker runs
+// only the task types of its hire, on its hire's route, and when its allowance there is spent this week its task waits:
+// queued, with nothing written, until the route's week resets or its GM raises the allowance.
+test("G-37: a worker's task type outside its hire is refused before any row, it runs only on its hire's route, and a spent allowance makes its task wait until the week resets or the allowance grows", async () => {
+	await resetAccounts();
+	const route = accounts[1]!.id;
+	const [worker, stf, task] = [newId("role"), newId("staffing_request"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, world.business]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, world.business, world.gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now())", [world.entity, route, world.business, world.gm]);
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{dev.fix}', 'strong', $4, 50, 'active', $5, $6, now())",
+		[worker, world.entity, world.business, route, world.gm, stf],
+	);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, $2, deadline from task where id = $3", [task, worker, world.devTask]);
+	const run = (o: Partial<RunRequest> = {}) => runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20, ...o }), deps());
+	const outcome = async (o: Partial<RunRequest> = {}) => run(o).then((r) => [r.kind, "reason" in r ? r.reason : null]);
+	const rows = () => count("select count(*)::int as n from agent_run where role = $1", [worker]);
+	assert.deepEqual(await outcome({ task_type: "gm.daily_review" }), ["refused", "outside_hire"]);
+	assert.equal(await rows(), 0, "refused before any row");
+	// Inside its hire it runs on its hire's route, though the first account has room.
+	assert.equal(finished(await run()).account, route);
+	finished(await run());
+	// 40 of 50 used: a run of 20 would pass the allowance, so the task waits, and nothing is written.
+	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
+	assert.equal(await rows(), 2);
+	// The GM raises the allowance: the task runs.
+	await s.admin.query("update worker set allowance_bps = 60 where role = $1", [worker]);
+	finished(await run());
+	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
+	// The route's week resets: the runs reserved before it no longer count. A finished run's usage is final, so the
+	// fixture lifts the trigger to date the runs an hour back.
+	await s.admin.query("alter table plan_usage disable trigger user");
+	await s.admin.query("update plan_usage set reserved_at = now() - interval '1 hour' where run in (select id from agent_run where role = $1)", [worker]);
+	await s.admin.query("alter table plan_usage enable trigger user");
+	await s.admin.query("update plan_account set used_bps = 0, week_resets_at = now() + interval '7 days' - interval '1 minute', reported_at = now() where id = $1", [route]);
+	finished(await run());
+	// A reset more than seven days ahead names no week, so the last seven days count: 80 used, and the task waits.
+	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = $1", [route]);
+	assert.deepEqual(await outcome(), ["queued", "allowance_spent"]);
+	// The start checks the allowance again under its lock, so a run placed before another spent the room never starts.
+	const late = { run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), sandbox: true, tools: [], account: route as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
+	assert.equal(await ledger.start(late, Date.now(), () => true), false);
+	assert.equal(await rows(), 4);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+});
+
+// Batch 2 combine stage C (03's worker lifecycle, 06's limits and retirement): a paused worker keeps its place and
+// resumes without a new decision, so its task waits, queued with nothing written, until control makes it active again.
+// A retired worker is terminal and runs nothing, so its run is refused. The start reads the state again under its lock.
+test("G-37: a paused worker's task waits and a retired worker's run is refused, before any row, and the start checks the state again under its lock", async () => {
+	await resetAccounts();
+	const route = accounts[1]!.id;
+	const [worker, stf, task] = [newId("role"), newId("staffing_request"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, world.business]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, world.business, world.gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now()) on conflict do nothing", [world.entity, route, world.business, world.gm]);
+	// A hire starts active (0024), so the fixture hires it and then pauses it, as control does.
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{dev.fix}', 'strong', $4, 30, 'active', $5, $6, now())",
+		[worker, world.entity, world.business, route, world.gm, stf],
+	);
+	await s.admin.query("update worker set state = 'paused' where role = $1", [worker]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, $2, deadline from task where id = $3", [task, worker, world.devTask]);
+	const run = () => runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20 }), deps());
+	const outcome = async () => run().then((r) => [r.kind, "reason" in r ? r.reason : null]);
+	const rows = () => count("select count(*)::int as n from agent_run where role = $1", [worker]);
+	const late = () => ledger.start({ run: newId("agent_run"), task, role: worker, entity: world.entity, business: world.business, keySha256: "0".repeat(64), sandbox: true, tools: [], account: route as never, priority: "P1", estimate_bps: 20, payload: {} }, Date.now(), () => true);
+	// Paused: the task waits, nothing is written, and a start placed before the pause never starts.
+	assert.deepEqual(await outcome(), ["queued", "worker_paused"]);
+	assert.equal(await late(), false);
+	assert.equal(await rows(), 0);
+	// control makes it active again: the same task runs.
+	await s.admin.query("update worker set state = 'active' where role = $1", [worker]);
+	assert.equal(finished(await run()).account, route);
+	assert.equal(await rows(), 1);
+	// Retired by its manager: refused before any row, and a start placed before the retirement never starts.
+	await s.admin.query("update worker set state = 'retired', retired_at = now(), retired_reason = 'manager' where role = $1", [worker]);
+	assert.deepEqual(await outcome(), ["refused", "worker_retired"]);
+	assert.equal(await late(), false);
+	assert.equal(await rows(), 1);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+});
+
+// Batch 2 combine fixer F (final verifier v09): a retirement that commits after the runner's check and before the run's
+// start, with room left in the allowance, is caught by the start's own read under its lock: nothing starts.
+test("G-37: a worker retired between the runner's check and the start's lock never starts, and its run is refused worker_retired", async () => {
+	await resetAccounts();
+	const route = accounts[1]!.id;
+	const [worker, stf, task] = [newId("role"), newId("staffing_request"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, world.business]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, world.business, world.gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now()) on conflict do nothing", [world.entity, route, world.business, world.gm]);
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{dev.fix}', 'strong', $4, 40, 'active', $5, $6, now())",
+		[worker, world.entity, world.business, route, world.gm, stf],
+	);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, $2, deadline from task where id = $3", [task, worker, world.devTask]);
+	// The manager retires the worker once the runner has read it active, just before the start takes its lock.
+	const retiring: Ledger = {
+		...ledger,
+		start: async (st, now, holds) => {
+			await s.admin.query("update worker set state = 'retired', retired_at = now(), retired_reason = 'manager' where role = $1", [worker]);
+			return ledger.start(st, now, holds);
+		},
+	};
+	const r = await runAgent(devRun([{ print: "x" }], { task, role: worker, estimate_bps: 20 }), deps({ ledger: retiring }));
+	assert.deepEqual([r.kind, "reason" in r ? r.reason : null], ["refused", "worker_retired"]);
+	assert.equal(await count("select count(*)::int as n from agent_run where role = $1", [worker]), 0);
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
 });
 
 test("the mail.send tool writes the drafted body into the mail_body store, keyed by its SHA-256, and the request names that hash", async () => {
@@ -513,7 +624,7 @@ async function openRun(role: string, key: string, sandbox = false) {
 const now = () => new Date().toISOString() as Instant;
 const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
 // The runner's end of a run that openRun opened.
-const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-1" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-a" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
 // `pool`, whose transactions run each statement through `query`, given the client it would run on.
 const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
 	({
@@ -737,8 +848,8 @@ test("office_runner cannot rewrite a finished run's usage, nor bring a warned or
 	await assert.rejects(runnerPool.query("delete from plan_usage where run = $1", [o.run]), /permission denied/);
 	for (const removed of ["warned", "suspended"]) {
 		await resetAccounts();
-		await runnerPool.query("update plan_account set removed = $1 where id = 'claude-2'", [removed]);
-		await assert.rejects(runnerPool.query("update plan_account set removed = null where id = 'claude-2'"), /owner/, removed);
+		await runnerPool.query("update plan_account set removed = $1 where id = 'claude-b'", [removed]);
+		await assert.rejects(runnerPool.query("update plan_account set removed = null where id = 'claude-b'"), /owner/, removed);
 	}
 	await resetAccounts();
 });
@@ -748,7 +859,7 @@ test("two runs placed at the same time never push an account past its class's ca
 	const reset = new Date(Date.now() + 3 * 86_400_000);
 	await s.admin.query("update plan_account set used_bps = 9485, week_resets_at = $1, reported_at = now() where tool = 'claude-code'", [reset]);
 	const runs = await Promise.all([1, 2].map(() => runAgent(gmRun([{ print: "x" }], { priority: "P1", estimate_bps: 10 }), deps())));
-	assert.deepEqual(runs.map((r) => finished(r).account).sort(), ["claude-1", "claude-2"], "9485 + 10 + 10 is past p0_p1_only_at_bps");
+	assert.deepEqual(runs.map((r) => finished(r).account).sort(), ["claude-a", "claude-b"], "9485 + 10 + 10 is past p0_p1_only_at_bps");
 	await resetAccounts();
 });
 
@@ -796,6 +907,17 @@ test("an account's agent usage counts only the runs of its current week (G-56)",
 	// One that ended after the report came may not be in it either.
 	await s.admin.query("update plan_account set reported_at = now() - interval '2 hours' where id = 'week'");
 	assert.equal((await week()).since_report_bps, 300);
+	// A reset more than seven days ahead names no week (rv1 N-b, probe RV1-d): the week is the last seven days, as with no
+	// report, so the ledger still counts the account's own runs.
+	await s.admin.query("update plan_account set week_resets_at = now() + interval '30 days' where id = 'week'");
+	assert.equal((await week()).agent_bps, 1300);
+	// A reset just inside seven days names a week that began a minute ago, which holds none of these runs.
+	await s.admin.query("update plan_account set week_resets_at = now() + interval '7 days' - interval '1 minute' where id = 'week'");
+	assert.equal((await week()).agent_bps, 0);
+	// A reset exactly seven days ahead still names a week, as usage.ts weekStart does, and that week begins now (rv2 N3).
+	const t = Date.now();
+	await s.admin.query("update plan_account set week_resets_at = $1 where id = 'week'", [new Date(t + 7 * 86_400_000)]);
+	assert.equal((await weekly.accounts(t))[0]!.agent_bps, 0);
 });
 
 test("the evaluation key covers everything a run loads: COMMON.md, the skill, the tools, the binding's model, agent model and effort, and the third-party pins (G-36)", async () => {

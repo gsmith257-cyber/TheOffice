@@ -13,7 +13,7 @@ const DAY = 24 * H;
 const NOW = Date.parse("2026-12-09T15:00:00.000Z");
 const TZ = "America/Denver";
 
-const empty: Snapshot = { now: NOW, runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
+const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
 const fire = (check: keyof typeof CHECKS, s: Partial<Snapshot>): Alert[] => CHECKS[check]({ ...empty, ...s }, L);
 const to = (a: readonly Alert[]) => a.flatMap((x) => x.to.map((r) => r.title)).sort();
 const run = (over: Partial<Run> = {}): Run => ({ cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H, owner: "controller", state: null, ...over });
@@ -49,7 +49,7 @@ test("Unit: a second miss of a cycle in a week alerts the owner", () => {
 	assert.deepEqual(to(fire("cycles", { runs: [other, run()] })).filter((t) => t === "owner"), [], "another cycle's miss does not count");
 });
 
-const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", type: "support.reply", business: "biz_a", owner: "worker", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
+const task = (over: Partial<Snapshot["tasks"][number]> = {}): Snapshot["tasks"][number] => ({ id: "task_1", type: "support.reply", business: "biz_a", owner: "worker", role: "role_w", priority: "P2", state: "open", created: NOW - H, deadline: NOW + H, ...over });
 
 test("Unit: the P0 queue check goes to the CEO after 2 hours and the owner after 8", () => {
 	assert.deepEqual(to(fire("p0", { tasks: [task({ priority: "P0", created: NOW - 3 * H })] })), ["ceo"]);
@@ -89,6 +89,25 @@ test("Unit: the plan routes check fires when every account passed its threshold,
 	assert.deepEqual(fire("routes", { accounts: [] }), []);
 });
 
+// Build plan PR-12b: the snapshot carries every plan account with the runner's usedBps, so the routes alert can fire.
+test("Unit: a removed account leaves the every-account check, and an unreported one the early-week check (PR-12b)", () => {
+	const all = (accounts: Snapshot["accounts"]) => fire("routes", { accounts }).filter((a) => a.key.startsWith("routes/all/"));
+	// Every live account past its threshold fires, though a removed one is far under it.
+	assert.deepEqual(to(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 8000 }), account({ id: "acct_3", used_bps: 100, suspended: true })])), ["ceo"]);
+	// One live account under its threshold: no alert, though a removed one is past it.
+	assert.deepEqual(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 7999 }), account({ id: "acct_3", used_bps: 9900, warning: true })]), []);
+	// Only removed accounts: none is live, so no alert of that kind.
+	assert.deepEqual(all([account({ used_bps: 9000, warning: true })]), []);
+	// The key names the earliest week start among the live accounts, or that none has reported.
+	assert.equal(all([account({ used_bps: 8500 }), account({ id: "acct_2", used_bps: 8500, week_start: null })])[0]?.key, `routes/all/${new Date(NOW - 5 * DAY).toISOString()}`);
+	assert.equal(all([account({ used_bps: 8500, week_start: null })])[0]?.key, "routes/all/unreported");
+	// With no report there is no week, so no early-week alert, however much the ledger holds.
+	const early = (a: Snapshot["accounts"][number]) => fire("routes", { accounts: [a, account({ id: "acct_2" })] }).filter((x) => x.key.startsWith("routes/early/"));
+	assert.deepEqual(early(account({ used_bps: 8100, week_start: null })), []);
+	assert.equal(early(account({ used_bps: 8100, week_start: NOW - 2 * DAY })).length, 1);
+	assert.deepEqual(early(account({ used_bps: 8100, week_start: NOW - 2 * DAY, suspended: true })), []);
+});
+
 test("Unit: the bank feed check goes to the Controller and the owner once the feed is stale", () => {
 	assert.deepEqual(to(fire("feed", { feed: { as_of: NOW - 49 * H } })), ["controller", "owner"]);
 	assert.deepEqual(to(fire("feed", { feed: { as_of: null } })), ["controller", "owner"]);
@@ -101,8 +120,32 @@ test("Unit: an owner exception older than 7 days goes to the top of the owner's 
 });
 
 test("Unit: a cap hit goes to the Platform lead", () => {
-	assert.deepEqual(to(fire("caps", { caps: [{ cap: "children_per_task", subject: "task_1", at: NOW - H }] })), ["platform_lead"]);
+	assert.deepEqual(to(fire("caps", { caps: [{ cap: "children_per_task", role: "role_1", day: "2026-12-09" }] })), ["platform_lead"]);
 	assert.deepEqual(fire("caps", { caps: [] }), []);
+	// Hits of one cap by one role on one day are one alert, so P0 work and work no role creates, which open past a cap
+	// each time, do not flood it.
+	const hit = (cap: string, role: string, day: string) => ({ cap, role, day });
+	const hits = [hit("open_tasks_per_role", "role_1", "2026-12-09"), hit("open_tasks_per_role", "role_1", "2026-12-09"), hit("open_tasks_per_role", "role_1", "2026-12-10"), hit("open_tasks_per_role", "role_2", "2026-12-09"), hit("tasks_per_role_per_day", "role_1", "2026-12-09")];
+	assert.deepEqual(
+		fire("caps", { caps: hits }).map((a) => a.key),
+		["caps/open_tasks_per_role/role_1/2026-12-09", "caps/open_tasks_per_role/role_1/2026-12-10", "caps/open_tasks_per_role/role_2/2026-12-09", "caps/tasks_per_role_per_day/role_1/2026-12-09"],
+	);
+});
+
+// PR-12b fix round 2: the mail connector opens its tasks without control, so no task.capped names them. The pass counts
+// each role's open tasks itself.
+test("Unit: a role holding more open tasks than its cap has the open-task cap's alert for the day, as a task.capped of that day would", () => {
+	const held = (n: number, role = "role_w") => Array.from({ length: n }, (_, i) => task({ id: `task_${role}_${i}`, role }));
+	const keys = (s: Partial<Snapshot>) => fire("caps", s).map((a) => a.key);
+	const cap = L.open_tasks_per_role;
+	assert.deepEqual(keys({ tasks: held(cap) }), [], "a role at its cap holds what the cap allows");
+	assert.deepEqual(to(fire("caps", { tasks: held(cap + 1) })), ["platform_lead"]);
+	assert.deepEqual(keys({ tasks: held(cap + 1) }), ["caps/open_tasks_per_role/role_w/2026-12-09"]);
+	assert.deepEqual(keys({ tasks: [...held(cap), task({ id: "task_done", role: "role_w", state: "done" })] }), [], "a done task is not held");
+	assert.deepEqual(keys({ tasks: [...held(cap, "role_a"), ...held(cap, "role_b")] }), [], "each role counts its own");
+	// The count and a task.capped of the same role, cap and day are one alert.
+	assert.deepEqual(keys({ tasks: held(cap + 1), caps: [{ cap: "open_tasks_per_role", role: "role_w", day: "2026-12-09" }] }), ["caps/open_tasks_per_role/role_w/2026-12-09"]);
+	assert.deepEqual(keys({ tasks: held(cap + 1), day: "2026-12-10" }), ["caps/open_tasks_per_role/role_w/2026-12-10"]);
 });
 
 test("Unit: a staffing request waiting a business day, or a worker idle 14 days, goes to the CEO, and the idle worker is retired", () => {
@@ -165,6 +208,52 @@ test("G-33: the case review and plan expiry run daily at 00:00 local, are due at
 		);
 		assert.ok(cron(CYCLES, TZ).includes(`0 0 * * * ${name}`), name);
 	}
+});
+
+const utc = (t: number) => new Date(t).toISOString();
+
+test("G-33: a skipped local midnight is the first instant of its day, so a daily 00:00 cycle runs on the DST day itself", () => {
+	// Santiago skips 5 September 2027 00:00 to 01:00 (UTC-4 to UTC-3); Havana skips 14 March 2027 00:00 to 01:00
+	// (UTC-5 to UTC-4). New York skips 02:00 to 03:00 on 14 March 2027, so 02:30 is 03:30.
+	assert.equal(utc(zoned("2027-09-05", "00:00", "America/Santiago")), "2027-09-05T04:00:00.000Z");
+	assert.equal(utc(zoned("2027-03-14", "00:00", "America/Havana")), "2027-03-14T05:00:00.000Z");
+	assert.equal(utc(zoned("2027-03-14", "02:30", "America/New_York")), "2027-03-14T07:30:00.000Z");
+	// Lord Howe's gap is 30 minutes, 02:00 to 02:30 on 3 October 2027 (UTC+10:30 to UTC+11): 02:15 is 02:45.
+	assert.equal(utc(zoned("2027-10-03", "02:15", "Australia/Lord_Howe")), "2027-10-02T15:45:00.000Z");
+	// West of UTC the first guess lands before the change, so the gap is added: Caracas skipped 02:30 to 03:00 on
+	// 1 May 2016 (UTC-04:30 to UTC-04:00), so 02:45 is 03:15.
+	assert.equal(utc(zoned("2016-05-01", "02:45", "America/Caracas")), "2016-05-01T07:15:00.000Z");
+	const review = cycleNamed("compliance.case_review");
+	assert.ok(review);
+	for (const [tz, from, planned, deadline] of [
+		["America/Santiago", "2027-09-04T12:00:00.000Z", "2027-09-05T04:00:00.000Z", "2027-09-05T11:00:00.000Z"],
+		["America/Havana", "2027-03-13T12:00:00.000Z", "2027-03-14T05:00:00.000Z", "2027-03-14T12:00:00.000Z"],
+	] as const)
+		assert.deepEqual(
+			plan(review, tz, Date.parse(from), Date.parse(from) + DAY).map((r) => [utc(r.planned), utc(r.deadline)]),
+			[[planned, deadline]],
+			tz,
+		);
+});
+
+test("G-33: a daily cycle is due at its local time on DST days: 08:00 in New York and London on the spring-forward and fall-back days", () => {
+	const review = cycleNamed("compliance.case_review");
+	assert.ok(review);
+	for (const [tz, planned, deadline] of [
+		["America/New_York", "2027-03-14T05:00:00.000Z", "2027-03-14T12:00:00.000Z"],
+		["America/New_York", "2027-11-07T04:00:00.000Z", "2027-11-07T13:00:00.000Z"],
+		["Europe/London", "2027-03-28T00:00:00.000Z", "2027-03-28T07:00:00.000Z"],
+		["Europe/London", "2027-10-30T23:00:00.000Z", "2027-10-31T08:00:00.000Z"],
+	] as const)
+		assert.deepEqual(
+			plan(review, tz, Date.parse(planned), Date.parse(planned) + 1).map((r) => [utc(r.planned), utc(r.deadline)]),
+			[[planned, deadline]],
+			`${tz} ${planned}`,
+		);
+	// Every daily cycle keeps its ordinary day's local deadline on New York's two DST days.
+	const hm = (t: number) => new Intl.DateTimeFormat("en-GB", { timeZone: "America/New_York", hourCycle: "h23", hour: "2-digit", minute: "2-digit" }).format(t);
+	const deadlines = (c: (typeof CYCLES)[number], day: string) => plan(c, "America/New_York", zoned(day, "00:00", "America/New_York"), zoned(day, "23:59", "America/New_York") + 1).map((r) => hm(r.deadline));
+	for (const c of CYCLES.filter((x) => x.period.every === "day")) for (const day of ["2027-03-14", "2027-11-07"]) assert.deepEqual(deadlines(c, day), deadlines(c, "2027-03-16"), `${c.name} on ${day}`);
 });
 
 test("G-33: an output parses only with every field of its schema, and a daily report that does not parse is refused", () => {

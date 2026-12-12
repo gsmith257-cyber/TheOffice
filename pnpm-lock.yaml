@@ -41,6 +41,16 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/connectors/sendgrid:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/console:
     dependencies:
       pg:
@@ -61,7 +71,29 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/control/brain:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/briefings: {}
+
   packages/control/compliance:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/delivery:
     dependencies:
       pg:
         specifier: 8.23.1
@@ -98,6 +130,26 @@ importers:
         version: 8.23.1
 
   packages/control/loop:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/research:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/staffing:
     dependencies:
       pg:
         specifier: 8.23.1

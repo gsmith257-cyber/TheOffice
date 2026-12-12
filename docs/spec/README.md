@@ -39,6 +39,7 @@ This spec replaces the source plan in [`docs/source/`](../source/chatgpt-archite
 node spec/treasury/vectors.ts          # 41 scenarios, 324 steps
 node spec/treasury/mutations.ts         # 66 broken rules, each must fail the vectors
 node spec/research/power.ts --example  # experiment error rates
+node spec/research/power.ts --check    # the error rates against exact sums, up to the largest design of 10,000 sales
 node spec/policy/check.ts              # the operating policy, and the credit-split table against it
 node spec/loop/check.ts                # the accountability chain: who must act on unfinished work
 node spec/research/simulate.ts --check # the pilot simulation against exact answers
@@ -64,5 +65,8 @@ Node 22.18 or later runs the `.ts` files directly.
 | Infrastructure prices | database, VM, Container Apps, Key Vault and Azure Monitor prices read on 29 November 2026. See [architecture](02-architecture.md#hosting-cost) and [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md). |
 | Runtime inference | plan usage through Claude Code and Codex, by owner decision. The terms risk is recorded in [ADR 0004](adr/0004-runtime-on-plan-usage.md). |
 | Legal citations in the launch gate | federal rules and the Utah statute read again from official sources on 7 December 2026 and quoted in [`playbooks/sources.json`](../../playbooks/sources.json), each unconfirmed by counsel. ROSCA, 15 U.S.C. § 7704 and California could not be reached. Counsel records each confirmation in that file, the Live box of build plan PR-14. |
+| Objectives and tickets | the lifecycles, G-53, G-54 and SOD-11 are in `packages/core/objectives` and `packages/core/tickets`, applied by `packages/control/delivery` and enforced again by migration 0025's triggers. The console shows each venture's board and the portfolio view. The metric registry is a `metric` table until PR-15b, and the watchdog's ticket alerts wait for a ticket check. |
+| SendGrid behavior | Mail Send, its four suppression bypass settings, sandbox mode and the Email Activity API, from SendGrid's documentation read on 10 December 2026, as the [connector's README](../../packages/connectors/sendgrid/README.md) lists. Its price page could not be reached. The sandbox send is an operator step. |
+| The brain | the publisher, the scope table, the claim lifecycle, the pre-commit scan and the event replay run in `packages/control/brain/` against Postgres. The search worker in `packages/brain/` keeps one flat Faiss index and one FTS5 index per scope, and opens only the scopes `control` names. Agent tools, the nightly rebuild and weekly re-verification are not wired yet. |
 
 The decision trail for this spec is [`.audit/spec-v1.tsv`](../../.audit/spec-v1.tsv).

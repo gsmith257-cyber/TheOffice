@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
@@ -274,15 +273,58 @@ test("PR-09b Unit: a CEO-only S1 change opens a board review due in one business
 		const none = ok(await w.submit({ business: w.business, rollback: "start the replica" }));
 		assert.equal(reason(await w.x.approveIncident({ plan: none.plan, by: w.role.ceo, at: when })), "other_incident");
 		const closed = ok(await w.submit({ business: w.business, incident: ticket, rollback: "restore the snapshot" }));
-		const c = await s.control.connect();
-		await c.query("begin");
-		await c.query("select lock_chain_heads()");
-		await c.query("select append_event($1, 'ticket.transitioned', $2, $3, (select id from policy_version where entity = $2), $4, $5)", [newId("event"), w.entity, w.business, { ticket, from: "open", to: "closed" }, w.role.gm]);
-		await c.query("commit");
-		c.release();
+		await end(ticket, w.business, "closed", minor);
 		assert.equal(reason(await w.x.approveIncident({ plan: closed.plan, by: w.role.ceo, at: when })), "incident_closed");
 	}
 });
+
+// Moves a ticket to an end state, or to verifying, through the moves ticket_rules() allows, writing what control's moves
+// write.
+async function end(ticket: TicketId, business: BusinessId, state: "verifying" | "closed" | "duplicate" | "wont_fix", other: TicketId) {
+	const set = (sql: string, values: unknown[] = []) => s.admin.query(`update ticket set ${sql} where id = $1`, [ticket, ...values]);
+	// Triage gives an S1 its due time and its P0 task, a live developer.fix_s1_ticket task of its venture for it.
+	const type = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'developer.fix_s1_ticket', 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
+	const p0 = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, input) select $1, business, $2, owner_role, now() + interval '1 day', jsonb_build_object('ticket', id) from ticket where id = $3", [p0, type, ticket]);
+	await set("state = 'triaged', due_at = now() + interval '1 day', p0_task = $2", [p0]);
+	if (state === "wont_fix") return set("state = 'wont_fix', reason = 'not reproducible'");
+	if (state === "duplicate") return set("state = 'duplicate', duplicate_of = $2", [other]);
+	const qa = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
+	for (const move of ["state = 'in_progress', claimed_by = owner_role", "state = 'in_review', pull_request = 'PR 1'", "state = 'verifying', released_in = 'v1'"]) await set(move);
+	if (state === "verifying") return;
+	return set("state = 'closed', verified_by = $2, verified_on = 'v1'", [qa]);
+}
+
+// Batch 2 combine fixer F (final verifier v19): a ticket in verifying is open (core/tickets OPEN, as board's rules read
+// it), so an S1 whose fix shipped and waits for its check still opens the S1 path.
+test("PR-09b Unit: an S1 ticket in verifying is open, so a plan that cites it opens the S1 path", async () => {
+	const w = await world();
+	const [ticket, other] = [newId("ticket"), newId("ticket")] as [TicketId, TicketId];
+	await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $3, $4, 'S1'), ($2, $3, $4, 'S2')", [ticket, other, w.business, w.role.gm]);
+	await end(ticket, w.business, "verifying", other);
+	const plan = ok(await w.submit({ business: w.business, incident: ticket }));
+	assert.equal(ok(await w.x.approveIncident({ plan: plan.plan, by: w.role.ceo, at: T1 })).ticket, ticket);
+});
+
+// Board's S1 rules call a ticket open in core/tickets' OPEN states; infra reads the same state, not the event log.
+for (const state of ["closed", "duplicate", "wont_fix"] as const)
+	test(`PR-09b Unit: an S1 ticket that ended ${state} opens no S1 path, and one a ticket.transitioned event alone names closed still does`, async () => {
+		const w = await world();
+		const [ticket, other, evented] = [newId("ticket"), newId("ticket"), newId("ticket")] as TicketId[];
+		await s.admin.query("insert into ticket (id, business, owner_role, severity) values ($1, $4, $5, 'S1'), ($2, $4, $5, 'S2'), ($3, $4, $5, 'S1')", [ticket, other, evented, w.business, w.role.gm]);
+		await end(ticket as TicketId, w.business, state, other as TicketId);
+		const ended = ok(await w.submit({ business: w.business, incident: ticket }));
+		assert.equal(reason(await w.x.approveIncident({ plan: ended.plan, by: w.role.ceo, at: T1 })), "incident_closed");
+		const c = await s.control.connect();
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		await c.query("select append_event($1, 'ticket.transitioned', $2, $3, (select id from policy_version where entity = $2), $4, $5)", [newId("event"), w.entity, w.business, { ticket: evented, from: "new", to: "closed" }, w.role.gm]);
+		await c.query("commit");
+		c.release();
+		const live = ok(await w.submit({ business: w.business, incident: evented, rollback: "restore the snapshot" }));
+		assert.equal(ok(await w.x.approveIncident({ plan: live.plan, by: w.role.ceo, at: T1 })).ticket, evented);
+	});
 
 test("G-55: a plan's reservation records its routed approver and counts toward the velocity cap like any agent approval", async () => {
 	const w = await world();
@@ -436,6 +478,31 @@ test("PR-09b S2: the loop's daily infra.plan_expiry cycle runs expire() and reco
 	// A refused expiry is no output: the run records nothing, and the watchdog records it missed at its deadline.
 	await assert.rejects(l.expirePlans(hoursAfter(T1, 29), hoursAfter(T1, 29), async () => ({ ok: false, reason: "treasury_rejected" })), /plan expiry refused: treasury_rejected/);
 	assert.equal((await runs()).length, 1);
+});
+
+test("PR-09b S2: expire() frees ended plans in id order and stops at a release treasury refuses, so a later plan keeps its cost and the cycle records no run", async () => {
+	const w = await world();
+	const early = ok(await w.submit({ expires_at: hoursAfter(T1, 5) }));
+	await approved(w, early.plan);
+	ok(await w.x.reserve({ plan: early.plan, at: T1 }));
+	// The second $39 plan takes the pilot envelope.
+	const later = ok(await w.submit({ expires_at: hoursAfter(T1, 5), rollback: "stop the server, then check it stopped" }, "pilot"));
+	await approved(w, later.plan);
+	ok(await w.x.reserve({ plan: later.plan, at: T1 }));
+	assert.ok(early.plan < later.plan, "the early plan comes first in id order");
+	// The early plan's last month, which free() releases first, is open in its row but outside the state treasury loads
+	// for the entity: treasury's state and its rows disagree, and treasury refuses the release.
+	const other = newId("legal_entity");
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	await s.admin.query("update reservation set entity = $2 where id = (select r.id from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 order by r.month desc limit 1)", [early.plan, other]);
+	const refused = await w.x.expire({ at: hoursAfter(T1, 5) });
+	assert.equal(reason(refused), "treasury_rejected");
+	assert.deepEqual([await w.stateOf(early.plan), await w.stateOf(later.plan)], ["expired", "expired"]);
+	assert.deepEqual(await reservationsOf(later.plan), ["open", "open", "open"], "the run stopped at the early plan, so the later one keeps its cost");
+	const l = loop({ pool: s.control, entity: w.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => {}, beat: async () => {} });
+	await assert.rejects(l.expirePlans(hoursAfter(T1, 5), hoursAfter(T1, 6), w.x.expire), /plan expiry refused: treasury_rejected/);
+	assert.deepEqual([await reservationsOf(early.plan), await reservationsOf(later.plan)], [["open", "open", "open"], ["open", "open", "open"]]);
+	assert.equal((await s.admin.query("select count(*)::int as n from cycle_run where entity = $1 and loop = 'infra.plan_expiry'", [w.entity])).rows[0].n, 0);
 });
 
 test("PR-09b S2: a failed plan frees its cost, unless a resource it lists already changed", async () => {
@@ -624,12 +691,15 @@ const countOf = async (sql: string, values: unknown[]) => (await s.admin.query(s
 const plansOf = (w: W) => countOf("select count(*)::int as n from change_plan where entity = $1", [w.entity]);
 const requestsOf = (plan: ChangePlanId) => countOf("select count(*)::int as n from action_request where action ->> 'plan' = $1", [plan]);
 
-test("G-55: only an infra.change brings a plan: a purchase that brings one is refused and stores no plan", async () => {
+test("G-55: only an infra.change brings a plan: a purchase or a refund that brings one is refused and stores no plan", async () => {
 	const w = await world();
-	const p = newPlan(w, { business: w.business });
 	const purchase = { kind: "purchase", entity: w.entity, business: w.business, vendor: "azure", account: "5400", category: "tools", ceilings: [], experiment: null, terms: { period: "once", unit_cents: 1300, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, expires_at: "2026-12-31T00:00:00.000Z" };
-	assert.equal(reason(await w.a.submit({ requester: w.role.platform_lead, task: w.ventureTask, draft: purchase, at: T1 }, p)), "unknown_plan");
-	assert.deepEqual([await plansOf(w), await requestsOf(p.id)], [0, 0]);
+	const refund = { kind: "refund", entity: w.entity, business: w.business, charge: "ch_fixture", amount_cents: 1300, expires_at: "2026-12-31T00:00:00.000Z" };
+	for (const draft of [purchase, refund]) {
+		const p = newPlan(w, { business: w.business });
+		assert.equal(reason(await w.a.submit({ requester: w.role.platform_lead, task: w.ventureTask, draft, at: T1 }, p)), "unknown_plan", draft.kind);
+		assert.deepEqual([await plansOf(w), await requestsOf(p.id)], [0, 0], draft.kind);
+	}
 });
 
 test("PR-09b NS3: authority stores a new plan only under its body's own digest", async () => {

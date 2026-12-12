@@ -1,0 +1,10 @@
+# The brain worker's Python dependencies, exact versions with the SHA-256 of each wheel PyPI published (read
+# 10 December 2026). Install into a virtual environment with:
+#   python3 -m venv .venv && .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+# The wheels are for CPython 3.13 on x86-64 Linux, the worker's container and CI's runner.
+faiss-cpu==1.16.0 \
+    --hash=sha256:876abdd551465c9a81c27eda6f42cbe76d17592acb582834e9ec53b763ff5724
+numpy==2.5.5 \
+    --hash=sha256:824025655df929268bfe6b47ed91a00d14209a6f760847cf150be446829e1ce4
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2

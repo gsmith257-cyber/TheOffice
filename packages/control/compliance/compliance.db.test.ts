@@ -2,15 +2,15 @@
 // own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/compliance/compliance.db.test.ts
 import assert from "node:assert/strict";
-import { after, afterEach, before } from "node:test";
 import pg from "pg";
 import { FakeStripe } from "../../connectors/processor/fake.ts";
+import { checkoutCall } from "../../connectors/processor/stripe.ts";
 import { processorWorld } from "../../connectors/processor/world.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { newId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { virtualClock } from "../../executor/fake.ts";
-import { test } from "../../db/db-test.ts";
+import { after, afterEach, before, test } from "../../db/db-test.ts";
 import { type OfferOf, postProcessorEvents } from "../ledger/processor.ts";
 import { refundLeft } from "../authority/authority.ts";
 import { loop } from "../loop/store.ts";
@@ -57,7 +57,7 @@ after(async () => {
 	await s.drop();
 });
 
-async function world() {
+async function world(tz = "UTC") {
 	const salesClock = { t: SALE_AT };
 	const fake = new FakeStripe(SECRET, () => salesClock.t);
 	const clock = virtualClock(new Date(Date.parse(T1) + 1000).toISOString());
@@ -65,7 +65,7 @@ async function world() {
 	clients.push(w.db);
 	// Compliance acts as itself: policy's automatic case work runs under the compliance role. The owner records the
 	// human decision on a referred case.
-	const cx = { entity: w.entity, policyVersion: w.ctx.policyVersion, role: w.role.compliance };
+	const cx = { entity: w.entity, policyVersion: w.ctx.policyVersion, role: w.role.compliance, tz };
 	const ox = { ...cx, role: w.role.owner };
 	const task = (await s.admin.query("select id from task where business = $1", [w.business])).rows[0]?.id as TaskId;
 	return { ...w, fake, cx, ox, task };
@@ -128,6 +128,33 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
 });
 
+test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
+	const w = await world();
+	const once = onceOf(w);
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_h", T1)).passed);
+	const s1 = newId("ticket");
+	const file = () => s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) select $1, $2, (select id from role where business = $2 order by id limit 1), 'S1', '{checkout}'", [s1, w.business]);
+	const rows = async () => Number((await s.admin.query("select count(*)::int as n from event where business = $1 and type = 'provider.called' and payload -> 'checkout' = 'true'::jsonb", [w.business])).rows[0].n);
+	// An S1 filed after the gate read the hold: the trigger refuses the executor's row, nothing leaves, and the gate
+	// maps the executor's blocked answer.
+	const late = { ...w.receiver, call: async (c: Parameters<typeof w.receiver.call>[0]) => (await file(), w.receiver.call(c)) };
+	assert.deepEqual(await openCheckout(s.control, late, once.offer, order("ord_h1")), { ok: false, reason: "checkout_held" });
+	assert.equal(checkouts(w), 0);
+	assert.equal(await rows(), 0);
+	// The gate's own read refuses before any call.
+	assert.deepEqual(await openCheckout(s.control, w.receiver, once.offer, order("ord_h2")), { ok: false, reason: "checkout_held" });
+	// The executor's answer, for a caller that did not read the hold, names the blocker.
+	const call = checkoutCall({ order: "ord_h3", name: once.offer.name, amount_cents: once.offer.price_cents, success_url: "https://example.com/thanks", cancel_url: "https://example.com/cart" }, "checkout/ord_h3");
+	assert.deepEqual(await w.receiver.call(call), { ok: false, reason: "blocked", blockers: [{ blocker: "checkout_held", business: w.business }] });
+	assert.equal(checkouts(w), 0);
+	assert.equal(await rows(), 0);
+	// The fix ships: the ticket reaches verifying, and checkout opens with its row flagged from the manifest.
+	await s.admin.query(`begin; set local session_replication_role = replica; update ticket set state = 'verifying', due_at = now(), claimed_by = owner_role, pull_request = 'PR 1', released_in = 'rel_1' where id = '${s1}'; commit`);
+	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_h4"))).ok, true);
+	assert.equal(checkouts(w), 1);
+	assert.equal(await rows(), 1);
+});
+
 test("Result in production: checkout also needs counsel's confirmation of every source and template, and the environment is the processor connector's own", async () => {
 	const w = await world();
 	const once = onceOf(w);
@@ -151,6 +178,21 @@ test("Result in production: checkout also needs counsel's confirmation of every 
 	assert.equal(decisions, 2);
 	assert.equal((await events(w, "case.decided", (await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_4", T1)).case)).length, 3, "the refused run decided nothing");
 });
+
+// A review date is a local day in the loop's time zone, which reopenDue reads as a local day too. Each run is on 1
+// January local: 2 January in UTC in New York and Los Angeles, 31 December in UTC in Tokyo.
+for (const [tz, hm, at] of [
+	["America/New_York", "22:30", "2027-01-02T03:30:00.000Z"],
+	["America/Los_Angeles", "20:00", "2027-01-02T04:00:00.000Z"],
+	["Asia/Tokyo", "08:00", "2026-12-31T23:00:00.000Z"],
+] as const)
+	test(`G-49: a gate run at ${hm} on 1 January in ${tz} sets the launch case's review date 30 local days on, 31 January`, async () => {
+		const w = await world(tz);
+		const run = await runLaunchGate(s.control, w.cx, w.receiver, onceOf(w), "rehearsal_1", at as Instant);
+		const [decided] = await events(w, "case.decided", run.case);
+		assert.equal(decided.review_on, "2027-01-31");
+		assert.equal((await s.admin.query("select review_on::text as d from compliance_case where id = $1", [run.case])).rows[0].d, "2027-01-31");
+	});
 
 test("G-49: a pass stands for the playbook versions it ran under, and until the launch case reopens at its review date", async () => {
 	const w = await world();
@@ -549,6 +591,7 @@ test("G-48: a decided case reopens at its review date and when a source it cites
 	await decideByCounsel(w, citing.case, "allow", [], "2027-06-01");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-06T23:59:59.000Z" as Instant, "2027-01-06", []), []);
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", []), [dated.case]);
+	assert.deepEqual((await events(w, "case.reopened", dated.case)).map((e) => e.reason), ["review_date"], "reopened on its review date");
 	assert.equal(await caseState(s.control, w.entity, dated.case), "open");
 	assert.deepEqual((await activeHolds(dated.case)).map((h) => h.kind), ["mail.send"], "the reopened case holds its action again");
 	assert.deepEqual(await reopenDue(s.control, w.cx, "2027-01-07T00:00:00.000Z" as Instant, "2027-01-07", ["cfr-16-316.2p"]), [], "a source it does not cite");

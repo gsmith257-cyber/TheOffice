@@ -16,8 +16,14 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
 import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
+import { after, formatCursor, parseCursor } from "./office/project.ts";
+import { delta, liveHandoff, officePage, REGIONS } from "./office/page.ts";
 import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
+import { staffingPage } from "./staffing.ts";
+import { parsePolicy } from "../core/staffing/staffing.ts";
+import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
+import { boardPage, portfolioPage } from "./board/board.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -35,6 +41,10 @@ export type ConsoleConfig = {
 	rpId: string;
 	// Secure cookies need HTTPS. Only the local test harness turns them off.
 	secureCookies: boolean;
+	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config, never from a
+	// policy_version document, which holds only treasury keys. The Staffing page states its Workers share and limits, and
+	// the board reads its accountability section.
+	operating: { accountability: AtRiskPolicy };
 	now?: () => Instant;
 };
 
@@ -47,8 +57,10 @@ const BODY_LIMIT = 256 * 1024;
 const STATIC: Record<string, [string, string]> = {
 	"/static/console.css": ["text/css; charset=utf-8", "console.css"],
 	"/static/console.js": ["text/javascript; charset=utf-8", "console.js"],
+	"/static/office.js": ["text/javascript; charset=utf-8", "office.js"],
 	"/static/passkey.js": ["text/javascript; charset=utf-8", "passkey.js"],
 	"/static/timer.js": ["text/javascript; charset=utf-8", "timer.js"],
+	"/static/board.js": ["text/javascript; charset=utf-8", "board.js"],
 };
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 const STOPPABLE = Object.keys(ACTION_KINDS).filter((k) => !ACTION_KINDS[k as ActionKind].stopRunbook) as ActionKind[];
@@ -88,6 +100,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 	const assets = Object.fromEntries(Object.entries(STATIC).map(([path, [type, file]]) => [path, [type, readFileSync(new URL(`./static/${file}`, import.meta.url))] as const]));
 	const cookie = (name: string, value: string, ms: number) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${cfg.secureCookies ? "; Secure" : ""}`;
 	const coverable = Object.keys(ACTION_KINDS).filter((k) => isCoverable(k as ActionKind));
+	const staffingPolicy = ((p) => (p.ok ? p.value : null))(parsePolicy(cfg.operating));
 	const sweep = (m: Map<string, { expires: number }>) => {
 		const t = clock();
 		for (const [k, v] of m) if (v.expires <= t) m.delete(k);
@@ -165,11 +178,9 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf));
 				case "/loop":
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
-				case "/task-types": {
-					// The ladder thresholds of the operating policy in force, when its document carries them.
-					const [rows, p] = await Promise.all([cfg.reads.taskTypes(), cfg.reads.policy()]);
-					return show("Task types", taskTypesPage(rows, ladderOf(p.document)));
-				}
+				case "/task-types":
+					// The ladder thresholds of the operating policy, from config: the policy in force holds treasury keys only.
+					return show("Task types", taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating)));
 				case "/standing":
 					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
 				case "/policy": {
@@ -180,7 +191,32 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Owner decisions", await decisions(null, null));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
+				case "/staffing":
+					return show("Staffing", staffingPage(await cfg.reads.staffing(at), staffingPolicy));
+				case "/ventures":
+					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
+				case "/office": {
+					const desk = url.searchParams.get("desk");
+					await cfg.reads.office.refresh();
+					const { office, rendered } = cfg.reads.office.office(desk, at);
+					return show("Office", officePage(office, rendered, desk, at));
+				}
+				case "/office/live": {
+					// The regions whose markup differs from the hashes the page sent, each as little as the page lacks
+					// (delta()), and the handoffs whose events committed after the page's cursor: the only ones it animates.
+					// An idle poll gets the cursor alone.
+					const since = parseCursor(url.searchParams.get("since"));
+					if (!since) return send(400, "text/plain", "since must be a cursor such as g0.a0");
+					await cfg.reads.office.refresh();
+					const { office: o, rendered } = cfg.reads.office.office(url.searchParams.get("desk"), at);
+					const regions = Object.fromEntries(REGIONS.filter((k) => url.searchParams.get(k) !== rendered[k].hash).map((k) => [k, delta(cfg.reads.office.known(url.searchParams.get(k)), rendered[k])]));
+					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
+				}
 			}
+			// A venture's board, only for a business of the signed-in entity.
+			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
+			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability) : null;
+			if (board) return show(board.name, boardPage(board, url.searchParams.get("view") === "table" ? "table" : "board"));
 			return send(404, "text/plain", "not found");
 		}
 

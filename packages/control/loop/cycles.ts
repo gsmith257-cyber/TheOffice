@@ -14,8 +14,9 @@ export type Period =
 	| { every: "week"; day: Weekday; at: string }
 	| { every: "month"; business_day: number; at: string };
 
-// When the run's output is due: minutes after its planned time, or the end of a business day of the planned month.
-export type Deadline = { minutes: number } | { business_day: number };
+// When the run's output is due: the first local HH:MM after its planned time, minutes after its planned time, or the
+// end of a business day of the planned month. A daily cycle's deadline is a local time, so a DST day keeps it.
+export type Deadline = { at: string } | { minutes: number } | { business_day: number };
 
 // `control` and `audit` are code, not roles: the Platform lead answers for them.
 export type Owner = RoleTitle | "control" | "audit";
@@ -42,8 +43,8 @@ export type Cycle = {
 // The registry. Times are the launch defaults of docs/spec/14-operating-loop.md. The weekly owner batch runs in the
 // owner's chosen slot (O-13) and the monthly policy review when the owner chooses, so neither has a fixed run here.
 export const CYCLES: readonly Cycle[] = [
-	{ name: "reconcile.daily", scope: "entity", trigger: "the bank feed sync", reads: "bank feed, processor events", produces: "reconciliation.daily", output: { matched: "number", suspense: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 7 * 60 }, owner: "controller" },
-	{ name: "venture.daily_review", scope: "business", trigger: "reconciliation.daily", reads: "the venture briefing", produces: "venture.daily_report", output: { state: "string", metric_changes: "array", exceptions: "array", tasks: "array", staffing_requests: "array", decisions: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 9 * 60 }, owner: "gm", beat: "daily-report" },
+	{ name: "reconcile.daily", scope: "entity", trigger: "the bank feed sync", reads: "bank feed, processor events", produces: "reconciliation.daily", output: { matched: "number", suspense: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "07:00" }, owner: "controller" },
+	{ name: "venture.daily_review", scope: "business", trigger: "reconciliation.daily", reads: "the venture briefing", produces: "venture.daily_report", output: { state: "string", metric_changes: "array", exceptions: "array", tasks: "array", staffing_requests: "array", decisions: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "09:00" }, owner: "gm", beat: "daily-report" },
 	{ name: "treasury.weekly_review", scope: "entity", trigger: "Monday 06:00", reads: "ledger and policy", produces: "treasury.reviewed", output: { event: "string" }, period: { every: "week", day: "mon", at: "06:00" }, deadline: { minutes: 30 }, owner: "control" },
 	{ name: "research.weekly_review", scope: "entity", trigger: "Monday 09:00", reads: "the pipeline, finished experiments", produces: "research.ranking", output: { ranking: "array", registrations: "array", archived: "array" }, period: { every: "week", day: "mon", at: "09:00" }, deadline: { minutes: 8 * 60 }, owner: "research_lead" },
 	{ name: "capital.weekly_review", scope: "entity", trigger: "both Monday reviews", reads: "daily reports, the treasury review, the research ranking, staffing requests", produces: "capital.memo", output: { memo: "string", allocations: "array", staffing_allowances: "array" }, period: { every: "week", day: "mon", at: "17:00" }, deadline: { minutes: 19 * 60 }, owner: "ceo" },
@@ -51,15 +52,17 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "close.monthly", scope: "entity", trigger: "the first business day", reads: "ledger, reconciliations", produces: "close.package", output: { package: "string" }, period: { every: "month", business_day: 1, at: "00:00" }, deadline: { business_day: 5 }, owner: "controller" },
 	{ name: "scoring.monthly", scope: "entity", trigger: "after the close", reads: "archived forecasts, outcomes, evaluation results", produces: "scoring.monthly", output: { forecast_scores: "array", evaluation_sets: "array", registry: "string" }, period: { every: "month", business_day: 5, at: "23:59" }, deadline: { business_day: 10 }, owner: "independent_reviewer" },
 	{ name: "audit.segment", scope: "entity", trigger: "every audit.segment_minutes", reads: "new events", produces: "audit.segment_written", output: { segment: "string" }, period: { every: "minutes", minutes: 15 }, deadline: { minutes: 15 }, owner: "audit" },
-	{ name: "audit.verification", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the chain, the segments, each effects feed, the Activity Log export", produces: "audit.verified", output: { verified: "boolean", findings: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 9 * 60 }, owner: "audit" },
-	{ name: "subscription.daily_review", scope: "entity", trigger: "daily", reads: "the subscription register, usage feeds", produces: "subscription.reviewed", output: { renewal_due: "array", cancel: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 8 * 60 }, owner: "control" },
-	{ name: "self_hosted.version_check", scope: "entity", trigger: "daily", reads: "each self-hosted tool's version and its vendor's releases", produces: "version.checked", output: { upgrades: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 10 * 60 }, owner: "control" },
-	{ name: "transcript.purge", scope: "entity", trigger: "daily", reads: "transcripts past audit.transcript_retention_days", produces: "transcript.purged", output: { purged: "number", held: "number" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 23 * 60 + 59 }, owner: "audit" },
-	{ name: "money.invariants", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the event log, the treasury rows", produces: "money.checked", output: { problems: "array" }, period: { every: "day", at: "07:00" }, deadline: { minutes: 60 }, owner: "control" },
+	{ name: "audit.verification", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the chain, the segments, each effects feed, the Activity Log export", produces: "audit.verified", output: { verified: "boolean", findings: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "09:00" }, owner: "audit" },
+	{ name: "subscription.daily_review", scope: "entity", trigger: "daily", reads: "the subscription register, usage feeds", produces: "subscription.reviewed", output: { renewal_due: "array", cancel: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
+	{ name: "self_hosted.version_check", scope: "entity", trigger: "daily", reads: "each self-hosted tool's version and its vendor's releases", produces: "version.checked", output: { upgrades: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "10:00" }, owner: "control" },
+	{ name: "transcript.purge", scope: "entity", trigger: "daily", reads: "transcripts past audit.transcript_retention_days", produces: "transcript.purged", output: { purged: "number", held: "number" }, period: { every: "day", at: "00:00" }, deadline: { at: "23:59" }, owner: "audit" },
+	{ name: "money.invariants", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the event log, the treasury rows", produces: "money.checked", output: { problems: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "mail.subscriptions", scope: "entity", trigger: "hourly, and each change notification", reads: "mail subscriptions", produces: "mail.subscriptions_kept", output: { renewed: "number", created: "number" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control" },
 	{ name: "mail.isolation_test", scope: "entity", trigger: "weekly, at least 2 hours after a scope change", reads: "the tenant's grants, each business mailbox", produces: "mail.isolation_tested", output: { code: "number", checks: "array" }, period: { every: "week", day: "sun", at: "03:00" }, deadline: { minutes: 24 * 60 }, owner: "control" },
-	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 8 * 60 }, owner: "control" },
-	{ name: "infra.plan_expiry", scope: "entity", trigger: "daily", reads: "change plans past their expiry", produces: "plans.expired", output: { expired: "array" }, period: { every: "day", at: "00:00" }, deadline: { minutes: 8 * 60 }, owner: "control" },];
+	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
+	{ name: "infra.plan_expiry", scope: "entity", trigger: "daily", reads: "change plans past their expiry", produces: "plans.expired", output: { expired: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
+	{ name: "processor.backfill", scope: "entity", trigger: "daily", reads: "each live processor connector's last backfill, owner stops lifted since", produces: "processor.backfilled", output: { backfilled: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "07:00" }, owner: "control" },
+];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);
 
@@ -94,13 +97,16 @@ const offsetAt = (t: number, tz: string): number => {
 // The local day (YYYY-MM-DD) of an instant in a time zone.
 export const dayOf = (t: number, tz: string): string => wall(t, tz).day;
 
-// The instant of a local day and HH:MM in a time zone. A wall time a DST change skips resolves to the hour after.
+// The instant of a local day and HH:MM in a time zone. A wall time a DST change skips moves forward by the gap, so
+// 02:30 on a day that skips 02:00 to 03:00 is 03:30, and a skipped 00:00 is the first instant of its day.
 export function zoned(day: string, hm: string, tz: string): number {
 	const [y, m, d] = day.split("-").map(Number) as [number, number, number];
 	const [h, mi] = hm.split(":").map(Number) as [number, number];
 	const local = Date.UTC(y, m - 1, d, h, mi);
-	const first = local - offsetAt(local, tz);
-	return local - offsetAt(first, tz);
+	const o1 = offsetAt(local, tz);
+	const o2 = offsetAt(local - o1, tz);
+	const t = local - o2;
+	return t + offsetAt(t, tz) < local ? t + o2 - o1 : t;
 }
 
 const DAY_MS = 86_400_000;
@@ -117,6 +123,11 @@ export function businessDay(day: string, n: number): string {
 export type Planned = { cycle: string; business: string | null; planned: number; deadline: number };
 
 export function deadlineOf(c: Cycle, planned: number, tz: string): number {
+	if ("at" in c.deadline) {
+		const day = wall(planned, tz).day;
+		const t = zoned(day, c.deadline.at, tz);
+		return t > planned ? t : zoned(addDays(day, 1), c.deadline.at, tz);
+	}
 	if ("minutes" in c.deadline) return planned + c.deadline.minutes * 60_000;
 	return zoned(addDays(businessDay(wall(planned, tz).day, c.deadline.business_day), 1), "00:00", tz) - 60_000;
 }

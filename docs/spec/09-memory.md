@@ -31,7 +31,7 @@ brain/
 		task_<id>/        scratch notes, deleted 7 days after the task closes
 ```
 
-Each directory has a `README.md` that `control` generates. It lists each claim in the directory with its title and one-line description. An agent starts from the `README.md` files and opens the claims that bear on its task. It searches when browsing is not enough.
+Each directory has a `README.md` that `control` generates. It lists each current claim in the directory with its title and one-line description. `control` renders it again when an agent browses, so a claim past its `review_by` day drops out before the daily job marks it expired. An agent starts from the `README.md` files and opens the claims that bear on its task. It searches when browsing is not enough.
 
 ## Scopes
 
@@ -40,12 +40,12 @@ A scope is a directory. Access follows the directory.
 | Directory | Published by | Read by |
 |---|---|---|
 | `tasks/task_<id>/` | the assigned role | that role and its supervisor |
-| `roles/<role>/` | designated reviewers | members of the role |
-| `ventures/biz_<id>/` | the GM, verified by a reviewer | roles of that business and their supervisors |
-| `departments/<department>/` | department reviewers | department members and authorized case participants |
+| `roles/<role>/` | members of the role, verified by their supervisors | members of the role and their supervisors. A GM supervises only its own business's workers, so it reads a `roles/worker/` claim, by its path, only when one of them wrote it. |
+| `ventures/biz_<id>/` | the GM and the business's other roles, verified by its director or the CEO | roles of that business and their supervisors |
+| `departments/<department>/` | the department's lead and its staff, verified by the lead or the CEO. At launch every department's staff may propose here. | the department's lead, its staff and the CEO. At launch "its staff" is every worker that holds no business, in any department, and case participants get no read. Narrowing both to the department's own members needs a department on each role, which no build plan entry adds yet. |
 | `library/<kind>/` | the item's author, approved by a reviewer of its kind, as the [company library](19-company-library.md) says | every role |
 | `ventures/biz_<id>/library/` | the same, for an item scoped to one business | roles of that business and their supervisors |
-| `portfolio/` | the CEO, verified by the independent reviewer | the CEO, directors within their mandate, and the owner |
+| `portfolio/` | the CEO or a director, verified by the independent reviewer | the CEO, directors within their mandate, the owner, and the independent reviewer |
 
 A lesson crosses business boundaries only as a published, redacted claim in `portfolio/`. Raw customer records, mail and case files stay in their source systems. Financial facts come from the ledger, and current obligations come from the compliance case register.
 
@@ -56,6 +56,7 @@ A lesson crosses business boundaries only as a published, redacted claim in `por
 id: clm_01JDXK8V9Q2T7M4R6N3P5W0YZB
 title: Refund requests cluster in the first 48 hours
 description: Most refund requests for the digest arrive within two days of the first charge.
+kind: other
 scope: ventures/biz_01JDXK2A
 status: verified
 data_class: business_internal
@@ -69,7 +70,6 @@ jurisdiction: null
 verified_at: 2026-12-04
 review_by: 2027-06-02
 supersedes: null
-cited_by: [dec_01JDXK7F]
 ---
 
 Nine of eleven refund requests in the first cohort arrived within 48 hours of the first charge.
@@ -77,39 +77,44 @@ See [the refund window decision](../decisions/refund-window.md).
 ```
 
 - One claim per file. The file name is a short kebab-case slug, and it never changes after the claim is published, because other claims link to it.
+- `kind` names the claim's row in the review windows below: `price`, `provider_capability`, `model_availability`, `law`, `sanctions`, `provider_terms` or `other`. `data_class` is `public` or `business_internal`. Dates are `YYYY-MM-DD`.
+- The file does not list the decisions that cite the claim. `control` computes them from the `decision_citation` table (G-29).
 - The claim's lifecycle state lives in `status`. The states and their transitions are in the [domain model](03-domain-model.md#memory-claim-lifecycle).
 - A superseded or withdrawn claim stays in place with its new status. The brain deletes nothing, except task scratch at expiry and what the retention schedule or a legal duty requires.
 
 ## Writing
 
 - Only `control`'s brain publisher writes the brain. Agents call `propose_claim`, and reviewers verify through `control`. The author can never be the verifier.
-- Each write is one git commit. Its message names the event id and the actor, so the git history is the brain's audit trail.
-- Before each commit, a deterministic scan refuses a file that holds an email address, a phone number, a card-like number or a key-like string. Customer personal data and secrets never enter the brain.
+- Each write is one git commit. Its message names the event id and the actor, so the git history is the brain's audit trail. A commit lands only if the branch is still where the write read it. A write that loses that race to another `control` instance runs once more on the new head, and a second loss is refused as `conflict`. A branch lock held for over a minute is a writer that died mid-move, or one that stalled there and may still finish: writes are refused as `locked` until an operator stops every `control` replica and clears it, as [`infra/brain`](../../infra/brain/README.md) says. `control` appends the event after the commit lands. A commit whose event is missing, because `control` stopped between the two, is found by the replay, which appends that event with the id the message names. A commit whose message does not parse into one write, or names an event id that another commit owns, is skipped with one `brain.commit_malformed` event, and the replay goes on. Only the first commit, which lays out the folders, carries no write. The replay runs when `control` opens the brain.
+- Before each commit, a deterministic scan refuses a file, a file name or a commit message that holds an email address, a phone number, a card-like number or a key-like string. Customer personal data and secrets never enter the brain.
 - Inbound documents and mail enter as untrusted evidence. Only the publishing workflow turns evidence into a verified claim.
 
 ## Storage
 
 - The brain is a git repository on an Azure Files share. `control` mounts it read-write, the `brain` worker mounts it read-only, and no other process mounts it.
+- The storage account accepts no shared key. Both mounts use the Container Apps environment's managed identity over SMB, so the account has Managed Identity for SMB on. Its public endpoint admits only the environment's subnet.
 - A nightly job writes a git bundle to versioned Blob storage. The restore drill in [security](07-security.md#backups-restore-and-replay) restores the brain with the database.
 
 ## Search
 
-The `brain` worker is a Python process that builds and searches the indexes. It has no network egress and no database access.
+The `brain` worker is a Python process that builds and searches the indexes. It has no database access, and its only outbound call fetches Entra ID's public signing keys.
 
 - Each scope directory gets its own pair of indexes. Task scratch is not indexed.
 - A file is split at its headings into chunks of at most about 400 tokens. Each chunk carries its file's title and description.
 - A Faiss vector index holds the chunk embeddings, and a SQLite FTS5 index holds the chunk text for keyword search. Results from the two merge by reciprocal rank fusion. A search returns claims, each with its best matching passage, not loose chunks.
 - An open-weight embedding model runs inside the `brain` worker, so brain text never leaves the system. The retrieval evaluation picks the model. Whether brain text may go to a hosted embedding service instead is owner decision O-15 in the [charter](01-charter.md#owner-decisions).
-- At launch every scope uses an exact flat Faiss index over normalized vectors, which gives cosine similarity. A scope moves to an IVF index when its flat index passes 100,000 chunks, or when its p95 search latency passes 200 milliseconds. Its IVF centroids are trained with e-means, the k-means replacement from Meta's FAIR lab that shipped in Faiss 1.16.0. The move ships only if recall at 10 on the scope's fixed question set stays within one point of the flat index.
+- At launch every scope uses an exact flat Faiss index over normalized vectors, which gives cosine similarity. A scope moves to an IVF index when its flat index passes 100,000 chunks, or when its p95 search latency passes 200 milliseconds. Its IVF centroids are trained with e-means, the k-means replacement from Meta's FAIR lab that ships in Faiss 1.16.0 as `faiss.contrib.e_means`. On 10 December 2026, on 4 shared CPUs at a load average near 7, `packages/brain/bench.py` measured both thresholds' ground. A flat scope of 10,000 chunks answered 1,000 searches at a p95 of 19 milliseconds. On 200,000 synthetic 384-dimension vectors, e-means trained 1,024 centroids in 17.5 seconds at its default of 5 epochs, and k-means in 57.6 at 20 iterations, and recall at 10 against the flat index was 0.999 for both at 8, 16 and 32 probes. The synthetic vectors are clustered by construction, so that recall is an upper bound. The move ships only if recall at 10 on the scope's fixed question set stays within one point of the flat index.
 - The index is derived. The worker updates it after each commit and rebuilds it in full each night. A damaged index is deleted and rebuilt, never repaired.
 - The indexes live on the worker's local disk, never on the Azure Files share. SQLite's documentation warns that network filesystems break its locking, and the FTS5 index is an SQLite file. The worker rebuilds every index when it starts.
 
 ## Enforcement
 
+- The worker answers only `control`. Each request carries an Entra ID access token from `control`'s managed identity, and the worker checks its signature, issuer, audience and caller before it reads anything. Another process in the same network gets no answer.
 - A search names the scopes it wants. `control` checks that the caller may read each one, and passes only those scope directories to the worker.
 - The worker searches only the indexes of those scopes, so a vector from another scope is never scored. A vector match grants no access.
-- Reading a file checks its path against the caller's scopes again.
-- Current retrieval returns only claims whose `status` is `verified` and whose `review_by` date has not passed. Historical review can read every state.
+- A proposed claim shows only to its author and the scope's verifiers. `control` tells the worker which scopes the caller verifies, and who the caller is, and the worker scores no other proposed claim, in any mode. A hidden proposal is never a hit, so a search that matches only one takes the steps of a search that matches nothing. The worker refuses a request that lacks either field, so a `control` older than the worker fails rather than gets every proposal. Browsing answers a directory whose only claims the caller may not see as one never written, and its parent does not list it.
+- Reading a file checks its path against the caller's scopes again, and a move on a claim checks the claim's scope before anything else. A caller learns nothing of a claim it may not read, not even whether it exists. `control` reads each search result's file again at the head and drops a result whose passage is not text of that claim.
+- Current retrieval returns only claims whose `status` is `verified` and whose `review_by` date has not passed: a claim is current through its `review_by` day, in UTC. Historical review can read every state.
 - Library items under `library/` and `ventures/biz_<id>/library/` are not claims. The publisher parses them as items, and an item is current when it is `approved`. A search for adapting also returns `deprecated` items. See the [company library](19-company-library.md#reuse-before-you-create).
 
 ## Review windows
@@ -117,8 +122,10 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 | Claim kind | Review deadline |
 |---|---|
 | Prices, provider capabilities, model availability | 30 days, or at once on a provider notice |
-| Law, sanctions lists, provider terms | rechecked at each transaction that depends on them, whatever the calendar says |
+| Law, sanctions lists, provider terms | 180 days, and rechecked at each transaction that depends on them, whatever the calendar says |
 | Other claims | 180 days |
+
+The claim's `kind` picks its row. The publisher refuses a `review_by` later than the window allows, counted from the day of proposal and again from the day of verification.
 
 A weekly job samples the most-retrieved claims for re-verification. A monthly job sweeps for contradictions and stale links. On a contradiction, the claim moves to `contested`, and `control` lists the decisions that cite it, assigns revalidation and notifies the affected GMs.
 

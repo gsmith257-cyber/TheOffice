@@ -20,6 +20,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | `parseDraft(raw)` | `Parsed<Draft>` | The boundary parser. It rejects unknown kinds, unknown fields and resolved fields. |
 | `RETURNABLE_FIELDS`, `ReturnableField` | per kind | The only fields a return may name. Never `business`, which the task fixes. |
 | `PAYMENT_DETAILS_DELAY_HOURS` | `72` | G-23. |
+| `"staffing.request"` | draft `{ business, staffing }`, the `stf_` id control filed; action adds `terms`, the `StaffingTerms` of [`packages/core/staffing`](../staffing/staffing.ts) | PR-12c. Permission `staff`, internal, routed, no standing cover. The digest covers the terms with their decider and the SHA-256 of the `StaffingFacts` snapshot. A return may name `staffing` and `expires_at`. |
 
 ### Digests: `digest.ts`
 
@@ -40,6 +41,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | `route(input)` | `Route` | `approvers` (every title signs), `owner_exception`, or `refused`. A spend kind takes treasury's `routeApprover` result in `spend`. A route to the owner alone is the one a standing authorization can cover. |
 | `approvalState(titles, digest, decisions)` | `pending`, `approved` with the earliest expiry, `rejected` or `returned` | |
 | `returnOrEscalate(kind, earlier, fields)`, `escalate(kind, hops, from, requester, active)`, `nextUp(...)`, `HOP_CAP` | `returnOrEscalate` returns a `ReturnStep`: `return`, `escalate`, or `reject` with the reason `returned_twice`. `escalate` returns an `Escalation`: a `Route` whose `refused` reason is `owner_must_answer` or `fixed_approver` | A repeated return escalates. At hop 4, or on reaching the owner, the request becomes an owner exception. The owner holds it there and answers: an escalation or a repeated return from the owner is refused, so no hop passes 4. A kind whose approval mode is `all` (a card action, a wind-down, an owner act) never escalates (`fixed_approver`), and its repeated return is a rejection with the reason `returned_twice`. |
+| `RouteInput.staff` | `"director" \| "ceo" \| "owner" \| null` | PR-12c. The decider control computed when it filed a staffing request. `route` sends permission `staff` to that title alone, to the CEO when the decider is a director and none is active, and to an owner exception when it is null. |
 
 ### Holds, stops and capabilities: `hold.ts`, `capability.ts`
 

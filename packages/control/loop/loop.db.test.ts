@@ -4,15 +4,14 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
 import pg from "pg";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { authority } from "../authority/authority.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
-import { zoned } from "./cycles.ts";
+import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
@@ -44,7 +43,7 @@ after(async () => {
 	await s.drop();
 });
 
-async function world(live: Record<string, Instant> = {}, funded = true, pool: pg.Pool = s.control) {
+async function world(live: Record<string, Instant> = {}, funded = true, pool: pg.Pool = s.control, tz = TZ) {
 	const w = await treasuryWorld(s);
 	if (funded) await fund(w, 500_000, at(NOW - 2 * H));
 	const business = await w.business();
@@ -62,7 +61,7 @@ async function world(live: Record<string, Instant> = {}, funded = true, pool: pg
 	const l = loop({
 		pool,
 		entity: w.entity,
-		tz: TZ,
+		tz,
 		live,
 		limits: LIMITS,
 		treasuryHold: async (t, c) => a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: role.controller as RoleId, at: t }, c),
@@ -190,6 +189,15 @@ test("G-33: a daily report that fails its schema records cycle.missed, and the G
 	assert.equal(await w.l.mayCreateTask(w.biz, "P2", at(zoned("2026-12-10", "00:30", TZ))), true);
 });
 
+test("The research business is no venture: no business cycle is planned or missed for it (03)", async () => {
+	const w = await world({ "venture.daily_review": at(NOW - 30 * H) });
+	const research = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state, research) values ($1, $2, 'Research', 'incubating', true)", [research, w.entity]);
+	assert.deepEqual([...new Set((await w.l.snapshot(at(NOW))).runs.map((r) => r.business))], [w.biz]);
+	await w.l.watch(at(NOW));
+	assert.deepEqual((await s.admin.query("select distinct business from event where entity = $1 and type = 'cycle.missed'", [w.entity])).rows.map((r) => r.business), [w.biz]);
+});
+
 test("Unit and G-15: a planted invariant break places a treasury hold, and moving $10 between envelopes passes checkInvariants but fails the diff", async () => {
 	const w = await world({ "money.invariants": at(NOW - 2 * H) });
 	const planned = at(zoned("2026-12-09", "07:00", TZ));
@@ -290,11 +298,12 @@ test("Unit: two watchdog passes at once take turns, so each alert is recorded on
 		[w.biz, tty, w.role.ceo, at(NOW)],
 	);
 	await w.l.complete("money.invariants", null, at(zoned("2026-12-09", "07:00", TZ)), { problems: ["planted"] }, at(zoned("2026-12-09", "07:30", TZ)));
-	// 200 overdue tasks, the missed reconciliation and the money problem: 202 alerts, all raised by whichever pass goes first.
+	// 200 overdue tasks, the CEO holding them past its open-task cap, the missed reconciliation and the money problem: 203
+	// alerts, all raised by whichever pass goes first.
 	const passes = await Promise.all([w.l.watch(at(NOW)), w.l.watch(at(NOW))]);
-	assert.deepEqual(passes.map((p) => p.raised.length).sort((a, b) => a - b), [0, 202]);
+	assert.deepEqual(passes.map((p) => p.raised.length).sort((a, b) => a - b), [0, 203]);
 	const alerts = await events(w.entity, "watchdog.alert");
-	assert.deepEqual([alerts.length, new Set(alerts.map((p) => p.key)).size], [202, 202], "one event per key");
+	assert.deepEqual([alerts.length, new Set(alerts.map((p) => p.key)).size], [203, 203], "one event per key");
 	assert.equal((await holds(w.entity)).length, 1);
 	assert.deepEqual(w.beats.map(([b]) => b), ["watchdog", "watchdog"]);
 });
@@ -395,6 +404,93 @@ test("Unit: the watchdog lock is the entity's alone and lasts one pass: another 
 		assert.equal(await advisoryLocks(true), 0, "no lock outlives a pass that throws");
 	} finally {
 		await admin.end();
+	}
+});
+
+// Batch 2 combine stage C: run() claims its planned run before the body, so two calls for one planned time take turns
+// and exactly one body runs (feedCycle never backfills twice); the other answers already_recorded. A body that throws
+// records nothing and keeps no claim, so the next call runs the body again.
+test("Unit: two concurrent runs of one planned time run the body once and the other answers already_recorded, and a body that throws lets the next call run it", async () => {
+	const w = await world();
+	const pool = new pg.Pool({ connectionString: controlUrl(), max: 6, options: "-c lock_timeout=10000" });
+	try {
+		const l = loop({ pool, entity: w.entity, tz: TZ, live: {}, limits: LIMITS, treasuryHold: async () => Promise.reject(new Error("no pass here")), beat: async () => undefined });
+		const planned = at(zoned("2026-12-09", "00:00", TZ));
+		const clock = at(zoned("2026-12-09", "01:00", TZ));
+		let bodies = 0;
+		let open!: () => void;
+		const gate = new Promise<void>((r) => (open = r));
+		const backfill = async () => {
+			bodies++;
+			await gate;
+			return [];
+		};
+		const until = async (done: () => boolean | Promise<boolean>) => {
+			for (let i = 0; i < 100 && !(await done()); i++) await new Promise((r) => setTimeout(r, 50));
+		};
+		const first = l.backfillProcessors(planned, clock, backfill);
+		await until(() => bodies === 1);
+		const second = l.backfillProcessors(planned, clock, backfill);
+		// The second call either waits for the first's claim or, without one, runs its own body.
+		await until(async () => bodies > 1 || (await advisoryLocks(false)) > 0);
+		const seen = bodies;
+		open();
+		const results = await Promise.all([first, second]);
+		assert.equal(seen, 1, "one body runs while the first holds the planned run");
+		assert.deepEqual(
+			results.map((r) => (r.ok ? r.state : r.reason)),
+			["completed", "already_recorded"],
+		);
+		assert.equal(bodies, 1);
+		const runs = await s.admin.query("select state from cycle_run where entity = $1 and loop = 'processor.backfill'", [w.entity]);
+		assert.deepEqual(runs.rows, [{ state: "completed" }]);
+		assert.equal((await events(w.entity, "cycle.started")).length, 1);
+		// A body that throws records nothing and releases the claim: the next call for that planned time runs.
+		const next = at(zoned("2026-12-10", "00:00", TZ));
+		const later = at(zoned("2026-12-10", "01:00", TZ));
+		await assert.rejects(l.backfillProcessors(next, later, async () => Promise.reject(new Error("stripe unreachable"))), /stripe unreachable/);
+		const retried = await l.backfillProcessors(next, later, async () => []);
+		assert.deepEqual(retried.ok && retried.state, "completed");
+		assert.equal(await advisoryLocks(true), 0, "no claim outlives its run");
+	} finally {
+		await close(pool);
+	}
+});
+
+// Batch 2 combine fixer F (S1): a run holds its claim on a connection of its own, outside the pool, so started, the body
+// and the output keep the whole pool.
+test("Unit: a run holds its claim outside the pool, so a pool of one connection, or of two for two runs at once, never waits forever", async () => {
+	for (const [max, runs] of [
+		[1, 1],
+		[2, 2],
+	] as const) {
+		const pool = new pg.Pool({ connectionString: controlUrl(), max, options: "-c lock_timeout=10000" });
+		pool.on("error", () => undefined);
+		pool.on("connect", (c) => c.on("error", () => undefined));
+		try {
+			const w = await world({}, false, pool);
+			// Each run plans its own day, and each body asks the loop's pool for a connection, as a job built on it would.
+			const all = Promise.all(
+				Array.from({ length: runs }, (_, i) =>
+					w.l.backfillProcessors(at(zoned(`2026-12-0${i + 1}`, "00:00", TZ)), at(zoned(`2026-12-0${i + 1}`, "01:00", TZ)), async () => (await pool.query("select 1 as n")).rows),
+				),
+			);
+			all.catch(() => undefined);
+			const ran = await within(10_000, all);
+			if (ran === "timeout") {
+				// A run stuck on the pool holds its claim: end it, so the pool can close.
+				await s.admin.query(`select pg_terminate_backend(pid) ${ADVISORY} and pid is not null`);
+				assert.fail(`a pool of ${max} and ${runs} run(s) at once waits forever`);
+			}
+			assert.deepEqual(
+				ran.map((r) => r.ok && r.state),
+				Array(runs).fill("completed"),
+			);
+			assert.equal(await advisoryLocks(true), 0, "no claim outlives its run");
+		} finally {
+			// A pool that a stuck run still waits on never ends.
+			await within(5_000, close(pool));
+		}
 	}
 });
 
@@ -555,6 +651,36 @@ test("cycle_run: a completed run holds its output and no reason, and a missed ru
 	await run("missed", null, "late");
 });
 
+// Batch 2 combine (C-1): the watchdog finds a venture's director through staffing's pool, as control's open() does: a
+// director is a role over no business (docs/spec/06-agents-and-models.md#staffing-allowances).
+test("C-1: a GM's late task alerts the director whose staffing pool holds the venture, and the CEO while no director's pool holds it, in the CEO pool too", async () => {
+	const w = await world();
+	const [gm, director] = [newId("role"), newId("role")];
+	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, null, 'director')", [gm, w.biz, director]);
+	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
+	const late = async (t: number) => {
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [newId("task"), w.biz, tty, gm, at(t - H)]);
+		return (await w.l.watch(at(t))).raised.filter((a) => a.check === "tasks").map((a) => a.to);
+	};
+	assert.deepEqual(await late(NOW), [[{ title: "ceo", business: w.biz }]]);
+	const route = `pool-${director.slice(-8).toLowerCase()}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	try {
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, director, w.role.ceo]);
+		assert.deepEqual([...(await w.l.snapshot(at(NOW))).directors], [], "a director with no venture in its pool supervises nothing");
+		// A venture in the CEO pool, whose staffing row names no pool, has no director: its GM's late task goes to the CEO.
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 0, $4, now())", [w.entity, route, w.biz, w.role.ceo]);
+		assert.deepEqual(await late(NOW + 30_000), [[{ title: "ceo", business: w.biz }]]);
+		await s.admin.query("delete from staffing_allowance where route = $1 and holder = 'venture'", [route]);
+		await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 0, $5, now())", [w.entity, route, w.biz, director, w.role.ceo]);
+		assert.deepEqual(await late(NOW + 60_000), [[{ title: "director", business: w.biz }]]);
+	} finally {
+		// Plan accounts serve every entity, so the route leaves with the test: the routes check counts every account.
+		await s.admin.query("delete from staffing_allowance where route = $1", [route]);
+		await s.admin.query("delete from plan_account where id = $1", [route]);
+	}
+});
+
 test("Unit: the snapshot dates each task from its task.created event and names its task type", async () => {
 	const w = await world();
 	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
@@ -564,6 +690,159 @@ test("Unit: the snapshot dates each task from its task.created event and names i
 	const snap = await w.l.snapshot(at(NOW));
 	const type = (await s.admin.query("select name from task_type where id = $1", [tty])).rows[0]?.name;
 	assert.deepEqual(snap.tasks.map((t) => [t.id, t.type, t.created, t.deadline]), [[task, type, e.rows[0].at.getTime(), NOW + 24 * H]]);
+});
+
+// Build plan PR-12b: the pass reads every plan account as office_control, counted by the runner's usedBps.
+test("Unit: the routes alert fires once every live plan account passed its threshold, and a removed one is not counted (PR-12b)", async () => {
+	const w = await world();
+	const ids = ["wd-claude-a", "wd-claude-b", "wd-chatgpt"];
+	const resets = NOW + 2 * 24 * H;
+	const routes = (r: { raised: { key: string; to: readonly { title: string }[] }[] }) => r.raised.filter((a) => a.key.startsWith("routes/")).map((a) => [a.key, a.to.map((x) => x.title)]);
+	try {
+		await s.admin.query(
+			`insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values
+			($1, 'claude-code', 901, 8500, $4, null, $5), ($2, 'claude-code', 902, 7990, $4, null, $5), ($3, 'codex', 903, 100, $4, 'suspended', $5)`,
+			[...ids, at(resets), at(NOW - H)],
+		);
+		const snap = await w.l.snapshot(at(NOW), s.control);
+		assert.deepEqual(
+			snap.accounts.filter((a) => ids.includes(a.id)),
+			[
+				{ id: "wd-claude-a", used_bps: 8500, week_start: resets - 7 * 24 * H, warning: false, suspended: false },
+				{ id: "wd-claude-b", used_bps: 7990, week_start: resets - 7 * 24 * H, warning: false, suspended: false },
+				{ id: "wd-chatgpt", used_bps: 100, week_start: resets - 7 * 24 * H, warning: false, suspended: true },
+			],
+		);
+		// claude-b is under its threshold: only the suspended account's own alert.
+		assert.deepEqual(routes(await w.l.watch(at(NOW))), [["routes/suspended/wd-chatgpt", ["ceo", "owner"]]]);
+		// claude-b reports 80%: every live account has passed it, though the suspended one is far under.
+		await s.admin.query("update plan_account set used_bps = 8000 where id = $1", [ids[1]]);
+		assert.deepEqual(routes(await w.l.watch(at(NOW + 15 * 60_000))), [[`routes/all/${at(resets - 7 * 24 * H)}`, ["ceo"]]]);
+	} finally {
+		await s.admin.query("delete from plan_account where id = any($1)", [ids]);
+	}
+});
+
+// PR-12b fix round 2 (plant M6): a report whose week has ended is no current report, so the account has no known week
+// and its old report no longer counts, as the runner counts it.
+test("Unit: a report from a week that has ended gives the account no week, and only what the ledger holds counts (PR-12b)", async () => {
+	const w = await world();
+	try {
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values ('wd-stale', 'claude-code', 904, 9900, $1, null, $2)", [at(NOW - H), at(NOW - 8 * 24 * H)]);
+		const snap = await w.l.snapshot(at(NOW), s.control);
+		assert.deepEqual(
+			snap.accounts.filter((a) => a.id === "wd-stale"),
+			[{ id: "wd-stale", used_bps: 0, week_start: null, warning: false, suspended: false }],
+		);
+	} finally {
+		await s.admin.query("delete from plan_account where id = 'wd-stale'");
+	}
+});
+
+// PR-12b fix round 2, nit N3: a reset more than seven days ahead names no week, so the account has none and leaves the
+// early check, whose week would otherwise start in the future; what it reported still counts.
+test("Unit: a report whose reset is more than seven days ahead gives the account no week, and its usage still counts (PR-12b)", async () => {
+	const w = await world();
+	try {
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, removed, reported_at) values ('wd-far', 'claude-code', 905, 9900, $1, null, $2)", [at(NOW + 8 * 24 * H), at(NOW - H)]);
+		const snap = await w.l.snapshot(at(NOW), s.control);
+		assert.deepEqual(
+			snap.accounts.filter((a) => a.id === "wd-far"),
+			[{ id: "wd-far", used_bps: 9900, week_start: null, warning: false, suspended: false }],
+		);
+		const r = await w.l.watch(at(NOW));
+		assert.deepEqual(r.raised.filter((x) => x.key.startsWith("routes/early/wd-far/")), []);
+	} finally {
+		await s.admin.query("delete from plan_account where id = 'wd-far'");
+	}
+});
+
+// PR-12b fix round 1 (S4): the mail connector opens its tasks with no class, as packages/connectors/m365-mail/store.ts
+// does. Customer mail is a customer obligation, so the database classes mail.inbound P0, and the P0 check sees it; a
+// left draft is the mailbox's daily upkeep, P1.
+test("Unit: a mail task opened with no class is P0 for inbound mail and P1 for a left draft, so the P0 alert fires for customer mail (S4)", async () => {
+	const w = await world();
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const opened: Record<string, string> = {};
+	for (const type of ["mail.inbound", "mail.draft_left"]) {
+		const tty = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
+		const task = newId("task");
+		await s.control.query("select append_event($1, 'task.created', $2, $3, $4, $5)", [newId("event"), w.entity, w.biz, w.policyId, { task, task_type: type }]);
+		await s.control.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, w.biz, tty, gm, at(Date.now() + 48 * H)]);
+		opened[type] = task;
+	}
+	assert.deepEqual((await s.admin.query("select id, priority from task where id = any($1) order by priority", [Object.values(opened)])).rows, [{ id: opened["mail.inbound"], priority: "P0" }, { id: opened["mail.draft_left"], priority: "P1" }]);
+	const p0 = (await w.l.watch(at(Date.now() + 3 * H))).raised.filter((a) => a.key.startsWith("p0/"));
+	assert.deepEqual(p0.map((a) => [a.key, a.to.map((x) => x.title)]), [[`p0/${opened["mail.inbound"]}/ceo`, ["ceo"]]]);
+	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [Object.values(opened)]);
+});
+
+// PR-12b fix round 2: the mail connector opens its tasks without control, so control records no task.capped for them.
+// The pass counts each role's open tasks itself, and a role holding more than the cap has the caps alert for the day.
+test("Unit: a role past its open-task cap by mail the connector opened has the caps alert, once a day (PR-12b)", async () => {
+	const w = await world();
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const tty = (await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'mail.inbound', 'manual') on conflict (name) do update set name = excluded.name returning id", [newId("task_type")])).rows[0].id;
+	// 20:00 in Denver is the next day in UTC, so the alert's day is the control plane's.
+	const now = zoned(dayOf(Date.now(), TZ), "20:00", TZ);
+	assert.notEqual(dayOf(now, TZ), dayOf(now, "UTC"));
+	const caps = async (t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "caps").map((a) => [a.key, a.to.map((x) => x.title)]);
+	const tasks: string[] = [];
+	const mail = async () => {
+		const task = newId("task");
+		await s.control.query("select append_event($1, 'task.created', $2, $3, $4, $5)", [newId("event"), w.entity, w.biz, w.policyId, { task, task_type: "mail.inbound" }]);
+		await s.control.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, $5)", [task, w.biz, tty, gm, at(now + 48 * H)]);
+		tasks.push(task);
+	};
+	try {
+		for (let i = 0; i < operating.loop.wip.open_tasks_per_role; i++) await mail();
+		assert.deepEqual(await caps(now), [], "at the cap");
+		await mail();
+		assert.deepEqual(await caps(now + 60_000), [[`caps/open_tasks_per_role/${gm}/${dayOf(now, TZ)}`, ["platform_lead"]]]);
+		assert.deepEqual(await caps(now + 120_000), [], "raised once");
+	} finally {
+		await s.admin.query("update task set state = 'cancelled' where id = any($1)", [tasks]);
+	}
+});
+
+// PR-12b fix round 3 (SF2): a task outside any business is its entity's by its task.created event, so one entity's pass
+// neither sees nor counts another entity's.
+test("Unit: a pass counts only its own entity's tasks outside any business, so another entity's role raises no caps alert there (SF2)", async () => {
+	const [a, b] = [await world(), await world()];
+	const tty = (await s.admin.query("select task_type from task where business = $1", [b.biz])).rows[0]?.task_type;
+	const now = Date.now();
+	const tasks: string[] = [];
+	try {
+		for (let i = 0; i <= operating.loop.wip.open_tasks_per_role; i++) {
+			const task = newId("task");
+			await s.control.query("select append_event($1, 'task.created', $2, null, $3, $4)", [newId("event"), b.entity, b.policyId, { task, task_type: "x" }]);
+			await s.control.query("insert into task (id, business, task_type, owner_role, deadline, priority) values ($1, null, $2, $3, $4, 'P2')", [task, tty, b.role.ceo, at(now + 48 * H)]);
+			tasks.push(task);
+		}
+		const caps = async (w: typeof a) => (await w.l.watch(at(now))).raised.filter((x) => x.check === "caps").map((x) => x.key);
+		assert.deepEqual((await a.l.snapshot(at(now))).tasks.filter((t) => tasks.includes(t.id)), []);
+		assert.deepEqual(await caps(a), []);
+		assert.deepEqual(await caps(b), [`caps/open_tasks_per_role/${b.role.ceo}/${dayOf(now, TZ)}`]);
+	} finally {
+		await s.admin.query("update task set state = 'cancelled' where id = any($1)", [tasks]);
+	}
+});
+
+// PR-12b fix round 3 (SF4, rv1 plant R9): the pass dates a task.capped by the control plane's day, so one role and day
+// make one alert whichever side of a UTC midnight the event falls.
+test("Unit: the pass keys a task.capped alert by the control plane's day, not the UTC one (SF4)", async () => {
+	// A zone whose date differs from UTC's now: at any instant UTC-12 or UTC+14 has another date.
+	const now = Date.now();
+	const tz = ["Etc/GMT+12", "Etc/GMT-14"].find((z) => dayOf(now, z) !== dayOf(now, "UTC"))!;
+	const w = await world({}, true, s.control, tz);
+	const role = newId("role") as RoleId;
+	const e = await s.control.query("select (append_event($1, 'task.capped', $2, null, $3, $4)).at", [newId("event"), w.entity, w.policyId, { cap: "tasks_per_role_per_day", role, task_type: "support.note", to: { title: "gm", business: null } }]);
+	const day = dayOf(e.rows[0].at.getTime(), tz);
+	assert.notEqual(day, dayOf(e.rows[0].at.getTime(), "UTC"));
+	assert.deepEqual((await w.l.snapshot(at(now))).caps.filter((c) => c.role === role), [{ cap: "tasks_per_role_per_day", role, day }]);
+	assert.deepEqual((await w.l.watch(at(now))).raised.filter((a) => a.check === "caps").map((a) => a.key), [`caps/tasks_per_role_per_day/${role}/${day}`]);
 });
 
 test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks, all overdue", async () => {

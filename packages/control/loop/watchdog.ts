@@ -17,13 +17,17 @@ export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; s
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
 export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
-// type: its task type's name, which says what the task is: tasks carry no title. created: when its task.created event
-// was written; null for a task with none.
-export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; priority: Priority | null; state: string; created: number | null; deadline: number };
-export type Account = { id: string; used_bps: number; week_start: number; warning: boolean; suspended: boolean };
+// type: its task type's name, which says what the task is: tasks carry no title. owner: its owner role's title, and
+// role: that role's id. created: when its task.created event was written; null for a task with none.
+export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; role: string; priority: Priority | null; state: string; created: number | null; deadline: number };
+// A plan account as the runner counts it (packages/runner/usage.ts usedBps). week_start: when its week began, by the
+// reset its tool last reported; null with no known week (usage.ts weekStart). warning, suspended: the runner took it out of routing.
+export type Account = { id: string; used_bps: number; week_start: number | null; warning: boolean; suspended: boolean };
 
 export type Snapshot = {
 	now: number;
+	// The control plane's day at now, in its time zone, as task.capped names its day.
+	day: string;
 	runs: readonly Run[];
 	// Businesses that have a director, to whom their GM answers.
 	directors: ReadonlySet<string>;
@@ -31,7 +35,8 @@ export type Snapshot = {
 	accounts: readonly Account[];
 	feed: { as_of: number | null };
 	exceptions: readonly { id: string; opened: number }[];
-	caps: readonly { cap: string; subject: string; at: number }[];
+	// Each task.capped in the lookback: the cap, the role at it, and the control plane's day it was hit.
+	caps: readonly { cap: string; role: string; day: string }[];
 	requests: readonly { id: string; opened: number; answered: boolean }[];
 	workers: readonly { role: string; business: string | null; last_task: number }[];
 	// The latest daily money check's output.
@@ -49,13 +54,18 @@ export type Limits = {
 	second_miss_days: number;
 	idle_worker_days: number;
 	feed_max_age_hours: number;
+	open_tasks_per_role: number;
 };
 
-type Operating = { loop: { watchdog: Omit<Limits, "route_switch_bps" | "idle_worker_days" | "feed_max_age_hours"> }; plan_usage: { switch_at_bps: number }; staffing: { idle_days_before_retirement: number } };
+type Operating = {
+	loop: { watchdog: Omit<Limits, "route_switch_bps" | "idle_worker_days" | "feed_max_age_hours" | "open_tasks_per_role">; wip: { open_tasks_per_role: number } };
+	plan_usage: { switch_at_bps: number };
+	staffing: { idle_days_before_retirement: number };
+};
 
 // The thresholds, from the signed operating policy and the treasury policy's feed age (never from the spec's text).
 export function limitsOf(o: Operating, treasury: { bank_feed_max_age_hours: number }): Limits {
-	return { ...o.loop.watchdog, route_switch_bps: o.plan_usage.switch_at_bps, idle_worker_days: o.staffing.idle_days_before_retirement, feed_max_age_hours: treasury.bank_feed_max_age_hours };
+	return { ...o.loop.watchdog, route_switch_bps: o.plan_usage.switch_at_bps, idle_worker_days: o.staffing.idle_days_before_retirement, feed_max_age_hours: treasury.bank_feed_max_age_hours, open_tasks_per_role: o.loop.wip.open_tasks_per_role };
 }
 
 const H = 3_600_000;
@@ -105,11 +115,18 @@ function tasks(s: Snapshot): Alert[] {
 		.map((t) => ({ check: "tasks", key: `tasks/${t.id}`, to: [at(supervisor(t.owner, t.business !== null && s.directors.has(t.business)), t.business)], subject: `${t.type} task ${t.id} passed its deadline at ${when(t.deadline)}`, acts: [] }));
 }
 
+// Plan routes. A warned or suspended account is out of routing for good, so it counts toward neither the every-account
+// check nor the early one, and its own alert stays open while its row says so. An account with no current report has
+// no known week, so it leaves the early check; the every-account check counts it by what the ledger holds.
 function routes(s: Snapshot, l: Limits): Alert[] {
 	const out: Alert[] = [];
-	if (s.accounts.length && s.accounts.every((a) => a.used_bps >= l.route_switch_bps)) out.push({ check: "routes", key: `routes/all/${iso(Math.min(...s.accounts.map((a) => a.week_start)))}`, to: [at("ceo")], subject: "every plan account passed its switch threshold", acts: [] });
+	const live = s.accounts.filter((a) => !a.warning && !a.suspended);
+	if (live.length && live.every((a) => a.used_bps >= l.route_switch_bps)) {
+		const starts = live.flatMap((a) => (a.week_start === null ? [] : [a.week_start]));
+		out.push({ check: "routes", key: `routes/all/${starts.length ? iso(Math.min(...starts)) : "unreported"}`, to: [at("ceo")], subject: "every plan account passed its switch threshold", acts: [] });
+	}
 	for (const a of s.accounts) {
-		if (a.used_bps >= l.route_early_bps && s.now - a.week_start < l.route_early_days * DAY)
+		if (!a.warning && !a.suspended && a.week_start !== null && a.used_bps >= l.route_early_bps && s.now - a.week_start < l.route_early_days * DAY)
 			out.push({ check: "routes", key: `routes/early/${a.id}/${iso(a.week_start)}`, to: [at("ceo")], subject: `plan account ${a.id} used ${a.used_bps / 100}% of its week in its first ${l.route_early_days} days`, acts: [] });
 		if (a.warning || a.suspended)
 			out.push({ check: "routes", key: `routes/${a.suspended ? "suspended" : "warning"}/${a.id}`, to: [at("ceo"), at("owner")], subject: `plan account ${a.id} reports a ${a.suspended ? "suspension" : "warning"}`, acts: [{ act: "leave_routing", account: a.id }] });
@@ -129,8 +146,16 @@ function ownerQueue(s: Snapshot, l: Limits): Alert[] {
 		.map((x) => ({ check: "owner_queue", key: `owner_queue/${x.id}`, to: [at("owner_batch")], subject: `owner exception ${x.id} has waited since ${when(x.opened)}`, acts: [] }));
 }
 
-function caps(s: Snapshot): Alert[] {
-	return s.caps.map((c) => ({ check: "caps", key: `caps/${c.cap}/${c.subject}/${iso(c.at)}`, to: [at("platform_lead")], subject: `${c.subject} hit the ${c.cap} cap`, acts: [] }));
+// One alert per role, cap and day, however often the role hits it: P0 work and work no role creates open past a
+// per-role cap each time, and each records task.capped. The mail connector opens its tasks without control, so no
+// task.capped names them: the pass counts each role's open tasks itself, and a role holding more than
+// open_tasks_per_role has the open-task cap's alert for the pass's day.
+function caps(s: Snapshot, l: Limits): Alert[] {
+	const held = new Map<string, number>();
+	for (const t of s.tasks) if (OPEN.has(t.state)) held.set(t.role, (held.get(t.role) ?? 0) + 1);
+	const over = [...held].filter(([, n]) => n > l.open_tasks_per_role).map(([role]) => ({ cap: "open_tasks_per_role", role, day: s.day }));
+	const keys = new Map([...s.caps, ...over].map((c) => [`caps/${c.cap}/${c.role}/${c.day}`, c]));
+	return [...keys].map(([key, c]) => ({ check: "caps", key, to: [at("platform_lead")], subject: `role ${c.role} hit the ${c.cap} cap on ${c.day}`, acts: [] }));
 }
 
 // Whole business days (Monday to Friday, in UTC) that have passed since `from`.

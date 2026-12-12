@@ -4,8 +4,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
-import { test } from "../../db/db-test.ts";
+import { after, before, test } from "../../db/db-test.ts";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
@@ -133,8 +132,9 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	const tasks = await openTasks(s.control, w.entity);
 	assert.equal(tasks.length, 1);
 	assert.deepEqual(await openTasks(s.control, w.entity), [], "one task per message");
-	const t = (await s.admin.query("select t.business, r.name, ty.name as type from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
-	assert.deepEqual(t, { business: w.business, name: "gm", type: "mail.inbound" });
+	// The connector opens its tasks without control's open(), so migration 0027's default gives customer mail P0 (14).
+	const t = (await s.admin.query("select t.business, r.name, ty.name as type, t.priority from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
+	assert.deepEqual(t, { business: w.business, name: "gm", type: "mail.inbound", priority: "P0" });
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0].n, 1);
 
 	const { request, cap } = await w.approved();
@@ -408,8 +408,8 @@ test("a draft whose id the executor never learned is left alone, and a task tell
 		const tasks = await openTasks(s.control, w.entity);
 		assert.equal(tasks.length, 1, `${label}: one task`);
 		assert.deepEqual(await openTasks(s.control, w.entity), [], `${label}: once`);
-		const t = (await s.admin.query("select r.name, ty.name as type from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
-		assert.deepEqual(t, { name: "gm", type: "mail.draft_left" }, label);
+		const t = (await s.admin.query("select r.name, ty.name as type, t.priority from task t join role r on r.id = t.owner_role join task_type ty on ty.id = t.task_type where t.id = $1", [tasks[0]])).rows[0];
+		assert.deepEqual(t, { name: "gm", type: "mail.draft_left", priority: "P1" }, label);
 		const ev = (await s.admin.query("select payload from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0]?.payload;
 		assert.equal(ev?.receipt, final[0]?.id, `${label}: the task names the receipt`);
 	}
@@ -650,7 +650,7 @@ test("G-50: a recipient stored as the database's own lower() matches its suppres
 	}
 });
 
-test("G-23: mail with customer data to a pending contact is refused; the latest contact decides; customer mail waits for a sender", async () => {
+test("G-23: mail with customer data to a pending contact is refused; the latest contact decides; customer mail needs the business's live SendGrid connector", async () => {
 	const w = await world();
 	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.business])).rows[0].id;
 	const submit = async (over: Record<string, unknown>) => reason(await w.a.submit({ requester: w.role.worker, task, draft: w.draft(over), at: T1 }));
@@ -660,7 +660,8 @@ test("G-23: mail with customer data to a pending contact is refused; the latest 
 	const orderHistory = { to: { customer: "cus_1" }, data: ["customer_personal"] };
 	assert.equal(await submit(orderHistory), "contact_pending");
 	await s.control.query("update customer_contact set state = 'confirmed', confirmed_at = $2 where business = $1 and customer = 'cus_1'", [w.business, T1]);
-	// It passes G-23, and no connector sends a new message yet, so it is refused rather than approved and stranded.
+	// It passes G-23, and this business has no live SendGrid connector to send a new message, so it is refused rather
+	// than approved and stranded.
 	assert.equal(await submit(orderHistory), "no_sender");
 	assert.equal(await submit({ to: { customer: "cus_1" }, data: ["public"] }), "no_sender");
 	assert.equal(await submit({ to: { customer: "cus_1" }, data: ["payment_reference"] }), "data_flow");

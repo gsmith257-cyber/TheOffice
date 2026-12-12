@@ -6,6 +6,7 @@
 	"sandbox": false,
 	"reusable_kind": null,
 	"tier": "strong",
+	"priority": "P1",
 	"budget": {
 		"calls": 20,
 		"tokens": 60000,

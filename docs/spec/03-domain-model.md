@@ -46,6 +46,8 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `sub_` | subscription | A recurring charge or a license, with its renewal, cancellation path and owner role. See [venture infrastructure](18-venture-infrastructure.md). |
 | `run_` | agent run | One agent session, with its transcript. See [audit](17-audit-and-transcripts.md). |
 | `evt_` | event | One row in the append-only, hash-chained log. |
+| `idea_` | idea | A venture idea and its stage in the [research pipeline](10-research-and-ventures.md#pipeline-stages). |
+| `fct_` | forecast | A prediction that `control` archives for the Controller when it is made. Nothing changes it later. |
 
 ## Ownership
 
@@ -55,13 +57,16 @@ legal entity 1 ── n policy version
 business 1 ── n role, task, connector, experiment, ceiling
 task 1 ── n action request 1 ── n decision
 action request 1 ── 0..1 reservation, or 1..n for a subscription, one per month; 0..1 capability, 0..n receipt
+legal entity 1 ── n staffing allowance, one per route and holder: a director pool, a venture or a department
+staffing allowance of a venture or department 1 ── n worker, each a role with its hire and its lifecycle state
+staffing request 1 ── 0..1 action request, when it goes beyond the manager's allowance; 0..1 Controller's input
 ```
 
 ## Worker lifecycle
 
 | From | Trigger | To | Who |
 |---|---|---|---|
-| none | a staffing request is approved | `active` | the decider in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
+| none | a staffing request is approved | `active` | the decider in [who decides a hire](06-agents-and-models.md#who-decides-a-hire) |
 | `active` | its allowance is spent, or a hold covers it | `paused` | `control` |
 | `paused` | the allowance is raised, the cycle resets, or the hold is released | `active` | `control` |
 | `active`, `paused` | its hiring manager retires it, or 14 days pass with no task | `retired` | the GM or department lead who hired it, or `control` |
@@ -131,6 +136,8 @@ A `returned` request is resubmitted as a new request with a new digest. A change
 Every state keeps an owner and an authorized support and refund path.
 
 There is no `paused` state. A pause is a hold placed by the owner, so the venture keeps its lifecycle state and resumes from it when the hold is released.
+
+An idea has no business until Incubate creates the venture's, so an experiment registered before then runs under its entity's research business. That is one `business` row per entity with `research` set. No role names or creates it: `control` looks it up when the Research lead registers an experiment, and opens it in that transaction the first time, with `research.business_opened`. It is not a venture: a check keeps its state at `incubating`, no lifecycle moves it, and the capital review leaves it out. No business cycle runs for it, it has no venture board or portfolio row, and the office puts its tasks in the shared Research room. No treasury rule changes: the research and pilot envelopes pay for tests, and each experiment's loss cap is its own ceiling on this business. See [research](../../packages/control/research/README.md#the-research-business).
 
 ## Change plan lifecycle
 
@@ -239,6 +246,6 @@ Every row in `event` has these fields:
 
 The launch event types:
 
-`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `action.transitioned`, `delegation.signed`, `challenge.recorded`, `vendor.recorded`, `owner.decisions_signed`, `treasury.reviewed`, `treasury.rejected`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `feed.synced`, `deposit.cleared`, `debit.unmatched`, `obligation.opened`, `obligation.paid`, `obligation.cancelled`, `ceiling.set`, `financing.recorded`, `journal.posted`, `period.closed`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`, `agent_run.started`, `agent_run.finished`, `agent.tool_called`, `agent.tool_answered`, `provider.called`, `platform.deployed`, `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained`, `transcript.held`, `transcript.released`, `transcript.viewed`, `transcript.purged`, `provisioning.planned`, `provisioning.step_done`, `provisioning.step_failed`, `subscription.started`, `subscription.renewal_due`, `subscription.renewed`, `subscription.cancelled`, `subscription.ended`, `library.submitted`, `library.approved`, `library.deprecated`, `library.withdrawn`, `library.instance_recorded`, `library.update_opened`, `owner.passkey_enrolled`, `owner.passkey_removed`, `backfill.truncated`, `card.limit_recorded`, `change.planned`, `change.voted`, `change.review_opened`, `change.delegated`, `change.failed`, `change.expired`, `task.judged`, `task_type.incident_reviewed`.
+`task.created`, `task.claimed`, `task.waiting`, `task.done`, `task.failed`, `task.cancelled`, `action.requested`, `approval.requested`, `approval.decided`, `action.transitioned`, `delegation.signed`, `challenge.recorded`, `vendor.recorded`, `owner.decisions_signed`, `treasury.reviewed`, `treasury.rejected`, `reservation.requested`, `reservation.settled`, `reservation.released`, `suspense.opened`, `suspense.cleared`, `feed.synced`, `deposit.cleared`, `debit.unmatched`, `obligation.opened`, `obligation.paid`, `obligation.cancelled`, `ceiling.set`, `financing.recorded`, `journal.posted`, `period.closed`, `capability.issued`, `action.executed`, `action.ambiguous`, `action.settled`, `specialist.consulted`, `case.opened`, `case.referred`, `case.decided`, `case.reopened`, `hold.placed`, `hold.released`, `connector.activated`, `connector.revoked`, `venture.transitioned`, `lesson.published`, `owner.exception_opened`, `owner.exception_cleared`, `owner.stop`, `owner.resume`, `policy.published`, `cycle.started`, `cycle.completed`, `cycle.missed`, `watchdog.alert`, `standing_authorization.signed`, `standing_authorization.expired`, `task_type.promoted`, `task_type.demoted`, `improvement.proposed`, `improvement.decided`, `staffing.requested`, `staffing.decided`, `worker.hired`, `worker.resized`, `worker.retired`, `envelope.moved`, `objective.transitioned`, `ticket.transitioned`, `release.deployed`, `release.rolled_back`, `change.approved`, `change.applied`, `followup.opened`, `followup.acted`, `followup.escalated`, `followup.closed`, `agent_run.started`, `agent_run.finished`, `agent.tool_called`, `agent.tool_answered`, `provider.called`, `platform.deployed`, `audit.segment_written`, `audit.verified`, `audit.chain_broken`, `effect.unexplained`, `transcript.held`, `transcript.released`, `transcript.viewed`, `transcript.purged`, `provisioning.planned`, `provisioning.step_done`, `provisioning.step_failed`, `subscription.started`, `subscription.renewal_due`, `subscription.renewed`, `subscription.cancelled`, `subscription.ended`, `library.submitted`, `library.approved`, `library.deprecated`, `library.withdrawn`, `library.instance_recorded`, `library.update_opened`, `owner.passkey_enrolled`, `owner.passkey_removed`, `backfill.truncated`, `card.limit_recorded`, `change.planned`, `change.voted`, `change.review_opened`, `change.delegated`, `change.failed`, `change.expired`, `task.judged`, `task_type.incident_reviewed`, `task.capped`, `idea.filed`, `idea.moved`, `experiment.registered`, `forecast.archived`, `capital.memo`, `research.business_opened`, `claim.proposed`, `claim.transitioned`, `brain.commit_malformed`.
 
 The console, the timeline and the office map are projections of this one stream. A projection never writes back.

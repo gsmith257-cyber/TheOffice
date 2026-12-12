@@ -1,5 +1,6 @@
-// Plant one G-55 defect at a time in a copy of packages/core, packages/db and packages/control, and check that this
-// package's database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one G-55 defect at a time in a copy of packages/core, packages/db, packages/control and packages/runner, which
+// control's staffing and loop store import, and check that this package's database tests fail. Arguments, if any, run
+// only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -19,7 +20,8 @@ const all: Mutation[] = [
 	{ name: "a plan's reservation records the owner, outside the velocity cap", file: "authority/authority.ts", from: "ceilings: a.ceilings, approver, at: r.at", to: 'ceilings: a.ceilings, approver: a.kind === "infra.change" ? ("owner" as const) : approver, at: r.at' },
 	{ name: "the board's approval leaves the plan submitted", file: "infra/infra.ts", from: 'await step(c, p, "approve");\n\t\t\t\tawait append(c, "change.approved", p.body.business, { plan: p.id, digest: p.digest, via: "board"', to: 'await append(c, "change.approved", p.body.business, { plan: p.id, digest: p.digest, via: "board"' },
 	{ name: "the S1 review is due in UTC whatever the time zone", file: "infra/infra.ts", from: "r.at, cfg.tz);", to: 'r.at, "UTC");' },
-	{ name: "a closed ticket stays open", file: "infra/infra.ts", from: "open: !closed }", to: "open: true }" },
+	{ name: "a closed ticket stays open", file: "infra/infra.ts", from: "open: OPEN.includes(k.state as TicketState) }", to: "open: true }" },
+	{ name: "a duplicate or won't-fix ticket stays open", file: "infra/infra.ts", from: "open: OPEN.includes(k.state as TicketState) }", to: 'open: k.state !== "closed" }' },
 	{ name: "the issuer needs no infra delegation", file: "infra/infra.ts", from: 'if (!d || d.revoked) return refuse("no_delegation");', to: "" },
 	{ name: "a worker of no business takes a venture's grant", file: "infra/infra.ts", from: 'if (worker.business !== p.body.business) return refuse("not_a_worker");', to: "" },
 	{ name: "an applied plan's grant stays live", file: "infra/infra.ts", from: " and p.state = 'delegated'\", [r.worker, entity]", to: '", [r.worker, entity]' },
@@ -78,8 +80,8 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-infra-mutant-"));
-	for (const p of ["core", "db", "control"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
-	for (const p of ["db", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	for (const p of ["core", "db", "control", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["db", "runner", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}

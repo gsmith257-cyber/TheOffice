@@ -1,0 +1,15 @@
+{
+	"about": "Current retrieval (docs/spec/09-memory.md#enforcement): verified, and the review_by day not yet passed in UTC. control's isCurrent (packages/control/brain/claim.ts) and the worker's is_current (packages/brain/brain.py) must both give `current` for every case.",
+	"cases": [
+		{ "status": "verified", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": true },
+		{ "status": "verified", "review_by": "2026-12-10", "at": "2026-12-10T23:59:59.999Z", "current": true },
+		{ "status": "verified", "review_by": "2026-12-10", "at": "2026-12-11T00:00:00.000Z", "current": false },
+		{ "status": "verified", "review_by": "2026-12-09", "at": "2026-12-10T12:00:00.000Z", "current": false },
+		{ "status": "proposed", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": false },
+		{ "status": "contested", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": false },
+		{ "status": "expired", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": false },
+		{ "status": "withdrawn", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": false },
+		{ "status": "rejected", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": false },
+		{ "status": "superseded", "review_by": "2027-06-01", "at": "2026-12-10T12:00:00.000Z", "current": false }
+	]
+}

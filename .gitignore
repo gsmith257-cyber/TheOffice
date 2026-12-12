@@ -1,3 +1,5 @@
 # Temporary git worktrees that Claude Code creates for subagents
 .claude/worktrees/
 node_modules/
+# Python bytecode from the brain worker (packages/brain)
+__pycache__/

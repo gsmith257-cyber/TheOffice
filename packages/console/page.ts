@@ -22,7 +22,7 @@ export function h(strings: TemplateStringsArray, ...values: unknown[]): Html {
 }
 
 export const money = (cents: number) => `${cents < 0 ? "−" : ""}$${(Math.abs(cents) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+export const when = (iso: string) => new Date(iso).toISOString().slice(0, 16).replace("T", " ") + " UTC";
 export const TITLE: Record<string, string> = {
 	gm: "GM",
 	director: "Director",
@@ -37,7 +37,7 @@ export const TITLE: Record<string, string> = {
 	owner_batch: "Owner's weekly batch",
 };
 // A role title, a cycle owner or an alert's recipient as the owner reads it: research_lead is "Research lead".
-const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
+export const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
 const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Notice = { kind: "done" | "refused"; text: string };
@@ -46,20 +46,23 @@ export type Shell = { title: string; path: string; owner: string; csrf: string; 
 export type Signer = { rpId: string; credentials: string[] };
 const NAV = [
 	["/", "Cash"],
+	["/office", "Office"],
 	["/approvals", "Approvals"],
 	["/batch", "Weekly batch"],
 	["/loop", "Operating loop"],
 	["/task-types", "Task types"],
+	["/staffing", "Staffing"],
 	["/standing", "Standing authorizations"],
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],
 	["/passkey", "Passkey"],
+	["/ventures", "Ventures"],
 ] as const;
 
 export function layout(s: Shell, body: Html): string {
 	return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(s.title)} · TheOffice console</title><link rel="stylesheet" href="/static/console.css"><script type="module" src="/static/console.js"></script></head>
-<body><div class="shell"><nav class="rail" aria-label="Console"><div class="brand">TheOffice</div><ul>${NAV.map(([href, label]) => `<li><a href="${href}"${s.path === href ? ' aria-current="page"' : ""}>${label}</a></li>`).join("")}</ul>
+<body><div class="shell"><nav class="rail" aria-label="Console"><div class="brand">TheOffice</div><ul>${NAV.map(([href, label]) => `<li><a href="${href}"${s.path === href || (href !== "/" && s.path.startsWith(`${href}/`)) ? ' aria-current="page"' : ""}>${label}</a></li>`).join("")}</ul>
 <div class="who"><span>${esc(s.owner)}</span><form method="post" action="/signout">${csrfField(s.csrf).html}<button class="link">Sign out</button></form></div></nav>
 <main>${s.stops ? `<p class="banner stop" role="status">${s.stops === 1 ? "An owner stop is" : `${s.stops} owner stops are`} in force. <a href="/">Review stops</a></p>` : ""}
 ${s.notice ? `<p class="banner ${s.notice.kind}" role="status">${esc(s.notice.text)}</p>` : ""}<h1>${esc(s.title)}</h1>${body.html}</main></div></body></html>`;
@@ -105,7 +108,7 @@ ${strip(d)}${figures(d)}</section>
 ${CATEGORIES.map((k) => h`<tr><td>${TITLE[k]}</td><td data-envelope="${k}">${money(d.envelopes[k])}</td></tr>`)}</tbody></table>
 <h3>Approval limits</h3><table class="num"><thead><tr><th scope="col">Approver</th><th scope="col">Up to</th></tr></thead><tbody>
 ${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
-<section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<table><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
+<section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table></div>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
 <section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
 <p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>
 ${c.businesses.length ? h`<form method="post" action="/stop" class="inline stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
@@ -160,8 +163,8 @@ ${v.alerts.length ? h`<p class="meta">Oldest first. An alert stays open until a 
 }
 
 export function standingPage(rows: StandingRow[], businesses: { id: string; name: string }[], kinds: readonly string[], csrf: string): Html {
-	return h`<section class="panel"><h2>In force and past</h2>${rows.length ? h`<table><thead><tr><th scope="col">Covers</th><th scope="col">Business</th><th scope="col" class="n">Per action</th><th scope="col" class="n">Per period</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody>
-${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.businessName}</td><td class="n">${money(s.caps.per_action_cents)}</td><td class="n">${money(s.caps.period_cents)} / ${s.caps.period_days} d</td><td>${when(s.expiresAt)}</td><td>${s.live ? h`<span class="pill ok">Live</span>` : h`<span class="pill">Lapsed</span>`}</td></tr>`)}</tbody></table>` : h`<p class="empty">No standing authorizations. Sign one to approve a repeated spend without a per-request approval.</p>`}</section>
+	return h`<section class="panel"><h2>In force and past</h2>${rows.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Covers</th><th scope="col">Business</th><th scope="col" class="n">Per action</th><th scope="col" class="n">Per period</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody>
+${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.businessName}</td><td class="n">${money(s.caps.per_action_cents)}</td><td class="n">${money(s.caps.period_cents)} / ${s.caps.period_days} d</td><td>${when(s.expiresAt)}</td><td>${s.live ? h`<span class="pill ok">Live</span>` : h`<span class="pill">Lapsed</span>`}</td></tr>`)}</tbody></table></div>` : h`<p class="empty">No standing authorizations. Sign one to approve a repeated spend without a per-request approval.</p>`}</section>
 <section class="panel"><h2>New standing authorization</h2><p class="meta">It approves requests that would route to you alone. Treasury still checks every envelope, ceiling and the velocity cap. It lapses after at most 90 days.</p>
 <form method="post" action="/standing/draft" class="grid">${csrfField(csrf)}
 <label>Business<select name="business" required>${businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label>

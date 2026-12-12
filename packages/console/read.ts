@@ -9,7 +9,11 @@ import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { staffingView } from "./staffing.ts";
 import { taskTypeRows } from "./tasktypes.ts";
+import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
+import { boardOf, portfolioRows } from "./board/board.ts";
+import { officeFeed } from "./office/read.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -62,7 +66,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			state(now),
 			policy(),
 			rows(
-				`select b.id, b.name, b.state, (select h.id from hold h where h.class = 'stop' and h.released_at is null and h.scope = 'business' and h.scope_ref = b.id order by h.placed_at limit 1) as stop
+				// The research business stays stoppable here, but it is no venture (03), so it shows no venture stage.
+				`select b.id, b.name, case when b.research then 'research' else b.state end as state, (select h.id from hold h where h.class = 'stop' and h.released_at is null and h.scope = 'business' and h.scope_ref = b.id order by h.placed_at limit 1) as stop
 				from business b where b.entity = $1 order by b.name, b.id collate "C"`,
 			),
 		]);
@@ -207,7 +212,27 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		};
 	}
 
-	return { policy, state, cash, inbox, batch, stops, standing, decisions, kept, businesses, loop, taskTypes: () => taskTypeRows(pool, entity) };
+	// The live office: one projection of the event stream per console process (office/README.md).
+	const office = officeFeed(pool, entity);
+
+	return {
+		policy,
+		state,
+		cash,
+		inbox,
+		batch,
+		stops,
+		standing,
+		decisions,
+		kept,
+		businesses,
+		loop,
+		taskTypes: () => taskTypeRows(pool, entity),
+		staffing: (now: Instant) => staffingView(pool, entity, now),
+		ventures: (at: Instant, policy: AtRiskPolicy) => portfolioRows(pool, entity, at, policy),
+		board: (business: string, at: Instant, policy: AtRiskPolicy) => boardOf(pool, entity, business, at, policy),
+		office,
+	};
 }
 
 export type Reads = ReturnType<typeof reads>;

@@ -1,0 +1,69 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a fix with its regression test, CI green",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "PR 112: return the annual plan's price from the checkout handler",
+				"regression_test": "checkout returns 200 for an annual plan",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a test that passed before the fix proves nothing",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "PR 113: retry the checkout call",
+				"regression_test": "checkout page loads",
+				"failed_before": false,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": false
+		},
+		{
+			"name": "a report about another ticket",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000002",
+				"pull_request": "PR 114: fix the footer link",
+				"regression_test": "footer link points to the terms",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": false
+		},
+		{
+			"name": "CI has not passed yet",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "PR 115: return the annual plan's price from the checkout handler",
+				"regression_test": "checkout returns 200 for an annual plan",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "running"
+			},
+			"accepted": false
+		}
+	]
+}

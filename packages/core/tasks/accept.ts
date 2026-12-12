@@ -28,6 +28,15 @@ export const CHECKS: Record<string, Check> = {
 		const unknown = o.tasks_planned.map((t) => t.task_type).filter((t) => t !== "adhoc" && !registry.types.has(t));
 		return unknown.length ? `the report plans unregistered task types: ${unknown.join(", ")}` : null;
 	},
+	// An S1 fix names its own ticket, adds a regression test that failed before the fix and passes after it, and has
+	// green CI (docs/spec/16-objectives-and-delivery.md#development).
+	"ticket.fix": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string; failed_before: boolean; passed_after: boolean; ci: string };
+		if (o.ticket !== i.ticket) return `the report is about ${o.ticket}, and the task fixes ${i.ticket}`;
+		if (!o.failed_before || !o.passed_after) return "the regression test must fail before the fix and pass after it";
+		return o.ci === "green" ? null : `CI on the pull request is ${o.ci}, not green`;
+	},
 };
 
 export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {

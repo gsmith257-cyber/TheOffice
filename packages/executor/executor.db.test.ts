@@ -3,8 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
-import { test } from "../db/db-test.ts";
+import { after, before, test } from "../db/db-test.ts";
 import pg from "pg";
 import type { SignedCapability } from "../core/authority/capability.ts";
 import type { Scope } from "../core/authority/hold.ts";
@@ -212,6 +211,23 @@ test("Unit: a purchase under an owner stop never reaches the fake provider", asy
 	assert.equal(fake.received.length, 0);
 	assert.equal((await s.admin.query("select claimed_at from capability where action_request = $1", [request])).rows[0].claimed_at, null, "a refused claim leaves the nonce unclaimed");
 	assert.equal((await w.events(request)).includes("provider.called"), false, "the refused claim's provider.called rolled back with it");
+});
+
+// Batch 2 combine fixer F: a call on the capability path says in its row that its operation is a flagged hosted
+// checkout, as a call no capability covers does, so an S1 that breaks checkout holds it there too (SF6).
+test("SF6: a flagged checkout operation that needs a capability answers blocked checkout_held while an S1 holds checkout, and never reaches the provider", async () => {
+	const w = await world();
+	const { request, cap } = await w.ready();
+	await s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) values ($1, $2, $3, 'S1', '{checkout}')", [newId("ticket"), w.business, w.role.gm]);
+	const ops = vendorManifest().operations as Record<string, object>;
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const fake = new FakeVendor(clock, reliable, vendorManifest({ operations: { ...ops, purchase: { ...ops.purchase, checkout: true } } }));
+	const { ex } = await w.start({ clock, fake });
+	const r = await ex.execute(cap);
+	assert.equal(reason(r), "blocked");
+	assert.deepEqual(!r.ok && r.blockers, [{ blocker: "checkout_held", business: w.business }]);
+	assert.equal(fake.received.length, 0);
+	assert.equal((await w.events(request)).includes("provider.called"), false);
 });
 
 test("G-20: a hold or stop of every scope, an expired approval and a revoked delegation each keep the action from the fake provider", async () => {

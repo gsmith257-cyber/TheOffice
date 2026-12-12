@@ -10,7 +10,7 @@ Research is the investment pipeline. Its job is accurate recommendations and che
 | Screen | Name the paying buyer, the substitute they use now, the purchase trigger, a reachable channel, the delivery method and the dependencies. Check the launch constraints in the [charter](01-charter.md), data rights and platform terms. Run the agent-operability test below. Estimate owner touches per month. | Rank for a test, or archive with reasons. Archive an idea that fails the agent-operability test, or that needs more than one hour of owner time a month unless the CEO argues for it. |
 | Model | Estimate reachable demand bottom-up. Model price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside. The fixed costs come from the venture's bill of materials in [venture infrastructure](18-venture-infrastructure.md). Vary the two assumptions most likely to change the decision. | Choose the cheapest test that could disprove the thesis |
 | Test | Register the experiment, below. Run interviews, a truthful landing page, a paid pilot or limited live delivery. | The independent reviewer checks raw results and their uncertainty |
-| Pitch | Compare with expanding the best current venture and with holding cash. Include conflicting findings, confidence, the maximum loss, the first tranche and the share of it set aside for the stack, the owner minutes the launch needs, the next milestone, the wind-down cost and the operator playbook. | The CEO signs fund, defer, retest or decline |
+| Pitch | Compare with expanding the best operating venture and with holding cash. Include conflicting findings, confidence, the maximum loss, the first tranche and the share of it set aside for the stack, the owner minutes the launch needs, the next milestone, the wind-down cost and the operator playbook. | The CEO signs fund, defer, retest or decline |
 | Incubate | Provision the business id, the GM, the isolated workspace, the ledger dimension, the mailbox, the tranche ceiling and the recovery inventory. Run the venture's provisioning plan from [venture infrastructure](18-venture-infrastructure.md). Ship one sellable offer. Test checkout, fulfillment, support and refund. A physical-goods venture first needs its readiness plan approved, below. | Release only the pilot tranche |
 | Scale | Show repeatable acquisition, delivery, positive contribution and enough cash through the collection cycle | Release another tranche, raise limits, or keep the venture at its size |
 
@@ -91,6 +91,8 @@ Compliance reviews the plan with counsel, and the Controller reviews it with the
 
 The launch rule: registration fails when either rate is above `experiments.max_false_fail_bps` or `experiments.max_false_pass_bps`, 20% each at launch. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
 
+`control` computes the rates only for a design of at most 10,000 sales: a pass rule of at most 10,000 sales, and at most 10,000 sales expected at the better acquisition cost, which is the spend ceiling over that cost. It refuses a larger design as `design_out_of_range`, in a registration and in an imported memo. The rate is a sum with one step per sale the pass rule needs, so the bound keeps each computation under a millisecond. The sum runs in log space, because e to the minus mean is 0 in floating point above a mean of about 745. `node spec/research/power.ts --check` compares it with exact sums up to the bound. A launch test, paid from the research and pilot envelopes, needs a few dozen sales.
+
 The research envelope and the pilot envelope pay for tests. The experiment's loss cap is a ceiling in [treasury](05-treasury.md), so a new cash event never resets it.
 
 ## Example: a $49 a month data digest
@@ -126,13 +128,13 @@ Automatic venture triggers compare a window of results with its target. At launc
 
 The work-in-progress limits in the [operating loop](14-operating-loop.md#scheduling-and-usage) apply to the pipeline: 10 ideas in Screen, 5 in Model, 3 experiments in Test and 1 live pilot at launch. A new idea enters a full stage only when another leaves it.
 
-Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform).
+Until the `runner` exists, the owner runs this pipeline in sessions the owner starts, and each memo goes in `research/`. See the [operating loop](14-operating-loop.md#research-starts-before-the-platform). A memo carries no raw HTML, because HTML can hide part of a memo when it renders while the hidden part is still imported. `control` refuses a memo file as `raw_html` when any line outside its memo block, inside an example fence included, starts an HTML block. The memo block is the one fenced block CommonMark tags `research-memo`, and a file with two is refused. `control` does not track list items, which change where a fence opens and ends, so it refuses as `ambiguous_fence` a memo block indented one to three spaces and a fence so indented that a less indented line would end. The [memo format](../../packages/control/research/README.md#the-memo-format) lists each rule.
 
 ## Capital review
 
 The CEO runs the capital review weekly. It starts from the latest treasury review event, which sets the reserve and the limit basis. A review waits until suspense is empty, so while an item is open treasury rejects it, the reserve and the limit basis stay where the last review left them, and the memo says how old that review is. See [treasury review](05-treasury.md#treasury-review).
 
-For each proposed tranche, the memo shows:
+A proposed tranche is for an idea in Pitch or for expanding an `operating` venture, since expansion is a tranche release on an `operating` venture ([venture lifecycle](03-domain-model.md#venture-lifecycle)). `control` refuses an option for a venture in any other state, as `not_current`. For each one, the memo shows:
 
 - incremental operating cash over the same forecast window, in low, base and high cases, with the probability assumptions
 - the maximum cash at risk and the time to the next evidence
@@ -140,7 +142,7 @@ For each proposed tranche, the memo shows:
 
 The CEO ranks options by expected incremental cash per dollar committed, then applies the downside, liquidity and concentration limits. Holding cash is always an option in the ranking. A funding decision above the materiality threshold gets an independent challenge first.
 
-The Controller archives every forecast when it is made. Research cannot revise its track record after the fact.
+The forecast archive is the Controller's, and `control` keeps it on the Controller's behalf. It archives each forecast in the transaction that files it: a memo's when the memo is imported, an experiment's when it is registered, and each option's when the CEO files the capital memo. Each forecast names the role that made it, and nothing can change one. When forecasts are graded, the Controller reads them from the archive and the independent reviewer grades each subject against its earliest forecast, since a later memo can forecast the same subject again. Research cannot revise its track record after the fact.
 
 ## Additional owner capital
 

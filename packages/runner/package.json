@@ -4,7 +4,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"test": "tsc -p . && node --test \"*.unit.test.ts\"",
+		"test": "tsc -p . && node --test \"*.unit.test.ts\" \"scheduler/*.unit.test.ts\"",
 		"test:db": "node --test --test-force-exit --test-concurrency=1 \"*.db.test.ts\""
 	},
 	"dependencies": {

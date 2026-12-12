@@ -4,8 +4,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/owner.db.test.ts
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { after, before } from "node:test";
-import { test } from "../db/db-test.ts";
+import { after, before, test } from "../db/db-test.ts";
 import { canonical } from "../core/authority/digest.ts";
 import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import { signDocument } from "../core/authority/signed.ts";

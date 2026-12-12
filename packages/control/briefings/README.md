@@ -1,0 +1,28 @@
+# Briefings
+
+`@theoffice/control-briefings` builds a run's [briefing](../../../docs/spec/14-operating-loop.md#briefings) under the operating policy's `loop.briefing_max_tokens`, build plan [PR-12b](../../../docs/spec/13-build-plan.md#pr-12b-scheduler-and-cost-levers). control's `request()` in [`packages/control/tasks`](../tasks/README.md) loads the projections for the task's owner role with `projections`, renders them with `sections`, and composes the briefing with `compose`.
+
+| File | Holds |
+|---|---|
+| `briefing.ts` | `tokens`, `compose` and `sections`, all pure |
+| `load.ts` | `projections`: sections 2 to 6 from control's rows, as office_control |
+
+- The fixed part comes first and is never dropped: the task type's playbook, the policy summary and the task. Sections 2 to 6 follow in 14's order: `work`, `metrics`, `alerts`, `claims`, `budget`.
+- Over the cap, `compose` drops whole sections, lowest priority first: `claims`, `metrics`, `work`, `alerts`, `budget`. It never cuts a section, and it ends the briefing with the names of what it left out, which counts toward the cap. A fixed part over the cap is refused `briefing_over_cap`.
+- `tokens` is one token per three UTF-8 bytes, rounded up, per section. `compose` adds one token for the blank line between each two parts, so a briefing within the cap is within it by its whole text's count too. A refusal names the fixed part's own count and the total with the note. It needs no vocabulary file and no network and gives the same answer everywhere. It estimates: PR-17's Live run records it beside each provider's reported input tokens.
+
+- `projections` reads only the request's entity. A task outside any business is the entity's whose `task.created` event opened it, so a CEO holding work in two entities sees each entity's in that entity's runs.
+- `projections` reads, for the run's role: its open tasks other than this one, and the requests whose latest hop waits on its title (work); the open watchdog alerts addressed to it, the `task.capped` events of the last 8 days that send it work refused at a cap, the open holds that cover its business (a hold on the entity or the portfolio covers every business), and the open owner exceptions of its business (alerts); and the task's own budget. A role over a business sees its tasks in that business only and what is addressed to its title there. A director, a role over no business, sees what is addressed to its title in the ventures its staffing pool holds when the briefing loads (`staffing_allowance.pool`), and nothing while it holds none, so a venture the CEO moves to another pool leaves one director's briefing and joins the other's. Any other role with no business, such as the CEO, sees what is addressed to its title in the whole entity. So work at a cap reaches the supervisor's briefing.
+
+## Not yet
+
+- Metrics and claims have no store: their sections say "Not available", naming the metric registry (PR-15b) and the brain (PR-13). So do the role's usage allowance (PR-12c) and the route's share by use (G-30's use-class reservation, which no entry builds yet) in the budget section. The policy summary is the caller's text.
+
+## Commands
+
+```sh
+pnpm --filter @theoffice/control-briefings test
+node packages/runner/scheduler/perf.ts 6   # usage per accepted GM daily review, with and without the cap, on the fake CLI
+```
+
+The perf model counts every turn's input at full price, the repeated fixed part included, where a provider's prompt cache would charge it less, so its saving is in tokens sent and overstates the saving in plan usage. Its fixture fills metrics and claims, which the loader does not load yet.

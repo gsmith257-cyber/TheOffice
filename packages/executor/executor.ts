@@ -21,7 +21,7 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
-import { disputeWindowProblem, type Environment, liveProblems, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -110,6 +110,8 @@ class Refused extends Error {
 const refuse = (reason: Refusal, blockers?: Blocker[]): never => {
 	throw new Refused(blockers ? { ok: false, reason, blockers } : { ok: false, reason });
 };
+// 0025's hold_checkout refused a provider.called row flagged as a hosted checkout: an S1 holds the business's checkout.
+const checkoutRefused = (e: unknown) => (e as { code?: string }).code === "23514" && String((e as Error).message).startsWith("checkout is held");
 
 // A runbook call's answer was lost, or its capability expired once claimed.
 class Lost extends Error {}
@@ -164,9 +166,11 @@ export function executor(cfg: Config) {
 	// destination: the adapter sends the action's own fields.
 	function connectorFor(a: Action): Live | undefined {
 		if ("connector" in a) return live.get(a.connector);
-		// A reply goes out through the connector its thread came in through, which must be the business's own.
+		// A reply goes out through the connector its thread came in through, which must be the business's own, and a new
+		// message through the business's live connector of the new-message provider.
 		if (a.kind === "mail.send") {
-			const c = a.thread ? live.get(a.thread.connector) : undefined;
+			if (!a.thread) return [...live.values()].find((c) => c.business === a.business && c.provider === NEW_MESSAGE_PROVIDER);
+			const c = live.get(a.thread.connector);
 			return c?.business === a.business ? c : undefined;
 		}
 		if (a.kind === "purchase") return [...live.values()].find((c) => c.business === a.business && c.provider === a.vendor);
@@ -264,10 +268,13 @@ export function executor(cfg: Config) {
 		...("stop" in a ? { stop: a.stop } : {}),
 	});
 
-	// The request a call sends, with the credential from memory.
-	function request(conn: Live, call: Call): Request {
+	// The request a call sends, with the credential from memory, after the adapter's own check of it for the action it
+	// runs for (null for a call no capability covers).
+	function request(conn: Live, call: Call, action: Action | null): Request {
 		const ref = conn.manifest.auth.secrets[0];
-		return requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
+		const req = requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
+		conn.adapter.check?.(req, action);
+		return req;
 	}
 
 	type Running = { p: CapabilityPayload; a: Action; conn: Live };
@@ -277,6 +284,9 @@ export function executor(cfg: Config) {
 	async function called(run: Running, call: Step, req: Request, claim: boolean): Promise<string> {
 		return tx(async (c) => {
 			const { p, a, conn } = run;
+			// An operation the manifest flags as a hosted checkout says so in its row, as recordCall's rows do, so 0025's
+			// hold_checkout refuses the row while an S1 holds the business's checkout, and the call answers blocked.
+			const checkout = conn.manifest.operations[call.operation]?.checkout === true;
 			const id = await append(c, "provider.called", a, {
 				action_request: p.request,
 				capability: p.capability,
@@ -285,7 +295,8 @@ export function executor(cfg: Config) {
 				operation: call.operation,
 				request_sha256: requestDigest(req),
 				...(call.restore ? { restore: call.restore } : {}),
-			});
+				...(checkout ? { checkout: true } : {}),
+			}).catch((e: unknown) => (checkout && checkoutRefused(e) ? refuse("blocked", [{ blocker: "checkout_held", business: conn.business }]) : Promise.reject(e)));
 			const all = await holds(c);
 			const now = iso(clock.now());
 			if (claim) {
@@ -381,19 +392,34 @@ export function executor(cfg: Config) {
 	// adapter declares needs none, such as a hosted checkout session, which moves no money. Its provider.called row,
 	// with no action request, commits first, and in that transaction blockedBy() refuses it under every hold and stop
 	// that covers it, as it does a capability (G-20), so no such call leaves after the stop
-	// (docs/spec/07-security.md#the-owner-stop).
+	// (docs/spec/07-security.md#the-owner-stop). An operation the manifest flags as a hosted checkout says so in its
+	// row, and 0025's hold_checkout refuses that row while an S1 holds the business's checkout. The executor reads no
+	// tickets, so that refusal, in this transaction, is its read of the hold: it rolls back to before the row and
+	// answers blocked with checkout_held through blockedBy(), with every other blocker in force.
 	async function recordCall(id: ConnectorId, c: Call): Promise<Request> {
 		const conn = live.get(id);
 		if (!conn) return refuse("no_connector");
-		const effect = conn.manifest.operations[c.operation]?.effect ?? "write";
+		const op = conn.manifest.operations[c.operation];
+		const effect = op?.effect ?? "write";
 		if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
-		const req = request(conn, c);
+		const checkout = op?.checkout === true;
+		const req = request(conn, c, null);
 		await tx(async (db) => {
-			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req) };
-			await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]);
-			const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [] };
-			const blockers = blockedBy(subject, guardsOf(await holds(db), new Set()), iso(clock.now()));
-			if (blockers.length) refuse("blocked", blockers);
+			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req), ...(checkout ? { checkout: true } : {}) };
+			if (checkout) await db.query("savepoint checkout_hold");
+			const held = await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]).then(
+				() => false,
+				async (e: unknown) => {
+					if (!checkout || !checkoutRefused(e)) throw e;
+					await db.query("rollback to savepoint checkout_hold");
+					return true;
+				},
+			);
+			const subject: Subject = { entity, business: conn.business, kind: effect, connector: conn.id, expires_at: null, approvals: [], checkout };
+			const guards = guardsOf(await holds(db), new Set());
+			const blockers = blockedBy(subject, held && conn.business ? { ...guards, checkoutHeld: new Set([conn.business]) } : guards, iso(clock.now()));
+			// A held checkout has no row, so it never leaves, whatever the blockers say.
+			if (blockers.length || held) refuse("blocked", blockers);
 		});
 		return req;
 	}
@@ -469,7 +495,7 @@ export function executor(cfg: Config) {
 		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const bound = conn.manifest.retry.max_landing_seconds * 1000;
 		let call = await conn.adapter.write(a, p.idempotency_key);
-		let req = request(conn, call);
+		let req = request(conn, call, a);
 		let callId: string | null = await called(running, call, req, true);
 		// The write's first call, and what the making call left as this process saw its answer: the id it named, or
 		// `unnamed` when it named none.
@@ -505,7 +531,7 @@ export function executor(cfg: Config) {
 			let next: Call | null;
 			try {
 				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
-				if (next) req = request(conn, next);
+				if (next) req = request(conn, next, a);
 			} catch (e) {
 				if (e instanceof Disallowed) return none("prepared");
 				throw e;
@@ -556,7 +582,7 @@ export function executor(cfg: Config) {
 			unnamed = seen ? seen.unnamed : made ? 0 : 1;
 		}
 		const once = async (call: Call, removes = false): Promise<{ answer: unknown } | null> => {
-			const req = request(run.conn, call);
+			const req = request(run.conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);
@@ -626,7 +652,7 @@ export function executor(cfg: Config) {
 			return { state: "applied", receipt: (await final({ answer: "effect", trigger: ambiguous ? "effect_found" : "effect_confirmed", ...named })).receipt, writes, ...named };
 		};
 		const one = async (call: Step): Promise<unknown> => {
-			const req = request(conn, call);
+			const req = request(conn, call, a);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
@@ -682,7 +708,7 @@ export function executor(cfg: Config) {
 		let unanswered = 0;
 		for (;;) {
 			const call = conn.adapter.lookup(p.idempotency_key, run.a);
-			const req = request(conn, call);
+			const req = request(conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);

@@ -7,10 +7,10 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
 | `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs, transcripts, and the plan usage ledger: plan account and plan usage rows. It submits action requests to `control`. |
-| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key, and the unsubscribe key that checks the link in each outbound message (G-50) | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
-| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business, and the unsubscribe key, which signs each reply's unsubscribe link | receipts, external transactions from provider answers and feeds, inbound mail with its delta cursors and subscriptions, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
+| `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key, and the unsubscribe key that checks the link in each outbound message (G-50) and a new contact's confirmation link (G-23) | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
+| `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business, and the unsubscribe key, which signs each outbound message's unsubscribe link and, through a key derived from it with HKDF, a new contact's confirmation link | receipts, external transactions from provider answers and feeds, inbound mail with its delta cursors and subscriptions, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
-| `brain` | none | none | its own index directory |
+| `brain` | Entra ID's public signing keys at `login.microsoftonline.com`, to check that each request comes from `control`. No brain text leaves it. | none. It answers only a token from `control`'s managed identity. | its own index directory |
 | GitLab VM | the company subnets that need it, inbound. Outbound only to package mirrors for updates and to its backup container. No public address. | its own instance secrets, backed up to Key Vault. The executor's automation token is the only standing admin credential. | repositories, merge requests and CI state |
 | `audit` | the database and the two audit storage accounts only | its own managed identity: create-only on the trail's containers, read on the Activity Log export, legal holds and deletes on transcripts, which immutability blocks until their retention ends. After a restore it may call `restore_events()`, and when general segments expire, `purge_general_events()`. | segments, its own events, legal holds, transcript purges, general-chain purges, `write_freeze.frozen` around a restore, and rows rebuilt from segments |
 
@@ -31,7 +31,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
-| `task` | `control` | `control`, only `state`, through the task lifecycle |
+| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
@@ -57,8 +57,8 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `mail_cursor` | `executor`, when a delta round completes or stops at its page limit | `executor`, only `deltatoken`, `skiptoken` and `updated_at`, when the next round does |
 | `mail_subscription` | `executor`, from Graph's answer when it creates a subscription | `executor`, only `expires_at`, when it renews one |
 | `mail_suppression` | `control`, when a recipient confirms an unsubscribe link with a POST. A GET only shows the form. | nobody. G-50 refuses a send to it. |
-| `customer_contact` | `control`, when a customer gives a contact | `control`, only `state` and `confirmed_at`, when the customer confirms it through the old contact |
-| `mail_body` | `control`, when PR-12's `mail.send` tool submits a drafted reply, keyed by the body's SHA-256 | nobody. Another body is another row. |
+| `customer_contact` | `control`, only `business`, `customer`, `address`, `state`, `recorded_at`, `confirmed_at` and `confirmation_sha256`, when a customer gives a contact: the first as `confirmed`, and any other address, one on file before included, as `pending` with its confirmation body's SHA-256, which no other row shares. The database numbers each row in `seq`, so rows recorded at one instant keep the order control wrote them in. A row is never removed, so the table is each customer's history, ordered by `recorded_at`, then by `seq`. | `control`, only `state` and `confirmed_at`, when the customer confirms it through the old contact, by a POST to the link while it is the latest contact. A GET only shows the form. |
+| `mail_body` | `control`, when PR-12's `mail.send` tool submits a drafted reply or message, or when it records a pending contact's confirmation body, keyed by the body's SHA-256 | nobody. Another body is another row. |
 | `mail_set_aside` | `executor`, when it or Postgres refuses an inbound message's data, with the reason, so its delta round and cursor are still stored | nobody |
 | `compliance_case` | `control` | `control`, only `state` and `review_on` |
 | `hold` | `control` | `control`, only `released_at` and `released_by`, when a role with `hold.release` for its class releases it. A trigger refuses the role whose request it blocks. |
@@ -76,9 +76,9 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `cycle_run` | `control` | nobody |
 | `improvement_item` | `control` | nobody |
 | `staffing_request` | `control` | nobody |
-| `objective` | `control` | nobody |
-| `key_result` | `control` | nobody. Its target is registered. |
-| `ticket` | `control` | nobody |
+| `objective` | `control` | `control`, only `state`, `approved_by`, `reason`, `started_at` and `decided_at`, through the objective lifecycle. A trigger refuses `achieved` or `missed` unless the metric at the deadline says so. |
+| `key_result` | `control`, while its objective is a draft | nobody. Its metric is registered. |
+| `ticket` | `control` | `control`, only `state`, `severity`, `breaks`, `owner_role`, `due_at`, `claimed_by`, `pull_request`, `released_in`, `verified_by`, `verified_on`, `duplicate_of`, `reason` and `p0_task`, through the ticket lifecycle. A trigger keeps `fixers`, so a fixer cannot verify the fix. |
 | `change_plan` | `control` | `control`, only `state`, as the board decides, treasury reserves, the plan is delegated and the executor's result comes back |
 | `change_vote` | `control` | nobody. A seat votes once per digest. |
 | `change_review` | `control` | nobody |
@@ -104,6 +104,15 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `event_type` | the migration runner, from `grants.json` | the migration runner |
 | `action_kind` | the migrations | the migrations |
 | `schema_migration` | the migration runner | nobody |
+| `fan_out_limit` | the migration runner, from `loop.fan_out` in `spec/policy/operating.launch.json`, on every run | the migration runner |
+| `staffing_allowance` | `control`, when the CEO sets a director pool, a venture's allowance or pool, or a department's allowance, a director sets a venture's inside its pool, or an approved staffing request raises one | `control`, only `pool`, `amount_bps`, `set_by` and `set_at`. A trigger refuses an amount below what the layer under it holds, or past its director's pool, a pool on a role not titled director, a change of a venture's pool not set by the CEO, and, when the transaction commits, a venture in two directors' pools on two routes. |
+| `worker` | `control`, when a hire is decided | `control`, only `state`, `allowance_bps`, `task_types`, `retired_at` and `retired_reason`, through the worker lifecycle. A trigger keeps `retired` terminal and the workers inside their holder's allowance. |
+| `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
+| `metric` | `control`, until PR-15b's metric registry fills it | nobody |
+| `metric_reading` | `control` | nobody. A correction is a later reading. |
+| `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
+| `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
+| `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
 
 ## Untrusted input
 

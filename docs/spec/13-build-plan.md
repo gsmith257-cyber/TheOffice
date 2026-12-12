@@ -271,6 +271,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Live: in SendGrid's sandbox mode, send one message and one confirmation link, and record the request and the answer.
 - [ ] Perf: none.
 
+Nothing records a pending contact yet, so production sends no customer message, and once the contact-change action lands it sends only confirmation links until the authority's `launch` source is wired from the venture's declared offer. A `mail.send` cannot say whether it is a campaign, and `launchBlockers` takes an offer that no registry maps to a business yet, so every other new message is refused with `launch_gate`, as [legal and compliance](11-legal-compliance.md#what-is-not-wired-yet) says. The recommended follow-up entry adds a `purpose` to `mail.send`, `transactional` or `campaign`, under the digest. A transactional message names an order or charge of that customer, which the authority resolves as it resolves a refund's original charge, and only a campaign asks the gate.
+
 ## PR-12: Runner and model gateway
 
 - [ ] Depends on: PR-07.
@@ -366,7 +368,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Depends on: PR-07, PR-12.
 - [ ] Files: `packages/control/brain/`, `packages/brain/`, `infra/brain/`.
 - [ ] Change: the brain layout and claim files from [the brain](09-memory.md), the publisher in `control` with its pre-commit scan, generated `README.md` indexes, and the Python `brain` worker with a flat Faiss index and an SQLite FTS5 index per scope, merged by reciprocal rank fusion. Pin the Faiss version, at 1.16.0 or later.
-- [ ] Result: a GM browses its venture's `README.md`, and a search returns a verified lesson published in `portfolio/`.
+- [ ] Result: a GM browses its venture's `README.md`, and its director's search returns a verified lesson published in `portfolio/`. The GM does not read `portfolio/`.
 - [ ] Unit: current retrieval returns the verified claim and omits the proposed, contested, expired and withdrawn ones. Business B's GM cannot retrieve business A's claims, even with an exact text match, and the worker never opens A's index for B's search. The publisher refuses a file that holds an email address or a key-like string. Killing `control` between a commit and its event is found and finished by the replay.
 - [ ] Live: none until PR-17.
 - [ ] Perf: search p95 under 200 milliseconds at 10,000 chunks with a flat index. A benchmark script builds an IVF index on a synthetic 200,000-chunk scope twice, once with e-means centroids and once with standard k-means, and reports recall at 10 against the flat index and training time for each. The move-to-IVF rule cites its results.

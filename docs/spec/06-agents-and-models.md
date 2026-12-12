@@ -94,11 +94,12 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 |---|---|---|
 | CEO staffing pool | the route's `Workers` share, minus what is assigned below it | the policy split |
 | Director pool | a slice of the CEO pool, for the ventures that director supervises | the CEO, at the weekly capital review |
-| Venture staffing allowance | a slice for one venture's workers | the CEO, or a director within its pool |
+| Venture staffing allowance | a slice for one venture's workers | the CEO, or the director whose pool holds the venture, within that pool |
 | Department staffing allowance | a slice for one department's workers: research, finance, compliance or platform | the CEO |
 | Worker allowance | one worker's weekly usage | the venture's GM, or the department lead |
 
 - An assigned allowance never exceeds the unassigned part of the layer above it. A venture's worker allowances never sum to more than the venture's staffing allowance.
+- Only the CEO puts a venture in a director's pool, which makes that director its supervisor, and only the CEO moves it to another director's pool or back to the CEO pool. The venture brings its allowance to the pool it joins. A venture has one supervisor: on every route that a director's pool holds it, it is the same director's. So a move covers every route: the venture's allowance on each route where it holds one joins the new pool in one act, and each must fit there. On a route where a supervised venture holds no allowance yet, it is in its director's pool: its requests there go to that director, and an approval puts it in that pool. A director sets the allowances of the ventures in its own pool only.
 - At launch no director exists, so the CEO assigns venture allowances directly.
 - Allowances reset with the route's weekly limit. Paid overage stays off, so no staffing decision can spend cash.
 - A worker that needs a paid tool goes through a normal spend request in [treasury](05-treasury.md).
@@ -107,13 +108,15 @@ Each route's weekly `Workers` share from the table above flows down in layers:
 
 | The request | Decider | Condition |
 |---|---|---|
-| hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold |
+| hire, resize or retire a worker within the venture's unassigned staffing allowance | the GM | the venture's worker cap and the GM's tier cap hold. A resize that lowers a worker's allowance needs neither. |
 | the same, within a department's unassigned staffing allowance | the department lead | `staffing.max_active_workers_per_department` and the tier cap hold |
-| more staffing allowance for a venture, within the director's unassigned pool | the director | none |
+| more staffing allowance for a venture, within the director's unassigned pool | the director whose pool holds the venture, and no other | none |
 | more allowance than the director's pool holds, a request from a venture with no director, or more allowance for a department | the CEO | the decision must cite the Controller's input |
-| more usage than every route holds this week | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
+| more usage than the request's route holds this week: the holder's allowance would pass that route's `Workers` share | the owner | only as a policy change that turns on the API-key route with a paid overage cap. The Controller's input states its cash cost. |
 
-A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
+A hire within the GM's own allowance is an allocation of authority the level above already granted. The GM decides it alone and the decision record names the GM, the same way the CEO sets a venture tranche in [treasury](05-treasury.md#ceilings). The GM lowers any of its workers' allowances, a frontier worker's too. Raising a worker above the GM's tier cap is not a resize: the GM retires it and files a request for a new hire. A request beyond that allowance goes up one level at a time, and a level that cannot cover it passes it on.
+
+A request names one route. An approval raises the holder's allowance on it by what the request needs when it is approved: a hire needs its allowance less the holder's unassigned allowance at that moment, so room the manager freed since filing is not drawn again. A venture's comes from its director's pool, which the CEO pool tops up when the CEO approves and that pool is short. The title that decides moves the pools, so a request the director escalates is topped up when the CEO approves it, and the owner deciding a request escalated to it acts as the CEO would. A department's, and a venture's with no director, come from the CEO pool. `control` refuses to record an approval that the pools no longer hold, an approval of a venture's request filed before the CEO moved the venture to another pool, or a hire that now needs more than the request asked because its manager spent the room since filing, so the request stays open for a rejection. Whatever path decides a request, an agent's decide tool, the owner's approvals page or a direct call, the approval's moves and hire commit with the decision or not at all. The owner's approval answers the policy change and moves no allowance until a policy turns the API-key route on.
 
 ### The Controller's input
 
@@ -125,7 +128,7 @@ Every staffing request the CEO decides carries the Controller's input. The Contr
 - the cash cost, which is zero while paid overage is off
 - a recommendation
 
-The input informs the decision. The CEO decides. `control` refuses to record a CEO staffing decision without the Controller's input attached. A late input leaves the request waiting, and the watchdog flags it.
+The input informs the decision. The CEO decides. `control` refuses to record a CEO staffing decision without the Controller's input attached, and so does a trigger on the `decision` table. The owner's policy change needs the input too, since the input states its cash cost, and is refused the same way. A late input leaves the request waiting, and the watchdog flags it.
 
 ### Limits and retirement
 
@@ -133,15 +136,17 @@ The limits are the `staffing` section of `spec/policy/operating.launch.json`.
 
 | Limit | Launch default |
 |---|---|
-| active workers per venture | 5 |
-| active workers per department | 8, so the research launch team of 6 fits |
+| active or paused workers per venture | 5 |
+| active or paused workers per department | 8, so the research launch team of 6 fits |
 | highest tier a GM may hire | strong. A frontier-tier worker needs the CEO. |
 | automatic retirement | after 14 days with no task |
 
-- Each hire names its task types. A worker runs only those task types, and a task type that touches money or customer data still starts at L1 on the [automation ladder](14-operating-loop.md#the-automation-ladder).
-- When a worker's allowance is spent, its tasks wait. The GM can raise the allowance within the venture's staffing allowance.
+- A paused worker counts toward the worker limits as an active one does. It keeps its allowance and its place, so it resumes without a new decision and no resume can pass a limit. Only retirement frees them. A paused worker runs nothing: the `runner` queues its run as `worker_paused`, so its task waits as a spent allowance's does, until `control` makes it active again. A retired worker runs nothing ever: the `runner` refuses its run as `worker_retired` before any row.
+- Each hire names its task types. A worker runs only those task types, and a task type that touches money or customer data still starts at L1 on the [automation ladder](14-operating-loop.md#the-automation-ladder). A hire's tier is the highest tier its task types name, so naming a lower one never passes the tier limit.
+- When a worker's allowance is spent, its tasks wait. The GM can raise the allowance within the venture's staffing allowance. A worker runs only on its hire's route, and the `runner` counts what its runs used there in the route's week, as it counts the account's week. A run that would pass the allowance is queued as `allowance_spent`, neither refused nor failed, and writes nothing, so its task stays `open` with no run: the venture board shows it open and held by the worker, and a waiting task past its deadline reaches the GM's briefing as the watchdog's late-task alert. It starts at the first placement after the route's week resets or the GM raises the allowance.
 - After 10 tasks, a worker whose acceptance rate is 10 points below its task types' average is flagged in its hiring manager's daily review: the GM's, or the department lead's. That manager retires it or narrows its task types.
 - A retired worker's unspent allowance returns to the staffing allowance it came from: the venture's or the department's.
+- The 14 days are elapsed time on `control`'s clock, 14 times 24 hours since the worker's last task was created or, with none, since its hire, and the worker has no open task. No time zone enters.
 
 A staffing request (`stf_`) names the business or department, the requester, the skill, the task types, the tier, the allowance, the route, and the justification: the accepted results expected per month and the queued tasks the worker would take.
 
