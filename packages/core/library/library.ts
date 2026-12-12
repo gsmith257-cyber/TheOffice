@@ -49,6 +49,8 @@ export function checkItem(item: Item, allowedLicenses: readonly string[]): Probl
 		else if (item.reviewer === item.author) out.push({ code: "self_approved" });
 	}
 	if (item.kind === "legal" && item.status === "approved" && !item.counsel_confirmed) out.push({ code: "legal_unconfirmed" });
+	// A license outside the list stands only on a terms case decided to allow it: a case of the item's entity whose newest
+	// decision is allow or allow_with_conditions. The item names the case here; control reads its decision.
 	if (item.license !== "company-owned" && !allowedLicenses.includes(item.license) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!SHA256.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	return out;
