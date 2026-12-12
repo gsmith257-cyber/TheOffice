@@ -109,7 +109,10 @@ const asItem = (r: Record<string, any>): Item => ({
 	...(r.terms_case ? { terms_case: r.terms_case } : {}),
 	files: r.files,
 });
-const VERSION = "select v.*, i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item";
+// A version with its item: every column but `search`, the text only `ranked` reads.
+const VERSION = `select v.item, v.version, v.status, v.title, v.description, v.owner_role, v.author, v.reviewer, v.counsel, v.license, v.terms_case, v.files, v.variables,
+	v.fits, v.provenance, v.submitted_at, v.approved_at, v.withdrawn_reason, v.states_policy, v.policy_reviewer, v.dependencies, v.nearest,
+	i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item`;
 
 // G-81 for one accepted result: acceptResult on the newest `library.search` report of the run, or of the task for a
 // person's acceptance, with the versions of the item its decision names, then the logged search the record cites, as
@@ -418,8 +421,6 @@ export async function legalInstances(q: Q, business: string): Promise<LegalInsta
 	).rows;
 }
 
-// The legal documents a business uses on a withdrawn version, as `item@version`: each holds the offer's checkout and
+// Of a business's legal instances, those on a withdrawn version, as `item@version`: each holds the offer's checkout and
 // campaigns until the venture moves (G-83), which the launch gate reads as a blocker.
-export async function withdrawnLegal(q: Q, business: string): Promise<string[]> {
-	return (await legalInstances(q, business)).filter((x) => x.status === "withdrawn").map((x) => `${x.item}@${x.version}`);
-}
+export const withdrawnLegal = (legal: readonly LegalInstance[]): string[] => legal.filter((x) => x.status === "withdrawn").map((x) => `${x.item}@${x.version}`);

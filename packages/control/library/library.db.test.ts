@@ -18,7 +18,7 @@ import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
 import type { Venture } from "../compliance/venture.ts";
 import { AT, operating, sha256, taskTypesDir, world, type World } from "./fixture.ts";
-import { library, withdrawnLegal } from "./library.ts";
+import { legalInstances, library, withdrawnLegal } from "./library.ts";
 
 let s: Scratch;
 let types: ReturnType<typeof taskTypesDir>;
@@ -238,16 +238,16 @@ test("G-83: a new version opens one update task per venture, due in its window, 
 	const task = (await s.admin.query("select t.owner_role, t.deadline, t.priority, tt.name, t.input from task t join task_type tt on tt.id = t.task_type where t.id = $1", [first.opened[0]!.task])).rows[0];
 	assert.deepEqual({ ...task, deadline: task.deadline.toISOString() }, { owner_role: w.role("gm@biz_b"), deadline: new Date(Date.parse(AT) + 7 * DAY).toISOString(), priority: "P2", name: "gm.library_update", input: { business: w.biz.biz_b, item, from: "1.0.0", to: "1.1.0", blocks_checkout: false } });
 	assert.deepEqual((await w.lib.updates(AT)).opened, [], "a second run opens nothing");
-	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), []);
+	assert.deepEqual(await withdrawnOf(w.biz.biz_b), []);
 	// The venture stays on 1.0.0, which is withdrawn: due at once, P1, and checkout and campaigns hold until it moves.
 	assert.ok((await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT })).ok);
 	const second = await w.lib.updates(AT);
 	assert.equal(second.opened.length, 1);
 	assert.deepEqual([second.opened[0]!.due_days, second.opened[0]!.blocks_checkout], [0, true]);
 	assert.equal((await s.admin.query("select priority from task where id = $1", [second.opened[0]!.task])).rows[0].priority, "P1");
-	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), [`${item}@1.0.0`]);
+	assert.deepEqual(await withdrawnOf(w.biz.biz_b), [`${item}@1.0.0`]);
 	assert.ok((await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.1.0", variables: { business_name: "Ledger Lane" }, task: memo, at: AT })).ok);
-	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), []);
+	assert.deepEqual(await withdrawnOf(w.biz.biz_b), []);
 	assert.deepEqual((await w.lib.due()).length, 0);
 	const events = (await s.admin.query("select type from event where entity = $1 and type like 'library.%' order by seq", [w.entity])).rows.map((r) => r.type);
 	assert.deepEqual(events, ["library.submitted", "library.approved", "library.instance_recorded", "library.submitted", "library.approved", "library.deprecated", "library.update_opened", "library.withdrawn", "library.update_opened", "library.instance_recorded"]);
@@ -256,6 +256,8 @@ test("G-83: a new version opens one update task per venture, due in its window, 
 // A legal item's version through control, and a finished run of an update task whose report says the venture moved.
 const legalOf = (w: World, slug: string) => (v: string) => ({ role: w.role("compliance"), kind: "legal", slug, business: null, version: v, title: "Terms of service", description: "The terms of service.", owner_role: w.role("compliance"), license: "company-owned", files: [{ path: `${slug}.md`, sha256: sha256(`${slug}@${v}`) }], variables: ["business_name"], provenance: { task: null, from: [] }, at: AT });
 const okOf = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(JSON.stringify(r)));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const withdrawnOf = async (business: string) => withdrawnLegal(await legalInstances(s.control, business));
 async function publishLegal(w: World, slug: string, versions: string[]): Promise<string> {
 	let item = "";
 	for (const v of versions) {
@@ -285,13 +287,13 @@ test("G-83: an update task is accepted only once the venture's newest instance i
 	// The GM reports the move without recording it: refused, and checkout stays held with the task still open.
 	await assert.rejects(w.tc.judgeRun(await updateRun(w, task, { item, version: "1.1.0" })), /\(G-83\): not_moved$/);
 	assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where task = $1", [task])).rows[0].n, 0);
-	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), [`${item}@1.0.0`]);
+	assert.deepEqual(await withdrawnOf(w.biz.biz_b), [`${item}@1.0.0`]);
 	assert.equal((await w.lib.due()).length, 1);
 	// Once the venture records 1.1.0, the same report is accepted, and nothing is due or held.
 	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: w.biz.biz_b, item, version: "1.1.0", variables: { business_name: "B" }, task: memo, at: AT }));
 	const v = await w.tc.judgeRun(await updateRun(w, task, { item, version: "1.1.0" }));
 	assert.ok(v.ok && v.verdict.via === "check" && v.verdict.accepted, JSON.stringify(v));
-	assert.deepEqual(await withdrawnLegal(s.control, w.biz.biz_b), []);
+	assert.deepEqual(await withdrawnOf(w.biz.biz_b), []);
 	assert.deepEqual(await w.lib.due(), []);
 });
 
@@ -482,10 +484,7 @@ test("G-81: a person accepts a reusable result only with a valid search record o
 	const w = await world(s, types.dir);
 	const terms = await publishLegal(w, "terms-of-service", ["1.0.0"]);
 	const reuse = { kind: "reuse", item: terms, version: "1.0.0" };
-	const answer = async (task: string, accepted = true) => {
-		const r = await w.tc.acceptByPerson({ task, by: w.role("counsel"), accepted, reason: accepted ? null : "no search" });
-		return r.ok ? "ok" : r.reason;
-	};
+	const answer = async (task: string, accepted = true) => reason(await w.tc.acceptByPerson({ task, by: w.role("counsel"), accepted, reason: accepted ? null : "no search" }));
 	const searchedTask = async () => {
 		const t = await w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
 		return { t, ...(await w.searched(t, "compliance", "legal", "terms of service")) };
@@ -766,7 +765,6 @@ test("Result: a second venture launches with the first one's legal templates, br
 
 // The verifier's surviving plants, each as a test: control answers a wrong call with a refusal, never a database
 // exception, and the database refuses a move control would never ask for.
-const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 // The code a direct write as office_control is refused with, or "taken".
 const direct = (sql: string, args: unknown[]) => s.control.query(sql, args).then(() => "taken", codeOf);
 // A venture's brand kit, approved by its GM.

@@ -80,13 +80,13 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
 export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
-	const { digest } = await digestOf(pool, o);
+	const { digest, legal } = await digestOf(pool, o);
 	const pass = await launchCase(pool, o, digest);
 	const ran = pass?.state === "decided" && pass.outcome === "allow" ? passedUnder(pass.launch, digest) : [];
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));
 	const out = due.filter((p) => !ran.includes(ref(p))).map((p) => `no_pass:${p.check}`);
 	// G-83: a legal document the venture uses on a withdrawn library version holds checkout and campaigns until it moves.
-	for (const x of await withdrawnLegal(pool, o.business)) out.push(`library_withdrawn:${x}`);
+	for (const x of withdrawnLegal(legal)) out.push(`library_withdrawn:${x}`);
 	if (environment === "production") {
 		for (const id of [...new Set(due.flatMap((p) => p.cites))].sort()) if (!sourceConfirmed(LIB.sources.get(id)!)) out.push(`unconfirmed_source:${id}`);
 		for (const id of [...new Set(Object.values(o.documents).map((d) => d.template))].sort()) if (!templateConfirmed(LIB.templates.get(id)!)) out.push(`unconfirmed_template:${id}`);

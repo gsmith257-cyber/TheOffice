@@ -216,7 +216,7 @@ export class FakeGitLab implements Transport {
 				const n = String(b.name);
 				if (repo.protectedTags.has(n)) throw new GitLabError(409, `Protected tag '${n}' already exists`);
 				repo.protectedTags.set(n, Number(b.create_access_level ?? 40));
-				return { name: n, create_access_levels: [{ access_level: repo.protectedTags.get(n) }] };
+				return protection(n);
 			}
 			if (method === "DELETE" && name !== null) {
 				if (!repo.protectedTags.delete(name)) throw new GitLabError(404, "404 Not Found");

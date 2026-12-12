@@ -26,8 +26,9 @@ export function direct(m: Manifest, transport: Transport, o: Direct): Send {
 	return async (c) => {
 		if (await o.stopped()) throw new OwnerStopped(`${c.operation} was not sent: an owner stop is in force`);
 		const cred = await o.credential();
-		const r = requestFor(m, c, typeof cred === "string" ? cred : cred.secret);
-		o.check?.(r, null, typeof cred === "string" ? null : cred.ref);
+		const { secret, ref } = typeof cred === "string" ? { secret: cred, ref: null } : cred;
+		const r = requestFor(m, c, secret);
+		o.check?.(r, null, ref);
 		return transport.send(r);
 	};
 }
