@@ -22,7 +22,10 @@ create table owner_capital_limit (
 create index owner_capital_limit_field on owner_capital_limit (entity, field, title, id);
 
 -- Only the owner and the CEO set a limit, each as itself, and an owner's row is what the owner signed: its entity,
--- field, value, reason and owner role.
+-- field, value, reason and owner role, set at the document's signed_at. That is later than every earlier owner row for
+-- the field, so a copied older document cannot roll a limit back, and no later than the clock plus five minutes of
+-- skew, so a document dated ahead cannot lock out the owner's next change. The database cannot check the ed25519
+-- signature itself: control reads an owner's row only when its document verifies (packages/control/ventures/limits.ts).
 create function owner_capital_limit_rules() returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
 	r record;
@@ -36,8 +39,14 @@ begin
 		d := new.document::jsonb;
 		if d ->> 'entity' is distinct from new.entity or d ->> 'field' is distinct from new.field or d ->> 'owner' is distinct from new.set_by
 			or d ->> 'reason' is distinct from new.reason or d -> 'value' is distinct from coalesce(to_jsonb(new.value), 'null'::jsonb)
-			or jsonb_typeof(d -> 'signature') is distinct from 'string' then
+			or jsonb_typeof(d -> 'signature') is distinct from 'string' or (d ->> 'signed_at')::timestamptz is distinct from new.set_at then
 			raise exception 'owner-capital limit: the row is not the document the owner signed (G-18)' using errcode = '23514';
+		end if;
+		if new.set_at > now() + interval '5 minutes' then
+			raise exception 'owner-capital limit: the document is signed after now plus five minutes of skew (G-18)' using errcode = '23514';
+		end if;
+		if exists (select from owner_capital_limit o where o.entity = new.entity and o.field = new.field and o.title = 'owner' and o.set_at >= new.set_at) then
+			raise exception 'owner-capital limit: the document is not newer than the field''s last owner row (G-18)' using errcode = '23514';
 		end if;
 	end if;
 	return new;

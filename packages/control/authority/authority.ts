@@ -204,16 +204,19 @@ export async function refundLeft(c: pg.Pool | pg.PoolClient, entity: LegalEntity
 	return r ? Number(r.left_cents) : null;
 }
 
+// The owner key and the passkeys it binds, read on the caller's connection at each check. Every signed owner read
+// verifies against them: authority's, and G-18's owner-capital limits (packages/control/ventures/limits.ts).
+const passkeyDocuments = async (c: pg.ClientBase | pg.Pool, entity: LegalEntityId): Promise<string[]> =>
+	(await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows.map((r) => String(r.document));
+export async function ownerKeys(c: pg.ClientBase | pg.Pool, key: KeyObject, entity: LegalEntityId): Promise<OwnerKeys> {
+	return { key, passkeys: passkeysOf(key, entity, await passkeyDocuments(c, entity)) };
+}
+
 export function authority(cfg: Config) {
 	const { pool, entity } = cfg;
 	const t: Treasury = treasury(pool, entity);
 	const applies = new Map<ActionKind, Apply>();
-	// The owner key and the passkeys it binds, read at each check on the caller's connection.
-	const passkeyDocuments = async (c: Db | pg.Pool): Promise<string[]> =>
-		(await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows.map((r) => String(r.document));
-	async function owner(c: Db | pg.Pool): Promise<OwnerKeys> {
-		return { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, entity, await passkeyDocuments(c)) };
-	}
+	const owner = (c: Db | pg.Pool) => ownerKeys(c, cfg.ownerKey, entity);
 
 	// One authority transaction. Given the caller's transaction (db), it runs inside it under a savepoint, so a refusal
 	// undoes only its own writes and the rest commits or rolls back with the caller's work, as control's tool calls need
@@ -1235,7 +1238,7 @@ export function authority(cfg: Config) {
 	// signed for another entity is refused.
 	async function enrollPasskey(signed: string, session?: OwnerSession): Promise<Result<string>> {
 		return run(async (c) => {
-			const documents = await passkeyDocuments(c);
+			const documents = await passkeyDocuments(c, entity);
 			const enrolled = passkeysOf(cfg.ownerKey, entity, documents);
 			const doc = verifyDocument(signed, { key: cfg.ownerKey, passkeys: enrolled }, ENROLLMENT_KEYS);
 			if (!doc.ok) return refuse("owner_signature_required");

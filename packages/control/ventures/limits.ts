@@ -6,19 +6,22 @@
 // operating policy's default.
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
-import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
+import type { OwnerKeys } from "../../core/authority/owner-key.ts";
+import { verifyDocument } from "../../core/authority/signed.ts";
 import { type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import { effectiveLimits, isLimitField, type LimitField, type Limits, type LimitSetter, type LimitSetting, validLimit, validReason } from "../../core/ventures/capital.ts";
-import type { OwnerSession } from "../authority/authority.ts";
+import { type OwnerSession, ownerKeys } from "../authority/authority.ts";
 
 // What the owner signs, as the console builds it: the canonical JSON of these keys plus the signature.
 export const LIMIT_DOCUMENT_KEYS = ["entity", "field", "owner", "reason", "signed_at", "value"] as const;
+// How far past control's clock an owner's document may be dated: the database holds the same bound (0040).
+export const SKEW_MS = 5 * 60_000;
 export type LimitRefusal = "owner_signature_required" | "not_permitted" | "wrong_entity" | "invalid_limit" | "stale_setting";
 export type LimitResult = { ok: true; value: number } | { ok: false; reason: LimitRefusal };
 // One change, oldest first, as the console lists the CEO's.
 export type LimitChange = LimitSetting & { id: number; reason: string };
 
-const iso = (d: Date | string) => new Date(d).toISOString();
+const iso = (d: Date | string | number) => new Date(d).toISOString();
 
 class Refused extends Error {
 	readonly reason: LimitRefusal;
@@ -31,14 +34,18 @@ const refuse = (reason: LimitRefusal): never => {
 	throw new Refused(reason);
 };
 
-// Every change of the entity's limits, oldest first. The console reads it on office_console's pool.
-export async function limitChanges(c: pg.ClientBase | pg.Pool, entity: LegalEntityId): Promise<LimitChange[]> {
-	const rows = (await c.query("select id, field, value, title, set_at, reason from owner_capital_limit where entity = $1 order by id", [entity])).rows;
-	return rows.map((r) => ({ id: Number(r.id), field: r.field, value: r.value === null ? null : Number(r.value), by: r.title, at: iso(r.set_at), reason: r.reason }));
+// Every change of the entity's limits, oldest first. An owner's row counts only while its document verifies under the
+// owner's keys, as every signed owner read does: the database holds a row to the document, but cannot check the
+// signature.
+export async function limitChanges(c: pg.ClientBase | pg.Pool, entity: LegalEntityId, owner: OwnerKeys): Promise<LimitChange[]> {
+	const rows = (await c.query("select id, field, value, title, set_at, reason, document from owner_capital_limit where entity = $1 order by id", [entity])).rows;
+	return rows
+		.filter((r) => r.title !== "owner" || verifyDocument(r.document, owner, LIMIT_DOCUMENT_KEYS).ok)
+		.map((r) => ({ id: Number(r.id), field: r.field, value: r.value === null ? null : Number(r.value), by: r.title, at: iso(r.set_at), reason: r.reason }));
 }
 
-export async function limitsInForce(c: pg.ClientBase, entity: LegalEntityId, defaults: Record<LimitField, number>): Promise<Limits> {
-	return effectiveLimits(defaults, await limitChanges(c, entity));
+export async function limitsInForce(c: pg.ClientBase, entity: LegalEntityId, defaults: Record<LimitField, number>, owner: OwnerKeys): Promise<Limits> {
+	return effectiveLimits(defaults, await limitChanges(c, entity, owner));
 }
 
 type Change = { field: unknown; value: unknown; reason: unknown };
@@ -102,22 +109,23 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 
 	// The owner's change: the canonical document the owner signed with the owner key or an enrolled passkey, naming this
 	// entity and the owner's role. A value of null clears the owner's override. An exact replay returns its row; any
-	// other document must be signed after the field's latest owner document, so an old one cannot roll a limit back.
+	// other document must be signed after the field's latest owner document, so an old one cannot roll a limit back, and
+	// no later than control's clock plus the skew, so one dated ahead cannot lock the owner out.
 	function setByOwner(signed: string, session?: OwnerSession): Promise<LimitResult> {
 		return run(async (c) => {
-			const documents = (await c.query("select document from owner_passkey where entity = $1 order by seq", [entity])).rows.map((r) => String(r.document));
-			const doc = verifyDocument(signed, { key: cfg.ownerKey, passkeys: passkeysOf(cfg.ownerKey, entity, documents) }, LIMIT_DOCUMENT_KEYS);
+			const doc = verifyDocument(signed, await ownerKeys(c, cfg.ownerKey, entity), LIMIT_DOCUMENT_KEYS);
 			if (!doc.ok) return refuse("owner_signature_required");
 			const b = doc.value;
 			if (b.entity !== entity) return refuse("wrong_entity");
 			if ((await titleOf(c, b.owner)) !== "owner") return refuse("owner_signature_required");
 			const change = parseChange(b as Change);
-			if (typeof b.signed_at !== "string" || Number.isNaN(Date.parse(b.signed_at))) return refuse("invalid_limit");
+			const at = typeof b.signed_at === "string" ? Date.parse(b.signed_at) : Number.NaN;
+			if (Number.isNaN(at) || at > Date.now() + SKEW_MS) return refuse("invalid_limit");
 			const prior = (await c.query("select id from owner_capital_limit where entity = $1 and document = $2", [entity, signed])).rows[0];
 			if (prior) return Number(prior.id);
-			const latest = (await c.query("select max((document::jsonb ->> 'signed_at')::timestamptz) as at from owner_capital_limit where entity = $1 and field = $2 and title = 'owner'", [entity, change.field])).rows[0].at;
-			if (latest && Date.parse(b.signed_at) <= (latest as Date).getTime()) return refuse("stale_setting");
-			return record(c, { ...change, by: b.owner as RoleId, title: "owner", at: iso(b.signed_at), document: signed, session });
+			const latest = (await c.query("select max(set_at) as at from owner_capital_limit where entity = $1 and field = $2 and title = 'owner'", [entity, change.field])).rows[0].at;
+			if (latest && at <= (latest as Date).getTime()) return refuse("stale_setting");
+			return record(c, { ...change, by: b.owner as RoleId, title: "owner", at: iso(at), document: signed, session });
 		});
 	}
 
@@ -131,6 +139,9 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 		}, db);
 	}
 
-	return { entity, setByOwner, setByCeo };
+	// Every change, oldest first, read with the owner's keys: what the console's weekly batch shows.
+	const changes = async (c: pg.ClientBase | pg.Pool = pool) => limitChanges(c, entity, await ownerKeys(c, cfg.ownerKey, entity));
+
+	return { entity, setByOwner, setByCeo, changes };
 }
 export type OwnerCapitalLimits = ReturnType<typeof ownerCapitalLimits>;

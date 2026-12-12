@@ -52,9 +52,10 @@ export type ConsoleConfig = {
 	now?: () => Instant;
 	// The owner's transcript reads, through control (PR-09c). Without it the console reads no transcript.
 	transcripts?: TranscriptPort;
-	// The owner's signed change of G-18's owner-capital limits, through control. Without it the weekly batch shows no
-	// limits. Their defaults come from `operating`'s ventures section.
-	capital?: Pick<OwnerCapitalLimits, "setByOwner">;
+	// G-18's owner-capital limits, through control: every change, read with the owner's documents verified, and the
+	// owner's signed change. Without it the weekly batch shows no limits. Their defaults come from `operating`'s ventures
+	// section.
+	capital?: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -184,7 +185,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Approvals", inboxPage(rows, session.csrf, Math.round(performance.now() - t0)));
 				}
 				case "/batch": {
-					const changes = cfg.capital ? await cfg.reads.limits() : null;
+					const changes = cfg.capital ? await cfg.capital.changes() : null;
 					const limits = changes && limitsPanel(effectiveLimits(cfg.operating.ventures.owner_capital, changes), changes, session.csrf);
 					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf, limits));
 				}

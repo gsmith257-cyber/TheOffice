@@ -2,7 +2,7 @@
 // record. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/ventures.db.test.ts
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type ActionRequestId, type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { VenturePolicy } from "../../core/ventures/triggers.ts";
@@ -14,6 +14,8 @@ const policy: VenturePolicy = JSON.parse(readFileSync(new URL("../../../spec/pol
 const DAY_MS = 86_400_000;
 const NOW = Date.now();
 const ago = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
+// G-18 reads the owner's limits under the owner's key; no owner row is set here.
+const ownerKey = generateKeyPairSync("ed25519").publicKey;
 // Every record the repository does not keep yet, wired to say nothing is live and nothing is missing.
 const clean: VentureSources = { launchUntested: async () => 0, liveCheckouts: async () => 0, liveCampaigns: async () => 0, liveSubscriptions: async () => 0, customersWithoutNotice: async () => 0, payingCustomers: async () => 5 };
 
@@ -28,7 +30,7 @@ before(async () => {
 		roles[title] = newId("role") as RoleId;
 		await s.admin.query("insert into role values ($1, null, $2)", [roles[title], title]);
 	}
-	v = ventures({ pool: s.control, policy, sources: clean });
+	v = ventures({ pool: s.control, policy, sources: clean, ownerKey });
 });
 after(async () => {
 	await s.drop();
@@ -425,7 +427,7 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	const at60 = await v.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(-1) });
 	assert.ok(!(at60 as { reasons: string[] }).reasons.includes("too_soon"));
 	// Without a record of unrelated paying customers, the proposal is refused.
-	const bare = ventures({ pool: s.control, policy });
+	const bare = ventures({ pool: s.control, policy, ownerKey });
 	assert.ok(((await bare.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("record_missing"));
 	// A compliance case not yet decided is an open issue, referred or not.
 	const issue = async () => ((await v.ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("open_issue");

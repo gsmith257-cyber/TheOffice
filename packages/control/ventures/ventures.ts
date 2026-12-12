@@ -2,6 +2,7 @@
 // owner-capital predicate. Every guard reads a record, never an agent's claim. Each move commits with its
 // venture_transition row and its venture.transitioned event in one transaction (G-70), and migration 0033's trigger
 // refuses a state change without them.
+import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
@@ -12,6 +13,7 @@ import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, t
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
 import { capitalOption } from "../research/capital.ts";
 import { archive } from "../research/research.ts";
+import { ownerKeys } from "../authority/authority.ts";
 import { limitsInForce } from "./limits.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
@@ -49,7 +51,8 @@ const iso = (d: Date | string) => new Date(d).toISOString();
 const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
 const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";
 
-export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources> }) {
+// ownerKey: the owner's public key, which G-18's limits in force are verified under. ownerCapital needs it.
+export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources>; ownerKey?: KeyObject }) {
 	const { pool, policy } = cfg;
 	const sources: VentureSources = { ...RECORDS, ...cfg.sources };
 
@@ -296,7 +299,8 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 					[x.entity, x.business],
 				)
 			).rows[0];
-			const limits = await limitsInForce(c, x.entity, policy.owner_capital);
+			if (!cfg.ownerKey) throw new Error("ventures: ownerCapital reads the owner's limits, so it needs cfg.ownerKey");
+			const limits = await limitsInForce(c, x.entity, policy.owner_capital, await ownerKeys(c, cfg.ownerKey, x.entity));
 			const decision = mayProposeOwnerCapital(
 				{
 					paying_customers: await sources.payingCustomers(c, x.business),

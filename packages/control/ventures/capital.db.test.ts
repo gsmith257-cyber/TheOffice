@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import type { OwnerKeys } from "../../core/authority/owner-key.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -23,6 +24,8 @@ const ago = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
 const clean: VentureSources = { launchUntested: async () => 0, liveCheckouts: async () => 0, liveCampaigns: async () => 0, liveSubscriptions: async () => 0, customersWithoutNotice: async () => 0, payingCustomers: async () => 5 };
 const owner = generateKeyPairSync("ed25519");
 const stranger = generateKeyPairSync("ed25519");
+// The keys an owner's row must verify under when control reads it: the owner key, and no passkey is enrolled here.
+const keys: OwnerKeys = { key: owner.publicKey, passkeys: [] };
 const use = { purpose: "a second acquisition channel", stop_condition: "stop at a $200 loss" };
 
 let s: Scratch;
@@ -38,21 +41,22 @@ before(async () => {
 		await s.admin.query("insert into role values ($1, null, $2)", [roles[title], title]);
 	}
 	limits = ownerCapitalLimits({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey });
-	v = ventures({ pool: s.control, policy, sources: clean });
+	v = ventures({ pool: s.control, policy, sources: clean, ownerKey: owner.publicKey });
 });
 after(async () => {
 	await s.drop();
 });
 
 const defaults = { downside_limit_cents: policy.owner_capital.downside_limit_cents, concentration_limit_bps: policy.owner_capital.concentration_limit_bps };
-const inForce = async () => {
+const inForce = async (entity: LegalEntityId = w.entity) => {
 	const c = await s.control.connect();
 	try {
-		return await limitsInForce(c, w.entity, defaults);
+		return await limitsInForce(c, entity, defaults, keys);
 	} finally {
 		c.release();
 	}
 };
+const changes = (entity: LegalEntityId = w.entity) => limitChanges(s.control, entity, keys);
 let clock = 0;
 // A document the owner signs, as the console builds it, each one a second after the last.
 const ownerDoc = (over: Record<string, unknown> = {}, key = owner.privateKey) =>
@@ -96,13 +100,13 @@ test("G-18: each limit in force is the default, then the CEO's value, then the o
 		],
 	);
 	assert.deepEqual(
-		(await limitChanges(s.control, w.entity)).map((x) => x.reason),
+		(await changes()).map((x) => x.reason),
 		["the CEO's figure", "the owner's own figure", "the CEO's figure", "the CEO's figure is fine", "the CEO's figure"],
 	);
 });
 
 test("G-18: only the CEO sets a limit unsigned: the owner must sign, and any other role is refused", async () => {
-	const before = (await limitChanges(s.control, w.entity)).length;
+	const before = (await changes()).length;
 	assert.deepEqual(await byCeo({ role: roles.owner }), { ok: false, reason: "owner_signature_required" });
 	for (const title of ["controller", "director"]) assert.deepEqual(await byCeo({ role: roles[title] }), { ok: false, reason: "not_permitted" });
 	assert.deepEqual(await byCeo({ role: w.role }), { ok: false, reason: "not_permitted" });
@@ -112,12 +116,12 @@ test("G-18: only the CEO sets a limit unsigned: the owner must sign, and any oth
 	assert.deepEqual(await byCeo({ role: gm }), { ok: false, reason: "not_permitted" }, "a business role named ceo is no CEO");
 	for (const bad of [{ value: 10_001, field: "concentration_limit_bps" }, { value: -1 }, { value: 1.5 }, { field: "liquidity_limit_cents" }, { reason: " " }, { reason: "x".repeat(501) }])
 		assert.deepEqual(await byCeo(bad), { ok: false, reason: "invalid_limit" }, JSON.stringify(bad));
-	assert.equal((await limitChanges(s.control, w.entity)).length, before);
+	assert.equal((await changes()).length, before);
 });
 
 test("G-18: the owner's change takes the owner's signature on exactly this entity's document, and a replay or an older document cannot roll a limit back", async () => {
 	const F = { field: "concentration_limit_bps" };
-	const before = (await limitChanges(s.control, w.entity)).length;
+	const before = (await changes()).length;
 	// Unsigned, signed by another key, a tampered value, another entity, a role that is not the owner.
 	const unsigned = JSON.stringify({ ...JSON.parse(ownerDoc({ ...F, value: 5_000 })), signature: "" });
 	assert.deepEqual(await limits.setByOwner(unsigned), { ok: false, reason: "owner_signature_required" });
@@ -126,14 +130,14 @@ test("G-18: the owner's change takes the owner's signature on exactly this entit
 	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 5_000, entity: newId("legal_entity") as LegalEntityId })), { ok: false, reason: "wrong_entity" });
 	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 5_000, owner: roles.ceo })), { ok: false, reason: "owner_signature_required" });
 	assert.deepEqual(await limits.setByOwner(ownerDoc({ ...F, value: 10_001 })), { ok: false, reason: "invalid_limit" });
-	assert.equal((await limitChanges(s.control, w.entity)).length, before);
+	assert.equal((await changes()).length, before);
 	const older = ownerDoc({ ...F, value: 4_000 });
 	const newer = ownerDoc({ ...F, value: 5_000 });
 	const set = await limits.setByOwner(newer);
 	ok(set);
 	assert.deepEqual(await limits.setByOwner(newer), set, "a replay returns the row it made");
 	assert.deepEqual(await limits.setByOwner(older), { ok: false, reason: "stale_setting" });
-	assert.deepEqual([(await inForce()).concentration_limit_bps.value, (await limitChanges(s.control, w.entity)).length], [5_000, before + 1]);
+	assert.deepEqual([(await inForce()).concentration_limit_bps.value, (await changes()).length], [5_000, before + 1]);
 	ok(await limits.setByOwner(ownerDoc({ ...F, value: null, reason: "back to the default" })));
 });
 
@@ -149,7 +153,7 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	};
 	const tools = toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant, limits });
 	const limit = { kind: "owner_capital.limit", field: "concentration_limit_bps", value: 7_000, reason: "two strong ventures" };
-	const before = (await limitChanges(s.control, w.entity)).length;
+	const before = (await changes()).length;
 	const ceo = await run(roles.ceo as string);
 	const set = await ceo(limit);
 	assert.ok(set.ok, JSON.stringify(set));
@@ -160,7 +164,7 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	assert.deepEqual(((await (await run(roles.owner as string))(limit)) as { refused: string }).refused, "owner_signature_required");
 	assert.deepEqual(((await (await run(roles.controller as string))(limit)) as { refused: string }).refused, "not_permitted");
 	ok(await ceo({ ...limit, value: null, reason: "back to the default" }));
-	assert.equal((await limitChanges(s.control, w.entity)).length, before + 2);
+	assert.equal((await changes()).length, before + 2);
 	assert.equal((await inForce()).concentration_limit_bps.source, "default");
 });
 
@@ -173,13 +177,58 @@ test("G-18: the database lets only the owner or the CEO set a limit, holds an ow
 	assert.equal(await sqlState(row({ set_by: roles.ceo, title: "owner", document: ownerDoc() })), "42501");
 	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner" })), "23514", "an owner's row needs the signed document");
 	assert.equal(await sqlState(row({ set_by: roles.ceo, document: "{}" })), "23514", "a CEO's row carries none");
-	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner", value: 1, reason: "the owner's own figure", document: ownerDoc({ value: 2 }) })), "23514");
-	const { signature: _, ...unsigned } = JSON.parse(ownerDoc({ value: 1 }));
-	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner", value: 1, reason: "the owner's own figure", document: JSON.stringify(unsigned) })), "23514", "an owner's document with no signature");
 	assert.equal(await sqlState(row({ field: "concentration_limit_bps", value: 10_001 })), "23514");
 	assert.equal(await sqlState(s.control.query("update owner_capital_limit set value = 1")), "42501");
 	assert.equal(await sqlState(s.admin.query("update owner_capital_limit set value = 1")), "55000");
 	assert.equal(await sqlState(s.admin.query("delete from owner_capital_limit")), "55000");
+});
+
+// An owner's row as control writes it from the signed document, with some columns changed, inserted directly.
+const ownerRow = (doc: string, over: Record<string, unknown> = {}) => {
+	const d = JSON.parse(doc);
+	return { entity: d.entity, field: d.field, value: d.value, set_by: d.owner, title: "owner", set_at: d.signed_at, reason: d.reason, document: doc, ...over };
+};
+const insertLimit = (r: Record<string, unknown>) => s.control.query(`insert into owner_capital_limit (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
+// An entity of its own, with the owner's limits on it, so its owner rows meet no earlier test's.
+async function ownEntity() {
+	const e = await world(s);
+	return { e, own: ownerCapitalLimits({ pool: s.control, entity: e.entity, ownerKey: owner.publicKey }) };
+}
+
+test("G-18: the database takes an owner's row only as the document signed, at its signed_at, after the field's last owner row, and not from the future", async () => {
+	const { e, own } = await ownEntity();
+	const doc = (over: Record<string, unknown> = {}) => ownerDoc({ entity: e.entity, value: 1, ...over });
+	const count = async () => (await s.admin.query("select count(*)::int as n from owner_capital_limit where entity = $1", [e.entity])).rows[0].n;
+	const { signature: _, ...unsigned } = JSON.parse(doc());
+	const mismatches: [Record<string, unknown>, string][] = [
+		[ownerRow(doc({ value: 2 }), { value: 1 }), "a value the document does not hold"],
+		[ownerRow(doc(), { reason: "a reason the owner did not sign" }), "a reason the document does not hold"],
+		[ownerRow(doc({ entity: newId("legal_entity") }), { entity: e.entity }), "a document for another entity"],
+		[ownerRow(doc({ owner: roles.ceo }), { set_by: roles.owner }), "a document naming another role as the owner"],
+		[ownerRow(doc(), { set_at: "2001-01-01T00:00:00Z" }), "a set_at other than the document's signed_at"],
+		[ownerRow(doc(), { document: JSON.stringify(unsigned) }), "a document with no signature"],
+	];
+	for (const [r, why] of mismatches) assert.equal(await sqlState(insertLimit(r)), "23514", why);
+	assert.equal(await count(), 0);
+	// The same row as signed goes in, so each refusal above is its one mismatch.
+	const older = doc({ value: 10_000 });
+	const newer = doc({ value: 20_000 });
+	assert.equal(await sqlState(insertLimit(ownerRow(older))), "none");
+	ok(await own.setByOwner(newer));
+	// An older document copied in after a newer one, at its own signed_at or at now, rolls nothing back.
+	assert.equal(await sqlState(insertLimit(ownerRow(older))), "23514", "an older document after a newer one");
+	assert.equal(await sqlState(insertLimit(ownerRow(older, { set_at: new Date().toISOString() }))), "23514", "an older document at a set_at it was not signed at");
+	// A second document signed at the same instant as the field's latest is no newer.
+	const { signature: __, ...body } = JSON.parse(newer);
+	assert.equal(await sqlState(insertLimit(ownerRow(signDocument({ ...body, value: 21_000 }, owner.privateKey)))), "23514", "the latest document's signed_at again");
+	// A document dated past the database's clock plus five minutes is refused, and control refuses it too.
+	const future = doc({ value: 3, signed_at: new Date(Date.now() + 3_600_000).toISOString() });
+	assert.equal(await sqlState(insertLimit(ownerRow(future))), "23514", "a document from the future");
+	assert.deepEqual(await own.setByOwner(future), { ok: false, reason: "invalid_limit" });
+	assert.deepEqual([await count(), (await inForce(e.entity)).downside_limit_cents.value], [2, 20_000]);
+	// Within five minutes of the clock is skew, not the future.
+	ok(await own.setByOwner(doc({ value: 4, signed_at: new Date(Date.now() + 240_000).toISOString() })));
+	assert.equal((await inForce(e.entity)).downside_limit_cents.value, 4);
 });
 
 // A venture that meets every condition but the limits: 30 paid orders over 60 days, contribution above zero.
@@ -309,4 +358,22 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	assert.equal(await sqlState(row({ concentration_limit_bps: 0 })), "23514", "a share past the limit it names");
 	assert.equal(await sqlState(row({ concentration: "single_venture" })), "23514", "single_venture while another venture holds capital");
 	assert.equal(await sqlState(s.admin.query("delete from owner_capital_proposal")), "55000");
+});
+
+test("G-18: control reads an owner's row only when its document verifies, so a row the database took with a forged signature sets no limit", async () => {
+	const { e, own } = await ownEntity();
+	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 20_000 })));
+	const forged = JSON.stringify({ ...JSON.parse(ownerDoc({ entity: e.entity, value: 60_000 })), signature: "Zm9yZ2Vk" });
+	const strangers = ownerDoc({ entity: e.entity, value: 70_000 }, stranger.privateKey);
+	// The database cannot check an ed25519 signature, so both rows go in, and control's reads leave both out.
+	assert.equal(await sqlState(insertLimit(ownerRow(forged))), "none");
+	assert.equal(await sqlState(insertLimit(ownerRow(strangers))), "none");
+	const d = (await inForce(e.entity)).downside_limit_cents;
+	assert.deepEqual([d.value, d.source], [20_000, "owner"]);
+	assert.deepEqual((await changes(e.entity)).map((c) => c.value), [20_000]);
+	// The comparison reads the same limits: a low case losing $300 is over the owner's $200, not within a forged $600.
+	const biz = await eligible(e);
+	await tranche(biz, 10_000);
+	await option(biz, 10_000, -30_000, e);
+	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
 });
