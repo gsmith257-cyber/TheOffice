@@ -20,7 +20,9 @@
 - `hourly` runs every operating venture's synthetic checks, rolls back through the executor's port a release of the last hour that fails one, files a ticket once per open problem, and records each run as `synthetic_run` and `synthetic.checked`. The loop runs it as the `synthetic.hourly` cycle.
 - G-60's four checks are `releaseGate` in `packages/core/authority/release.ts`, which authority applies at submission, at the decision and before it issues the capability. Migration 0038's `release_refusal()` and its `decision_release_gate` trigger hold the same rule for a decision written by any path.
 
-Live steps, the operator's: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists. No QA worker tool calls `checkPreview` yet.
+Status: `checkPreview`, `hourly` and `rollbackTickets` run only in tests. The `synthetic.hourly` cycle's `releases.hourly` port and its `Sites` port are unwired in the running control process, so nothing schedules `rollbackTickets`, and no QA worker tool calls `checkPreview` yet. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires them with the executor's deployer.
+
+Live steps, the operator's, blocked on PR-17's wiring: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists.
 
 ## Decisions where the spec is silent
 

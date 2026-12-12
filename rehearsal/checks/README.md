@@ -10,7 +10,13 @@ Build plan PR-12e. The hourly synthetic checks of [QA and tickets](../../docs/sp
 
 The checks run as the `synthetic.hourly` cycle of the [operating loop](../../docs/spec/14-operating-loop.md#cycles): `checkSites` in `packages/control/loop/store.ts` through `releases.hourly` in `packages/control/delivery/release.ts`. A failure files a ticket, or keeps the open one, and a failure within an hour after a release rolls the release back and opens an S1.
 
+## Status
+
+The checks run only in tests. The `Sites` port, which hands `run.ts` each operating venture's live site, and the cycle's `releases.hourly` port are unwired in the running processes. [PR-17](../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires both.
+
 ## Live steps (operator)
+
+Both steps are blocked on PR-17's wiring.
 
 1. Wire `get` to an HTTPS fetch of each operating venture's live site and checkout in the processor's test mode, and start the `synthetic.hourly` cycle.
 2. Break a fixture venture's checkout page and check that the next run files an S1 that holds checkout.

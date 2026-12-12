@@ -9,7 +9,13 @@ Build plan PR-12e. A sandbox holds one venture's repository on the [internal Git
 
 impeccable runs with `IMPECCABLE_LIVE_COPY_AGENT=off`, `DO_NOT_TRACK=1`, `IMPECCABLE_NO_TELEMETRY=1` and `IMPECCABLE_NO_UPDATE_CHECK=1`, from the engine baked into the image. A request to impeccable.style is refused. Without it the detector works: with no network at all, `detect --json` over `rehearsal/checks/site/` exited 0 on 12 December 2026. `concept-seed` was not run.
 
+## Status
+
+`openSandbox` is called only from tests: no running runner starts a sandbox yet. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires it, with the executor's token minting, into the running processes.
+
 ## Live steps (operator)
+
+Step 1 needs only the build host. Step 2 is blocked on PR-17's wiring.
 
 1. Build the designer image from `designer.image.json` on a host that may fetch the pinned commits, and run `node image.ts --verify` against the built engine.
 2. Start a developer sandbox for a fixture venture with a token from `tokens.create`, clone its project, and check that a clone of another venture's project fails with 404.

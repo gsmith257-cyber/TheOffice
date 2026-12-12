@@ -21,9 +21,13 @@ Build plan PR-12e. The executor's side of [releases](../../../docs/spec/16-objec
 
 Container Apps behavior is from Microsoft Learn, read 11 December 2026: revisions, traffic splitting and blue-green deployment.
 
+## Status
+
+Nothing calls this code in a running process yet. The deployer (`preview`, `release`, `rollback`, `readCi` and `readFix`), `installCi`, `setExceptions` and `exceptionsOf` are called only from tests. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) runs the executor as a deployed process, with its vault binding and HTTPS transports, and wires them then.
+
 ## Live steps (operator)
 
-Builders hold no production credentials, so each of these runs on the operator's subscription.
+Builders hold no production credentials, so each of these runs on the operator's subscription. Each step from 3 on is blocked on PR-17's wiring: until then no running executor calls `installCi`, `preview`, `release` or `rollback`.
 
 1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
 2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line.
