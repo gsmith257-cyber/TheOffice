@@ -71,6 +71,11 @@ const sqlState = async (p: Promise<unknown>) => {
 		return (e as { code: string }).code;
 	}
 };
+// A row inserted directly as office_control, past control's checks: what each table's trigger must refuse on its own.
+const insert = (table: "owner_capital_limit" | "owner_capital_proposal", r: Record<string, unknown>) =>
+	s.control.query(`insert into ${table} (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
+const insertLimit = (r: Record<string, unknown>) => insert("owner_capital_limit", r);
+const insertProposal = (r: Record<string, unknown>) => insert("owner_capital_proposal", r);
 
 test("G-18: each limit in force is the default, then the CEO's value, then the owner's over it, and the CEO's again once the owner clears", async () => {
 	const D = "downside_limit_cents";
@@ -171,10 +176,8 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 });
 
 test("G-18: the database lets only the owner or the CEO set a limit, holds an owner's row to the document signed, and refuses any change to a row", async () => {
-	const row = (over: Record<string, unknown>) => {
-		const r = { entity: w.entity, field: "downside_limit_cents", value: 1, set_by: roles.ceo, title: "ceo", set_at: new Date().toISOString(), reason: "forged", document: null, ...over };
-		return s.control.query("insert into owner_capital_limit (entity, field, value, set_by, title, set_at, reason, document) values ($1, $2, $3, $4, $5, $6, $7, $8)", Object.values(r));
-	};
+	const row = (over: Record<string, unknown>) =>
+		insertLimit({ entity: w.entity, field: "downside_limit_cents", value: 1, set_by: roles.ceo, title: "ceo", set_at: new Date().toISOString(), reason: "forged", document: null, ...over });
 	assert.equal(await sqlState(row({ set_by: roles.controller, title: "ceo" })), "42501");
 	assert.equal(await sqlState(row({ set_by: roles.ceo, title: "owner", document: ownerDoc() })), "42501");
 	assert.equal(await sqlState(row({ set_by: roles.owner, title: "owner" })), "23514", "an owner's row needs the signed document");
@@ -190,7 +193,6 @@ const ownerRow = (doc: string, over: Record<string, unknown> = {}) => {
 	const d = JSON.parse(doc);
 	return { entity: d.entity, field: d.field, value: d.value, set_by: d.owner, title: "owner", set_at: d.signed_at, reason: d.reason, document: doc, ...over };
 };
-const insertLimit = (r: Record<string, unknown>) => s.control.query(`insert into owner_capital_limit (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
 // An entity of its own, with the owner's limits on it, so its owner rows meet no earlier test's.
 async function ownEntity() {
 	const e = await world(s);
@@ -331,8 +333,7 @@ test("G-18: a venture alone in the portfolio passes the concentration limit as s
 test("G-18: with a second venture holding committed capital the concentration limit applies, at exactly the limit and one cent past it", async () => {
 	// An entity of its own, so no earlier test's tranche counts. The other venture holds $400 and this one $200, and it
 	// asks $400: $600 of $1,000 is exactly the 60% default.
-	const e = await world(s);
-	const own = ownerCapitalLimits({ pool: s.control, entity: e.entity, ownerKey: owner.publicKey });
+	const { e, own } = await ownEntity();
 	// The new entity's first event, which the fixture's journal entry cites: a CEO clear with nothing set changes nothing.
 	ok(await own.setByCeo({ role: roles.ceo as RoleId, field: "downside_limit_cents", value: null, reason: "nothing to clear", at: new Date().toISOString() }));
 	const other = await eligible(e);
@@ -353,9 +354,7 @@ test("G-18: with a second venture holding committed capital the concentration li
 	await option(biz, 40_000, -50_001, e);
 	assert.deepEqual(await reasons(biz, e), ["over_downside_limit", "over_concentration_limit"]);
 	// The other venture closes for good: its tranche is committed to nothing, so this one holds all, as single_venture.
-	await s.admin.query("alter table business disable trigger venture_state_rules");
-	await s.admin.query("update business set state = 'financially_closed' where id = $1", [other]);
-	await s.admin.query("alter table business enable trigger venture_state_rules");
+	await setState(other, "financially_closed");
 	await option(biz, 40_001, 0, e);
 	const alone = await propose(biz, roles.ceo as RoleId, e);
 	assert.ok(alone.ok, JSON.stringify(alone));
@@ -368,10 +367,8 @@ test("G-18: the database records a proposal only from the CEO, with its venture'
 	const old = await option(biz, 10_000, -1_000);
 	const latest = await option(biz, 10_000, -1_000);
 	const committed = Number((await s.admin.query("select coalesce(sum(c.limit_cents), 0) as n from ceiling c join business b on b.id = c.business where b.entity = $1 and c.kind = 'tranche' and not b.research and b.state <> 'financially_closed'", [w.entity])).rows[0].n);
-	const row = (over: Record<string, unknown>) => {
-		const r = { entity: w.entity, business: biz, forecast: latest, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: committed, concentration: "checked", downside_limit_cents: 50_000, downside_source: "default", concentration_limit_bps: 6_000, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString(), ...over };
-		return s.control.query(`insert into owner_capital_proposal (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
-	};
+	const row = (over: Record<string, unknown>) =>
+		insertProposal({ entity: w.entity, business: biz, forecast: latest, commitment_cents: 10_000, loss_cents: 1_000, venture_committed_cents: 10_000, portfolio_committed_cents: committed, concentration: "checked", downside_limit_cents: 50_000, downside_source: "default", concentration_limit_bps: 6_000, concentration_source: "default", purpose: "p", stop_condition: "s", proposed_by: roles.ceo, proposed_at: new Date().toISOString(), ...over });
 	assert.equal(await sqlState(row({})), "none");
 	assert.equal(await sqlState(row({ proposed_by: roles.controller })), "42501");
 	assert.equal(await sqlState(row({ forecast: old })), "23514", "an older option");
@@ -427,13 +424,9 @@ test("G-18: only an operating venture gets a proposal, and its option is the one
 	await setState(biz, "winding_down");
 	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "not_current" });
 	const { id: _, ...again } = row;
-	const insert = s.control.query(`insert into owner_capital_proposal (${Object.keys(again).join(", ")}) values (${Object.keys(again).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(again));
-	assert.equal(await sqlState(insert), "23514", "a proposal for a venture that is not operating");
+	assert.equal(await sqlState(insertProposal(again)), "23514", "a proposal for a venture that is not operating");
 	assert.equal((await proposals(biz)).length, 1);
 });
-
-const insertProposal = (r: Record<string, unknown>) =>
-	s.control.query(`insert into owner_capital_proposal (${Object.keys(r).join(", ")}) values (${Object.keys(r).map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
 
 test("G-18: staleness is per entity and field, a CEO clear leaves the owner's value, a business role named ceo acts nowhere, and only tranches and losses count", async () => {
 	const { e, own } = await ownEntity();
