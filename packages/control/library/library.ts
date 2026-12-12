@@ -49,7 +49,7 @@ export type Submission = {
 };
 // The update task's port: control/tasks' `open`, which joins the caller's transaction.
 export type OpenTask = (o: { type: string; entity: string; business: string | null; owner: string; creator: string | null; input: unknown; deadline: string; priority?: "P0" | "P1" | "P2" | "P3" }, within?: pg.ClientBase) => Promise<{ ok: true; task: string } | { ok: false; reason: string; message: string }>;
-export type CardWriter = { card(c: { path: string; text: string; at: Instant }): Promise<{ ok: boolean }> };
+export type CardWriter = { card(c: { path: string; text: string; at: Instant }): Promise<{ ok: true } | { ok: false; reason: string; errors?: string[] }> };
 
 class Refused extends Error {
 	readonly reason: string;
@@ -88,6 +88,8 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 
 const DAY_MS = 86_400_000;
 const UPDATE_TASK = "gm.library_update";
+// Postgres's [[:cntrl:]], as migration 0039 checks the title and the license.
+const CONTROL = /[\u0000-\u001f\u007f]/;
 const asItem = (r: Record<string, any>): Item => ({
 	id: r.item,
 	version: r.version,
@@ -129,13 +131,20 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		return (await q.query(`${VERSION} where v.item = $1 and v.version = $2 and i.entity = $3${lock ? " for update of v" : ""}`, [item, version, entity])).rows[0] ?? refuse("unknown_item");
 	}
 
-	// The item's card from its rows, written to the brain. A refused write leaves the rows as they are: `cards` repairs it.
-	async function writeCard(item: string, at: Instant): Promise<void> {
-		if (!cfg.brain) return;
+	// The item's card from its rows, written to the brain: null, or the brain's refusal. A refused write leaves the rows
+	// as they are, the caller hears of it, and `cards` repairs it.
+	async function writeCard(item: string, at: Instant): Promise<{ reason: string; errors?: string[] } | null> {
+		if (!cfg.brain) return null;
 		const rows = (await pool.query(`${VERSION} where v.item = $1`, [item])).rows;
 		const r = rows[0];
-		if (!r) return;
-		await cfg.brain.card({ path: cardPath(r.kind, r.slug, r.business), text: card({ id: item, kind: r.kind, slug: r.slug, business: r.business, versions: rows as CardVersion[] }), at });
+		if (!r) return null;
+		const w = await cfg.brain.card({ path: cardPath(r.kind, r.slug, r.business), text: card({ id: item, kind: r.kind, slug: r.slug, business: r.business, versions: rows as CardVersion[] }), at });
+		return w.ok ? null : w;
+	}
+	// A committed change whose card the brain refused comes back as `card_refused`, with the brain's reason first.
+	async function withCard<T>(r: Outcome<T>, item: (v: T) => string, at: Instant): Promise<Outcome<T>> {
+		const refused = r.ok ? await writeCard(item(r.value), at) : null;
+		return refused ? { ok: false, reason: "card_refused", errors: [refused.reason, ...(refused.errors ?? [])] } : r;
 	}
 
 	// A draft version (G-82 at submission): the model's checks on a draft, a scan of everything the card shows, and a
@@ -146,12 +155,15 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		if (s.business !== null && author.business !== s.business) refuse("not_author");
 		if (!SLUG.test(s.slug) || s.slug.length > 80) refuse("invalid_item", ["slug is lower-case words joined by hyphens, at most 80 characters"]);
 		if (s.owner_role) await roleOf(pool, s.owner_role);
+		// The card writes every value as JSON; a control character in a one-line field is refused all the same.
+		if (CONTROL.test(s.title) || CONTROL.test(s.license)) refuse("invalid_item", ["the title and the license hold no control character"]);
 		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
 		const problems = checkItem(draft, cfg.allowed);
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
 		// A license outside the list stands only on a decided terms case.
 		if (s.license !== "company-owned" && !cfg.allowed.includes(s.license) && (await pool.query("select state from compliance_case where id = $1", [s.terms_case])).rows[0]?.state !== "decided") refuse("license_not_allowed", ["the terms case is not decided"]);
-		const text = [s.slug, s.title, s.description, s.license, JSON.stringify(s.files), JSON.stringify(s.variables ?? []), JSON.stringify(s.fits ?? {})].join("\n");
+		// Every field the card shows, scanned as the brain will scan the card.
+		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance].map((x) => JSON.stringify(x))].join("\n");
 		const found = scan(text);
 		if (found.length) refuse("scan", found);
 		return tx(pool, async (c) => {
@@ -218,21 +230,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 	}
 
 	return {
-		submit: async (s: Submission) => {
-			const r = await run(() => submitIn(s));
-			if (r.ok) await writeCard(r.value.item, s.at);
-			return r;
-		},
-		approve: async (a: { role: RoleId; item: string; version: string; counsel?: Counsel; at: Instant }) => {
-			const r = await run(() => approveIn(a));
-			if (r.ok) await writeCard(a.item, a.at);
-			return r;
-		},
-		withdraw: async (w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) => {
-			const r = await run(() => withdrawIn(w));
-			if (r.ok) await writeCard(w.item, w.at);
-			return r;
-		},
+		submit: async (s: Submission) => withCard(await run(() => submitIn(s)), (v) => v.item, s.at),
+		approve: async (a: { role: RoleId; item: string; version: string; counsel?: Counsel; at: Instant }) => withCard(await run(() => approveIn(a)), (v) => v.item, a.at),
+		withdraw: async (w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) => withCard(await run(() => withdrawIn(w)), (v) => v.item, w.at),
 
 		// The library search (19, reuse before you create): the entity's approved items of a kind that the caller may read,
 		// ranked by the query's words, with deprecated versions too when the caller is adapting. A business's own items
@@ -321,9 +321,14 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			}
 			return { opened, skipped };
 		},
-		// Writes every item's card again; only a changed one commits.
+		// Writes every item's card again; only a changed one commits. The items whose card the brain refused, with its reason.
 		cards: async (at: Instant) => {
-			for (const r of (await pool.query("select id from library_item where entity = $1 order by id", [entity])).rows) await writeCard(r.id, at);
+			const refused: { item: string; reason: string }[] = [];
+			for (const r of (await pool.query("select id from library_item where entity = $1 order by id", [entity])).rows) {
+				const w = await writeCard(r.id, at);
+				if (w) refused.push({ item: r.id, reason: w.reason });
+			}
+			return { refused };
 		},
 		items: async () => (await state(pool)).items,
 	};

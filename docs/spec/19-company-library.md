@@ -40,6 +40,10 @@ The library is the `library/` directory of the [brain](09-memory.md#layout), one
 
 Binary files sit in object storage under `library/<id>/<version>/`. The brain's publisher writes items the way it writes claims: the author never approves its own item, and the redactor in gate G-25 scans every item for customer data and secrets.
 
+- Every frontmatter value is written as JSON, which YAML reads as the same value, so no value can add a key. A title or license with a control character is refused.
+- `control` scans every field the card shows, provenance included, before it stores a version.
+- A card the brain refuses comes back to the caller as `card_refused` with the brain's reason. The row stands, and rewriting the cards repairs it, so a row and its card never disagree without anyone hearing of it.
+
 | From | Trigger | To |
 |---|---|---|
 | none | submitted with `submit` | `draft` |

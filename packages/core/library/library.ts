@@ -146,16 +146,15 @@ export type CardVersion = {
 
 // An item's ITEM.md: the frontmatter of its newest approved version, or of its newest version while none is approved,
 // then every version with its status. control renders it from the database, so writing it again changes nothing.
+// Every frontmatter value is JSON, which YAML reads as the same value, so no title or license adds a key.
 export function card(c: { id: string; kind: Kind; slug: string; business: string | null; versions: readonly CardVersion[] }): string {
 	const sorted = [...c.versions].sort((a, b) => compareVersions(b.version, a.version));
 	const v = sorted.find((x) => x.status === "approved") ?? sorted[0]!;
-	const json = (x: unknown) => JSON.stringify(x);
-	const head = [
-		["id", c.id], ["kind", c.kind], ["title", v.title], ["version", v.version], ["status", v.status], ["owner_role", v.owner_role],
-		["scope", c.business ?? "company"], ["license", v.license], ["terms_case", v.terms_case ?? "null"],
-		["provenance", json(v.provenance)], ["variables", json(v.variables)], ["fits", json(v.fits)],
-		["approvals", json({ reviewer: v.reviewer, counsel: v.counsel })], ["files", json(v.files)],
-	].map(([k, x]) => `${k}: ${x}`);
+	const head = Object.entries({
+		id: c.id, kind: c.kind, title: v.title, version: v.version, status: v.status, owner_role: v.owner_role, scope: c.business ?? "company",
+		license: v.license, terms_case: v.terms_case, provenance: v.provenance, variables: v.variables, fits: v.fits,
+		approvals: { reviewer: v.reviewer, counsel: v.counsel }, files: v.files,
+	}).map(([k, x]) => `${k}: ${JSON.stringify(x)}`);
 	const rows = sorted.map((x) => `| ${x.version} | ${x.status} |`);
 	return `---\n${head.join("\n")}\n---\n\n${v.description.trim()}\n\n## Versions\n\n| Version | Status |\n|---|---|\n${rows.join("\n")}\n`;
 }

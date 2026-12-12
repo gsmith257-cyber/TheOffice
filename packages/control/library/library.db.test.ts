@@ -18,8 +18,8 @@ import { launchBlockers, runLaunchGate } from "../compliance/gate.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
 import type { Venture } from "../compliance/venture.ts";
-import { AT, sha256, taskTypesDir, world, type World } from "./fixture.ts";
-import { withdrawnLegal } from "./library.ts";
+import { AT, operating, sha256, taskTypesDir, world, type World } from "./fixture.ts";
+import { library, withdrawnLegal } from "./library.ts";
 
 let s: Scratch;
 let types: ReturnType<typeof taskTypesDir>;
@@ -321,6 +321,53 @@ test("G-82: a draft older than the item's newest approved version is never appro
 	assert.deepEqual(hits.map((h) => `${h.version}:${h.status}`), ["1.1.0:approved"]);
 });
 
+// A card's frontmatter as its keys, each value parsed as JSON, which YAML reads too: no value adds a key.
+const frontmatter = (text: string) => text.split("\n---\n")[0]!.split("\n").slice(1).map((l) => {
+	const i = l.indexOf(": ");
+	return [l.slice(0, i), JSON.parse(l.slice(i + 2))] as const;
+});
+
+test("item cards: a title or license with a control character is refused, every value is JSON, and the scan covers provenance (PROBE-2, PROBE-3)", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
+	try {
+		const w = await world(s, types.dir, { brainDir: dir });
+		const code = codeOf1(w, "starter");
+		const rows = async () => (await s.admin.query("select count(*)::int as n from library_version v join library_item i on i.id = v.item where i.entity = $1", [w.entity])).rows[0].n;
+		assert.deepEqual(await w.lib.submit({ ...code("1.0.0"), title: "Starter\nstatus: approved\nreviewer: platform-lead" }), { ok: false, reason: "invalid_item", errors: ["the title and the license hold no control character"] });
+		assert.deepEqual(await w.lib.submit({ ...code("1.0.0"), license: "MIT\rstatus: approved" }), { ok: false, reason: "invalid_item", errors: ["the title and the license hold no control character"] });
+		const leak = await w.lib.submit({ ...code("1.0.0"), provenance: { task: null, from: ["jane.doe@example.com"] } });
+		assert.equal(leak.ok ? "" : leak.reason, "scan");
+		assert.equal(await rows(), 0);
+		assert.equal(await w.brain!.cardText("library/code/starter/ITEM.md"), null);
+		// A title that reads like a key stays one value.
+		const title = 'Starter status: approved # "quoted" reviewer: me';
+		okOf(await w.lib.submit({ ...code("1.0.0"), title }));
+		const head = frontmatter((await w.brain!.cardText("library/code/starter/ITEM.md")) ?? "");
+		assert.deepEqual(head.filter(([k]) => k === "status"), [["status", "draft"]]);
+		assert.deepEqual(head.find(([k]) => k === "title"), ["title", title]);
+		assert.deepEqual(new Set(head.map(([k]) => k)).size, head.length);
+		// The database refuses a control character on a direct write.
+		await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', E'A\\nstatus: approved', description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1)", [w.entity]), /library_version_title_check/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("item cards: a card the brain refuses comes back to the caller as card_refused, and `cards` writes it once the brain takes it", async () => {
+	const w = await world(s, types.dir);
+	let refusing = true;
+	const written = new Map<string, string>();
+	const brainStub = { card: async (c: { path: string; text: string }) => (refusing ? { ok: false as const, reason: "locked", errors: ["the brain's lock is held"] } : (written.set(c.path, c.text), { ok: true as const })) };
+	const lib = library({ pool: s.control, entity: w.entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library, brain: brainStub });
+	const r = await lib.submit(codeOf1(w, "held")("1.0.0"));
+	assert.deepEqual(r, { ok: false, reason: "card_refused", errors: ["locked", "the brain's lock is held"] });
+	assert.equal((await s.admin.query("select count(*)::int as n from library_version v join library_item i on i.id = v.item where i.entity = $1", [w.entity])).rows[0].n, 1, "the row stands");
+	assert.deepEqual(await lib.cards(AT), { refused: [{ item: (await s.admin.query("select id from library_item where entity = $1", [w.entity])).rows[0].id, reason: "locked" }] });
+	refusing = false;
+	assert.deepEqual(await lib.cards(AT), { refused: [] });
+	assert.match(written.get("library/code/held/ITEM.md") ?? "", /\nstatus: "draft"\n/);
+});
+
 test("item cards: each item's ITEM.md in the brain's library/ directory follows its rows, the replay passes over them, and the scan refuses before anything is stored", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
 	try {
@@ -329,10 +376,10 @@ test("item cards: each item's ITEM.md in the brain's library/ directory follows 
 		const r = await w.lib.submit(brand);
 		assert.ok(r.ok);
 		const path = `ventures/${w.biz.biz_a}/library/brand/quiet-hours/ITEM.md`;
-		assert.match((await w.brain!.cardText(path)) ?? "", /^---\nid: lib_\w+\nkind: brand\ntitle: Quiet Hours brand kit\nversion: 1\.0\.0\nstatus: draft\n/);
+		assert.match((await w.brain!.cardText(path)) ?? "", /^---\nid: "lib_\w+"\nkind: "brand"\ntitle: "Quiet Hours brand kit"\nversion: "1\.0\.0"\nstatus: "draft"\n/);
 		assert.deepEqual(await w.lib.approve({ role: w.role("gm@biz_b"), item: r.value.item, version: "1.0.0", at: AT }), { ok: false, reason: "not_reviewer" });
 		assert.ok((await w.lib.approve({ role: w.role("gm@biz_a"), item: r.value.item, version: "1.0.0", at: AT })).ok);
-		assert.match((await w.brain!.cardText(path)) ?? "", /\nstatus: approved\n[\s\S]*\| 1\.0\.0 \| approved \|/);
+		assert.match((await w.brain!.cardText(path)) ?? "", /\nstatus: "approved"\n[\s\S]*\| 1\.0\.0 \| approved \|/);
 		assert.deepEqual(await w.brain!.replay(), { events: [], malformed: [] });
 		assert.ok(await w.brain!.cardText(path));
 		const before = (await s.admin.query("select count(*)::int as n from library_version")).rows[0].n;
