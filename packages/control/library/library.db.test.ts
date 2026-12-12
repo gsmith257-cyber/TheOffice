@@ -763,3 +763,128 @@ test("Result: a second venture launches with the first one's legal templates, br
 	assert.deepEqual(rows, [...tasks].sort().map((id) => ({ id, decision: "reuse", accepted: true, instances: 1 })));
 	assert.equal(Object.keys(documents).length, 5);
 });
+
+// The verifier's surviving plants, each as a test: control answers a wrong call with a refusal, never a database
+// exception, and the database refuses a move control would never ask for.
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+// The code a direct write as office_control is refused with, or "taken".
+const direct = (sql: string, args: unknown[]) => s.control.query(sql, args).then(() => "taken", codeOf);
+// A venture's brand kit, approved by its GM.
+async function brandOf(w: World, slug: string) {
+	const r = await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Quiet Hours kit", description: "Name, logo, colors and voice.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "logo.svg", sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT });
+	const item = okOf(r).item;
+	okOf(await w.lib.approve({ role: w.role("gm@biz_a"), item, version: "1.0.0", at: AT }));
+	return item;
+}
+
+test("19's lifecycle in the database: a deprecated version is never approved again (v02)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "privacy-notice", ["1.0.0", "1.1.0"]);
+	assert.equal((await s.admin.query("select status from library_version where item = $1 and version = '1.0.0'", [item])).rows[0].status, "deprecated");
+	assert.equal(await direct("update library_version set status = 'approved' where item = $1 and version = '1.0.0'", [item]), "wrong_state");
+});
+
+test("19's lifecycle in the database: a draft is never deprecated, even beside a newer approved version (v03)", async () => {
+	const w = await world(s, types.dir);
+	const item = okOf(await w.lib.submit(legalOf(w, "cookie-notice")("1.0.0"))).item;
+	await publishLegal(w, "cookie-notice", ["1.1.0"]);
+	assert.equal(await direct("update library_version set status = 'deprecated', reviewer = $2, approved_at = now() where item = $1 and version = '1.0.0'", [item, w.role("independent-reviewer")]), "wrong_state");
+});
+
+test("control refuses to withdraw a draft as wrong_state (v04)", async () => {
+	const w = await world(s, types.dir);
+	const item = okOf(await w.lib.submit(legalOf(w, "returns-policy")("1.0.0"))).item;
+	assert.equal(reason(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a law changed", at: AT })), "wrong_state");
+});
+
+test("G-81: a run is judged on its own search record, never on an earlier run's of the same task (v05, v06)", async () => {
+	const w = await world(s, types.dir);
+	const terms = await publishLegal(w, "terms-of-service", ["1.0.0"]);
+	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const first = await w.searched(t, "compliance", "legal", "terms of service");
+	await w.ran(t, "compliance", { query: "terms of service", search: first.search, considered: [terms], decision: { kind: "reuse", item: terms, version: "1.0.0" } }, first.run);
+	const second = await w.ran(t, "compliance");
+	const v = await w.tc.judgeRun(second);
+	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "missing_search", JSON.stringify(v));
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [second, t])).rows[0].p, "missing_search");
+});
+
+test("G-83: a legal document on a withdrawn version holds the venture's checkout until it moves (v09)", async () => {
+	const w = await world(s, types.dir);
+	const B = w.biz.biz_b;
+	const item = await publishLegal(w, "terms-of-service", ["1.0.0"]);
+	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: B, item, version: "1.0.0", variables: { business_name: "Ledger Lane" }, task: await w.task("compliance.memo", B, "compliance"), at: AT }));
+	const offer = (mergePatch(loadPlaybooks().bases.digital, { offer: { business: B } }) as Venture).offer;
+	const held = async () => (await launchBlockers(s.control, offer, "development")).filter((b) => b.startsWith("library_withdrawn:"));
+	assert.deepEqual(await held(), []);
+	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT }));
+	assert.deepEqual(await held(), [`library_withdrawn:${item}@1.0.0`]);
+	await publishLegal(w, "terms-of-service", ["1.1.0"]);
+	okOf(await w.lib.record({ role: w.role("gm@biz_b"), business: B, item, version: "1.1.0", variables: { business_name: "Ledger Lane" }, task: await w.task("compliance.memo", B, "compliance"), at: AT }));
+	assert.deepEqual(await held(), []);
+});
+
+test("G-83: control refuses an instance of a version that is not approved as not_reusable (v10)", async () => {
+	const w = await world(s, types.dir);
+	const B = w.biz.biz_b;
+	const item = okOf(await w.lib.submit(legalOf(w, "shipping-policy")("1.0.0"))).item;
+	const take = async () => reason(await w.lib.record({ role: w.role("gm@biz_b"), business: B, item, version: "1.0.0", variables: { business_name: "Ledger Lane" }, task: await w.task("compliance.memo", B, "compliance"), at: AT }));
+	assert.equal(await take(), "not_reusable");
+	w.confirm(sha256("shipping-policy@1.0.0"));
+	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT }));
+	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a carrier changed its terms", at: AT }));
+	assert.equal(await take(), "not_reusable");
+});
+
+test("G-83: control refuses a venture's instance of another venture's item as unknown_item (v11)", async () => {
+	const w = await world(s, types.dir);
+	const kit = await brandOf(w, "kit-a");
+	const B = w.biz.biz_b;
+	const r = await w.lib.record({ role: w.role("gm@biz_b"), business: B, item: kit, version: "1.0.0", variables: {}, task: await w.task("compliance.memo", B, "compliance"), at: AT });
+	assert.equal(reason(r), "unknown_item");
+});
+
+test("item cards: a withdrawal rewrites the item's card in the brain (v12)", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "library-brain-"));
+	try {
+		const w = await world(s, types.dir, { brainDir: dir });
+		const kit = await brandOf(w, "kit-w");
+		const path = `ventures/${w.biz.biz_a}/library/brand/kit-w/ITEM.md`;
+		assert.match((await w.brain!.cardText(path)) ?? "", /\nstatus: "approved"\n/);
+		okOf(await w.lib.withdraw({ role: w.role("gm@biz_a"), item: kit, version: "1.0.0", reason: "the logo is another company's mark", at: AT }));
+		assert.match((await w.brain!.cardText(path)) ?? "", /\nstatus: "withdrawn"\n[\s\S]*\| 1\.0\.0 \| withdrawn \|/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("G-82: a license outside the list stands only on a decided terms case, never an open one (v14)", async () => {
+	const w = await world(s, types.dir);
+	const open = newId("compliance_case");
+	await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, 'open')", [open, w.biz.biz_a]);
+	const r = await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "stock-photos", business: w.biz.biz_a, version: "1.0.0", title: "Stock photos", description: "Licensed photos.", owner_role: w.role("gm@biz_a"), license: "Vendor Photo License", terms_case: open, files: [{ path: "hero.jpg", sha256: sha256("hero") }], provenance: { task: null, from: [] }, at: AT });
+	assert.equal(reason(r), "license_not_allowed");
+});
+
+test("search: an adapting search returns deprecated versions too, and a reusing one only approved versions (v16)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "terms-of-service", ["1.0.0", "1.1.0"]);
+	const hits = async (adapt: boolean) => okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms of service", adapt })).hits.map((h) => `${h.item === item}:${h.version}:${h.status}`);
+	assert.deepEqual(await hits(false), ["true:1.1.0:approved"]);
+	assert.deepEqual(await hits(true), ["true:1.1.0:approved", "true:1.0.0:deprecated"]);
+});
+
+test("control refuses a withdrawal by a role that neither owns the item nor reviews its kind (v18)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "terms-of-service", ["1.0.0"]);
+	for (const by of ["gm@biz_b", "designer@biz_a", "platform-lead"]) assert.equal(reason(await w.lib.withdraw({ role: w.role(by), item, version: "1.0.0", reason: "I do not like it", at: AT })), "not_reviewer", by);
+	assert.equal((await s.admin.query("select status from library_version where item = $1", [item])).rows[0].status, "approved");
+});
+
+test("control refuses to approve a version that is not a draft as wrong_state (v19)", async () => {
+	const w = await world(s, types.dir);
+	const item = await publishLegal(w, "terms-of-service", ["1.0.0"]);
+	assert.equal(reason(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })), "wrong_state");
+	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "a law changed", at: AT }));
+	assert.equal(reason(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.0.0", at: AT })), "wrong_state");
+});
