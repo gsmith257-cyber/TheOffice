@@ -5,7 +5,7 @@
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
-import type { Recorded } from "./deploy.ts";
+import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
 
 export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (r: Recorded) => Promise<void> {
 	return async (r) => {
@@ -27,8 +27,49 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 	};
 }
 
-// A release's release.deployed payload, which a rollback reads for its app and named rollback.
-export async function deployedOf(pool: pg.Pool, release: string): Promise<{ business: BusinessId; app: string; revision: string; rollback: string } | null> {
-	const r = (await pool.query("select payload from event where type = 'release.deployed' and payload ->> 'action_request' = $1 order by seq desc limit 1", [release])).rows[0];
-	return r ? { business: r.payload.business, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback } : null;
+// A traffic switch's provider.called row, committed before the switch is sent (G-70). A release's switch claims its
+// capability's nonce in the same transaction, with executor.ts's claim statement, so a capability switches traffic
+// once; on a refusal nothing is committed and the reason comes back. A rollback claims nothing.
+export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (x: Called) => Promise<ClaimRefusal | null> {
+	return async (x) => {
+		const c = await cfg.pool.connect();
+		try {
+			await c.query("begin");
+			await c.query("select lock_chain_heads()");
+			const payload = { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), operation: x.operation, call_sha256: x.call_sha256 };
+			await c.query("select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), cfg.entity, x.business, payload]);
+			if (x.claim) {
+				const k = await c.query(
+					`update capability k set claimed_at = clock_timestamp() from action_request q
+					where k.id = $1 and k.nonce = $2 and k.claimed_at is null and q.id = k.action_request and q.state = 'ready' and k.expires_at > clock_timestamp()`,
+					[x.claim.capability, x.claim.nonce],
+				);
+				if (k.rowCount !== 1) {
+					const why = (await c.query("select k.claimed_at is not null as claimed, q.state, k.expires_at <= clock_timestamp() as expired from capability k join action_request q on q.id = k.action_request where k.id = $1", [x.claim.capability])).rows[0];
+					await c.query("rollback");
+					return why?.claimed ? "already_claimed" : why && why.state !== "ready" ? "not_ready" : why?.expired ? "expired" : "unknown_capability";
+				}
+			}
+			await c.query("commit");
+			return null;
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			c.release();
+		}
+	};
+}
+
+// A release's release.deployed payload, which a rollback reads for its app and named rollback, and where its
+// release.rolled_back, if any, went.
+export async function deployedOf(pool: pg.Pool, release: string): Promise<DeployedRelease | null> {
+	const r = (
+		await pool.query(
+			`select d.payload, (select b.payload ->> 'to' from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = $1 order by b.seq desc limit 1) as rolled_back_to
+			from event d where d.type = 'release.deployed' and d.payload ->> 'action_request' = $1 order by d.seq desc limit 1`,
+			[release],
+		)
+	).rows[0];
+	return r ? { business: r.payload.business, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback, rolled_back_to: r.rolled_back_to } : null;
 }

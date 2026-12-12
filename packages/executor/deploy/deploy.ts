@@ -11,7 +11,11 @@
 //   rollback  all traffic to the revision the release named, when a synthetic check fails within the hour after it.
 //
 // Every call goes through the executor's Send; each release, preview and rollback is recorded as the executor's event.
-import type { KeyObject } from "node:crypto";
+// A release's traffic switch and a rollback's are each recorded as provider.called before they are sent, as executor.ts
+// records every call, and the release's call claims its capability's nonce in that transaction, so a replayed release
+// sends nothing. A rollback is a later call of the claimed release and claims nothing: a release already rolled back
+// answers with the revision it went to and sends nothing. A preview changes no traffic and replays as the same revision.
+import { createHash, type KeyObject } from "node:crypto";
 import { verifyCapability, type SignedCapability } from "../../core/authority/capability.ts";
 import type { ActionOf } from "../../core/authority/action.ts";
 import { digestOf } from "../../core/authority/digest.ts";
@@ -29,8 +33,16 @@ type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
 export type AppRef = { subscription: string; group: string; app: string };
 export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read"; business: BusinessId; payload: Record<string, unknown> };
-export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview";
+// The claim's refusals, as executor.ts's claim names them.
+export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability";
+// One traffic switch's provider.called row; `claim` is the release's capability, null for a rollback.
+export type Called = { business: BusinessId; request: string; operation: string; call_sha256: string; claim: { capability: string; nonce: string } | null };
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
+// A release.deployed payload, with the revision its rollback went to once it was rolled back.
+export type DeployedRelease = { business: BusinessId; app: string; revision: string; rollback: string; rolled_back_to: string | null };
+
+const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringify(c)).digest("hex");
 
 export function deployer(cfg: {
 	arm: Send;
@@ -42,7 +54,9 @@ export function deployer(cfg: {
 	// control's recheck right before the switch: authority's blockers and G-60's facts, or null when the release may go.
 	recheck: (a: Release) => Promise<string | null>;
 	// The release.deployed payload of a release, by its action request, for a rollback.
-	deployedOf: (release: string) => Promise<{ business: BusinessId; app: string; revision: string; rollback: string } | null>;
+	deployedOf: (release: string) => Promise<DeployedRelease | null>;
+	// Commits a traffic switch's provider.called row, and claims the release's capability with it.
+	called: (c: Called) => Promise<ClaimRefusal | null>;
 	record: (r: Recorded) => Promise<void>;
 }) {
 	const iso = () => new Date(cfg.now()).toISOString();
@@ -82,7 +96,11 @@ export function deployer(cfg: {
 		const revisions = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string }[] };
 		const names = (revisions.value ?? []).map((x) => x.name);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
-		await cfg.arm(update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: a.revision, weight: 100 }] } } } }, v.value.idempotency_key));
+		const call = update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: a.revision, weight: 100 }] } } } }, v.value.idempotency_key);
+		const claim = { capability: v.value.capability, nonce: v.value.nonce };
+		const unclaimed = await cfg.called({ business: a.business, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });
+		if (unclaimed) return { ok: false, reason: unclaimed };
+		await cfg.arm(call);
 		await cfg.record({ type: "release.deployed", business: a.business, payload: { action_request: v.value.request, capability: v.value.capability, business: a.business, app: a.app, commit: a.commit, revision: a.revision, rollback: a.rollback, at: iso() } });
 		return { ok: true, revision: a.revision };
 	}
@@ -90,7 +108,10 @@ export function deployer(cfg: {
 	async function rollback(x: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }> {
 		const d = await cfg.deployedOf(x.release);
 		if (!d || d.business !== x.business) throw new Error(`no release ${x.release} of ${x.business} to roll back`);
-		await cfg.arm(update(ref(d.business, d.app), { properties: { configuration: { ingress: { traffic: [{ revisionName: d.rollback, weight: 100 }] } } } }, `${x.release}:rollback`));
+		if (d.rolled_back_to !== null) return { revision: d.rolled_back_to };
+		const call = update(ref(d.business, d.app), { properties: { configuration: { ingress: { traffic: [{ revisionName: d.rollback, weight: 100 }] } } } }, `${x.release}:rollback`);
+		await cfg.called({ business: d.business, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null });
+		await cfg.arm(call);
 		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
 		return { revision: d.rollback };
 	}

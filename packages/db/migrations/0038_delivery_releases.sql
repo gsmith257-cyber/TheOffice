@@ -5,9 +5,10 @@ set role office_owner;
 -- tables hold the evidence its checks read and the hourly synthetic checks' results. packages/core/authority/release.ts
 -- holds the rule; release_refusal() below is the same rule for a decision written by any path.
 
--- A rollback reads its release's release.deployed event for the app and the named rollback: the executor reads those
--- rows and, as before, no other event rows.
-create policy event_executor_releases on event for select to office_executor using (type = 'release.deployed');
+-- A rollback reads its release's release.deployed event for the app and the named rollback, and its release.rolled_back
+-- event, so a replayed rollback sends nothing: the executor reads those rows, which it appends, and, as before, no other
+-- event rows.
+create policy event_executor_releases on event for select to office_executor using (type in ('release.deployed', 'release.rolled_back'));
 
 -- G-19: the release kind, as packages/core/authority/kinds.ts holds it. The venture's GM approves it.
 insert into action_kind (kind, money_rail, permission, effect, standing_cover, approval, approvers, stop_runbook, rail, runbook) values

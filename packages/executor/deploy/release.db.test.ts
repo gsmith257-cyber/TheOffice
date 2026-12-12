@@ -30,7 +30,7 @@ import { direct } from "../infra/send.ts";
 import { installCi } from "./ci.ts";
 import { CONTAINER_APPS, deployer } from "./deploy.ts";
 import { ciImage, FakeContainerApps } from "./fake.ts";
-import { deliveryRecord, deployedOf } from "./record.ts";
+import { deliveryCalled, deliveryRecord, deployedOf } from "./record.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const owner = generateKeyPairSync("ed25519");
@@ -64,8 +64,10 @@ const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason)
 // control's authority, delivery and releases over one scratch database.
 async function venture() {
 	const w = world({ vm: "running" });
-	w.clock.advance(GITLAB_BOOT_MS);
+	// The capability claim reads the database's clock, as executor.ts's does, so the world's clock starts at real time.
+	w.clock.advance(Math.max(0, Date.now() - w.clock.now()) + GITLAB_BOOT_MS);
 	const now = () => new Date(w.clock.now()).toISOString() as Instant;
+	const days = (n: number) => new Date(w.clock.now() + n * 86_400_000).toISOString();
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = w.newVenture() as BusinessId;
 	const role = { owner: newId("role") as RoleId, ceo: newId("role") as RoleId, gm: newId("role") as RoleId, qa: newId("role") as RoleId, dev: newId("role") as RoleId };
@@ -98,7 +100,7 @@ async function venture() {
 	});
 	w.azure.onExecution = ciImage(w.gl, tokens);
 	const path = projectPath(business);
-	const token = ((await w.glSend(calls.sandboxToken(business, "sandbox-dev-a", "2026-12-15"))) as { token: string }).token;
+	const token = ((await w.glSend(calls.sandboxToken(business, "sandbox-dev-a", days(4).slice(0, 10)))) as { token: string }).token;
 	let n = 0;
 	const change = async (files: Record<string, string>): Promise<string> => {
 		const branch = `fix-${++n}`;
@@ -122,22 +124,24 @@ async function venture() {
 		arm, gitlab: w.glSend, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: w.clock.now,
 		// control's G-60 rule on the signed action itself, right before the switch.
 		recheck: async (x) => (await s.control.query("select release_refusal($1::jsonb) as why", [x])).rows[0].why,
-		deployedOf: (r) => deployedOf(executor, r), record: deliveryRecord({ pool: executor, entity }),
+		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity }), record: deliveryRecord({ pool: executor, entity }),
 	});
 	const rel = releases({ pool: s.control, delivery: d, checks: CHECKS, rollback: (r) => dep.rollback(r) });
 	const live = (label?: string) => runChecks(`https://${APP}.example`, serveFiles(apps.serve(APP, label)));
 	const hourly = () => rel.hourly({ entity, at: now(), sites: async () => [{ business, results: await live() }] });
-	const draft = (x: { commit: string; image: string; rollback: string | null; fixes: string[] }) => ({ kind: "deploy.release", entity, business, expires_at: "2026-12-18T00:00:00.000Z", app: APP, ...x });
+	const draft = (x: { commit: string; image: string; rollback: string | null; fixes: string[] }) => ({ kind: "deploy.release", entity, business, expires_at: days(7), app: APP, ...x });
 	// Submit, the GM's approval, the reservation step and the capability; the release's resolved action.
 	const approve = async (x: Parameters<typeof draft>[0]) => {
 		const sub = ok(await a.submit({ requester: role.dev, task, draft: draft(x), at: now() }));
-		ok(await a.decide({ request: sub.request, approver: role.gm, outcome: { outcome: "approved", expires_at: "2026-12-18T00:00:00.000Z" as Instant }, at: now() }));
+		ok(await a.decide({ request: sub.request, approver: role.gm, outcome: { outcome: "approved", expires_at: days(7) as Instant }, at: now() }));
 		ok(await a.reserve({ request: sub.request, at: now() }));
 		const cap: SignedCapability = ok(await a.issue({ request: sub.request, at: now() }));
 		const action = (await s.admin.query("select action from action_request where id = $1", [sub.request])).rows[0].action as ActionOf<"deploy.release">;
 		return { request: sub.request, cap, action };
 	};
-	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, live, hourly, draft, approve };
+	// The app updates the fake received: each preview's two and each traffic switch.
+	const switches = () => apps.received.filter((q) => q.method === "PATCH").length;
+	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, live, hourly, draft, approve, switches };
 }
 
 test("Result: a fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships", async () => {
@@ -213,6 +217,14 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	assert.deepEqual(await v.dep.release(r.cap, r.action), { ok: true, revision: fixRev });
 	assert.equal(v.apps.live("qha-web"), fixRev);
 	assert.deepEqual(await v.dep.release(r.cap, { ...r.action, rollback: "qha-web--other" }), { ok: false, reason: "not_this_action" });
+
+	// The switch claimed the capability with its provider.called row, so a replay of the release sends no switch.
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.release(r.cap, r.action), { ok: false, reason: "already_claimed" });
+	assert.equal(v.switches(), sent, "a replayed release sends nothing");
+	const called = (await s.admin.query("select payload from event where type = 'provider.called' and payload ->> 'action_request' = $1", [r.request])).rows.map((x) => x.payload);
+	assert.deepEqual(called.map((p) => [p.capability, p.operation]), [[r.cap.payload.capability, "app.update"]]);
+	ok(await v.a.claimed({ request: r.request }));
 	done(await v.d.ship({ entity, ticket, release: r.request, at: v.now() }));
 	assert.equal(await v.d.checkoutHeld(business), false, "the shipped fix ends the S1's checkout hold");
 
@@ -258,6 +270,9 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 	const out = await v.hourly();
 	assert.deepEqual(out.rolled_back, [r2.request]);
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix), "all traffic back on the named rollback");
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.rollback({ business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf("qha-web", fix) });
+	assert.equal(v.switches(), sent, "a replayed rollback sends nothing");
 	const t = (await s.admin.query("select severity, breaks, p0_task, evidence from ticket where id = $1", [out.tickets[0]])).rows[0];
 	assert.deepEqual([t.severity, t.breaks, t.p0_task !== null], ["S1", ["checkout"], true]);
 	assert.equal(await v.d.checkoutHeld(business), true);
