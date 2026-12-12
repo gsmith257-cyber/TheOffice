@@ -44,6 +44,11 @@ export function challengeRefusal(c: Challenge | null, proposer: RoleId, approver
 	if (!c) return "challenge_missing";
 	if (c.challenger === proposer) return "challenger_is_proposer";
 	if (c.challenger === approver) return "challenger_is_approver";
+	return challengeFault(c);
+}
+
+// The rules a challenge breaks on its own, whoever proposed and approved: its timing and its route.
+export function challengeFault(c: Omit<Challenge, "challenger">): "evidence_after_conclusion" | "same_route" | null {
 	if (Date.parse(c.evidence_at) >= Date.parse(c.conclusion_at)) return "evidence_after_conclusion";
 	if (c.routes_available >= 2 && c.challenger_route === c.proposer_route) return "same_route";
 	return null;

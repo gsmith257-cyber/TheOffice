@@ -85,6 +85,15 @@ A venture that sells physical goods must run itself as fully as any other, so it
 
 Compliance reviews the plan with counsel, and the Controller reviews it with the accountant, both named under O-6. Incubation is refused until both reviews are recorded. That is gate G-59. Inventory purchases go through treasury like any other spend.
 
+## Funding and incubation
+
+The pitch is a record. The Research lead files it for an idea in Pitch, with the venture's name, `stack_budget_cents`, the offer's kind (digital, service or physical), the providers and partners its bill of materials names, and for physical goods the readiness plan above. A later pitch replaces an earlier one, and a challenge, a decision or a review counts only on the latest pitch.
+
+- **The funding decision.** The CEO signs the pitch fund, defer, retest or decline, citing the latest capital memo, which must rank the idea as an option. The option's commitment is the tranche, and the decision keeps the option's forecast, which `control` archived when the memo was filed, so every funding decision has its forecast. The stack's share may not exceed the tranche. A decline archives the idea. Fund, defer and retest leave it in Pitch, and only the latest decision counts.
+- **The independent challenge.** A fund above `challenge.funding_share_of_limit_basis_bps` of the limit basis from the last treasury review is material ([independent challenge](04-authority.md#independent-challenge), G-28). The independent reviewer files the challenge on the pitch under its own identity, with its evidence before the conclusion and on another route where two exist, and the CEO names it in the decision. Defer, retest and decline commit nothing, so they are never material.
+- **Into Incubate.** The CEO moves the idea, and `control` refuses by name, in this order: no decision on the latest pitch, or one that is not fund; Incubate already holding `loop.wip.live_pilots` incubating ventures; a physical pitch without both readiness reviews approved, the latest of each counting; a pitch that names no partner, which has no recovery inventory; a partner without a manifest, with one that fails the core schema, or without the owner's `owner_recoverable_verified_at` (G-24); and a tranche above the pilot envelope, since a larger tranche is an owner decision ([ceilings](05-treasury.md#ceilings)). The same transaction then opens the venture through the lifecycle's funded row ([venture lifecycle](03-domain-model.md#venture-lifecycle)), in `incubating`, under the CEO's signature and no hold, sets the tranche ceiling, records the recovery inventory, and names the venture on the idea.
+- **The recovery inventory.** One row per partner: the account directory entry of its manifest, its recovery path and the date the owner verified it. A partner's manifest is the one its connector ships. A vendor the company has never used has no connector before the owner creates its account, so its partner is refused until it has one.
+
 ## Registering an experiment
 
 `control` rejects an experiment that lacks any of these fields:

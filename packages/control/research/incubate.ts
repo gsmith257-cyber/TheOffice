@@ -6,7 +6,7 @@
 // Lock order, as research.ts: the chain heads, then the idea row, then the treasury's locks when the move sets the
 // tranche ceiling.
 import type pg from "pg";
-import { type ChallengePolicy, type ChallengeRefusal, challengeRefusal, fundingIsMaterial } from "../../core/authority/challenge.ts";
+import { type ChallengePolicy, type ChallengeRefusal, challengeFault, challengeRefusal, fundingIsMaterial } from "../../core/authority/challenge.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
 import { type BusinessId, type ForecastId, type IdeaId, newId, parseId, type RoleId } from "../../core/ids.ts";
 import { type CeilingKey, type EventKey, type Instant, parseInstant } from "../../core/treasury/keys.ts";
@@ -118,8 +118,8 @@ export function parseChallenge(raw: unknown): Result<ChallengeFiling, IncubateRe
 	if (!Number.isSafeInteger(raw.routes_available) || (raw.routes_available as number) < 1 || (raw.routes_available as number) > 100) return bad("routes_available");
 	if (typeof raw.changed_outcome !== "boolean") return bad("changed_outcome");
 	const x = raw as ChallengeFiling;
-	if (Date.parse(x.evidence_at) >= Date.parse(x.conclusion_at)) return { ok: false, reason: "evidence_after_conclusion", field: "evidence_at" };
-	if (x.routes_available >= 2 && x.challenger_route === x.proposer_route) return { ok: false, reason: "same_route", field: "challenger_route" };
+	const fault = challengeFault(x);
+	if (fault) return { ok: false, reason: fault, field: fault === "same_route" ? "challenger_route" : "evidence_at" };
 	return { ok: true, value: x };
 }
 
@@ -218,11 +218,10 @@ export async function reviewReadiness(pool: pg.Pool, ctx: Ctx, r: ReadinessFilin
 	if (!text(r.advisor) || r.advisor.length > 200) return bad("advisor");
 	if (!text(r.notes)) return bad("notes");
 	return tx(pool, async (c) => {
-		await actingAs(c, ctx, ["compliance", "controller"]);
+		const title = await actingAs(c, ctx, ["compliance", "controller"]);
 		await inPitch(c, ctx, r.idea);
 		const pitch = await latestPitch(c, r.idea);
 		if (pitch.offer_kind !== "physical") throw refuse("not_physical", pitch.id);
-		const title = (await c.query("select name from role where id = $1", [ctx.role])).rows[0].name;
 		await c.query("insert into readiness_review (pitch, reviewer, title, advisor, outcome, notes, reviewed_at) values ($1, $2, $3, $4, $5, $6, $7)", [pitch.id, ctx.role, title, r.advisor, r.outcome, r.notes, at]);
 		await append(c, ctx, "readiness.reviewed", null, { pitch: pitch.id, idea: r.idea, title, outcome: r.outcome, advisor: r.advisor });
 		return { pitch: pitch.id };

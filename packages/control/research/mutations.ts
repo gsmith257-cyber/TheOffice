@@ -314,7 +314,7 @@ const all: Mutation[] = [
 	{ name: "incubate: any role files a challenge", file: I, from: '\t\tawait actingAs(c, ctx, ["independent_reviewer"]);\n', to: "" },
 	{ name: "incubate: a challenge of a superseded pitch counts", file: I, from: '"select * from funding_challenge where pitch = $1 and challenger = $2"', to: '"select * from funding_challenge where pitch <= $1 and challenger = $2"' },
 	{ name: "incubate: a decline leaves the idea in Pitch", file: I, from: 'if (f.outcome === "decline") {', to: "if (false) {" },
-	{ name: "incubate: a review by any title", file: I, from: '\t\tawait actingAs(c, ctx, ["compliance", "controller"]);\n', to: "" },
+	{ name: "incubate: a review by any title", file: I, from: 'await actingAs(c, ctx, ["compliance", "controller"]);', to: 'await actingAs(c, ctx, ["compliance", "controller", "research_lead"]);' },
 	{ name: "incubate: a digital pitch's plan is reviewed", file: I, from: 'if (pitch.offer_kind !== "physical") throw refuse("not_physical", pitch.id);', to: "" },
 	{ name: "incubate: no funding decision is needed", file: I, from: 'if (!decision) throw refuse("no_funding_decision", pitch.id);', to: "" },
 	{ name: "incubate: a decision other than fund incubates", file: I, from: 'if (decision.outcome !== "fund") throw refuse("not_funded", decision.outcome);', to: "" },
