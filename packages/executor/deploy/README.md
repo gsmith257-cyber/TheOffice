@@ -1,0 +1,40 @@
+# Venture deploys and CI
+
+Build plan PR-12e. The executor's side of [releases](../../../docs/spec/16-objectives-and-delivery.md#releases) and of venture CI on the [internal GitLab](../../../docs/spec/18-venture-infrastructure.md#the-internal-gitlab). Gate G-60, and PR-12e's parts of G-77 and G-78.
+
+| File | Does |
+|---|---|
+| `deploy.ts` | `preview`, `release` and `rollback` on a venture's Container Apps app in multiple revision mode, through the `Send` seam and `containerapps.json` |
+| `record.ts` | the executor's records: a `ci_result` row and `ci.read` for each CI read, `release.previewed`, `release.deployed`, `release.rolled_back`, and each traffic switch's `provider.called` row with the release's claim |
+| `ci.ts`, `ci/gitlab-ci.yml` | installs the CI template, sets the two license variables, and reads a commit's CI: green only on the template, byte for byte, with `office:test`, `office:license` and `office:detect` passed |
+| `license.ts` | the license job: every dependency's SPDX expression against `provisioning.open_source_allowed`, unless a decided `license_exception` case excepts it |
+| `runner-job.ts` | `checkRunnerJob`: one manual execution, one replica, no retry, `run-single --max-builds 1`, only the runner token as a secret, no identity or registry credential, no role grant on runner jobs |
+| `fake.ts` | the fake Container Apps and the CI image the fake runner job runs |
+
+## Rules
+
+- A preview is a revision named `<app>--<first 12 digits of the commit>`, with weight 0 and the label `preview`. Only a commit with green CI gets one. It takes no capability, and a replay makes the same revision.
+- A release verifies its signed `deploy.release` capability against the action, rechecks through `control`, reads CI again, and needs its revision previewed. Its traffic switch's `provider.called` row claims the capability in the same transaction, with `executor.ts`'s claim statement, before the switch is sent. A replay answers `already_claimed` and sends nothing.
+- A rollback moves all traffic to the release's named rollback. It is a later call of the claimed release and claims nothing. A release already rolled back answers with where it went and sends nothing. `office_executor` reads only the `release.deployed` and `release.rolled_back` events among the delivery events, through row-level security.
+- Findings of the detector in CI are an artifact and never fail the job. QA's release check files them as tickets (`packages/control/delivery/release.ts`).
+- The template's commands download nothing at run time: the runner image carries pnpm and the impeccable engine at the pinned commit.
+
+Container Apps behavior is from Microsoft Learn, read 11 December 2026: revisions, traffic splitting and blue-green deployment.
+
+## Live steps (operator)
+
+Builders hold no production credentials, so each of these runs on the operator's subscription.
+
+1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
+2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line.
+3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job.
+4. Preview that commit and open the `preview` label's URL. QA records the release check with `releases.checkPreview`.
+5. Submit `deploy.release` with a rollback, have the GM approve it, and let the executor release it. Check that all traffic moved and that a second run of the same capability is refused `already_claimed`.
+6. Break the released revision's checkout, run the `synthetic.hourly` cycle, and check that traffic returns to the rollback and an S1 is open.
+
+## Test
+
+| Command | Does |
+|---|---|
+| `pnpm --filter @theoffice/executor test` | `tsc`, then `ci.unit.test.ts`: the license check, exceptions from decided cases, CI green only on the template, the runner job checks |
+| `DATABASE_URL=... pnpm --filter @theoffice/executor test:db` | `release.db.test.ts`: the Result, G-60's refusals through `control`, `release_refusal()` and a direct decision insert, the claim, the rollback and the findings tickets |
