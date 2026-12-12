@@ -97,7 +97,7 @@ export function deployer(cfg: {
 		const merged_at = merged !== null && typeof mr.merged_at === "string" && !Number.isNaN(Date.parse(mr.merged_at)) ? mr.merged_at : null;
 		// A compare that timed out may list only some commits (compare_timeout, doc/api/repositories.md at 17.5), so it
 		// proves nothing.
-		const compared = merged_at === null ? null : ((await cfg.gitlab(ciCalls.compare(x.business, x.commit, merged!))) as { commits?: unknown[]; compare_timeout?: boolean });
+		const compared = merged === null || merged_at === null ? null : ((await cfg.gitlab(ciCalls.compare(x.business, x.commit, merged))) as { commits?: unknown[]; compare_timeout?: boolean });
 		const fixed = compared !== null && compared.compare_timeout === false && compared.commits?.length === 0;
 		await cfg.record({ type: "fix.read", business: x.business, payload: { ticket: x.ticket, merge_request: x.merge_request, commit: x.commit, merge_commit: merged, merged_at, fixed, at: iso() } });
 		return { fixed, merge_commit: merged };

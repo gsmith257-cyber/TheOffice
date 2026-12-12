@@ -78,6 +78,12 @@ create table synthetic_run (
 	check (passed = (evidence is null))
 );
 create index synthetic_run_business on synthetic_run (business, ran_at);
+create index synthetic_run_release on synthetic_run (business, release) where release is not null;
+
+-- The live release and the rollback check read an app's releases and their rollbacks at every claim, approval and
+-- hourly run, so neither scans the whole event table.
+create index event_release_deployed on event (business, seq) where type = 'release.deployed';
+create index event_release_rolled_back on event ((payload ->> 'action_request')) where type = 'release.rolled_back';
 
 -- The executor's read of a ticket's fix merge request, !<iid> in the venture's GitLab project, for a release commit:
 -- fixed when the merge request is merged and the commit its merge put on the target branch is the release commit or an
