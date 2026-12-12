@@ -150,10 +150,27 @@ test("the runner job definition runs one CI job, holds only its runner token, an
 	};
 	assert.match(bad((j) => j.properties.configuration.secrets.push({ name: "stripe-key", value: "x" })), /only secret/);
 	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "PROD_DB", secretRef: "db" })), /reads the secret db/);
-	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "STRIPE_SECRET_KEY", value: "sk_live" })), /credential in plain text/);
+	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "STRIPE_SECRET_KEY", value: "sk_live" })), /plain text/);
 	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--max-builds"), 2)), /one CI job/);
 	assert.match(bad((j) => void (j.properties.configuration.triggerType = "Event")), /Manual/);
 	assert.match(bad((j) => void (j.properties.configuration.manualTriggerConfig.parallelism = 3)), /one replica/);
 	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /no identity/);
 	assert.match(bad((_, c) => void c.resources.push({ type: "Microsoft.Authorization/roleAssignments", name: "dev-start", properties: { scope: "[resourceId('Microsoft.App/jobs', 'job-x')]" } })), /grants a role/);
+	// A retry, a registry credential, a command or init container that runs something else, and a second --max-builds.
+	assert.match(bad((j) => void (j.properties.configuration.replicaRetryLimit = 1)), /not retried/);
+	assert.match(bad((j) => void (j.properties.configuration.registries = [{ server: "registry.office.internal", username: "pull", passwordSecretRef: "runner-token" }])), /no registry credential/);
+	assert.match(bad((j) => void (j.properties.template.containers[0].command = ["/bin/sh", "-c", "gitlab-runner run"])), /no command/);
+	assert.match(bad((j) => void (j.properties.template.initContainers = [{ name: "x", image: "busybox", env: [{ name: "CI_SERVER_TOKEN", secretRef: "runner-token" }] }])), /no init container/);
+	for (const extra of [["--max-builds", "100"], ["--max-builds=1"], ["--max-builds", "1"]]) assert.match(bad((j) => void j.properties.template.containers[0].args.push(...extra)), /one --max-builds 1/, extra.join(" "));
+	// Plain-text environment: only the allowlist, and never a credential, a URL or a DSN.
+	for (const e of [{ name: "DATABASE_URL", value: "postgres://office_control:pw@prod/office" }, { name: "SENTRY_DSN", value: "https://k@o.example/1" }, { name: "OFFICE_CONTROL", value: "https://control.office.internal" }])
+		assert.match(bad((j) => void j.properties.template.containers[0].env.push(e)), /plain text/, e.name);
+	assert.equal(bad((j) => void j.properties.template.containers[0].env.push({ name: "TZ", value: "UTC" })), "");
+	// A role on a runner job or on any scope it inherits from, however the template writes the scope.
+	const role = (r: Record<string, unknown>) => bad((_, c) => void c.resources.push({ type: "Microsoft.Authorization/roleAssignments", name: "dev-start", properties: { principalId: "x" }, ...r } as never));
+	for (const scope of [undefined, "[resourceGroup().id]", "[subscription().id]", "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab", "[format('Microsoft.App/jobs/{0}', 'job-x')]", "/subscriptions/0/resourceGroups/rg/providers/Microsoft.App/jobs/job-x", "[variables('somewhere')]"])
+		assert.match(role(scope === undefined ? {} : { scope }), /grants a role/, String(scope));
+	assert.match(bad((j, c) => void c.resources.push({ type: "Microsoft.App/jobs/providers/roleAssignments", name: `${j.name}/Microsoft.Authorization/x`, properties: { principalId: "x" } })), /grants a role/);
+	assert.equal(role({ scope: "[concat('Microsoft.KeyVault/vaults/', 'kv-x')]" }), "", "a role on another resource is not one on a runner job");
+	assert.equal(bad((_, c) => void c.resources.push({ type: "Microsoft.KeyVault/vaults/providers/roleAssignments", name: "kv-x/Microsoft.Authorization/y", properties: { principalId: "x" } } as never)), "", "nor is one written as another resource's child");
 });

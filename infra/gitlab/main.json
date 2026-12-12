@@ -302,7 +302,6 @@
 						{
 							"name": "runner",
 							"image": "[parameters('runnerImage')]",
-							"command": ["gitlab-runner"],
 							"args": ["run-single", "--url", "https://gitlab.office.internal", "--executor", "shell", "--max-builds", "1", "--wait-timeout", "600", "--builds-dir", "/builds", "--cache-dir", "/cache"],
 							"env": [{ "name": "CI_SERVER_TOKEN", "secretRef": "runner-token" }],
 							"resources": { "cpu": 1, "memory": "2Gi" }
