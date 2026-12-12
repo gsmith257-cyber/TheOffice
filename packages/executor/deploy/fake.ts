@@ -82,7 +82,7 @@ export class FakeContainerApps implements Transport {
 		const app = m ? this.apps.get(decodeURIComponent(m[1]!)) : undefined;
 		if (!m || !app) throw new ArmError(404, "ResourceNotFound");
 		const name = decodeURIComponent(m[1]!);
-		if (r.method === "GET" && m[2]) return { value: app.revisions.map((x) => ({ name: x.name, properties: { template: { containers: [{ image: x.image }] }, createdTime: new Date(x.at).toISOString() } })) };
+		if (r.method === "GET" && m[2]) return { value: app.revisions.map((x) => ({ name: x.name, properties: { template: { containers: [{ image: x.image }] }, createdTime: new Date(x.at).toISOString(), trafficWeight: app.traffic.find((t) => t.revisionName === x.name)?.weight ?? 0 } })) };
 		if (r.method === "GET") return { name, properties: { configuration: { activeRevisionsMode: "Multiple", ingress: { traffic: app.traffic } } } };
 		if (r.method !== "PATCH") throw new ArmError(405, "MethodNotAllowed");
 		const p = (r.body as { properties?: { template?: { revisionSuffix?: string; containers?: { image: string }[] }; configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] } } } }).properties ?? {};

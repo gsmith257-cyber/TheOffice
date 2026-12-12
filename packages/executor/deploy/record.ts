@@ -9,6 +9,9 @@ import { newId } from "../../core/ids.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
 
+const rolledBack = async (c: pg.ClientBase, release: string): Promise<boolean> =>
+	Boolean((await c.query("select from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [release])).rowCount);
+
 export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (r: Recorded) => Promise<void> {
 	return async (r) => {
 		const c = await cfg.pool.connect();
@@ -16,6 +19,12 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			await c.query("begin");
 			await c.query("select lock_chain_heads()");
 			const p = r.payload;
+			// Two rollbacks that passed their call rows before either recorded switch to the same revision; the second
+			// records nothing.
+			if (r.type === "release.rolled_back" && (await rolledBack(c, String(p.action_request)))) {
+				await c.query("commit");
+				return;
+			}
 			if (r.type === "ci.read" && p.pipeline !== null)
 				await c.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, $3, $4, $5, $6, $7)", [r.business, p.commit, p.pipeline, p.status, p.green, JSON.stringify(p.jobs), p.at]);
 			if (r.type === "fix.read")
@@ -52,6 +61,10 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 		try {
 			await c.query("begin");
 			await c.query("select lock_chain_heads()");
+			if (!x.claim && (await rolledBack(c, x.request))) {
+				await c.query("rollback");
+				return "already_rolled_back";
+			}
 			const payload = { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), operation: x.operation, call_sha256: x.call_sha256 };
 			await c.query("select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), cfg.entity, x.business, payload]);
 			if (x.claim) {

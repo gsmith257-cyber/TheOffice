@@ -34,7 +34,7 @@ type Release = ActionOf<"deploy.release">;
 export type AppRef = { subscription: string; group: string; app: string };
 export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read" | "fix.read"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
-export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | ReleaseRefusal;
+export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | ReleaseRefusal;
 // One traffic switch's provider.called row; `claim` is the release's capability, null for a rollback.
 export type Called = { business: BusinessId; request: string; operation: string; call_sha256: string; claim: { capability: string; nonce: string } | null };
 export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | ClaimRefusal;
@@ -67,6 +67,13 @@ export function deployer(cfg: {
 	const live = async (r: AppRef): Promise<string> => {
 		const got = (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number }[] } } } };
 		return got.properties?.configuration?.ingress?.traffic?.find((t) => t.weight === 100)?.revisionName ?? "";
+	};
+	// The app's revisions, and the one that takes all of its traffic, or null while traffic is split, from each revision's
+	// trafficWeight (Revision in @azure/arm-appcontainers: "Traffic weight assigned to this revision", read 12 December 2026).
+	const revisionsOf = async (r: AppRef): Promise<{ names: string[]; serving: string | null }> => {
+		const got = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string; properties?: { trafficWeight?: number } }[] };
+		const value = got.value ?? [];
+		return { names: value.map((x) => x.name), serving: value.find((x) => x.properties?.trafficWeight === 100)?.name ?? null };
 	};
 
 	// The commit's CI as GitLab reports it now, recorded for control's checks.
@@ -109,8 +116,7 @@ export function deployer(cfg: {
 		if (refused) return { ok: false, reason: "refused_by_control", detail: refused };
 		if (!(await readCi(a.business, a.commit)).green) return { ok: false, reason: "ci_not_green" };
 		const r = ref(a.business, a.app);
-		const revisions = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string }[] };
-		const names = (revisions.value ?? []).map((x) => x.name);
+		const { names } = await revisionsOf(r);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
 		if (!names.includes(a.rollback ?? "")) return { ok: false, reason: "no_rollback_revision", detail: `${a.rollback} is no revision of ${a.app}` };
 		const call = switchTo(r, a.revision, v.value.idempotency_key);
@@ -126,8 +132,17 @@ export function deployer(cfg: {
 		const d = await cfg.deployedOf(x.release);
 		if (!d || d.business !== x.business) throw new Error(`no release ${x.release} of ${x.business} to roll back`);
 		if (d.rolled_back_to !== null) return { revision: d.rolled_back_to };
-		const call = switchTo(ref(d.business, d.app), d.rollback, `${x.release}:rollback`);
-		await cfg.called({ business: d.business, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null });
+		// Only the release that serves is rolled back: traffic on any other revision means a later release or an earlier
+		// rollback moved it, and switching it back to this release's rollback would undo that.
+		const r = ref(d.business, d.app);
+		const { serving } = await revisionsOf(r);
+		if (serving !== d.revision) throw new Error(`not_live: ${x.release}'s revision ${d.revision} is not the one serving ${d.app}, ${serving ?? "none (traffic is split)"}`);
+		const call = switchTo(r, d.rollback, `${x.release}:rollback`);
+		// A rollback claims no capability: its call row is refused only when the release's rollback is already recorded,
+		// a rollback that ran since this one read the release. That is done, not refused: answer with its revision.
+		const refused = await cfg.called({ business: d.business, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null });
+		if (refused === "already_rolled_back") return { revision: d.rollback };
+		if (refused) throw new Error(`${refused}: the rollback of ${x.release} was refused`);
 		await cfg.arm(call);
 		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, capability: d.capability, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
 		return { revision: d.rollback };

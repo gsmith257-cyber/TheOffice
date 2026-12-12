@@ -519,11 +519,12 @@ async function broken(x: Awaited<ReturnType<typeof fixed>>) {
 
 // The executor's deployer over the venture's fakes, with `gitlab` in front of the fake GitLab.
 type Recheck = Parameters<typeof deployer>[0]["recheck"];
-const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.glSend, recheck?: Recheck) =>
+const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.glSend, recheck?: Recheck, over: Partial<Parameters<typeof deployer>[0]> = {}) =>
 	deployer({
 		arm: direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false }), gitlab, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: v.w.clock.now,
 		recheck: recheck ?? (async (y) => (await s.control.query("select release_refusal($1::jsonb) as why", [y])).rows[0].why),
 		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity: v.entity }), record: deliveryRecord({ pool: executor, entity: v.entity }),
+		...over,
 	});
 
 test("G-60 at the claim: an S1 filed after the executor's recheck and before the switch stops the release", async () => {
@@ -641,4 +642,65 @@ test("N1: a run that stops after filing one check's ticket records no row, and t
 	assert.deepEqual(next.failed, [`${business}/page_loads`, `${business}/checkout`]);
 	assert.equal(next.tickets.length, 1, "page_loads keeps the ticket the stopped run filed; checkout files its own");
 	assert.equal(Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count), 2);
+});
+
+test("N2: the live release is the latest one recorded and not rolled back, whatever instant the run names", async () => {
+	const x = await fixed();
+	const { v, fix } = x;
+	const { entity, business, role } = v;
+	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
+	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
+	v.w.clock.advance(60_000);
+	assert.deepEqual((await v.hourly()).failed, []);
+	done(await v.d.verify({ entity, ticket: x.first, by: role.qa, check: { passed: true, on: x.r1.request }, at: v.now() }));
+	const badSite = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
+	const bad = await v.change(badSite);
+	v.apps.sites.set("registry.office.internal/qha:bad", badSite);
+	assert.equal((await v.dep.preview({ business, app: APP, commit: bad, image: "registry.office.internal/qha:bad" })).ok, true);
+	done(await v.rel.checkPreview({ entity, business, commit: bad, revision: revisionOf(APP, bad), by: role.qa, passed: true, findings: [], at: v.now() }));
+	const r2 = await v.approve({ commit: bad, image: "registry.office.internal/qha:bad", rollback: revisionOf(APP, fix), fixes: [] });
+	v.w.clock.advance(5 * 60_000);
+	// control's clock is a minute behind the executor's: the run names an instant before r2's record, and its checks see
+	// r2's site.
+	const runAt = new Date(v.w.clock.now() - 60_000).toISOString();
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const out = await v.rel.hourly({ entity, at: runAt, sites: async () => [{ business, results: await v.live() }] });
+	assert.deepEqual(out.rolled_back, [r2.request], "r2 serves, so the run judges r2, not r1");
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});
+
+test("N2: a run recorded after a release checks it, even at the release's own instant, so a failure more than an hour later rolls nothing back", async () => {
+	const x = await fixed();
+	const { v } = x;
+	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
+	assert.equal((await s.admin.query("select payload ->> 'at' as at from event where type = 'release.deployed' and payload ->> 'action_request' = $1", [x.r1.request])).rows[0].at, v.now(), "the run's instant is the release's");
+	assert.deepEqual((await v.hourly()).failed, []);
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') });
+	v.w.clock.advance(61 * 60_000);
+	const late = await v.hourly();
+	assert.deepEqual([late.failed, late.rolled_back], [[`${v.business}/checkout`], []]);
+});
+
+test("N2: the executor's rollback refuses not_live unless the release's revision takes the app's traffic, and sends nothing", async () => {
+	const { v, r1, r2, bad } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const sent = v.switches();
+	await assert.rejects(v.dep.rollback({ business: v.business, release: r1.request, check: "checkout", at: v.now() }), /not_live/);
+	assert.equal(v.switches(), sent);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r1.request])).rows[0].count), 0);
+});
+
+test("N2: a rollback that finds its release already rolled back when it records its call sends nothing and answers with the revision", async () => {
+	const { v, fix, bad, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const stale = await deployedOf(executor, r2.request);
+	assert.deepEqual(await v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf(APP, fix) });
+	// A second rollback read the release before the first recorded it, and finds the release's revision serving.
+	v.apps.apps.get(APP)!.traffic = [{ revisionName: revisionOf(APP, bad), weight: 100 }];
+	const sent = v.switches();
+	const late = deployerOf(v, v.w.glSend, undefined, { deployedOf: async () => stale });
+	assert.deepEqual(await late.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf(APP, fix) });
+	assert.equal(v.switches(), sent, "the second rollback sends nothing");
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r2.request])).rows[0].count), 1);
 });

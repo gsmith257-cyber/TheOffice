@@ -73,6 +73,8 @@ create table synthetic_run (
 	ran_at timestamptz not null,
 	ticket text references ticket,
 	rolled_back text,
+	-- The venture's live release when the run began, which the run checked: a release no row names is unchecked.
+	release text,
 	check (passed = (evidence is null))
 );
 create index synthetic_run_business on synthetic_run (business, ran_at);

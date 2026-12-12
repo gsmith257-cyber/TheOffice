@@ -95,24 +95,22 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		}
 	}
 
-	// The release a failure rolls back: the venture's latest release.deployed not yet rolled back, either within the hour
-	// before the check or unchecked, so a missed hourly run still checks it. A release is unchecked until a run of the
-	// venture's checks comes while it serves: a run after it with no later release deployed before the run and not yet
-	// rolled back by then. A release at the run's own time counts as after the run, and a rollback at it as after its
-	// checks. So a release a later one hid, live again after that one's rollback, is judged by the next run.
-	async function recentRelease(business: string, at: string): Promise<string | null> {
+	// The venture's live release when the run began: its latest release.deployed by record order, up to the run's
+	// horizon, the last event recorded before its checks ran, that is not rolled back. No instant of the executor's is
+	// compared with the run's to choose it. A failure rolls it back when it is within the hour before the run or unchecked:
+	// no recorded run named it as its live release, so a missed hourly run, or a run that stopped before recording its
+	// checks, leaves it for the next run. A release a later one hid, live again after that one's rollback, is unchecked
+	// until a run names it.
+	async function liveRelease(business: string, at: string, horizon: string): Promise<{ release: string; judge: boolean } | null> {
 		const r = await pool.query(
-			`with deployed as (
-				select d.seq, d.payload ->> 'action_request' as release, (d.payload ->> 'at')::timestamptz as at,
-					(select min((b.payload ->> 'at')::timestamptz) from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request') as rolled_at
-				from event d where d.business = $1 and d.type = 'release.deployed' and (d.payload ->> 'at')::timestamptz <= $2::timestamptz
-			), live as (select * from deployed where rolled_at is null order by seq desc limit 1)
-			select l.release from live l where l.at > $2::timestamptz - interval '1 hour'
-				or not exists (select from synthetic_run s where s.business = $1 and s.ran_at > l.at and s.ran_at < $2::timestamptz
-					and not exists (select from deployed n where n.seq > l.seq and n.at < s.ran_at and (n.rolled_at is null or n.rolled_at >= s.ran_at)))`,
-			[business, at],
+			`select d.payload ->> 'action_request' as release, (d.payload ->> 'at')::timestamptz > $2::timestamptz - interval '1 hour'
+				or not exists (select from synthetic_run s where s.business = $1 and s.release = d.payload ->> 'action_request') as judge
+			from event d where d.business = $1 and d.type = 'release.deployed' and d.seq <= $3
+				and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
+			order by d.seq desc limit 1`,
+			[business, at, horizon],
 		);
-		return r.rows[0]?.release ?? null;
+		return r.rows[0] ? { release: r.rows[0].release, judge: r.rows[0].judge === true } : null;
 	}
 
 	// A synthetic check's ticket: an S1, which names what the check breaks or checkout, for a check at S1 or a failure
@@ -158,9 +156,10 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	async function hourly(x: { entity: string; at: string; sites: Sites }): Promise<{ failed: string[]; rolled_back: string[]; tickets: string[] }> {
 		const out = { failed: [] as string[], rolled_back: [] as string[], tickets: [] as string[] };
 		const errors: string[] = [];
+		const horizon = String((await pool.query("select coalesce(max(seq), 0) as seq from event")).rows[0].seq);
 		for (const site of await x.sites(x.at)) {
 			try {
-				await checkSite(x, site, out);
+				await checkSite({ ...x, horizon }, site, out);
 			} catch (e) {
 				errors.push(`${site.business}: ${e instanceof Error ? e.message : String(e)}`);
 			}
@@ -173,9 +172,10 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	// check rolls it back, and a later failing check files or keeps its own ticket. Tickets are filed as the checks are
 	// judged, and the run's rows are recorded together at the end, so a run that stops first, its rollback refused or
 	// control down, records no check: its release stays unchecked and the next run judges it again.
-	async function checkSite(x: { entity: string; at: string }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
+	async function checkSite(x: { entity: string; at: string; horizon: string }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
 		out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
-		let release = await recentRelease(site.business, x.at);
+		const live = await liveRelease(site.business, x.at, x.horizon);
+		let release = live?.judge ? live.release : null;
 		const rows: { r: CheckResult; ticket: string | null; rolled: string | null }[] = [];
 		for (const r of site.results) {
 			const def = cfg.checks.find((d) => d.name === r.check);
@@ -206,7 +206,7 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		try {
 			await c.query("begin");
 			for (const { r, ticket, rolled } of rows) {
-				await c.query("insert into synthetic_run (business, check_name, passed, evidence, ran_at, ticket, rolled_back) values ($1, $2, $3, $4, $5, $6, $7)", [site.business, r.check, r.passed, r.passed ? null : JSON.stringify(r.evidence ?? {}), x.at, ticket, rolled]);
+				await c.query("insert into synthetic_run (business, check_name, passed, evidence, ran_at, ticket, rolled_back, release) values ($1, $2, $3, $4, $5, $6, $7, $8)", [site.business, r.check, r.passed, r.passed ? null : JSON.stringify(r.evidence ?? {}), x.at, ticket, rolled, live?.release ?? null]);
 				await event(c, "synthetic.checked", x.entity, site.business, { check: r.check, passed: r.passed, ticket, rolled_back: rolled }, null);
 			}
 			await c.query("commit");
@@ -222,6 +222,6 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	const lastPass = async (business: string, check: string): Promise<string | null> =>
 		(await pool.query("select id from synthetic_run where business = $1 and check_name = $2 and passed order by id desc limit 1", [business, check])).rows[0]?.id?.toString() ?? null;
 
-	return { checkPreview, hourly, recentRelease, lastPass };
+	return { checkPreview, hourly, liveRelease, lastPass };
 }
 export type Releases = ReturnType<typeof releases>;
