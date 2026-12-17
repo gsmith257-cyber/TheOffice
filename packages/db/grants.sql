@@ -191,9 +191,18 @@ grant select, insert on table journal_entry to office_control;
 grant select on table key_result to office_console;
 grant select, insert on table key_result to office_control;
 grant select on table key_result to office_runner;
+grant select on table library_instance to office_console;
+grant select, insert on table library_instance to office_control;
+grant select on table library_instance to office_runner;
 grant select on table library_item to office_console;
 grant select, insert on table library_item to office_control;
 grant select on table library_item to office_runner;
+grant select, insert on table library_search to office_control;
+grant select on table library_update to office_console;
+grant select, insert, update (superseded_by) on table library_update to office_control;
+grant select on table library_version to office_console;
+grant select, insert, update (status, reviewer, counsel, approved_at, withdrawn_reason, policy_reviewer) on table library_version to office_control;
+grant select on table library_version to office_runner;
 grant select on table mail_body to office_console;
 grant select, insert on table mail_body to office_control;
 grant select on table mail_body to office_executor;
@@ -311,7 +320,7 @@ grant select, insert on table task_acceptance to office_control;
 grant select on table task_report to office_console;
 grant select, insert on table task_report to office_control;
 grant select on table task_type to office_console;
-grant select, insert on table task_type to office_control;
+grant select, insert, update (reusable_kind) on table task_type to office_control;
 grant select on table task_type to office_runner;
 grant select on table task_type_state to office_console;
 grant select, insert, update (level, level_runs, level_accepted, incident, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
@@ -353,6 +362,9 @@ grant execute on function append_events to office_control;
 grant execute on function objective_verdict to office_control;
 grant execute on function checkout_held to office_console, office_control;
 grant execute on function purge_general_events to office_audit;
+grant execute on function library_search_problem to office_control;
+grant execute on function library_files_pinned to office_control;
+grant execute on function library_update_problem to office_control;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),

@@ -19,10 +19,14 @@
 		"jobs.list": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/jobs", "query": { "scope": null, "per_page": "100" } },
 		"merge_requests.list": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/merge_requests", "query": { "state": null, "per_page": "100" } },
 		"pipelines.list": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/pipelines", "query": { "per_page": "100" } },
-		"version.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/version" }
+		"version.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/version" },
+		"library.tags.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags/{tag}" },
+		"library.tags.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tags" },
+		"library.protected_tags.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags" },
+		"library.protected_tags.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags/{tag}" }
 	},
 	"data_classes": ["business_internal"],
-	"auth": { "method": "a group access token of the ventures group with the Owner role, sent in the PRIVATE-TOKEN header", "secrets": ["platform/gitlab-automation-token"], "scopes": ["api", "create_runner"] },
+	"auth": { "method": "a group access token of the ventures group with the Owner role, sent in the PRIVATE-TOKEN header; the library group's operations send the library group's own group access token, with the Maintainer role and the api scope", "secrets": ["platform/gitlab-automation-token", "platform/gitlab-library-token"], "scopes": ["api", "create_runner"] },
 	"automated_access": { "allowed": true, "clause": "the company's own instance of GitLab Community Edition, MIT Expat outside ee/ and jh/, terms case case_gitlab_ce_mit", "checked_on": "2026-12-11" },
 	"price": "self-hosted: the VM, disk, network and backup storage of spec/provisioning/company-gitlab.json, $31.66 a month on demand at East US list prices read 29 November 2026",
 	"rate_limits": "the instance's own settings; the executor is its only standing API client",
@@ -36,9 +40,10 @@
 		"the operator deploys infra/gitlab/main.json through the company change plan, as docs/runbooks/gitlab.md says",
 		"the owner adds the break-glass SSH public key, signs in once through Azure Bastion, and confirms in the console, which sets owner_recoverable_verified_at",
 		"the operator creates the ventures group and a group access token with the Owner role and the api and create_runner scopes, and stores it in the executor's platform vault scope as platform/gitlab-automation-token",
-		"the operator runs the Live steps of docs/runbooks/gitlab.md and records each result"
+		"the operator runs the Live steps of docs/runbooks/gitlab.md and records each result",
+		"the operator creates the library group and a group access token on it with the Maintainer role and the api scope, and stores it in the executor's platform vault scope as platform/gitlab-library-token"
 	],
-	"expiry": "the group access token expires within GitLab's 365-day maximum; the operator rotates it before then",
-	"revocation": "revoke the group access token in the ventures group's settings, or remove the VM",
+	"expiry": "each group access token, the ventures group's and the library group's, expires within GitLab's 365-day maximum; the operator rotates each before then",
+	"revocation": "revoke the ventures group's access token in its settings and the library group's access token in the library group's settings, or remove the VM",
 	"recovery": "the owner's SSH key through Azure Bastion, then gitlab-rails on the VM"
 }

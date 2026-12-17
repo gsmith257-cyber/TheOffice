@@ -10,9 +10,10 @@
 import type pg from "pg";
 import { type Receiver, openCheckout as stripeCheckout, Unsent } from "../../connectors/processor/receive.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { type LegalInstance, legalInstances, withdrawnLegal } from "../library/library.ts";
 import { CHECKS } from "./checks.ts";
 import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
-import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
+import { loadLibrary, sha256 as templateSha, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { evaluate, type Failure, IN_FORCE, LAUNCH, type Playbooks, passedUnder, ref } from "./playbook.ts";
 import { type Offer, offerDigest, type Venture } from "./venture.ts";
 
@@ -40,12 +41,28 @@ async function launchCase(c: pg.Pool | pg.PoolClient, o: Offer, digest: string):
 
 export type LaunchRun = { case: string; digest: string; passed: boolean; failures: Failure[] };
 
+// The offer's digest, which also covers the business's legal library instances, each item, version and file SHA-256
+// (docs/spec/19-company-library.md#versions-and-instances), so recording another version is another launch. With no
+// instance it is the offer's own digest.
+async function digestOf(q: pg.Pool | pg.PoolClient, o: Offer): Promise<{ digest: string; legal: LegalInstance[] }> {
+	const legal = await legalInstances(q, o.business);
+	const library = legal.map((x) => ({ item: x.item, version: x.version, files: x.files }));
+	return { digest: offerDigest(LIB, legal.length ? ({ ...o, library } as Offer) : o), legal };
+}
+
 // One gate run, named `rehearsal`, in the rehearsal environment: the processor connector in test mode. The case for the
 // digest opens on the first run and reopens for each later one, so every run is its own decision.
 export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Venture, rehearsal: string, at: Instant): Promise<LaunchRun> {
 	if (r.environment !== "development") throw new Error(`not_rehearsal: a gate run passes only in the rehearsal environment, not ${r.environment}`);
-	const digest = offerDigest(LIB, v.offer);
+	const { digest, legal } = await digestOf(pool, v.offer);
 	const { applied, failures } = evaluate(v, LIB, IN_FORCE);
+	// A recorded library version names the template file it renders by path: its SHA-256 must be the text rendered.
+	for (const id of [...new Set(Object.values(v.offer.documents).map((d) => d.template))].sort()) {
+		const t = LIB.templates.get(id)!;
+		for (const x of legal)
+			for (const f of x.files)
+				if (f.path === `playbooks/${t.file}` && f.sha256 !== templateSha(t.text)) failures.push({ check: t.check as Failure["check"], playbook: "library", reason: `library_template_mismatch: ${x.item}@${x.version} pins ${f.path} at ${f.sha256}` });
+	}
 	const cites = [...new Set(applied.flatMap((a) => IN_FORCE.launch.find((p) => p.id === a.playbook)?.cites ?? []))].sort();
 	const review_on = dayAfter(at, LAUNCH_REVIEW_DAYS, ctx.tz);
 	return tx(pool, async (c) => {
@@ -63,11 +80,13 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 
 // Why checkout and campaigns for this offer are refused now under the playbooks in force; empty when they may run.
 export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Receiver["environment"], pbs: Playbooks = IN_FORCE): Promise<string[]> {
-	const digest = offerDigest(LIB, o);
+	const { digest, legal } = await digestOf(pool, o);
 	const pass = await launchCase(pool, o, digest);
 	const ran = pass?.state === "decided" && pass.outcome === "allow" ? passedUnder(pass.launch, digest) : [];
 	const due = pbs.launch.filter((p) => CHECKS[p.check].applies(o));
 	const out = due.filter((p) => !ran.includes(ref(p))).map((p) => `no_pass:${p.check}`);
+	// G-83: a legal document the venture uses on a withdrawn library version holds checkout and campaigns until it moves.
+	for (const x of withdrawnLegal(legal)) out.push(`library_withdrawn:${x}`);
 	if (environment === "production") {
 		for (const id of [...new Set(due.flatMap((p) => p.cites))].sort()) if (!sourceConfirmed(LIB.sources.get(id)!)) out.push(`unconfirmed_source:${id}`);
 		for (const id of [...new Set(Object.values(o.documents).map((d) => d.template))].sort()) if (!templateConfirmed(LIB.templates.get(id)!)) out.push(`unconfirmed_template:${id}`);
