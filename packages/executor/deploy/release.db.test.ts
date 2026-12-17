@@ -1309,3 +1309,39 @@ test("SF1: a preview run whose answer was lost holds the app; a rerun goes once 
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
+
+const previewRows = async (business: string, revision: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and business = $1 and payload ->> 'preview' = $2", [business, revision])).rows[0].count);
+
+test("SF2: a preview of a commit whose revision exists with another image is refused by name, with no row and no write, and the rollback goes", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3");
+	const rev = revisionOf(APP, c3.commit);
+	const rows = await previewRows(v.business, rev);
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.preview({ business: v.business, app: APP, commit: c3.commit, image: `${c3.image}-rebuilt` }), { ok: false, reason: "revision_image_conflict", detail: `${rev} exists with another image` });
+	assert.equal(await previewRows(v.business, rev), rows, "no provider.called row");
+	assert.equal(v.switches(), sent, "no write");
+	await v.age(10 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});
+
+test("SF2: a revision write refused as a suffix conflict, made after the preview read the revisions, is settled because no revision has its image", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const rev = revisionOf(APP, c3.commit);
+	// Another image takes the revision's name between the preview's read and its write, so the provider answers 400.
+	const arm = armOf(v);
+	const raced = deployerOf(v, v.w.glSend, undefined, {
+		arm: async (c) => {
+			if (c.key === `${rev}:revision`) v.apps.apps.get(APP)!.revisions.push({ name: rev, image: `${c3.image}-other`, at: v.w.clock.now() });
+			return arm(c);
+		},
+	});
+	await assert.rejects(raced.preview({ business: v.business, app: APP, ...c3 }), /400/);
+	assert.deepEqual((await writeFailed(v.business)).map((p) => [p.preview, p.status]), [[rev, 400]]);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});

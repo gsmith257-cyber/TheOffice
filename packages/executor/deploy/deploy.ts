@@ -50,7 +50,7 @@ export type Called = { business: BusinessId; app: string; operation: string; cal
 	| { request: string; claim: { capability: string; nonce: string } | null; check?: string }
 	| { preview: string; connector: string; run: string }
 );
-export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | ClaimRefusal;
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
 export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null; rollback_called: boolean };
@@ -86,12 +86,13 @@ export function deployer(cfg: {
 		return got.properties?.configuration?.ingress?.traffic ?? [];
 	};
 	const live = async (r: AppRef): Promise<string> => (await trafficOf(r)).find((t) => t.weight === 100)?.revisionName ?? "";
-	// The app's revisions, and the one that takes all of its traffic, or null while traffic is split, from each revision's
-	// trafficWeight (Revision in @azure/arm-appcontainers: "Traffic weight assigned to this revision", read 12 December 2026).
-	const revisionsOf = async (r: AppRef): Promise<{ names: string[]; serving: string | null }> => {
-		const got = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string; properties?: { trafficWeight?: number } }[] };
+	// The app's revisions with each one's image, and the one that takes all of its traffic, or null while traffic is split,
+	// from each revision's template and trafficWeight (Revision in @azure/arm-appcontainers: "Traffic weight assigned to
+	// this revision", read 12 December 2026).
+	const revisionsOf = async (r: AppRef): Promise<{ names: string[]; images: Map<string, string | null>; serving: string | null }> => {
+		const got = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string; properties?: { trafficWeight?: number; template?: { containers?: { image?: string }[] } } }[] };
 		const value = got.value ?? [];
-		return { names: value.map((x) => x.name), serving: value.find((x) => x.properties?.trafficWeight === 100)?.name ?? null };
+		return { names: value.map((x) => x.name), images: new Map(value.map((x) => [x.name, x.properties?.template?.containers?.[0]?.image ?? null])), serving: value.find((x) => x.properties?.trafficWeight === 100)?.name ?? null };
 	};
 	// A write the provider refused, settled: a 4xx answer, which did nothing, as executor.ts reads one (G-16), and a
 	// read-back that shows no effect, so its row has its outcome and the app takes its next write. Any other error, or a
@@ -134,9 +135,14 @@ export function deployer(cfg: {
 		const r = ref(x.business, x.app);
 		const revision = revisionOf(x.app, x.commit);
 		const run = randomUUID();
+		// A revision of that name with another image, such as a rebuilt image of a previewed commit, makes the revision
+		// write a suffix conflict that changes nothing, so it is refused by name before any row or write.
+		const had = (await revisionsOf(r)).images.get(revision);
+		if (had !== undefined && had !== x.image) return { ok: false, reason: "revision_image_conflict", detail: `${revision} exists with another image` };
 		// Each write commits its provider.called row first and is refused while another write to the app is in flight. The
 		// preview is in flight from its first row, so the revision serving, read after it, is still serving when the
-		// traffic write keeps it at 100. A refused write whose effect, the revision or its label, is absent is settled.
+		// traffic write keeps it at 100. A refused write whose effect, the revision with this image or its label, is absent
+		// is settled.
 		const write = async (call: Call, noEffect: () => Promise<boolean>): Promise<ClaimRefusal | null> => {
 			const call_sha256 = callDigest(call);
 			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), run, operation: call.operation, call_sha256 });
@@ -149,7 +155,7 @@ export function deployer(cfg: {
 			}
 			return null;
 		};
-		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`), async () => !(await revisionsOf(r)).names.includes(revision));
+		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`), async () => (await revisionsOf(r)).images.get(revision) !== x.image);
 		if (made) return { ok: false, reason: made };
 		const current = await live(r);
 		const labelled = await write(
