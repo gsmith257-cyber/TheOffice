@@ -16,7 +16,7 @@ import { closePeriod, pair, postEntry } from "../control/ledger/ledger.ts";
 import type { IsoDate } from "../control/ledger/statement.ts";
 import type { LegalEntityId, RoleId } from "../core/ids.ts";
 import { closeArchive, closeArchives } from "./close.ts";
-import { explained, type FeedSource, reconcile } from "./reconcile.ts";
+import { explained, type FeedSource, gapFeed, LAUNCH_GAPS, reconcile } from "./reconcile.ts";
 import { breakName, dbLog, segmentName, verifyAll, writeSegments } from "./trail.ts";
 import { blobTranscripts, CitationRefused, purgeTranscripts, readTranscript, recordCitation, recordHold, recordRelease, transcriptName } from "./transcripts.ts";
 
@@ -263,16 +263,41 @@ test("control's watchdog and the console read a break as open until the chain ve
 	const early = newId("hold");
 	await hold("hold.placed", early);
 	await nextSecond();
-	const feed: FeedSource = { connector: "processor", read: async () => ({ connector: "processor", effects: [{ connector: "processor", provider: "stripe", kind: "charge", ref: "ch_a", at: new Date().toISOString(), amount_cents: 500 }] }) };
+	const feed: FeedSource = { connector: "processor", read: async () => ({ connector: "processor", effects: [{ connector: "processor", provider: "stripe", kind: "refund", ref: "re_a", at: new Date().toISOString(), amount_cents: 500 }] }) };
 	await reconcile({ db: s.audit, entity: s.entity }, [feed], new Date(Date.now() - 86_400_000), new Date());
-	assert.deepEqual((await open()).unexplained.map((u) => u.ref), ["stripe:ch_a"]);
+	assert.deepEqual((await open()).unexplained.map((u) => u.ref), ["stripe:re_a"]);
 	await hold("hold.released", early);
-	assert.deepEqual((await open()).unexplained.map((u) => u.ref), ["stripe:ch_a"], "a hold placed before the effect does not answer it");
+	assert.deepEqual((await open()).unexplained.map((u) => u.ref), ["stripe:re_a"], "a hold placed before the effect does not answer it");
 	const later = newId("hold");
 	await nextSecond();
 	await hold("hold.placed", later);
 	await hold("hold.released", later);
 	assert.deepEqual((await open()).unexplained, [], "the release of a treasury hold placed after it closes the effect");
+});
+
+test("G-71: the processor's and the mailbox's feeds are read, not gaps; a kind the trail cannot explain yet is a gap, never unexplained", async () => {
+	assert.deepEqual(Object.keys(LAUNCH_GAPS), ["sendgrid"], "only SendGrid's adapter lacks a window read");
+	const now = new Date();
+	const at = now.toISOString();
+	const effect = (connector: string, provider: string, kind: string, ref: string) => ({ connector, provider, kind, ref, at, amount_cents: null });
+	const read = (connector: string, effects: ReturnType<typeof effect>[]): FeedSource => ({ connector, read: async () => ({ connector, effects }) });
+	const feeds = [
+		...Object.keys(LAUNCH_GAPS).map(gapFeed),
+		read("con_stripe_g71", [effect("con_stripe_g71", "stripe", "charge", "ch_g71a"), effect("con_stripe_g71", "stripe", "charge", "ch_g71b"), effect("con_stripe_g71", "stripe", "payout", "po_g71"), effect("con_stripe_g71", "stripe", "refund", "re_g71")]),
+		read("con_mail_g71", [effect("con_mail_g71", "m365-mail", "sent", "message:person-g71")]),
+	];
+	const r = await reconcile({ db: s.audit, entity: s.entity }, feeds, new Date(now.getTime() - 86_400_000), new Date(now.getTime() + 1_000));
+	assert.deepEqual(r.unexplained.map((e) => `${e.provider}:${e.ref}`).sort(), ["m365-mail:message:person-g71", "stripe:re_g71"]);
+	assert.deepEqual(
+		r.gaps.map((g) => [g.connector, g.gap.replace(/:.*/, "")]),
+		[
+			["sendgrid", "Email Activity's message list takes at most 1000 messages a request and offers no next page, filters by a message's last event time rather than when it was sent, and lists no message's unique_args, so a window read can neither page a day's send log nor name a send by the key its receipt holds"],
+			["con_stripe_g71", "2 stripe charge effects not reconciled"],
+			["con_stripe_g71", "1 stripe payout effect not reconciled"],
+		],
+	);
+	const recorded = (await s.audit.query("select external_ref from event where type = 'effect.unexplained' and external_ref like '%g71%' order by 1")).rows.map((x) => x.external_ref);
+	assert.deepEqual(recorded, ["m365-mail:message:person-g71", "stripe:re_g71"], "no gapped kind is recorded unexplained");
 });
 
 test("an effect is explained only once the trail also holds a provider.called row for its capability", async () => {

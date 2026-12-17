@@ -12,7 +12,8 @@
 		"draft.update": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}" },
 		"draft.send": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}/send" },
 		"sent.lookup": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/sentitems/messages", "query": { "$filter": null } },
-		"drafts.lookup": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/drafts/messages", "query": { "$filter": null, "$expand": null } },
+		"sent.window": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/sentitems/messages", "query": { "$filter": null, "$select": null, "$expand": null, "$top": "100", "$skip": null } },
+		"drafts.lookup":{ "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/drafts/messages", "query": { "$filter": null, "$expand": null } },
 		"draft.delete": { "effect": "write", "method": "DELETE", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/drafts/messages/{message}" },
 		"subscription.create": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions" },
 		"subscription.renew": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions/{subscription}" }
@@ -26,7 +27,7 @@
 	"approvals": ["mail.send"],
 	"audit_fields": ["provider_ref"],
 	"usage_feed": { "none": "the mailbox is part of the owner's plan, so there is no per-use subscription to idle out" },
-	"effects_feed": { "operation": "messages.delta" },
+	"effects_feed": { "operation": "sent.window" },
 	"account": { "owner_login": "the owner's tenant admin", "recovery_email": "an owner address outside the tenant", "owner_recoverable_verified_at": null },
 	"bootstrap_steps": [
 		"the owner creates the business's shared mailbox and sets its scoping custom attribute",

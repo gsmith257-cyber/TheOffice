@@ -7,7 +7,7 @@ import type { Action, Restore } from "@theoffice/core/authority/action.ts";
 import { disputeWindowProblem, liveProblems, type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
 import { parsePolicy, type Policy } from "@theoffice/core/treasury/policy.ts";
 import { type Call, Disallowed, guard, NoResponse, requestFor, urlOf } from "@theoffice/executor/connector.ts";
-import { FakeStripe } from "./fake.ts";
+import { FakeStripe, fee } from "./fake.ts";
 import { daysAfter, disputeHoldback, refundHoldback } from "./holdback.ts";
 import { list, type Receiver, receive } from "./receive.ts";
 import { checkoutCall, idsOf, KEY_FIELD, MANIFEST, nextPage, pauseCalls, resumeCalls, Stripe } from "./stripe.ts";
@@ -88,6 +88,47 @@ test("a list continues from its last item until Stripe says it has no more, and 
 		["", `&starting_after=${fake.txns[1]?.id}`, `&starting_after=${fake.txns[3]?.id}`].map((q) => `https://api.stripe.com/v1/balance_transactions?limit=100${q}`),
 	);
 	await assert.rejects(list(through(2), { ...first, query: {} }), /more than 2 pages/);
+});
+
+test("G-71: the effects feed reads the window's balance transactions to the last page, as charges, refunds and payouts named by their source", async () => {
+	let now = Date.parse("2026-12-16T08:00:00Z");
+	const fake = new FakeStripe("whsec_test", () => now);
+	fake.pageSize = 2;
+	const hour = (h: number) => Date.parse("2026-12-16T00:00:00Z") + h * 3_600_000;
+	now = hour(8);
+	fake.pay(1000);
+	now = hour(9);
+	const sale = fake.pay(2000).charge;
+	now = hour(10);
+	const dashboard = fake.pay(3000, "US", "").charge;
+	now = hour(11);
+	const refund = (await fake.send(requestFor(m, { operation: "refund", params: {}, query: {}, body: { charge: sale, amount: 500, metadata: { [KEY_FIELD]: "req_a" } }, key: "req_a" }, "k"))) as { id: string };
+	now = hour(12);
+	const payout = fake.payout().payout;
+	now = hour(14);
+	const later = fake.pay(4000).charge;
+	const feed = new Stripe().effects;
+	const effects: unknown[] = [];
+	const calls: Call[] = [];
+	for (let c: Call | null = feed.window(new Date(hour(9)).toISOString(), new Date(hour(13)).toISOString()); c; ) {
+		calls.push(c);
+		const page = feed.read(c, await fake.send(requestFor(m, c, "k")));
+		effects.push(...page.effects);
+		c = page.next;
+	}
+	const iso = (h: number) => new Date(hour(h)).toISOString();
+	assert.deepEqual(effects, [
+		{ kind: "charge", ref: sale, at: iso(9), amount_cents: 2000 },
+		{ kind: "charge", ref: dashboard, at: iso(10), amount_cents: 3000 },
+		{ kind: "refund", ref: refund.id, at: iso(11), amount_cents: 500 },
+		{ kind: "payout", ref: payout, at: iso(12), amount_cents: 6000 - fee(1000) - fee(2000) - fee(3000) - 500 },
+		// Stripe's list takes no upper bound the manifest allows, so the read runs to the newest; readEffects cuts at until.
+		{ kind: "charge", ref: later, at: iso(14), amount_cents: 4000 },
+	]);
+	assert.equal(calls.length, 3, "five transactions at two a page, read to the last page");
+	assert.deepEqual(calls[0]?.query, { "created[gte]": String(hour(9) / 1000) }, "the read starts at the window's start");
+	assert.throws(() => feed.read(calls[0] as Call, { error: { type: "api_error" } }), /did not answer with a list/, "an error answer is never read as an empty window");
+	assert.throws(() => feed.window("last tuesday", iso(13)), /is not a time/);
 });
 
 test("checkout is hosted, card-only and collects the billing address; billing pause pauses each subscription", () => {

@@ -8,7 +8,7 @@ import { signature } from "./webhook.ts";
 
 type Charge = { id: string; amount: number; refunded: number; country: string; order: string; created: number };
 type Refund = { id: string; object: "refund"; amount: number; charge: string; currency: "usd"; status: "succeeded"; metadata: Record<string, string>; created: number };
-type Txn = { id: string; object: "balance_transaction"; type: string; amount: number; fee: number; net: number; source: string; payout: string | null };
+type Txn = { id: string; object: "balance_transaction"; type: string; amount: number; fee: number; net: number; source: string; payout: string | null; created?: number };
 
 export const fee = (amount: number) => Math.round(amount * 0.029) + 30;
 
@@ -64,7 +64,7 @@ export class FakeStripe implements Transport {
 	pay(amount: number, country = "US", order = `ord_${this.n + 1}`) {
 		const c: Charge = { id: this.id("ch"), amount, refunded: 0, country, order, created: this.seconds() };
 		this.charges.push(c);
-		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "charge", amount, fee: fee(amount), net: amount - fee(amount), source: c.id, payout: null });
+		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "charge", amount, fee: fee(amount), net: amount - fee(amount), source: c.id, payout: null, created: c.created });
 		return { charge: c.id, ...this.delivery("charge.succeeded", this.chargeObject(c)) };
 	}
 
@@ -86,7 +86,7 @@ export class FakeStripe implements Transport {
 		const amount = open.reduce((s, t) => s + t.net, 0);
 		const id = this.id("po");
 		for (const t of open) t.payout = id;
-		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "payout", amount: -amount, fee: 0, net: -amount, source: id, payout: id });
+		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "payout", amount: -amount, fee: 0, net: -amount, source: id, payout: id, created: this.seconds() });
 		const arrival = Math.floor(this.clock() / 86_400_000 + days) * 86_400;
 		const object = { id, object: "payout", amount, currency: "usd", arrival_date: arrival, status: "paid", automatic: true, reconciliation_status: reconciled ? "completed" : "in_progress" };
 		this.payouts.set(id, object);
@@ -132,12 +132,14 @@ export class FakeStripe implements Transport {
 			c.refunded += amount;
 			const refund: Refund = { id: this.id("re"), object: "refund", amount, charge: c.id, currency: "usd", status: "succeeded", metadata: (b.metadata ?? {}) as Record<string, string>, created: this.seconds() };
 			this.refunds.unshift(refund);
-			this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "refund", amount: -amount, fee: 0, net: -amount, source: refund.id, payout: null });
+			this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "refund", amount: -amount, fee: 0, net: -amount, source: refund.id, payout: null, created: refund.created });
 			return refund;
 		}
 		if (route === "GET /v1/refunds") return this.list(this.refunds.slice(0, Number(q.limit)), {});
 		if (route === "GET /v1/balance_transactions") {
-			const paid = q.payout ? this.txns.filter((t) => t.payout === q.payout) : this.txns;
+			// `created[gte]` lists those created at or after a time in seconds (docs.stripe.com/api/balance_transactions/list,
+			// read 17 December 2026). A transaction a test adds without a time counts as created at the epoch.
+			const paid = (q.payout ? this.txns.filter((t) => t.payout === q.payout) : this.txns).filter((t) => (t.created ?? 0) >= Number(q["created[gte]"] ?? 0));
 			return this.list(q.payout && this.reconciling.has(q.payout) ? paid.slice(0, 1) : paid, q);
 		}
 		const one = /^GET \/v1\/refunds\/([^/]+)$/.exec(route);

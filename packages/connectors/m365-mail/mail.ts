@@ -12,7 +12,7 @@ import type { DataClass } from "../../core/authority/kinds.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { type Adapter, type Call, Disallowed, type Effect } from "../../executor/connector.ts";
+import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type FeedEffect } from "../../executor/connector.ts";
 import { unsubscribeLink } from "./unsubscribe.ts";
 
 export const PROVIDER = "m365-mail";
@@ -108,6 +108,16 @@ export type Config = {
 	unsubscribe: { base: string; key: Buffer };
 	// Tests and the development executor override manifest fields such as `environment`.
 	manifest?: Record<string, unknown>;
+	// The business's shared mailbox, whose Sent Items the effects feed reads. Without it the adapter has no feed.
+	mailbox?: string;
+};
+
+// The time of a window's edge as Graph's $filter takes it, or Disallowed for a time that does not parse, so no other
+// text reaches the filter.
+const filterTime = (t: string): string => {
+	const ms = Date.parse(t);
+	if (Number.isNaN(ms)) throw new Disallowed(`${PROVIDER}: ${JSON.stringify(t)} is not a time`);
+	return new Date(ms).toISOString();
 };
 
 // The recipient addresses of a Graph recipient collection, lowercased.
@@ -205,6 +215,35 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 			}
 			return null;
 		},
+		// The effects feed (G-71): the shared mailbox's Sent Items sent in [since, until), page by page through each
+		// @odata.nextLink until a page has none, whatever a page holds. A message that carries a reply's key is that
+		// reply's effect, `sent:<key>`, as `read` names it after a lookup; one without a key, such as a message a person
+		// sent from the mailbox, is named by its Graph id, so the trail cannot explain it.
+		...(cfg.mailbox === undefined
+			? {}
+			: {
+					effects: {
+						window: (since: string, until: string): Call => ({
+							operation: "sent.window",
+							params: { mailbox: cfg.mailbox as string },
+							query: { $filter: `sentDateTime ge ${filterTime(since)} and sentDateTime lt ${filterTime(until)}`, $select: "id,sentDateTime", $expand: EXPAND_KEY },
+							body: null,
+							key: null,
+						}),
+						read(call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } {
+							const a = answer as { value?: unknown; "@odata.nextLink"?: unknown } | null;
+							if (!Array.isArray(a?.value)) throw new Error(`${PROVIDER}: ${call.operation} did not answer with a list`);
+							const effects = (a.value as { id?: unknown; sentDateTime?: unknown; singleValueExtendedProperties?: unknown }[]).map((m): FeedEffect => {
+								const key = Array.isArray(m?.singleValueExtendedProperties)
+									? (m.singleValueExtendedProperties as { id?: unknown; value?: unknown }[]).find((p) => typeof p?.id === "string" && p.id.toLowerCase() === KEY_PROPERTY.toLowerCase())?.value
+									: undefined;
+								return { kind: "sent", ref: typeof key === "string" && key ? `sent:${key}` : `message:${String(m?.id)}`, at: String(m?.sentDateTime ?? ""), amount_cents: null };
+							});
+							const link = a["@odata.nextLink"];
+							return { effects, next: typeof link === "string" ? callFromLink(parsed.value, "sent.window", call.params, link) : null };
+						},
+					},
+				}),
 		// A reply that ends without its effect can leave its draft in the shared mailbox's Drafts folder: refused for its
 		// recipients, or stopped after a lost answer. Only drafts that carry this reply's key are listed, and each is
 		// deleted only when the answer shows the key on it, so a person's draft is never touched even if Graph's filter
