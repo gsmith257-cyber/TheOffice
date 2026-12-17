@@ -351,7 +351,14 @@ async function passkey(entity: LegalEntityId) {
 		const body = { entity, field: "downside_limit_cents", owner: roles.owner, reason: "the owner's figure", signed_at: new Date(NOW + ++clock * 1000).toISOString(), value: 20_000, ...over };
 		return canonical({ ...body, signature: a.sign(canonical(body)) });
 	};
-	return { a, sign };
+	// The owner removes the passkey, with the owner key, as the console's recovery does.
+	const remove = () =>
+		s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [
+			entity,
+			a.passkey.credentialId,
+			signDocument({ credential_id: a.passkey.credentialId, entity, removed_at: new Date().toISOString() }, owner.privateKey),
+		]);
+	return { a, sign, remove };
 }
 const proposals = async (biz: BusinessId) => (await s.admin.query("select * from owner_capital_proposal where business = $1 order by id", [biz])).rows;
 
@@ -587,7 +594,7 @@ test("G-18: an owner's override signed with an enrolled passkey, as the console 
 
 test("G-18: an owner row signed with a passkey the owner later removed blocks its field, so control refuses a proposal by name rather than the database by 23514", async () => {
 	const { e, own } = await ownEntity();
-	const { a, sign } = await passkey(e.entity);
+	const { sign, remove } = await passkey(e.entity);
 	ok(await own.setByOwner(sign({ reason: "tighter" })));
 	const biz = await eligible(e);
 	await tranche(biz, 10_000);
@@ -595,13 +602,22 @@ test("G-18: an owner row signed with a passkey the owner later removed blocks it
 	assert.deepEqual(await reasons(biz, e), ["over_downside_limit"]);
 	// Probe P2: the passkey is removed. A $300 loss is within the $500 default, but the database still counts the
 	// owner's $200, so control holds the field for the owner's signature.
-	await s.admin.query("insert into owner_passkey (entity, credential_id, act, document) values ($1, $2, 'removed', $3)", [
-		e.entity,
-		a.passkey.credentialId,
-		signDocument({ credential_id: a.passkey.credentialId, entity: e.entity, removed_at: new Date().toISOString() }, owner.privateKey),
-	]);
+	await remove();
 	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["downside_limit_cents"] });
 	assert.equal((await proposals(biz)).length, 0);
 	ok(await own.setByOwner(ownerDoc({ entity: e.entity, value: 30_000 })));
 	assert.ok((await propose(biz, roles.ceo as RoleId, e)).ok);
+});
+
+test("G-18: when only the concentration limit's owner row no longer verifies, control refuses a proposal by name for that field", async () => {
+	const { e, own } = await ownEntity();
+	const { sign, remove } = await passkey(e.entity);
+	ok(await own.setByOwner(sign({ field: "concentration_limit_bps", value: 9_000 })));
+	await remove();
+	const biz = await eligible(e);
+	await tranche(biz, 10_000);
+	await option(biz, 10_000, -1_000, e);
+	// Probe V3-R6: a $100 tranche losing $10 is inside every limit, but the concentration field waits for the owner.
+	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["concentration_limit_bps"] });
+	assert.equal((await proposals(biz)).length, 0);
 });
