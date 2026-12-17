@@ -1,8 +1,8 @@
 // The research team's budget and resource constraints (docs/spec/10-research-and-ventures.md#budget-and-resource-constraints,
 // G-84): a projection control computes from its records when a research run's briefing loads, so no agent types a
 // figure. Each figure names its source record or policy key and its date, or says it is not recorded and what would
-// record it. The briefing carries it in its fixed part, and Screen's and Model's exits are checked against the same
-// fundable figure.
+// record it. The briefing carries it in its fixed part, and Screen's and Model's exits and each registration are
+// checked against the same fundable figure.
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import type { IdeaId, LegalEntityId } from "../../core/ids.ts";

@@ -12,7 +12,7 @@ PR-15c: the [research team](#the-research-team)'s records and the Simulate stage
 | `research.ts` | on Postgres: `importMemo`, the stage table with `moveIdea`, and `registerExperiment` |
 | `team.ts` | on Postgres: the team's records, simulation runs, the Simulate rule, the CEO's override and the reviewer's grade |
 | `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18) |
-| `constraints.ts` | the research constraints (G-84): `researchConstraints` from the records, `render` and `researchSection` for a research run's briefing, `fundable` and `withinBudget` for Screen and Model |
+| `constraints.ts` | the research constraints (G-84): `researchConstraints` from the records, `render` and `researchSection` for a research run's briefing, `fundable` and `withinBudget` for Screen, Model and registration |
 | `team-fixture.ts` | the team and its hires for database tests, and a helper that takes an idea through Simulate |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
 
