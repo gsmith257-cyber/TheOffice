@@ -13,7 +13,7 @@ import { close, type Scratch, scratch } from "../treasury/fixture.ts";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
 import { gitlab } from "../../connectors/gitlab/gitlab.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
-import { librarySend, libraryTags, tagFile } from "../../executor/library/tags.ts";
+import { librarySend, libraryTags } from "../../executor/library/tags.ts";
 import { launchBlockers, runLaunchGate } from "../compliance/gate.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
@@ -1176,11 +1176,14 @@ test("Result: a second venture launches with the first one's legal templates, br
 	const used = await reuse({ type: "developer.site", owner: "developer@biz_b", recorder: "developer@biz_b", kind: "code", query: "site starter", slug: "site-starter", variables: { business_name: "Ledger Lane" } });
 	tasks.push(used.task);
 
-	// B's developer sandbox clones the starter at the item's tag: the commit is the one the approved card pins.
-	const sandbox = String(((await gl.api("glpat-library-a", "POST", `/api/v4/projects/${encodeURIComponent("library/site-starter")}/access_tokens`, {}, { name: "developer-b", scopes: ["read_repository"], access_level: 20, expires_at: "2026-12-18" })) as { token: string }).token);
-	const cloned = gl.cloneTag(sandbox, "library/site-starter", "v1.0.0");
-	assert.deepEqual([tagFile("site-starter", used.version, cloned.commit)], (await s.admin.query("select files from library_version where item = $1 and version = $2", [used.item, used.version])).rows[0].files);
-	assert.equal(cloned.files["index.html"], "<h1>{{business_name}}</h1>\n");
+	// B's developer sandbox reuses the starter (join f): the executor reads it at the tag's commit with the library's own
+	// token, held to the file the approved card pins, and the sandbox gets the files, never a library token. B's instance
+	// names the sandbox task and keeps the item's id, so a fix to the item reaches B as an update task.
+	const [pinned] = (await s.admin.query("select files from library_version where item = $1 and version = $2", [used.item, used.version])).rows[0].files;
+	const fetched = ok(await tags.fetch({ slug: "site-starter", version: used.version, pinned }));
+	assert.deepEqual([fetched.commit, fetched.files], [starter.commit, { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" }]);
+	const instance = "select n.item, tt.name from library_instance n join task t on t.id = n.task join task_type tt on tt.id = t.task_type where n.business = $1 and n.item = $2";
+	assert.deepEqual((await s.admin.query(instance, [B, used.item])).rows, [{ item: used.item, name: "developer.site" }]);
 
 	// B's offer, with its documents from the library, passes the launch gate in rehearsal, and nothing blocks checkout.
 	const venture = mergePatch(base, { offer: { documents: null } }) as Venture;

@@ -10,6 +10,7 @@ import { calls, gitlab, MANIFEST, projectPath } from "../../connectors/gitlab/gi
 import { parseManifest } from "../../core/connector/manifest.ts";
 import { type BusinessId, newId } from "../../core/ids.ts";
 import { direct } from "../../executor/infra/send.ts";
+import { librarySend, libraryTags } from "../../executor/library/tags.ts";
 import { checkImage, DESIGNER, type ImageDef, verifyEngine } from "./image.ts";
 import { allows, checkSandbox, openSandbox, type SandboxToken, sandboxFor } from "./sandbox.ts";
 
@@ -43,6 +44,29 @@ test("a developer sandbox clones and pushes to its venture's repository and cann
 	assert.throws(() => w.gl.clone(token, projectPath(w.b)), (e: unknown) => e instanceof GitLabError && e.status === 404);
 	assert.throws(() => w.gl.push(token, projectPath(w.b), "x", { a: "b" }), (e: unknown) => e instanceof GitLabError && e.status === 404);
 	await assert.rejects(w.gl.api(token, "GET", `/api/v4/projects/${encodeURIComponent(projectPath(w.b))}`), (e: unknown) => e instanceof GitLabError && e.status === 404);
+});
+
+// Join f (PR-12e x PR-13a, docs/spec/16-objectives-and-delivery.md#development): the executor reads a reused library item
+// with the library's own token, and the sandbox gets its files read-only, never that token.
+test("a designer sandbox gets a reused library item's files read-only at the commit its card pins, and holds no library token", async () => {
+	const w = venturesOnGitLab();
+	const gl = new FakeGitLab({ automationToken: AUTOMATION, libraryToken: "glpat-library-a" });
+	const tags = libraryTags(librarySend(gitlab({ now: () => NOW }), gl, { vault: async (ref) => ({ ref, secret: "glpat-library-a" }), stopped: () => false }));
+	const kit = gl.libraryProject("quiet-kit", { "tokens.css": ":root { --ink: #222; }\n" });
+	const published = await tags.publish({ slug: "quiet-kit", version: "1.0.0", commit: kit.commit });
+	assert.ok(published.ok);
+	const fetched = await tags.fetch({ slug: "quiet-kit", version: "1.0.0", pinned: published.value.file });
+	assert.ok(fetched.ok);
+	await w.send(calls.createProject(w.a, w.gl.group.id));
+	const s = await openSandbox(w.mint, { kind: "designer", business: w.a, inputs: [fetched.value] }, clock);
+	assert.deepEqual(s.inputs, [{ ...fetched.value, mount: "/inputs/library/quiet-kit@v1.0.0", read_only: true }]);
+	assert.ok(!Object.values(s.env).includes("glpat-library-a"), "the sandbox's env holds only its venture's token");
+	const token = await w.mint(w.a);
+	const reasons = (inputs: typeof s.inputs) => checkSandbox({ ...sandboxFor({ kind: "designer", business: w.a, token }), inputs }, token, clock).map((p) => p.reason);
+	assert.deepEqual(reasons(s.inputs), []);
+	assert.deepEqual(reasons([{ ...s.inputs[0]!, read_only: false }]), ["input"]);
+	assert.deepEqual(reasons([{ ...s.inputs[0]!, mount: "/work/quiet-kit" }]), ["input"]);
+	assert.deepEqual(reasons([{ ...s.inputs[0]!, project: projectPath(w.b), mount: `/inputs/${projectPath(w.b)}@v1.0.0` }]), ["input"]);
 });
 
 test("checkSandbox refuses another venture's repository, any other credential, another host, a token outside its expiry and impeccable switched on", async () => {

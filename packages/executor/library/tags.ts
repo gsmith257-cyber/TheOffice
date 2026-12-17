@@ -57,5 +57,30 @@ export function libraryTags(send: Send) {
 		else if (!noOne(protection.create_access_levels)) return { ok: false, reason: "weak_protection", commit: x.commit };
 		return { ok: true, value: { project: libraryPath(x.slug), tag, commit: x.commit, file: tagFile(x.slug, x.version, x.commit) } };
 	}
-	return { publish };
+
+	// A version's tree for a sandbox's input (docs/spec/16-objectives-and-delivery.md#development): the tag's commit,
+	// held to the file its card pins before anything else is read, then every file at that commit id, never at the tag,
+	// so a tag moved after the check cannot change what is read. A commit the card does not pin is refused, and no file
+	// is read. The sandbox gets the files, never the library's token.
+	async function fetch(x: { slug: string; version: string; pinned: { path: string; sha256: string } }): Promise<FetchOutcome> {
+		const tag = tagOf(x.version);
+		const commit = String(((await send(libraryCalls.tag(x.slug, tag))) as { commit?: { id?: unknown } } | null)?.commit?.id);
+		const file = tagFile(x.slug, x.version, commit);
+		if (file.path !== x.pinned.path || file.sha256 !== x.pinned.sha256) return { ok: false, reason: "not_pinned", commit };
+		const paths: string[] = [];
+		for (let page = 1, full = true; full; page++) {
+			const entries = (await send(libraryCalls.tree(x.slug, commit, page))) as { path: string; type: string }[];
+			paths.push(...entries.filter((e) => e.type === "blob").map((e) => e.path));
+			full = entries.length === TREE_PAGE;
+		}
+		const files: Record<string, string> = {};
+		for (const path of paths) files[path] = String(await send(libraryCalls.file(x.slug, commit, path)));
+		return { ok: true, value: { project: libraryPath(x.slug), tag, commit, files } };
+	}
+	return { publish, fetch };
 }
+
+// The tree's page size, the manifest's per_page; a shorter page is the last.
+const TREE_PAGE = 100;
+export type Fetched = { project: string; tag: string; commit: string; files: Readonly<Record<string, string>> };
+export type FetchOutcome = { ok: true; value: Fetched } | { ok: false; reason: "not_pinned"; commit: string };

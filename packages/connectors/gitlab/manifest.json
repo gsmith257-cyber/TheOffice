@@ -32,7 +32,9 @@
 		"variables.delete": { "effect": "write", "method": "DELETE", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/variables/{key}" },
 		"merge_requests.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/merge_requests/{merge_request}" },
 		"repository.compare": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/compare", "query": { "from": null, "to": null, "straight": "true" } },
-		"projects.update": { "effect": "write", "method": "PUT", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}" }
+		"projects.update": { "effect": "write", "method": "PUT", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}" },
+		"library.tree": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/tree", "query": { "ref": null, "recursive": "true", "per_page": "100", "page": null } },
+		"library.files.raw": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/files/{file}/raw", "query": { "ref": null } }
 	},
 	"data_classes": ["business_internal"],
 	"auth": { "method": "a group access token of the ventures group with the Owner role, sent in the PRIVATE-TOKEN header; the library group's operations send the library group's own group access token, with the Maintainer role and the api scope", "secrets": ["platform/gitlab-automation-token", "platform/gitlab-library-token"], "scopes": ["api", "create_runner"] },

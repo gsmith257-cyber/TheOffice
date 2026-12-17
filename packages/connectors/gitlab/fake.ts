@@ -188,7 +188,24 @@ export class FakeGitLab implements Transport {
 		}
 		const tags = /^\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(rest);
 		if (tags) return this.tagApi(t, ref, method, tags[1]!, tags[2] === undefined ? null : decodeURIComponent(tags[2]), b, query);
+		const read = /^\/repository\/(?:tree|files\/([^/]+)\/raw)$/.exec(rest);
+		if (read && method === "GET" && this.repos.has(this.project(ref)?.id ?? -1)) return this.libraryRead(t, ref, read[1], query);
 		return this.delivery(t, method, ref, rest, query, b);
+	}
+
+	// A library project's tree and files at a commit (doc/api/repositories.md, doc/api/repository_files.md): the tree
+	// lists each file as a blob, 20 a page unless `per_page` says otherwise (at most 100), and a file is its raw content.
+	private libraryRead(t: Token, ref: string, file: string | undefined, query: Readonly<Record<string, string>>): unknown {
+		const p = this.visible(t, ref, "read_api", 20);
+		const files = this.repos.get(p.id)!.commits.get(String(query.ref));
+		if (!files) throw new GitLabError(404, "404 Tree Not Found");
+		if (file !== undefined) {
+			const body = files[decodeURIComponent(file)];
+			if (body === undefined) throw new GitLabError(404, "404 File Not Found");
+			return body;
+		}
+		const per = Math.min(Number(query.per_page ?? 20), 100), page = Number(query.page ?? 1);
+		return Object.keys(files).sort().slice((page - 1) * per, page * per).map((path) => ({ path, name: path.split("/").pop(), type: "blob" }));
 	}
 
 	// Tags and protected tags on a library project, as GitLab answers them (doc/api/tags.md, doc/api/protected_tags.md and
@@ -280,15 +297,6 @@ export class FakeGitLab implements Transport {
 		if (commit === null) repo.tags.delete(tag);
 		else if (repo.commits.has(commit)) repo.tags.set(tag, commit);
 		else throw new GitLabError(400, "unknown commit");
-	}
-
-	// `git clone --branch <tag>`: the tag's commit and its files.
-	cloneTag(credential: string, path: string, tag: string): { commit: string; files: Record<string, string> } {
-		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
-		const p = this.visible(this.token(credential), path, "read_repository");
-		const commit = this.repos.get(p.id)?.tags.get(tag);
-		if (!commit) throw new GitLabError(404, `Remote branch ${tag} not found`);
-		return { commit, files: { ...this.repos.get(p.id)!.commits.get(commit)! } };
 	}
 
 	// PR-12e's routes: commits, a file at a commit, a pipeline's jobs, CI variables (Maintainer and above, as GitLab

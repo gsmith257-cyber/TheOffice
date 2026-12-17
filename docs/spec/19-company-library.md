@@ -53,7 +53,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 
 ## Reuse before you create
 
-- Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision.
+- Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision. The agent files it as a `library.search` report, before its result.
 - A record whose query holds no letter or decimal digit searched for nothing, and is no record.
 - The decision is one of three: reuse an approved item at a named version; adapt an approved or deprecated version into a new version; or create something new, with the reason no item fits.
 - `control` refuses the result without the record. It also refuses the result when the decision names an item the search did not consider, a draft, a withdrawn version, or, for a plain reuse, a deprecated one. That is `acceptResult` in the model.
@@ -93,6 +93,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 - The tag is `v<version>`, made from one commit, and the card pins the SHA-256 of that commit's id. The executor protects the tag by its exact name with Allowed to create set to No one, so GitLab itself refuses a push that moves or deletes it, and a deletion through its API. The executor reaches the group with the group's own access token, `platform/gitlab-library-token`, which reaches no venture's project, as the ventures group's token reaches no library project. See [protected tags](https://github.com/gitlabhq/gitlabhq/blob/master/doc/user/project/protected_tags.md), read on 12 December 2026.
 - A code item lists its dependencies' licenses. Each is in `provisioning.open_source_allowed`, or a compliance case allows it. A code version lists every dependency with its name, version and license, and the list may be empty. `control` refuses a license outside the list unless the dependency names a compliance case that allows it: a case whose newest decision is `allow` or `allow_with_conditions`, whose facts name that dependency and that license, and which is the company's or the item's own business's. An open case, a decided refusal, a case about another dependency or license, and another business's case allow nothing, so a company item never rests on one venture's case.
 - An item's own license outside the list stands on a case the same way. Its facts name that license and no dependency, and the case is the company's or the item's own business's. A case about another license, a case about a dependency, and another business's case allow nothing.
+- A venture's sandbox gets a design or code item as files, never as a library token, since the sandbox holds only its own repository's token. The executor reads the tag's commit, checks the commit id's SHA-256 against the card, and reads the tree and its files at that commit id with the library group's token. A commit the card does not pin is refused, and nothing is read or handed over. See [development](16-objectives-and-delivery.md#development).
 - A venture that reuses a component keeps the item's id in its provenance, so a fix to the item reaches it as an update task.
 
 ## Policy

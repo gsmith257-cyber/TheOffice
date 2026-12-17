@@ -5,7 +5,7 @@
 // sandbox runs impeccable with live mode, telemetry and the update check off (docs/spec/16#design-work-uses-impeccable),
 // with the engine baked into the image (designer.image.json, image.ts). checkSandbox holds these rules on the
 // definition the runner starts, whatever built it.
-import { businessOf, HOST, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
+import { businessOf, HOST, LIBRARY_GROUP, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 
 export const SANDBOX_KINDS = ["developer", "designer", "qa"] as const;
@@ -35,10 +35,19 @@ export type Sandbox = {
 	env: Readonly<Record<string, string>>;
 	tools: readonly string[];
 	network: readonly string[];
+	inputs: readonly SandboxInput[];
 };
 
-export function sandboxFor(x: { kind: SandboxKind; business: BusinessId; token: SandboxToken }): Sandbox {
+// A library item the task reuses (docs/spec/16-objectives-and-delivery.md#development): its files at the commit its card
+// pins, which the executor fetched with the library group's own token (executor/library/tags.ts `fetch`). The runner
+// mounts each read-only at /inputs/library/<slug>@<tag>; the sandbox never clones a library project and holds no
+// library token.
+export type SandboxInput = { project: string; tag: string; commit: string; files: Readonly<Record<string, string>>; mount: string; read_only: boolean };
+const mountOf = (i: { project: string; tag: string }) => `/inputs/${i.project}@${i.tag}`;
+
+export function sandboxFor(x: { kind: SandboxKind; business: BusinessId; token: SandboxToken; inputs?: readonly Omit<SandboxInput, "mount" | "read_only">[] }): Sandbox {
 	return {
+		inputs: (x.inputs ?? []).map((i) => ({ ...i, mount: mountOf(i), read_only: true })),
 		kind: x.kind,
 		business: x.business,
 		repository: projectPath(x.business),
@@ -48,7 +57,7 @@ export function sandboxFor(x: { kind: SandboxKind; business: BusinessId; token: 
 	};
 }
 
-export type SandboxProblem = { reason: "other_venture" | "token_scope" | "token_expiry" | "extra_env" | "network" | "impeccable_switch" | "tools" | "kind"; message: string };
+export type SandboxProblem = { reason: "other_venture" | "token_scope" | "token_expiry" | "extra_env" | "network" | "impeccable_switch" | "tools" | "kind" | "input"; message: string };
 
 // GitLab takes and returns a token's expiry as a date, which is midnight UTC.
 const expiryOf = (expiresAt: string): number => (/^\d{4}-\d{2}-\d{2}$/.test(expiresAt) ? Date.parse(`${expiresAt}T00:00:00Z`) : Number.NaN);
@@ -69,6 +78,8 @@ export function checkSandbox(s: Sandbox, token: SandboxToken, now: () => number 
 	if (s.env.GITLAB_HOST !== HOST) no("network", `the sandbox's tools talk to ${HOST}, not ${String(s.env.GITLAB_HOST)}`);
 	if (!sameSet(s.network, NETWORK)) no("network", `a sandbox reaches ${NETWORK.join(", ")} and nothing else`);
 	if (!sameSet(s.tools, TOOLS)) no("tools", "a sandbox has file and shell tools");
+	for (const i of s.inputs)
+		if (!i.project.startsWith(`${LIBRARY_GROUP}/`) || i.mount !== mountOf(i) || !i.read_only) no("input", `an input is a library item's files, mounted read-only at ${mountOf(i)}`);
 	return out;
 }
 
@@ -80,7 +91,7 @@ export const allows = (s: Sandbox, url: string): boolean => {
 
 // Open a sandbox: the executor mints the token for the venture's own project, and the runner starts only a definition
 // that passes checkSandbox.
-export async function openSandbox(mint: (business: BusinessId) => Promise<SandboxToken>, x: { kind: SandboxKind; business: BusinessId }, now: () => number = Date.now): Promise<Sandbox> {
+export async function openSandbox(mint: (business: BusinessId) => Promise<SandboxToken>, x: Omit<Parameters<typeof sandboxFor>[0], "token">, now: () => number = Date.now): Promise<Sandbox> {
 	const token = await mint(x.business);
 	const s = sandboxFor({ ...x, token });
 	const problems = checkSandbox(s, token, now);

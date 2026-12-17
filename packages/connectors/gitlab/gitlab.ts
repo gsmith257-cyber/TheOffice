@@ -117,6 +117,7 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 	const tagRoute = TAG_ROUTE.exec(r.path);
 	if (tagRoute) return checkLibrary(r, tagRoute[1]!, tagRoute[2], ref);
 	const project = projectOf(r);
+	if (project?.startsWith(`${LIBRARY_GROUP}/`) && READ_ROUTE.test(r.path)) return checkLibraryRead(r, ref);
 	if (project !== null) {
 		const business = businessOf(project);
 		if (!business) throw new Disallowed(`${PROVIDER}: ${project} is not a venture's project path`);
@@ -226,7 +227,19 @@ export const libraryCalls = {
 	createTag: (slug: string, tag: string, commit: string): Call => ({ operation: "library.tags.create", params: { project: libraryPath(slug) }, query: {}, body: { tag_name: tag, ref: commit }, key: `${libraryPath(slug)}@${tag}` }),
 	protectTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.create", params: { project: libraryPath(slug) }, query: {}, body: { name: tag, create_access_level: 0 }, key: `${libraryPath(slug)}@${tag}` }),
 	protectedTag: (slug: string, tag: string): Call => ({ operation: "library.protected_tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
+	// A version's tree and files, read at the tag's commit id for a sandbox's input (docs/spec/16#development).
+	tree: (slug: string, commit: string, page: number): Call => ({ operation: "library.tree", params: { project: libraryPath(slug) }, query: { ref: commit, page: String(page) }, body: null, key: null }),
+	file: (slug: string, commit: string, path: string): Call => ({ operation: "library.files.raw", params: { project: libraryPath(slug), file: path }, query: { ref: commit }, body: null, key: null }),
 };
+
+// A library project's tree or one of its files, read only at a commit id, so a read names exactly the reviewed commit
+// and never a branch or a tag that could point elsewhere by then.
+const READ_ROUTE = /^\/api\/v4\/projects\/[^/]+\/repository\/(?:tree|files\/[^/]+\/raw)$/;
+function checkLibraryRead(r: Request, ref: string | null): void {
+	if (!isLibraryProject(projectOf(r)) || r.method !== "GET") throw new Disallowed(`${PROVIDER}: a library item's tree and files are only read, in the ${LIBRARY_GROUP} group`);
+	if (ref !== LIBRARY_SECRET) throw new Disallowed(`${PROVIDER}: a library call carries ${LIBRARY_SECRET}, not ${ref ?? "a credential its sender does not name"}`);
+	if (!COMMIT.test(r.query.ref ?? "")) throw new Disallowed(`${PROVIDER}: a library read names a commit id, not ${JSON.stringify(r.query.ref ?? null)}`);
+}
 
 function checkLibrary(r: Request, route: string, tag: string | undefined, ref: string | null): void {
 	const project = projectOf(r);

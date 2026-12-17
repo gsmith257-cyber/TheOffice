@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
-import { calls, gitlab, HOST, libraryCalls, libraryPath } from "../../connectors/gitlab/gitlab.ts";
+import { calls, check, gitlab, HOST, libraryCalls, libraryPath } from "../../connectors/gitlab/gitlab.ts";
 import { newId } from "../../core/ids.ts";
 import { Disallowed, guard, type Request } from "../connector.ts";
 import { direct } from "../infra/send.ts";
@@ -166,4 +166,34 @@ test("a tag on a non-library project is refused, and each group's token reaches 
 	await gl.api(AUTOMATION, "POST", "/api/v4/projects", {}, { name: b.toLowerCase(), path: b.toLowerCase(), namespace_id: gl.group.id, visibility: "private" });
 	await assert.rejects(gl.api(AUTOMATION, "GET", `/api/v4/projects/${enc("library/site-starter")}`), { status: 404 });
 	await assert.rejects(gl.api(LIBRARY, "GET", venture), { status: 404 });
+});
+
+// Join f (PR-12e x PR-13a): a sandbox reuses a library item as files the executor read with the library's own token.
+test("fetch reads every file of a version at the commit its card pins, and reads no file when the tag's commit is not the pinned one", async () => {
+	const { gl, tags } = world();
+	const files = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`src/part-${String(i).padStart(3, "0")}.css`, `.p${i} {}\n`]));
+	const kit = gl.libraryProject("quiet-kit", files);
+	const published = await tags.publish({ slug: "quiet-kit", version: "1.0.0", commit: kit.commit });
+	assert.ok(published.ok);
+	const pinned = published.value.file;
+	assert.deepEqual(await tags.fetch({ slug: "quiet-kit", version: "1.0.0", pinned }), { ok: true, value: { project: "library/quiet-kit", tag: "v1.0.0", commit: kit.commit, files } });
+	const reads = gl.received.filter((r) => r.path.includes("/repository/tree") || r.path.includes("/repository/files/"));
+	assert.equal(reads.length, 2 + 101, "two pages of the tree, then each file");
+	assert.ok(reads.every((r) => r.query.ref === kit.commit && r.credential === LIBRARY), "each read names the commit id and carries the library token");
+	const before = gl.received.length;
+	for (const other of [{ ...pinned, sha256: tagFile("quiet-kit", "1.0.0", "0".repeat(40)).sha256 }, { ...pinned, path: "gitlab:library/quiet-kit@v1.0.1" }])
+		assert.deepEqual(await tags.fetch({ slug: "quiet-kit", version: "1.0.0", pinned: other }), { ok: false, reason: "not_pinned", commit: kit.commit });
+	assert.deepEqual(gl.received.slice(before).map((r) => r.path), Array(2).fill(`/api/v4/projects/${enc("library/quiet-kit")}/repository/tags/v1.0.0`), "only the tag is read");
+});
+
+test("a library tree or file is read only at a commit id and with the library token, before anything leaves", async () => {
+	const { gl, send } = world();
+	const tree = `/api/v4/projects/${enc("library/site-starter")}/repository/tree`;
+	const read = (ref: string | undefined): Request => ({ ...raw("GET", tree), query: ref === undefined ? {} : { ref } });
+	const cfg = { now: Date.now };
+	for (const ref of [undefined, "main", "v1.0.0"]) assert.throws(() => check(read(ref), null, cfg, "platform/gitlab-library-token"), /names a commit id/, String(ref));
+	assert.throws(() => check(read("a".repeat(40)), null, cfg, "platform/gitlab-automation-token"), /carries platform\/gitlab-library-token/);
+	assert.throws(() => check({ ...raw("POST", `/api/v4/projects/${enc("library/site-starter")}/repository/files/a/raw`), query: { ref: "a".repeat(40) } }, null, cfg, "platform/gitlab-library-token"), /only read/);
+	await assert.rejects(send(libraryCalls.tree("site-starter", "main", 1)), /names a commit id/);
+	assert.deepEqual(gl.received, []);
 });
