@@ -49,7 +49,13 @@ const all: Mutation[] = [
 	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
 	{ name: "a cancellation leaves its review task open", file: CONTROL, from: 'decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]', to: 'decision === "cancel" ? [s.cancel_task] : [s.review_task]' },
 	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
-	{ name: "the review task goes to the role above", file: CONTROL, from: "business: s.business, owner: s.owner_role, creator: null,", to: "business: s.business, owner: (await c.query(\"select id from role where name = 'director'\")).rows[0].id, creator: null," },
+	// `open` is a plain arrow, so the plant makes it async for its await: without that, the copy fails to load.
+	{
+		name: "the review task goes to the role above",
+		file: CONTROL,
+		from: 'const open = (reason: "renewal" | "idle", on: string) =>\n\t\t\t\t\tcfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null,',
+		to: 'const open = async (reason: "renewal" | "idle", on: string) =>\n\t\t\t\t\tcfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: (await c.query("select id from role where name = \'director\'")).rows[0].id, creator: null,',
+	},
 	// Unit: a subscription idle for idle_days_before_cancel opens a cancel task.
 	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.idle_since, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.idle_since, today) > limits.idle_days_before_cancel)" },
 	{ name: "a closed cancel task reopens the next day", file: CONTROL, from: "set cancel_closed_on = $2 from task t", to: "set cancel_closed_on = null from task t" },
