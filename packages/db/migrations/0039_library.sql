@@ -236,23 +236,25 @@ begin
 end $$;
 create trigger library_search_now before insert on library_search for each row execute function library_search_now();
 
--- acceptResult (spec/library/library.ts) on the newest `library.search` report of the run, or of the task for a
--- person's acceptance, then the search it cites: the code it refuses with, or null. The cited search is of the same
--- run (for a person's acceptance, of the task's newest run that recorded a result), logged before that run recorded
--- its result, of the task type's kind, with the record's query; what the record considered and the item it reuses or
--- adapts are among its hits; and a "new" decision considered every approved hit.
+-- acceptResult (spec/library/library.ts) on the record of the run judged, then the search it cites: the code it
+-- refuses with, or null. The run judged is the run named, or for a person's acceptance, which names no run, the run
+-- that recorded the task's newest result (a report other than the record), else the search's own. The record is that
+-- run's newest `library.search` report, or for a person's acceptance the task's newest when that run recorded none. The
+-- cited search is of the same run, logged before that run recorded its result, of the task type's kind, with the
+-- record's query; what the record considered and the item it reuses or adapts are among its hits; and a "new" decision
+-- considered every approved hit.
 create function library_search_problem(p_run text, p_task text) returns text language plpgsql stable set search_path = public, pg_temp as $$
 declare
 	r jsonb;
 	d jsonb;
 	st text;
 	s library_search;
-	j text;
+	j text := coalesce(p_run, (select run from task_report where task = p_task and kind <> 'library.search' order by recorded_at desc, run desc, n desc limit 1));
 	e text := coalesce((select entity from agent_run where id = p_run), (select b.entity from task t join business b on b.id = t.business where t.id = p_task));
 begin
 	select body into r from task_report
 	where kind = 'library.search' and (case when p_run is null then task = p_task else run = p_run end)
-	order by recorded_at desc, n desc limit 1;
+	order by run = j desc, recorded_at desc, n desc limit 1;
 	d := r -> 'decision';
 	if jsonb_typeof(r -> 'query') is distinct from 'string' or jsonb_typeof(r -> 'considered') is distinct from 'array'
 		or exists (select from jsonb_array_elements(r -> 'considered') c where jsonb_typeof(c) <> 'string')
@@ -274,10 +276,9 @@ begin
 	select * into s from library_search where jsonb_typeof(r -> 'search') = 'string' and id::text = r ->> 'search' and entity = e;
 	if s.id is null then return 'search_not_logged'; end if;
 	if s.run is null or (p_run is not null and s.run <> p_run) or (p_run is null and not exists (select from agent_run where id = s.run and task = p_task)) then return 'search_other_run'; end if;
-	-- The search comes before the work. The run judged is the run named, or for a person's acceptance, which names no
-	-- run, the task's newest run that recorded a result (a report other than the record), else the search's own. None of
-	-- its results was recorded before the search, and a search of another run of the task is stale.
-	j := coalesce(p_run, (select a.id from agent_run a where a.task = p_task and exists (select from task_report x where x.run = a.id and x.kind <> 'library.search') order by a.started_at desc, a.id desc limit 1), s.run);
+	-- The search comes before the work: none of the judged run's results was recorded before the search, and a search of
+	-- another run of the task is stale.
+	j := coalesce(j, s.run);
 	if exists (select from task_report where run = j and kind <> 'library.search' and recorded_at < s.searched_at) then return 'search_after_result'; end if;
 	if s.run <> j then return 'stale_search'; end if;
 	if s.kind is distinct from (select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = p_task) then return 'search_other_kind'; end if;

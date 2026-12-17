@@ -114,28 +114,35 @@ const VERSION = `select v.item, v.version, v.status, v.title, v.description, v.o
 	v.fits, v.provenance, v.submitted_at, v.approved_at, v.withdrawn_reason, v.states_policy, v.policy_reviewer, v.dependencies, v.nearest,
 	i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item`;
 
-// G-81 for one accepted result: acceptResult on the newest `library.search` report of the run, or of the task for a
-// person's acceptance, with the versions of the item its decision names, then the logged search the record cites, as
-// migration 0039's library_search_problem checks it. The code it refuses with, or null.
+// G-81 for one accepted result: acceptResult on the record of the run judged, with the versions of the item its
+// decision names, then the logged search the record cites, as migration 0039's library_search_problem checks it. The
+// run judged is the run named, or for a person's acceptance, which names none, the run that recorded the task's newest
+// result (a report other than the record), else the search's own. The record is that run's newest `library.search`
+// report, or for a person's acceptance the task's newest when that run recorded none. The code it refuses with, or null.
 export async function reuseProblem(q: Q, entity: string, at: { run: string | null; task: string }): Promise<string | null> {
-	const body = (await q.query(`select body from task_report where kind = 'library.search' and ${at.run === null ? "task = $1" : "run = $1"} order by recorded_at desc, n desc limit 1`, [at.run ?? at.task])).rows[0]?.body;
+	const { judged, body } = (
+		await q.query(
+			`select j.run as judged, (select r.body from task_report r where r.kind = 'library.search' and ${at.run === null ? "r.task = $2" : "r.run = $1"} order by r.run = j.run desc, r.recorded_at desc, r.n desc limit 1) as body
+			from (select coalesce($1::text, (select run from task_report where task = $2 and kind <> 'library.search' order by recorded_at desc, run desc, n desc limit 1)) as run) j`,
+			[at.run, at.task],
+		)
+	).rows[0];
 	const record = parseRecord(body);
 	const d = record?.decision;
 	const items = d && d.kind !== "new" ? (await q.query(`${VERSION} where v.item = $1 and i.entity = $2`, [d.item, entity])).rows.map(asItem) : [];
 	const problem = acceptResult(true, record, items)[0]?.code;
 	if (problem || !record || !d) return problem ?? null;
 	// The log's id as 0039 reads it, its text: no leading zero.
-	// The search comes before the work. The run judged is the run named, or for a person's acceptance, which names none,
-	// the task's newest run that recorded a result (a report other than the record), else the search's own. `late` when
-	// one of its results came before the search; a search of another run of the task is stale.
+	// The search comes before the work: `late` when one of the judged run's results came before the search; a search of
+	// another run of the task is stale.
 	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search)
 		? (
 				await q.query(
 					`select s.*, a.task, j.run as judged, exists (select from task_report r where r.run = j.run and r.kind <> 'library.search' and r.recorded_at < s.searched_at) as late
 					from library_search s left join agent_run a on a.id = s.run
-					cross join lateral (select coalesce($3::text, (select n.id from agent_run n where n.task = $4 and exists (select from task_report x where x.run = n.id and x.kind <> 'library.search') order by n.started_at desc, n.id desc limit 1), s.run) as run) j
+					cross join lateral (select coalesce($3::text, s.run) as run) j
 					where s.id = $1 and s.entity = $2`,
-					[record.search, entity, at.run, at.task],
+					[record.search, entity, judged],
 				)
 			).rows[0]
 		: undefined;

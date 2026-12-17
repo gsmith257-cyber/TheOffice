@@ -738,9 +738,10 @@ test("G-81 in the database: a search row takes the database's clock, so a direct
 	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t }), "search_after_result");
 });
 
-test("G-81: a person's acceptance takes the search of the task's newest run that recorded a result, made before that run's results, in control, the database and acceptByPerson alike (SEARCH-AFTER-RESULT-PERSON, PERSON-REDO)", async () => {
+test("G-81: a person's acceptance judges the run that recorded the task's newest result, on that run's own record, in control, the database and acceptByPerson alike (SEARCH-AFTER-RESULT-PERSON, PERSON-REDO, OVERLAP)", async () => {
 	const w = await world(s, types.dir);
 	const task = () => w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
+	const finish = (run: string) => s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
 	const record = (x: { search: string; hits: { item: string }[] }) => ({ query: "terms of service", search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "new", reason: "nothing fits" } });
 	// The answer of each path: control's reuseProblem, 0039's library_search_problem, and acceptByPerson.
 	const answers = async (t: string) => [
@@ -767,6 +768,41 @@ test("G-81: a person's acceptance takes the search of the task's newest run that
 		await w.ran(t, "compliance");
 		assert.deepEqual(await answers(t), all("stale_search"));
 	}
+	// Runs that overlap: A starts first; B searches, reports its result and records; then A reports the task's newest
+	// result with no search of its own. A's result is judged, and B's search is stale for it.
+	{
+		const t = await task();
+		const a = await w.started(t, "compliance");
+		const b = await w.searched(t, "compliance", "legal", "terms of service");
+		await w.ran(t, "compliance", record(b), b.run);
+		await w.ran(t, "compliance", undefined, a);
+		assert.deepEqual(await answers(t), all("stale_search"), "the newest result is A's, made with no search");
+	}
+	// A good run A (search, result, record), then a run B that only searches and records: A's result is judged on A's
+	// own record, not on the task's newest.
+	{
+		const t = await task();
+		const a = await w.searched(t, "compliance", "legal", "terms of service");
+		await w.ran(t, "compliance", record(a), a.run);
+		const b = await w.searched(t, "compliance", "legal", "terms of service");
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [b.run, t, JSON.stringify(record(b)), sha256(JSON.stringify(record(b)))]);
+		await finish(b.run);
+		assert.deepEqual(await answers(t), all("ok"));
+	}
+	// Two runs that started at one instant, in both id orders: the answer follows the order their results were
+	// recorded, never the runs' ids. A good run searches, reports and records; a bare run only reports.
+	for (const last of ["good", "bare"] as const)
+		for (const low of ["good", "bare"] as const) {
+			const t = await task();
+			const ids = [newId("agent_run"), newId("agent_run")].sort();
+			const [good, bare] = low === "good" ? [ids[0]!, ids[1]!] : [ids[1]!, ids[0]!];
+			await s.admin.query("insert into agent_run (id, task, role, entity, started_at) select unnest($1::text[]), $2, $3, $4, now() - interval '1 hour'", [[good, bare], t, w.role("compliance"), w.entity]);
+			if (last === "good") await w.ran(t, "compliance", undefined, bare);
+			const x = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms of service", run: good }));
+			await w.ran(t, "compliance", record(x), good);
+			if (last === "bare") await w.ran(t, "compliance", undefined, bare);
+			assert.deepEqual(await answers(t), all(last === "good" ? "ok" : "stale_search"), `${last}'s result is the newest, ${low} has the lower id`);
+		}
 	// Run A records the result an hour ago; run B, which records no result, then searches and records the citation.
 	{
 		const t = await task();
