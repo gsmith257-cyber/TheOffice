@@ -113,13 +113,7 @@ export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: nu
 	);
 	if (!o.rows[0]) throw new Refusal("over_budget", "launch_cost");
 	const held = Number(
-		(
-			await c.query(
-				`select coalesce(sum(greatest(x.limit_cents, x.used_cents)), 0)::bigint as held from ceiling x join experiment e on e.id = x.experiment join idea i on i.id = e.idea
-				where x.kind = 'experiment_loss' and i.stage = 'test' and e.idea = $1`,
-				[idea],
-			)
-		).rows[0].held,
+		(await c.query("select coalesce(sum(greatest(x.limit_cents, x.used_cents)), 0)::bigint as held from ceiling x join experiment e on e.id = x.experiment join idea i on i.id = e.idea where x.kind = 'experiment_loss' and i.stage = 'test' and e.idea = $1", [idea])).rows[0].held,
 	);
 	if (costCents + held <= Number(o.rows[0].up_to)) return;
 	throw new Refusal("over_budget", "launch_cost");

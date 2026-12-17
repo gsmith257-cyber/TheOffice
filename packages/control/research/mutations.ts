@@ -489,7 +489,7 @@ const all: Mutation[] = [
 	// Fix round f3's plants: the third re-verifier's S-A and its surviving plants.
 	{ name: "G-84 f3: S-A a loss cap's spending frees the override", file: CN, from: "sum(greatest(x.limit_cents, x.used_cents))", to: "sum(greatest(0, x.limit_cents - x.used_cents))" },
 	{ name: "G-84 f3: S-A a lowered loss cap counts at its new limit, not at what it spent", file: CN, from: "sum(greatest(x.limit_cents, x.used_cents))", to: "sum(x.limit_cents)" },
-	{ name: "G-84 f3: X1 an override counts every idea's loss caps in Test, not only its own idea's", file: CN, from: "and i.stage = 'test' and e.idea = $1`,", to: "and i.stage = 'test' and $1::text <> ''`," },
+	{ name: "G-84 f3: X1 an override counts every idea's loss caps in Test, not only its own idea's", file: CN, from: "and i.stage = 'test' and e.idea = $1\", [idea]", to: "and i.stage = 'test' and i.entity = (select entity from idea where id = $1)\", [idea]" },
 	{ name: "G-84 f3: X12 the fold's least left reads 0 when no route reported", file: CN, from: "Math.min(...reported.map((r) => r.left_before_switch_bps)) : null,", to: "Math.min(...reported.map((r) => r.left_before_switch_bps)) : 0," },
 	{ name: "G-84 f3: X15 an override of 0 refused", file: T, from: "|| r.up_to_cents < 0)", to: "|| r.up_to_cents <= 0)" },
 	{
