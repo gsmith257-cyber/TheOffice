@@ -102,8 +102,32 @@ create table fix_merge (
 );
 create index fix_merge_ticket on fix_merge (ticket, release_commit);
 
+-- The database serializes the writes to one app (docs/spec/16-objectives-and-delivery.md#releases): a write is in
+-- flight from its provider.called row until its outcome. A deploy.release's switch row, which carries its capability,
+-- waits for its release.deployed, and its rollback's row for its release.rolled_back; a preview's rows, which name the
+-- preview's revision and app, wait for a release.previewed of that revision recorded after them, so running the same
+-- preview again settles a preview that stopped. `p_request` and `p_preview` are the caller's own writes, which do not
+-- count. Security definer, so the executor, which reads no other call's provider.called row, can run it.
+create function app_in_flight(p_business text, p_app text, p_request text, p_preview text) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+	select exists (
+		select from action_request q join event p on p.type = 'provider.called' and p.payload ->> 'action_request' = q.id
+		where q.action ->> 'kind' = 'deploy.release' and q.action ->> 'business' = p_business and q.action ->> 'app' = p_app and q.id is distinct from p_request
+			and not exists (select from event o where o.business = p_business and o.payload ->> 'action_request' = q.id
+				and o.type = case when p.payload ? 'capability' then 'release.deployed' else 'release.rolled_back' end)
+	) or exists (
+		select from event p where p.type = 'provider.called' and p.business = p_business and p.payload ? 'preview' and p.payload ->> 'app' = p_app
+			and p.payload ->> 'preview' is distinct from p_preview
+			and not exists (select from event o where o.type = 'release.previewed' and o.business = p_business and o.chain = p.chain and o.seq > p.seq
+				and o.payload ->> 'app' = p_app and o.payload ->> 'revision' = p.payload ->> 'preview')
+	)
+$$;
+create index event_provider_called_request on event ((payload ->> 'action_request')) where type = 'provider.called';
+create index event_preview_called on event (business, (payload ->> 'app')) where type = 'provider.called' and payload ? 'preview';
+
 -- G-60 for a release named by its action: the first of ci_not_green, no_preview_pass, fix_predates_ticket,
--- open_ticket, no_rollback, bad_revision and bad_rollback_revision that holds, or null. The revision is derived as
+-- open_ticket, no_rollback, bad_revision, bad_rollback_revision and release_in_flight that holds, or null.
+-- release_in_flight: another write to the release's app is in flight; `p_request`, the release's own request at its
+-- claim, is not another. The revision is derived as
 -- core's revisionOf does, <app>--<the commit's first 12 digits>: the rollback is not it, a stored revision that differs
 -- is refused, and the preview check that counts is the latest of the commit on that revision, so a pass on another
 -- app's preview of the same commit does not. The rollback is the revision of the app's latest release.deployed that is
@@ -113,7 +137,7 @@ create index fix_merge_ticket on fix_merge (ticket, release_commit);
 -- !<iid>, and a fix_merge read of that merge request found it merged into the release commit after the ticket was filed;
 -- merged before, it is fix_predates_ticket. Security definer, so the executor,
 -- which reads no ticket, can run it inside the transaction that claims a release's capability (record.ts).
-create function release_refusal(a jsonb) returns text language sql stable security definer set search_path = public, pg_temp as $$
+create function release_refusal(a jsonb, p_request text default null) returns text language sql stable security definer set search_path = public, pg_temp as $$
 	select case
 		when coalesce((select c.green from ci_result c where c.business = a ->> 'business' and c.commit_sha = a ->> 'commit' order by c.id desc limit 1), false) is not true then 'ci_not_green'
 		when coalesce((select p.passed from preview_check p where p.business = a ->> 'business' and p.commit_sha = a ->> 'commit'
@@ -128,6 +152,7 @@ create function release_refusal(a jsonb) returns text language sql stable securi
 			and d.payload ->> 'revision' <> a ->> 'revision'
 			and not exists (select from event b where b.type = 'release.rolled_back' and b.business = a ->> 'business' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
 			order by d.seq desc limit 1), a ->> 'rollback') then 'bad_rollback_revision'
+		when app_in_flight(a ->> 'business', a ->> 'app', p_request, null) then 'release_in_flight'
 	end
 $$;
 

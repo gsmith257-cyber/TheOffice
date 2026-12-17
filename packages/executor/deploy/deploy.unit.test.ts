@@ -32,7 +32,7 @@ async function readFix(mr: Record<string, unknown>, compare: Record<string, unkn
 		throw new Error("not used");
 	};
 	const dep = deployer({
-		arm: never, gitlab, app: () => ({ subscription: "s", group: "g", app: "a" }), controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
+		arm: never, gitlab, app: () => ({ subscription: "s", group: "g", app: "a" }), connector: () => "con_a", controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
 		recheck: never, deployedOf: never, called: never, record: async (r) => void recorded.push(r),
 	});
 	const got = await dep.readFix({ business, ticket: "tkt_a", merge_request: 2, commit: RELEASE });

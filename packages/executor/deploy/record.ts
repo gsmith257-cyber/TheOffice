@@ -50,35 +50,46 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 	};
 }
 
-// A traffic switch's provider.called row, committed before the switch is sent (G-70). A release's switch claims its
+// A write's provider.called row, committed before the write is sent (G-70). A release's switch claims its
 // capability's nonce in the same transaction, with executor.ts's claim statement, so a capability switches traffic
 // once, and checks G-60 there again with release_refusal() under the chain heads, so a ticket filed or a check failed
 // after control's recheck stops it; on a refusal nothing is committed and the reason comes back. A rollback claims
-// nothing.
+// nothing. Under the same lock, every write is refused as release_in_flight while another write to the app is in flight
+// (0038's app_in_flight), so the database serializes the writes to one app.
 export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (x: Called) => Promise<ClaimRefusal | null> {
 	return async (x) => {
 		const c = await cfg.pool.connect();
 		try {
 			await c.query("begin");
 			await c.query("select lock_chain_heads()");
-			if (!x.claim && (await rolledBack(c, x.request))) {
+			const release = "request" in x ? x : null;
+			if (release && !release.claim && (await rolledBack(c, release.request))) {
 				await c.query("rollback");
 				return "already_rolled_back";
 			}
-			const payload = { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), operation: x.operation, call_sha256: x.call_sha256 };
+			// A release's claim checks its app below, with G-60; a rollback or a preview checks it here.
+			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null])).rows[0].busy) {
+				await c.query("rollback");
+				return "release_in_flight";
+			}
+			const payload =
+				"preview" in x
+					? { connector: x.connector, app: x.app, preview: x.preview, operation: x.operation, call_sha256: x.call_sha256 }
+					: { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), operation: x.operation, call_sha256: x.call_sha256 };
 			await c.query("select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), cfg.entity, x.business, payload]);
-			if (x.claim) {
+			if (release?.claim) {
+				const { claim } = release;
 				const k = await c.query(
 					`update capability k set claimed_at = clock_timestamp() from action_request q
 					where k.id = $1 and k.nonce = $2 and k.claimed_at is null and q.id = k.action_request and q.state = 'ready' and k.expires_at > clock_timestamp()`,
-					[x.claim.capability, x.claim.nonce],
+					[claim.capability, claim.nonce],
 				);
 				if (k.rowCount !== 1) {
-					const why = (await c.query("select k.claimed_at is not null as claimed, q.state, k.expires_at <= clock_timestamp() as expired from capability k join action_request q on q.id = k.action_request where k.id = $1", [x.claim.capability])).rows[0];
+					const why = (await c.query("select k.claimed_at is not null as claimed, q.state, k.expires_at <= clock_timestamp() as expired from capability k join action_request q on q.id = k.action_request where k.id = $1", [claim.capability])).rows[0];
 					await c.query("rollback");
 					return why?.claimed ? "already_claimed" : why && why.state !== "ready" ? "not_ready" : why?.expired ? "expired" : "unknown_capability";
 				}
-				const gate = (await c.query("select release_refusal(action) as why from action_request where id = $1", [x.request])).rows[0]?.why as ReleaseRefusal | null | undefined;
+				const gate = (await c.query("select release_refusal(action, id) as why from action_request where id = $1", [release.request])).rows[0]?.why as ReleaseRefusal | null | undefined;
 				if (gate !== null) {
 					await c.query("rollback");
 					return gate ?? "unknown_capability";

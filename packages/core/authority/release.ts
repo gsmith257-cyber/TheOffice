@@ -21,11 +21,14 @@ export type ReleaseFacts = {
 	// The revision of the app's latest release.deployed that is not rolled back, other than this release's own, or null
 	// when the app has none: the revision serving, which a rollback must bring back.
 	serving: string | null;
+	// Another write to the app is in flight, a release's switch, a rollback or a preview whose provider.called row has no
+	// outcome yet: the database serializes the writes to one app (migration 0038's app_in_flight).
+	in_flight: boolean;
 };
 
 // bad_revision: the database's release_refusal() on a stored action whose revision is not revisionOf its app and commit;
 // control derives the revision itself, so releaseGate never returns it.
-export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "fix_predates_ticket" | "open_ticket" | "no_rollback" | "bad_revision" | "bad_rollback_revision";
+export type ReleaseRefusal = "ci_not_green" | "no_preview_pass" | "fix_predates_ticket" | "open_ticket" | "no_rollback" | "bad_revision" | "bad_rollback_revision" | "release_in_flight";
 
 export function releaseGate(f: ReleaseFacts): ReleaseRefusal | null {
 	if (!f.ci?.green) return "ci_not_green";
@@ -34,6 +37,7 @@ export function releaseGate(f: ReleaseFacts): ReleaseRefusal | null {
 	if (f.open_s1_s2.length) return "open_ticket";
 	if (!f.rollback || f.rollback === f.revision) return "no_rollback";
 	if (f.serving !== null && f.rollback !== f.serving) return "bad_rollback_revision";
+	if (f.in_flight) return "release_in_flight";
 	return null;
 }
 

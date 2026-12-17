@@ -142,10 +142,13 @@ async function venture() {
 	apps.sites.set("registry.office.internal/qha:base", buggy);
 	apps.addApp(APP, "registry.office.internal/qha:base", "base");
 	const arm = direct(CONTAINER_APPS, apps, { credential: () => ARM_TOKEN, stopped: () => false });
+	// The venture's Container Apps connector, which a preview's provider.called rows name.
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'live')", [connector, business]);
 	const dep = deployer({
-		arm, gitlab: w.glSend, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: w.clock.now,
+		arm, gitlab: w.glSend, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), connector: () => connector, controlKey: signing.publicKey, now: w.clock.now,
 		// control's G-60 rule on the signed action itself, right before the switch.
-		recheck: async (x) => (await s.control.query("select release_refusal($1::jsonb) as why", [x])).rows[0].why,
+		recheck: async (x, request) => (await s.control.query("select release_refusal($1::jsonb, $2) as why", [x, request])).rows[0].why,
 		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity }), record: deliveryRecord({ pool: executor, entity }),
 	});
 	const rel = releases({ pool: s.control, delivery: d, checks: CHECKS, rollback: (r) => dep.rollback(r) });
@@ -169,7 +172,7 @@ async function venture() {
 		w.clock.advance(ms);
 		await raw("update event set at = at - make_interval(secs => $2::double precision / 1000) where business = $1 and type = 'release.deployed'", [business, ms]);
 	};
-	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, merge, live, hourly, draft, approve, switches, age };
+	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, merge, live, hourly, draft, approve, switches, age, connector };
 }
 
 test("Result: a fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships", async () => {
@@ -548,8 +551,8 @@ async function broken(x: Awaited<ReturnType<typeof fixed>>) {
 type Recheck = Parameters<typeof deployer>[0]["recheck"];
 const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.glSend, recheck?: Recheck, over: Partial<Parameters<typeof deployer>[0]> = {}) =>
 	deployer({
-		arm: direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false }), gitlab, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), controlKey: signing.publicKey, now: v.w.clock.now,
-		recheck: recheck ?? (async (y) => (await s.control.query("select release_refusal($1::jsonb) as why", [y])).rows[0].why),
+		arm: direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false }), gitlab, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), connector: () => v.connector, controlKey: signing.publicKey, now: v.w.clock.now,
+		recheck: recheck ?? (async (y, request) => (await s.control.query("select release_refusal($1::jsonb, $2) as why", [y, request])).rows[0].why),
 		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity: v.entity }), record: deliveryRecord({ pool: executor, entity: v.entity }),
 		...over,
 	});
@@ -875,4 +878,79 @@ test("nit 1: the within-the-hour rule reads one clock, the database's, whatever 
 	const late = new Date(v.w.clock.now() + 2 * 60 * 60_000).toISOString();
 	assert.deepEqual((await v.rel.hourly({ entity: v.entity, at: late, sites: async () => [{ business: v.business, results: await v.live() }] })).rolled_back, [x.r1.request]);
 	assert.equal(v.apps.live(APP), "qha-web--base");
+});
+
+// A gate that holds one write of the fake's until it is opened: `reached` settles when the write is sent.
+function holdWrite(v: Awaited<ReturnType<typeof venture>>, key: string) {
+	let open!: () => void;
+	let reach!: () => void;
+	const gate = new Promise<void>((r) => (open = r));
+	const reached = new Promise<void>((r) => (reach = r));
+	const arm = armOf(v);
+	return { open, reached, arm: async (c: Parameters<typeof arm>[0]) => (c.key === key ? (reach(), gate.then(() => arm(c))) : arm(c)) };
+}
+// A good commit c, previewed by the executor and passed by QA, unless `previewed` is false.
+async function goodCommit(v: Awaited<ReturnType<typeof venture>>, n: string, previewed = true) {
+	const site = { ...v.site, "index.html": v.site["index.html"]!.replace("</body>", `<p>${n}</p></body>`) };
+	const commit = await v.change(site);
+	const image = `registry.office.internal/qha:${n}`;
+	v.apps.sites.set(image, site);
+	if (previewed) {
+		assert.equal((await v.dep.preview({ business: v.business, app: APP, commit, image })).ok, true);
+		done(await v.rel.checkPreview({ entity: v.entity, business: v.business, commit, revision: revisionOf(APP, commit), by: v.role.qa, passed: true, findings: [], at: v.now() }));
+	}
+	return { commit, image };
+}
+
+test("C: a release is refused release_in_flight while another release of its app has a switch row and no outcome", async () => {
+	const { v, fix, bad, r2 } = await broken(await fixed());
+	const c3 = await goodCommit(v, "c3");
+	const r3 = await v.approve({ ...c3, rollback: revisionOf(APP, fix), fixes: [] });
+	// r2 claims, and its switch is held.
+	const held = holdWrite(v, r2.cap.payload.idempotency_key);
+	const first = deployerOf(v, v.w.glSend, undefined, { arm: held.arm }).release(r2.cap, r2.action);
+	await held.reached;
+	const sent = v.switches();
+	// control refuses r3 at its recheck and at a new submission, and the database at r3's claim when the recheck passed.
+	assert.deepEqual(await v.dep.release(r3.cap, r3.action), { ok: false, reason: "refused_by_control", detail: "release_in_flight" });
+	assert.equal(reason(await v.a.submit({ requester: v.role.dev, task: v.task, draft: v.draft({ ...c3, rollback: revisionOf(APP, fix), fixes: [] }), at: v.now() })), "release_in_flight");
+	assert.deepEqual(await deployerOf(v, v.w.glSend, async () => null).release(r3.cap, r3.action), { ok: false, reason: "release_in_flight" });
+	assert.equal(v.switches(), sent, "r3 switched nothing");
+	assert.equal(await calledRows(r3.request), 0, "the refused claim committed nothing");
+	held.open();
+	assert.equal((await first).ok, true);
+	// Azure and the database agree on r2, which rolls back; r3, which named r1's revision, now names no serving one.
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	assert.deepEqual(await deployerOf(v, v.w.glSend, async () => null).release(r3.cap, r3.action), { ok: false, reason: "bad_rollback_revision", detail: `${revisionOf(APP, fix)} is not the revision serving ${APP}, ${revisionOf(APP, bad)}` });
+	assert.deepEqual(await v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf(APP, fix) });
+});
+
+test("C: a preview and a release of one app wait for each other: each is refused release_in_flight while the other is held", async () => {
+	const { v, fix, bad, r2 } = await broken(await fixed());
+	const { business } = v;
+	// A preview held at its traffic write: r2's claim is refused, and r2 switches nothing.
+	const c3 = await goodCommit(v, "c3", false);
+	const label = holdWrite(v, `${revisionOf(APP, c3.commit)}:preview`);
+	const preview = deployerOf(v, v.w.glSend, undefined, { arm: label.arm }).preview({ business, app: APP, ...c3 });
+	await label.reached;
+	const sent = v.switches();
+	assert.deepEqual(await deployerOf(v, v.w.glSend, async () => null).release(r2.cap, r2.action), { ok: false, reason: "release_in_flight" });
+	assert.equal(v.switches(), sent);
+	label.open();
+	assert.deepEqual(await preview, { ok: true, revision: revisionOf(APP, c3.commit) });
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix), "the preview kept the serving revision at 100");
+	// The reverse: r2's switch held, a preview of another commit is refused before any write.
+	const c4 = await goodCommit(v, "c4", false);
+	const sw = holdWrite(v, r2.cap.payload.idempotency_key);
+	const release = deployerOf(v, v.w.glSend, undefined, { arm: sw.arm }).release(r2.cap, r2.action);
+	await sw.reached;
+	const before = v.switches();
+	assert.deepEqual(await v.dep.preview({ business, app: APP, ...c4 }), { ok: false, reason: "release_in_flight" });
+	assert.equal(v.switches(), before, "the refused preview wrote nothing");
+	sw.open();
+	assert.equal((await release).ok, true);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	// Once r2 is recorded, the preview goes, and keeps r2's revision serving.
+	assert.equal((await v.dep.preview({ business, app: APP, ...c4 })).ok, true);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
 });

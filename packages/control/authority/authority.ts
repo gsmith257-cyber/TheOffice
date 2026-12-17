@@ -325,8 +325,9 @@ export function authority(cfg: Config) {
 
 	// G-60's facts for a release (PR-12e): the commit's latest pipeline as the executor read it, QA's latest release
 	// check of the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again
-	// before the capability, so a ticket filed or a check failed in between stops the release.
-	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; app: string; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }): Promise<ReleaseFacts> {
+	// before the capability, so a ticket filed or a check failed in between stops the release. `request` is the release's
+	// own request once it has one, whose writes are not another's in flight.
+	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; app: string; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }, request: string | null = null): Promise<ReleaseFacts> {
 		const serving = await one(
 			c,
 			`select d.payload ->> 'revision' as revision from event d where d.type = 'release.deployed' and d.business = $1 and d.payload ->> 'app' = $2 and d.payload ->> 'revision' <> $3
@@ -349,6 +350,7 @@ export function authority(cfg: Config) {
 				[a.business, a.fixes, a.commit],
 			)
 		).rows;
+		const busy = await one(c, "select app_in_flight($1, $2, $3, null) as busy", [a.business, a.app, request]);
 		return {
 			ci: ci ? { pipeline: Number(ci.pipeline), green: ci.green === true } : null,
 			preview: preview ? { id: String(preview.id), passed: preview.passed === true } : null,
@@ -357,6 +359,7 @@ export function authority(cfg: Config) {
 			rollback: a.rollback,
 			revision: a.revision,
 			serving: serving ? String(serving.revision) : null,
+			in_flight: busy?.busy === true,
 		};
 	}
 
@@ -770,7 +773,7 @@ export function authority(cfg: Config) {
 				return refuse("controller_input_missing");
 			// G-60: the GM approves a release only while its checks hold. A trigger on decision refuses the same row.
 			if (q.action.kind === "deploy.release" && r.outcome.outcome === "approved") {
-				const why = releaseGate(await releaseFacts(c, q.action));
+				const why = releaseGate(await releaseFacts(c, q.action, q.id));
 				if (why) return refuse(why);
 			}
 			let o = r.outcome;
@@ -975,7 +978,7 @@ export function authority(cfg: Config) {
 			}
 			if (blockers.length) return refuse("blocked", blockers);
 			if (q.action.kind === "deploy.release") {
-				const why = releaseGate(await releaseFacts(c, q.action));
+				const why = releaseGate(await releaseFacts(c, q.action, q.id));
 				if (why) return refuse(why);
 			}
 			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
