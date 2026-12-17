@@ -45,7 +45,7 @@ const all: Mutation[] = [
 	// Reuse before create: the search returns every approved item that matches.
 	{ name: "control-search-skips-approved", file: CONTROL, from: `x.adapt ? ["approved", "deprecated"] : ["approved"]`, to: `x.adapt ? ["approved", "deprecated"] : ["deprecated"]` },
 	// Result: a venture's roles find the company's items.
-	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or i.business = $4 or $7)", to: "(i.business = $4 or $7)" },
+	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or i.business = any($4))", to: "(i.business = any($4))" },
 	// Unit and G-82: moving or deleting a published tag is refused, and a tag is v<semver> in the library group only.
 	{ name: "tags-move-published", file: TAGS, from: `if (commit !== x.commit) return { ok: false, reason: "tag_exists", commit: String(commit) };`, to: "", suite: "tags" },
 	{ name: "tags-left-unprotected", file: TAGS, from: "if (protection === null) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
@@ -72,6 +72,9 @@ const all: Mutation[] = [
 	{ name: "control-update-no-instance-lock", file: CONTROL, from: "await c.query(\"select pg_advisory_xact_lock(hashtext($1))\", [`library-update:${u.business}:${u.item}`]);", to: "" },
 	{ name: "control-update-counts-ended-tasks", file: CONTROL, from: " and u.urgent = $5 and t.state in ('open', 'claimed', 'waiting')", to: " and u.urgent = $5" },
 	{ name: "control-update-null-target-never-same", file: CONTROL, from: "coalesce(u.to_version, '') = coalesce($4, '')", to: "u.to_version = $4" },
+	// Search: a venture's private items only for the roles the brain lets read the venture's scope.
+	{ name: "control-search-company-roles-read-every-venture", file: CONTROL, from: ".filter((business) => mayRead(", to: ".filter((business) => reader.business === null || mayRead(" },
+	{ name: "control-search-own-business-only", file: CONTROL, from: ".filter((business) => mayRead(", to: ".filter((business) => business === reader.business && mayRead(" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

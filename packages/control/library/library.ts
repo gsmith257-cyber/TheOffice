@@ -4,7 +4,7 @@
 // event in one transaction, then the item's card is rendered from its rows and written to the brain's library/
 // directory. A card write that fails is repaired by `cards`, which writes every card again and commits only changes.
 import type pg from "pg";
-import { isTitle, scan } from "../brain/claim.ts";
+import { isTitle, mayRead, scan } from "../brain/claim.ts";
 import { loadLibrary, sha256 as templateSha } from "../compliance/library.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import {
@@ -181,22 +181,22 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		);
 		return r.rowCount === 1;
 	}
-	// The library search's ranking: the entity's versions of a kind in the given states that a caller of `business` may
-	// read, ranked by the query's words, OR'd, against each version's `search` text (its slug, title, description and
-	// fit, which migration 0039 keeps under a GIN index). The company's items show with `business`'s own, and with every
-	// business's when `every`, for a role over no business. A query with no word lists the kind's items by title.
-	async function ranked(q: Q, x: { business: string | null; every: boolean; kind: Kind; query: string; statuses: readonly string[]; limit: number }) {
+	// The library search's ranking: the entity's versions of a kind in the given states, the company's and those of the
+	// `businesses` named, ranked by the query's words, OR'd, against each version's `search` text (its slug, title,
+	// description and fit, which migration 0039 keeps under a GIN index). A query with no word lists the kind's items by
+	// title.
+	async function ranked(q: Q, x: { businesses: readonly string[]; kind: Kind; query: string; statuses: readonly string[]; limit: number }) {
 		const words = [...new Set(x.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 32);
 		return (
 			await q.query(
 				`select i.id as item, i.name as slug, i.business, v.version, v.status, v.title, v.description, v.fits,
 					case when $5 = '' then 0 else ts_rank(v.search, to_tsquery('english', $5)) end as score
 				from library_item i join library_version v on v.item = i.id
-				where i.entity = $1 and i.kind = $2 and v.status = any($3) and (i.business is null or i.business = $4 or $7)
+				where i.entity = $1 and i.kind = $2 and v.status = any($3) and (i.business is null or i.business = any($4))
 					and ($5 = '' or numnode(to_tsquery('english', $5)) = 0 or v.search @@ to_tsquery('english', $5))
 				order by score desc, v.title, i.id, string_to_array(v.version, '.')::integer[] desc
 				limit $6`,
-				[entity, x.kind, x.statuses, x.business, words.join(" | "), x.limit, x.every],
+				[entity, x.kind, x.statuses, x.businesses, words.join(" | "), x.limit],
 			)
 		).rows;
 	}
@@ -248,7 +248,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		if (found.length) refuse("scan", found);
 		// The publisher shows the reviewer the three nearest other items (19): the library search with the version's title
 		// and description, over what the item's own readers may read, so a company item's card names no venture's item.
-		const near = await ranked(pool, { business: s.business, every: false, kind: s.kind as Kind, query: `${s.title} ${s.description}`, statuses: ["approved"], limit: 4 });
+		const near = await ranked(pool, { businesses: s.business === null ? [] : [s.business], kind: s.kind as Kind, query: `${s.title} ${s.description}`, statuses: ["approved"], limit: 4 });
 		return tx(pool, async (c) => {
 			await lockItem(c, s);
 			const existing = (await c.query("select id from library_item where entity = $1 and kind = $2 and coalesce(business, '') = coalesce($3, '') and name = $4", [entity, s.kind, s.business, s.slug])).rows[0]?.id as string | undefined;
@@ -333,9 +333,10 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		withdraw: async (w: { role: RoleId; item: string; version: string; reason: string; at: Instant }) => withCard(await run(() => withdrawIn(w)), (v) => v.item, w.at),
 
 		// The library search (19, reuse before you create): `ranked` over the approved items of a kind that the caller may
-		// read, with deprecated versions too when the caller is adapting. Every search is logged with its caller, business,
-		// run, query and hits in order (G-81): a search record cites the log's id as `search`. A run named is the caller's
-		// own run.
+		// read, the company's and those of each business whose scope the brain lets it read (09: the venture's own roles
+		// and the CEO), with deprecated versions too when the caller is adapting. Every search is logged with its caller,
+		// business, run, query and hits in order (G-81): a search record cites the log's id as `search`. A run named is the
+		// caller's own run.
 		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number; run?: string; at?: Instant }) =>
 			run(async () => {
 				const reader = await roleOf(pool, x.role);
@@ -343,7 +344,10 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				if (x.run !== undefined && !(await pool.query("select from agent_run where id = $1 and role = $2 and entity = $3", [x.run, reader.id, entity])).rowCount) refuse("not_your_run");
 				const limit = x.limit ?? 20;
 				if (!Number.isInteger(limit) || limit < 1 || limit > 100) refuse("invalid_limit");
-				const hits = await ranked(pool, { business: reader.business, every: reader.business === null, kind: x.kind, query: x.query, statuses: x.adapt ? ["approved", "deprecated"] : ["approved"], limit });
+				const businesses = (await pool.query("select id from business where entity = $1", [entity])).rows
+					.map((r) => r.id as BusinessId)
+					.filter((business) => mayRead({ role: reader.id as RoleId, title: reader.title, business: reader.business as BusinessId | null }, { kind: "venture", business }));
+				const hits = await ranked(pool, { businesses, kind: x.kind, query: x.query, statuses: x.adapt ? ["approved", "deprecated"] : ["approved"], limit });
 				const logged = hits.map((h) => ({ item: h.item, version: h.version, status: h.status }));
 				const search = (
 					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now())) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged), x.at ?? null])

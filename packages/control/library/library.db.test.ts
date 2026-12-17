@@ -568,6 +568,16 @@ test("G-82: an item's nearest list ranks only what its own readers may read: a c
 	assert.deepEqual(new Set(okOf(await w.lib.submit(brand("designer@biz_a", "quiet-a-two", w.biz.biz_a, "gm@biz_a"))).nearest), new Set([kitA, company]));
 });
 
+test("search: a caller reads a venture's private items only where the brain lets it read the venture's scope, so of the roles over no business only the CEO does (COMPANY-READER)", async () => {
+	const w = await world(s, types.dir);
+	const kit = okOf(await w.lib.submit({ role: w.role("designer@biz_a"), kind: "brand", slug: "quiet-hours-kit", business: w.biz.biz_a, version: "1.0.0", title: "Quiet Hours kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "kit.svg", sha256: sha256("kit") }], provenance: { task: null, from: [] }, at: AT })).item;
+	okOf(await w.lib.approve({ role: w.role("gm@biz_a"), item: kit, version: "1.0.0", at: AT }));
+	const readers = ["ceo", "developer@biz_a", "designer@company", "compliance", "controller", "platform-lead", "independent-reviewer", "developer@biz_b"];
+	const sees: string[] = [];
+	for (const r of readers) if (okOf(await w.lib.search({ role: w.role(r), kind: "brand", query: "quiet hours kit" })).hits.some((h) => h.item === kit)) sees.push(r);
+	assert.deepEqual(sees, ["ceo", "developer@biz_a"]);
+});
+
 test("G-82: a support item is approved by its venture's GM, with Compliance first when it states a policy, and a design item by an active designer (PROBE-8)", async () => {
 	const w = await world(s, types.dir);
 	const sup = (slug: string, states_policy: boolean) => ({ role: w.role("designer@biz_a"), kind: "support", slug, business: w.biz.biz_a, version: "1.0.0", title: "Refund answer", description: "We refund within 30 days.", owner_role: w.role("gm@biz_a"), license: "company-owned", files: [{ path: "a.md", sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT, states_policy });
