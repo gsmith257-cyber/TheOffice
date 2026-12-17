@@ -145,6 +145,20 @@ export function loop(cfg: LoopConfig) {
 		return ins.rowCount === 1;
 	}
 
+	// The runs a pass records missed, in one statement, so a pass after an outage of days costs one round trip: the ids of
+	// those not already recorded. The caller holds the chain heads.
+	async function insertMissed(c: pg.ClientBase, runs: readonly { id: CycleRunId; cycle: string; business: string | null; planned: number; deadline: number }[], at: Instant): Promise<Set<string>> {
+		if (!runs.length) return new Set();
+		const r = await c.query(
+			`insert into cycle_run (id, loop, planned_at, entity, business, deadline, started_at, state, output, reason, recorded_at)
+			select id, loop, planned_at, $1, business, deadline, null, 'missed', null, 'deadline passed', $2
+			from unnest($3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::timestamptz[]) as x(id, loop, planned_at, business, deadline)
+			on conflict on constraint cycle_run_once do nothing returning id`,
+			[entity, at, runs.map((x) => x.id), runs.map((x) => x.cycle), runs.map((x) => iso(x.planned)), runs.map((x) => x.business), runs.map((x) => iso(x.deadline))],
+		);
+		return new Set(r.rows.map((x) => String(x.id)));
+	}
+
 	// A run started: cycle.started, which the console shows until the run is recorded.
 	async function start(name: string, business: string | null, planned: Instant, at: Instant): Promise<void> {
 		await tx(pool, (c) => append(c, "cycle.started", business, { cycle: name, planned_at: planned, at }));
@@ -446,14 +460,12 @@ export function loop(cfg: LoopConfig) {
 			const retire = raised.flatMap((a) => a.acts.flatMap((x) => (x.act === "retire" ? [x.role] : [])));
 			if (retire.length) await retireIdle(c, entity, at, cfg.limits.idle_worker_days, retire);
 			for (const x of acts) if (x.act === "controller_task") await controllerTask(x.effect, at, c);
-			const events: Pending[] = [];
-			for (const a of all)
-				for (const x of a.acts) {
-					if (x.act !== "record_missed") continue;
-					const id = newId("cycle_run") as CycleRunId;
-					if (await insertRun(c, { id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline, started: null, state: "missed", output: null, reason: "deadline passed", at }))
-						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed", ...(x.missed === undefined ? {} : { missed: x.missed }) } });
-				}
+			const missed = all.flatMap((a) => a.acts.flatMap((x) => (x.act === "record_missed" ? [{ id: newId("cycle_run") as CycleRunId, x }] : [])));
+			const runs = missed.map(({ id, x }) => ({ id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline }));
+			const inserted = await insertMissed(c, runs, at);
+			const events: Pending[] = missed
+				.filter(({ id }) => inserted.has(id))
+				.map(({ id, x }) => ({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed", ...(x.missed === undefined ? {} : { missed: x.missed }) } }));
 			for (const a of raised)
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });

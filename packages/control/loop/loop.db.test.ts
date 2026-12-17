@@ -1053,6 +1053,36 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 	assert.deepEqual((await w.l.watch(at(first + 23 * 60_000))).cleared, [`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`]);
 });
 
+test("PR-17: a pass records every run it finds missed in one statement: two days without the hourly checks are 48 rows and 48 events from one insert", async () => {
+	// office_control's pool, counting each statement that inserts cycle runs.
+	let inserts = 0;
+	const counted = new pg.Pool({ ...s.control.options, max: 4 });
+	counted.on("connect", (client) => {
+		const query = client.query.bind(client) as (...a: unknown[]) => unknown;
+		(client as unknown as { query: typeof query }).query = (...a: unknown[]) => {
+			const text = typeof a[0] === "string" ? a[0] : (a[0] as { text?: string } | undefined)?.text;
+			if (text?.includes("insert into cycle_run")) inserts++;
+			return query(...a);
+		};
+	});
+	try {
+		const w = await world({ "synthetic.hourly": at(NOW - 48 * H) }, true, counted);
+		inserts = 0;
+		await w.l.watch(at(NOW));
+		const missed = await runsOf(w.entity, "synthetic.hourly");
+		assert.equal(missed.length, 48);
+		assert.ok(missed.every(([, state]) => state === "missed"));
+		assert.equal((await events(w.entity, "cycle.missed")).length, 48, "one event a run");
+		assert.equal(inserts, 1, "one insert for the pass's 48 runs");
+		inserts = 0;
+		await w.l.watch(at(NOW + 1_000));
+		assert.equal((await runsOf(w.entity, "synthetic.hourly")).length, 48, "a second pass records none again");
+		assert.equal((await events(w.entity, "cycle.missed")).length, 48);
+	} finally {
+		await close(counted);
+	}
+});
+
 test("PR-12e: the hourly synthetic checks run as their cycle through delivery's port, at the run's time, and record what failed, rolled back and filed once", async () => {
 	const first = zoned("2026-12-10", "09:00", TZ);
 	const w = await world({ "synthetic.hourly": at(first) });
