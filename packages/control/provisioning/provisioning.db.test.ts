@@ -1176,10 +1176,13 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 	const { id: _, ...pitched } = step(w.plan, "data_account");
 	// The venture's idea moved into Incubate on its latest pitch, whose packet for the data provider is the plan's step.
 	// An earlier pitch carried another quote.
-	const idea = newId("idea");
-	await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, w.business]);
-	const pitch = (packet: object) =>
-		s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, ["data-api"], w.role.ceo, { "data-api": { ...pitched, packet } }, T0]);
+	const incubated = async (business: BusinessId) => {
+		const idea = newId("idea");
+		await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, business]);
+		return (packet: object) =>
+			s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, ["data-api"], w.role.ceo, { "data-api": { ...pitched, packet } }, T0]);
+	};
+	const pitch = await incubated(w.business);
 	await pitch({ ...(pitched.packet as object), quote_cents: 1 });
 	await pitch(pitched.packet as object);
 	// A plan whose step for that vendor carries another packet is refused by name and stores nothing.
@@ -1197,7 +1200,7 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 	// One that renames both is another vendor's, and still cites a terms review that allows its packet: an undecided case,
 	// or another entity's, is refused by name.
 	const elsewhere = (terms_case: string) => {
-		const p = structuredClone(w.plan);
+		const p = { ...structuredClone(w.plan), id: "digest-elsewhere" };
 		Object.assign(step(p, "data_account").packet as object, { vendor: "Another data API", manifest: { provider: "data-api-b" }, terms_case });
 		return w.p.accept({ by: w.role.gm, plan: p, at: T1 });
 	};
@@ -1207,6 +1210,12 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 	assert.deepEqual(await elsewhere(await (await world()).terms()), refused);
 	assert.equal(await countOf(PLANS, w.entity), 0);
 	ok(await elsewhere(await w.terms()));
+	// Another venture's later pitch, with another quote for the vendor, does not govern this venture's plan, which carries
+	// its own latest pitch's step.
+	const another = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Another venture')", [another, w.entity]);
+	await (await incubated(another))({ ...(pitched.packet as object), quote_cents: 2 });
+	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 });
 
 test("G-40 option (a): every owner exception of a venture's plan cites a terms review that allows its packet, whether or not a pitch named it", async () => {

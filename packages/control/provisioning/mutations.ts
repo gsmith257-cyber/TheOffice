@@ -120,6 +120,7 @@ const all: Mutation[] = [
 	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: 'if (business && s.kind === "owner_exception" && !(await termsAllow(pool, entity, s.packet!.terms_case)))', to: "if (false)" },
 	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of body.steps)\n\t\t\tif (business && s.kind", to: "for (const s of body.steps.filter((x) => x.kind === \"owner_exception\").slice(-1))\n\t\t\tif (business && s.kind" },
 	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
+	{ name: "f3: the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

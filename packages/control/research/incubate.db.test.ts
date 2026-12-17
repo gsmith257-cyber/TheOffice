@@ -10,7 +10,7 @@ import { type IdeaId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
-import { tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
+import { tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { openVenture, ventures } from "../ventures/ventures.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
@@ -189,8 +189,9 @@ test("G-28 on funding: a fund above the threshold needs the independent reviewer
 	assert.deepEqual(await challenge(x, idea, { challenger_route: "claude-a" }), refusal("same_route", "challenger_route"));
 	const pitch = ok(await challenge(x, idea)).pitch;
 	assert.deepEqual(await challenge(x, idea), refusal("already_challenged", pitch));
-	// A defer is never material, and a fund names the challenger.
-	assert.equal(ok(await decide(x, idea, m, "defer")).material, false);
+	// A defer is never material, so it stores no challenger even when it names one, and a fund names the challenger.
+	const deferred = ok(await decide(x, idea, m, "defer", { challenger: x.t.reviewer.role }));
+	assert.deepEqual((await s.admin.query("select material, challenger from funding_decision where id = $1", [deferred.decision])).rows[0], { material: false, challenger: null });
 	const funded = ok(await decide(x, idea, m, "fund", { challenger: x.t.reviewer.role }));
 	assert.equal(funded.material, true);
 	assert.deepEqual((await s.admin.query("select material, challenger from funding_decision where id = $1", [funded.decision])).rows[0], { material: true, challenger: x.t.reviewer.role });
@@ -252,9 +253,9 @@ test("G-40 into Incubate: each guard refuses by name, in the move's transaction"
 	// Every refusal left nothing behind: no venture, and the idea in Pitch.
 	assert.deepEqual(await stageOf(idea), { stage: "pitch", business: null });
 	assert.equal(Number((await s.admin.query("select count(*) as n from business where entity = $1 and not research", [x.w.entity])).rows[0].n), 0);
-	// A tranche of exactly the pilot envelope is within it.
+	// A tranche of exactly the pilot envelope is within it, and an owner date equal to the move is before it.
 	ok(await decide(x, idea, await memo(x, { [idea]: 10_000 }), "fund", { challenger: x.t.reviewer.role }));
-	ok(await move(x, idea));
+	ok(await move(x, idea, (p) => (p === "sendgrid" ? recoverable(manifest("sendgrid"), T2) : MANIFESTS[p])));
 });
 
 test("G-40 into Incubate: the live-pilot limit, 1 at launch, counts incubating ventures", async () => {
@@ -350,13 +351,13 @@ test("G-40 Result: a funded idea moves into Incubate and opens its venture throu
 const ALLOWS = { data_classes: ["customer_contact"], automated_access: true, agent_use: true, commercial_use: true };
 // Compliance's terms review of a new vendor: a case on the entity's research business, referred to counsel, whose
 // decision the owner records with what it found.
+const COUNSEL = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
 async function termsReview(x: Crew, found: object | null): Promise<string> {
 	const research = (await s.admin.query("select id from business where entity = $1 and research", [x.w.entity])).rows[0].id;
 	const cx = { ...x.t.compliance, tz: "UTC" };
 	const id = await caseTx(s.control, async (c) => (await openCase(c, cx, research, { reason: "vendor_terms", activity: "an account at a new data vendor", authorities: [], affected: null, review_on: "2027-06-01" }, T0)).case);
 	await caseTx(s.control, (c) => referCase(c, cx, id, { to: "counsel", reason: "whether the terms allow automated access and agent use" }, T0));
-	const human = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
-	if (found) await caseTx(s.control, (c) => decideCase(c, { ...x.t.owner, tz: "UTC" }, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
+	if (found) await caseTx(s.control, (c) => decideCase(c, { ...x.t.owner, tz: "UTC" }, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human: COUNSEL, ...found }, T0));
 	return id;
 }
 
@@ -384,6 +385,16 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	await refused({ packets: { [NEW]: packetOf(await termsReview(x, null)) } }, "packet_terms_not_allowed", NEW);
 	for (const found of [{ agent_use: false }, { automated_access: false }, { commercial_use: false }, { data_classes: undefined }, { data_classes: "customer_contact" }, { data_classes: [42] }, { outcome: "block" }])
 		await refused({ packets: { [NEW]: packetOf(await termsReview(x, { ...ALLOWS, ...found })) } }, "packet_terms_not_allowed", NEW);
+	// Another entity's review allows nothing here. Nor does a review reopened after its allow, or decided again as block:
+	// the case's state and its latest decision count.
+	await refused({ packets: { [NEW]: packetOf(await termsReview(await pitched(), ALLOWS)) } }, "packet_terms_not_allowed", NEW);
+	const changed = await termsReview(x, ALLOWS);
+	const cx = { ...x.t.compliance, tz: "UTC" };
+	await caseTx(s.control, (c) => reopenCase(c, cx, changed, "the vendor changed its terms", T0));
+	await refused({ packets: { [NEW]: packetOf(changed) } }, "packet_terms_not_allowed", NEW);
+	await caseTx(s.control, (c) => referCase(c, cx, changed, { to: "counsel", reason: "the vendor's new terms" }, T0));
+	await caseTx(s.control, (c) => decideCase(c, { ...x.t.owner, tz: "UTC" }, changed, { outcome: "block", conditions: [], review_on: "2027-06-01", human: COUNSEL, ...ALLOWS }, T0));
+	await refused({ packets: { [NEW]: packetOf(changed) } }, "packet_terms_not_allowed", NEW);
 	// The draft manifest passes the core schema for this partner, and only the owner's command dates its recovery.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: manifest("sendgrid") }) } }, "partner_manifest_invalid", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);
@@ -400,6 +411,11 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	const gm = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
 	const launch = () => v.move({ entity: x.w.entity, business, event: "launched", by: gm, verifiedBy: x.t.ceo.role, at: T2 });
+	assert.deepEqual(await launch(), { ok: false, reason: "partner_unrecoverable" });
+	// Another venture's live connector at that provider verifies nothing for this one.
+	const another = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Another venture')", [another, x.w.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'live')", [newId("connector"), another, NEW]);
 	assert.deepEqual(await launch(), { ok: false, reason: "partner_unrecoverable" });
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'tested')", [newId("connector"), business, NEW]);
 	assert.deepEqual(await launch(), { ok: false, reason: "partner_unrecoverable" });
@@ -430,14 +446,14 @@ test("G-40 database: control opens a venture only with its funded transition and
 	// A venture with its funded transition and an idea in Incubate naming it, but no fund on the idea's latest pitch:
 	// refused with no decision, with a defer as the latest decision, and with a fund only on a superseded pitch.
 	const m = await memo(x, { [x.idea]: 4_000 });
-	const sideDoor = async () => {
+	const sideDoor = async (stage = "incubate") => {
 		const c2 = await s.control.connect();
 		try {
 			await c2.query("begin");
 			const b2 = newId("business");
 			await c2.query("insert into business (id, entity, name) values ($1, $2, 'Side door')", [b2, x.w.entity]);
 			await c2.query("insert into venture_transition (business, from_state, event, to_state, decided_by, at) values ($1, 'none', 'funded', 'incubating', $2, now())", [b2, x.t.ceo.role]);
-			await c2.query("update idea set stage = 'incubate', business = $2 where id = $1", [x.idea, b2]);
+			await c2.query("update idea set stage = $3, business = $2 where id = $1", [x.idea, b2, stage]);
 			await c2.query("commit");
 		} catch (e) {
 			await c2.query("rollback");
@@ -452,6 +468,8 @@ test("G-40 database: control opens a venture only with its funded transition and
 	ok(await decide(x, x.idea, m, "defer"));
 	await assert.rejects(sideDoor(), { code: "23514" });
 	ok(await decide(x, x.idea, m));
+	// A fund on the latest pitch, but the idea naming the venture is still in Pitch.
+	await assert.rejects(sideDoor("pitch"), { code: "23514" });
 	ok(await filePitch(s.control, x.t.lead, pitchOf(x.idea, { name: "Receipt chaser, revised" }), T1));
 	await assert.rejects(sideDoor(), { code: "23514" });
 	assert.deepEqual(await stageOf(x.idea), { stage: "pitch", business: null });
