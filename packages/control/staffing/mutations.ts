@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -181,8 +182,8 @@ function copy(): string {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
-	cpSync(join(repo, "docs/spec"), join(dir, "docs/spec"), { recursive: true });
+	// task-types: control/research/constraints.ts reads the evidence pack's task type when it loads.
+	for (const d of ["spec", "docs/spec", "task-types"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 
@@ -193,15 +194,13 @@ const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> =
 	core: { cwd: "packages/core", files: () => ["staffing/staffing.test.ts"] },
 };
 
-async function suite(dir: string, which: Suite = "staffing"): Promise<string | null> {
+async function suite(dir: string, which: Suite = "staffing"): Promise<Failure | null> {
 	const cwd = join(dir, SUITES[which].cwd);
 	try {
 		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...SUITES[which].files(cwd)], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
-		const out = String((err as { stdout?: string }).stdout ?? err);
-		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
-		return failed.length ? failed.join("; ") : "the suite failed";
+		return failure(err);
 	}
 }
 
@@ -215,8 +214,8 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages", m.file), source);
-		const failed = await suite(dir, m.console ? "console" : m.core ? "core" : "staffing");
-		return failed ? `ok   ${m.name}: fails ${failed}` : m.equivalent ? `eq   ${m.name}: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
+		const failed = await judged(() => suite(dir, m.console ? "console" : m.core ? "core" : "staffing"));
+		return failed ? caught(m.name, failed) : m.equivalent ? `eq   ${m.name}: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -233,12 +232,12 @@ const broken = await Promise.resolve()
 	.then(async () => (await suite(baseline)) ?? (await suite(baseline, "console")) ?? (await suite(baseline, "core")))
 	.finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	console.log(unmutatedFails(broken));
 	process.exit(1);
 }
 const lines: string[] = [];
 for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
-const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+const survived = lines.filter(failsSuite).length;
 const equivalent = lines.filter((l) => l.startsWith("eq")).length;
-console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length - equivalent} mutations caught${equivalent ? `, and ${equivalent} equivalent` : ""}`);
+console.log(survived ? `${survived} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length - equivalent} mutations caught${equivalent ? `, and ${equivalent} equivalent` : ""}`);
 process.exit(survived ? 1 : 0);

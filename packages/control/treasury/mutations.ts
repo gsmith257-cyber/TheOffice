@@ -6,6 +6,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -83,24 +84,25 @@ function copy(): string {
 	return dir;
 }
 
-async function typecheck(dir: string): Promise<string | null> {
+// A tsc run that names no error caught nothing, as a test run that names no test does not.
+async function typecheck(dir: string): Promise<Failure | null> {
 	try {
 		await run(process.execPath, [tsc, "-p", dir], { maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
-		const out = String((err as { stdout?: string }).stdout ?? err);
-		return out.match(/^.*error TS.*$/m)?.[0] ?? "tsc failed";
+		const e = err as { stdout?: unknown; stderr?: unknown };
+		const output = `${String(e.stdout ?? err)}${String(e.stderr ?? "")}`;
+		const error = output.match(/^.*error TS.*$/m)?.[0];
+		return error ? { broken: false, text: error, output } : { broken: true, text: "tsc failed and named no error", output };
 	}
 }
 
-async function suite(dir: string): Promise<string | null> {
+async function suite(dir: string): Promise<Failure | null> {
 	try {
 		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(dir).filter((f) => f.endsWith(".db.test.ts"))], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
-		const out = String((err as { stdout?: string }).stdout ?? err);
-		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
-		return failed.length ? failed.join("; ") : "the suite failed";
+		return failure(err);
 	}
 }
 
@@ -121,8 +123,8 @@ async function mutant(m: Mutation): Promise<string> {
 			target = join(dir, "db", m.file.slice(db.length));
 		}
 		writeFileSync(target, source);
-		const failed = await (m.by === "tsc" ? typecheck : suite)(dir);
-		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+		const failed = await judged(() => (m.by === "tsc" ? typecheck : suite)(dir));
+		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -140,11 +142,11 @@ const broken = await typecheck(baseline)
 	.then((failed) => failed ?? suite(baseline))
 	.finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	console.log(unmutatedFails(broken));
 	process.exit(1);
 }
 const lines: string[] = [];
 for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
-const survived = lines.filter((l) => l.startsWith("FAIL")).length;
-console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+const survived = lines.filter(failsSuite).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught in ${((performance.now() - started) / 1000).toFixed(1)}s`);
 process.exit(survived ? 1 : 0);

@@ -41,3 +41,7 @@ export function caught(name: string, f: Failure): string {
 	return `BROKEN ${name}: ${f.text}; the whole output is in ${file}, and it ends: ${f.output.slice(-1500)}`;
 }
 export const failsSuite = (line: string): boolean => line.startsWith("FAIL") || line.startsWith("BROKEN");
+
+// The line a suite prints when its unmutated copy's tests fail, with the end of the run's output: a copy that lacks a
+// file the tests read fails here, before any plant runs, and the output names the file.
+export const unmutatedFails = (f: Failure): string => `FAIL the unmutated copy fails: ${f.text}\n${f.output.slice(-1500)}`;

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -123,15 +124,17 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-accountability-mutant-"));
-	// audit: the console's harness reads transcripts through packages/audit since PR-09c.
-	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	// audit: the console's harness reads transcripts through packages/audit since PR-09c. executor: the m365-mail
+	// connector, which the provisioning suite loads, imports packages/executor/connector.ts.
+	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
 	// Every package the copy holds, so a package added above gets its node_modules too.
 	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
-	for (const d of ["spec", "docs/spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	// playbooks: the provisioning suite reads playbooks/fixtures.json.
+	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 
@@ -145,18 +148,14 @@ const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> =
 	provisioning: { cwd: "packages/control/provisioning", files: () => ["provisioning.db.test.ts"] },
 };
 
-async function suite(dir: string, which: Suite): Promise<string | null> {
+async function suite(dir: string, which: Suite): Promise<Failure | null> {
 	const cwd = join(dir, SUITES[which].cwd);
 	try {
 		// No plant targets speed, and the Perf tests' bound fails on a loaded machine, so the plant runs leave them out.
 		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", "--test-skip-pattern=^Perf", ...SUITES[which].files(cwd)], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
-		const out = String((err as { stdout?: string }).stdout ?? err);
-		const failed = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]);
-		// A test file that cannot load fails as one item named after the file, so keep the error it printed.
-		const error = failed.some((f) => f?.endsWith(".test.ts")) ? out.match(/^# (.*Error\b.*)$/m)?.[1] : undefined;
-		return (failed.length ? failed.join("; ") : "the suite failed") + (error ? ` (${error})` : "");
+		return failure(err);
 	}
 }
 
@@ -167,8 +166,8 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
-		const failed = await suite(dir, m.suite ?? (m.core ? "core" : "accountability"));
-		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+		const failed = await judged(() => suite(dir, m.suite ?? (m.core ? "core" : "accountability")));
+		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -185,17 +184,17 @@ const broken = await Promise.resolve()
 	.then(async () => {
 		for (const which of new Set(["accountability", "core", ...mutations.flatMap((m) => (m.suite ? [m.suite] : []))] as Suite[])) {
 			const failed = await suite(baseline, which);
-			if (failed) return `${which}: ${failed}`;
+			if (failed) return { ...failed, text: `${which}: ${failed.text}` };
 		}
 		return null;
 	})
 	.finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	console.log(unmutatedFails(broken));
 	process.exit(1);
 }
 const lines: string[] = [];
 for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
-const survived = lines.filter((l) => l.startsWith("FAIL")).length;
-console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+const survived = lines.filter(failsSuite).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught`);
 process.exit(survived ? 1 : 0);

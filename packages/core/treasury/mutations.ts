@@ -4,7 +4,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "../mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../mutants.ts";
 
 const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -166,7 +166,7 @@ const baseline = copy();
 const broken = await suite(baseline);
 rmSync(baseline, { recursive: true, force: true });
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken.text}`);
+	console.log(unmutatedFails(broken));
 	process.exit(1);
 }
 
