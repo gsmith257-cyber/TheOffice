@@ -2,10 +2,10 @@
 // #qa-and-tickets): QA's release check on the preview revision, which deploy.release's checks read, and the hourly
 // synthetic checks. A failed check files a ticket through delivery's fileIn (PR-12d's tickets), once per open problem,
 // under the venture's lock so overlapping runs file it once: an hour that finds the same check still failing records
-// the run against the open ticket. A failed check within an hour
-// after a release, or at the first run that checks it while it serves, makes the executor roll back to the release's
-// named rollback, only the venture's latest release and once a run, and the ticket is an S1. An S1 names
-// what it breaks: the check's own, or checkout when the check names none, since the site's journeys failed with it.
+// the run against the open ticket. A failed check within an hour after a release, or at the first run that checks it
+// while it serves, makes the executor roll back to the release's named rollback, only the venture's latest release and
+// once a run, and the ticket is an S1. An S1 names what it breaks: the check's own, or checkout when the check names
+// none, since the site's journeys failed with it.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
 import { type Breaks, SEVERITIES, type Severity } from "../../core/tickets/tickets.ts";
@@ -238,12 +238,14 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 					ticket = after.tickets.get(rolled) ?? null;
 				} else {
 					// The check's open ticket, which an earlier run filed, even one that stopped before recording its rows.
-					const kept = await filing(site.business, async (c) => {
+					ticket = await filing(site.business, async (c) => {
 						const open = (await c.query("select id from ticket where business = $1 and source = 'synthetic_check' and found_by = $2 and state = any($3) order by filed_at desc, id desc limit 1", [site.business, `synthetic check ${r.check}`, OPEN])).rows[0]?.id;
-						return open ? { ticket: String(open), filed: false } : { ticket: await fileCheck(c, { entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} }), filed: true };
+						if (open) return String(open);
+						// A run that throws returns no `out`, so a filing that fails to commit is never reported.
+						const filed = await fileCheck(c, { entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} });
+						out.tickets.push(filed);
+						return filed;
 					});
-					ticket = kept.ticket;
-					if (kept.filed) out.tickets.push(ticket);
 				}
 			}
 			rows.push({ r, ticket, rolled });
