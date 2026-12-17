@@ -25,6 +25,12 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
 	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
 	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],
+	["report: a failed drill leaves the night green", "report.ts", "[...n.steps, ...n.drills].every(", "[...n.steps].every(", "report.test.ts"],
+	["report: evidence skips the redactor", "report.ts", 'if (typeof v === "string") return redact(v, "store") as T;', 'if (typeof v === "string") return v as T;', "report.test.ts"],
+	["gate: a night on another commit passes", "gate.ts", "if (night.head_sha !== commit) return", "if (false) return", "gate.test.ts"],
+	["gate: a red night passes", "gate.ts", 'if (night.conclusion !== "success") return', "if (false) return", "gate.test.ts"],
+	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
+	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
