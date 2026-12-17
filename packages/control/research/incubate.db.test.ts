@@ -16,7 +16,7 @@ import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
 import { OPERABILITY } from "./memo.ts";
 import { type Ctx, moveIdea, registerExperiment } from "./research.ts";
-import { ok, operating, simulated, type Team, team } from "./team-fixture.ts";
+import { afford, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
 
 const policy = operating as IncubatePolicy;
@@ -61,6 +61,8 @@ async function pitched(x?: Crew): Promise<Crew & { idea: IdeaId }> {
 	pack.idea = idea;
 	for (const line of OPERABILITY) pack.operability[line] = { answer: "yes", evidence: ["clm_01JF6Q3M8V0000000000000001"] };
 	ok(await fileEvidencePack(s.control, t.market, pack, T0));
+	// G-84: the CEO argues for the pack's launch cost at Screen; simulated() does the same for the model record.
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
 	assert.equal(await simulated(s, t, idea, T0), true);
 	const experiment = newId("experiment");

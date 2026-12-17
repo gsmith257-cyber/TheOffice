@@ -47,10 +47,20 @@ const value = <T>(f: { value: T } | { not_recorded: string }): T => {
 	if (!("value" in f)) throw new Error(`not recorded: ${f.not_recorded}`);
 	return f.value;
 };
-// An idea inserted as an imported memo would hold it, at the stage given.
-const idea = async (w: World, stage: string, facts: object = {}): Promise<IdeaId> => {
+// An idea inserted as an imported memo would hold it, at the stage given. An idea in Incubate or Scale names its
+// venture (0041).
+const idea = async (w: World, stage: string, facts: object = {}, business: BusinessId | null = null): Promise<IdeaId> => {
 	const id = newId("idea") as IdeaId;
-	await s.admin.query("insert into idea (id, entity, source, digest, facts, stage, filed_by, filed_at) values ($1, $2, $3, $4, $5, $6, $7, now())", [id, w.entity, `research/${id}.md`, "a".repeat(64), facts, stage, w.role]);
+	await s.admin.query("insert into idea (id, entity, source, digest, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, $4, $5, $6, $7, now(), $8)", [
+		id,
+		w.entity,
+		`research/${id}.md`,
+		"a".repeat(64),
+		facts,
+		stage,
+		w.role,
+		business,
+	]);
 	return id;
 };
 // A row written past the triggers, which want the records of a whole lifecycle: a venture's transitions, an
@@ -124,13 +134,14 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 		await ceiling(research, "experiment_loss", limit, 1_000, x);
 		if (stage === "archived") await s.admin.query("update idea set stage = 'archived', archived_reason = 'fixture' where id = $1", [i]);
 	}
-	// Owner minutes: a memo idea in Incubate with its estimate, and an idea in Scale with none.
-	await idea(w, "incubate", { owner_minutes_per_month: 25 });
-	await idea(w, "scale");
+	// Owner minutes: a memo idea in Incubate with its estimate, and an idea in Scale with none. Each names an operating
+	// venture, so the live pilots stay as counted above.
+	await idea(w, "incubate", { owner_minutes_per_month: 25 }, await venture(w, "operating"));
+	await idea(w, "scale", {}, await venture(w, "operating"));
 	// A card idea in Incubate counts its latest evidence pack's estimate, not an older one's.
 	const card = await screened(t, { first_test_cents: 1, stack_cents: 1 }, 10);
 	await filePack(t, card, { first_test_cents: 1, stack_cents: 1 }, 40);
-	await bypass("update idea set stage = 'incubate' where id = $1", [card]);
+	await bypass("update idea set stage = 'incubate', business = $2 where id = $1", [card, await venture(w, "operating")]);
 	// A retired worker's allowance went back to Research's: one on the allowance's route counts as unassigned, and
 	// another's own route is no research route.
 	await t.worker("research.idea_card", "creative", "retired");
