@@ -102,6 +102,7 @@ form.inline { display: inline; }
 .banner.done { background: var(--ok-tint); border-color: oklch(80% 0.06 155); }
 .banner.refused, .banner.stop { background: var(--stop-tint); border-color: oklch(82% 0.07 28); color: oklch(38% 0.14 28); }
 .banner ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+.banner.resign { max-width: 65ch; }
 
 .stops { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
 .stops li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0.75rem; border: 1px solid oklch(82% 0.07 28); background: var(--stop-tint); border-radius: var(--radius); }

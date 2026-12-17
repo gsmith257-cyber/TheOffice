@@ -106,8 +106,29 @@ test("G-18: once the passkey that signed the owner's latest change is removed, t
 	const removal = w.operatorSigns({ credential_id: w.authenticator.passkey.credentialId, entity: w.entity, removed_at: new Date().toISOString() });
 	assert.match((await c.post("/passkey/remove", { document: removal })).html, /Removed\./);
 	// The owner's last downside change, a clear, was signed with the same passkey, so both limits wait for the owner.
-	const page = (await c.get("/batch")).html;
+	let page = (await c.get("/batch")).html;
 	assert.match(row(page, "concentration_limit_bps"), /^Concentration None Sign again \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/);
 	assert.match(row(page, "downside_limit_cents"), /^Downside None Sign again /);
-	assert.match(page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " "), /The CEO can propose no more owner cash until you sign the downside and concentration limits again/);
+	assert.deepEqual(notice(page), {
+		alert: true,
+		text: "The signature on your latest change to the downside and concentration limits no longer verifies: the passkey that signed it was removed, or the signature is not yours. The CEO can propose no more owner cash until you sign the downside and concentration limits again, with a value or a clear.",
+	});
+	// The notice stands above the limits panel, not inside its card.
+	assert.ok(page.indexOf("The signature on your latest change") < page.indexOf('<section class="panel" aria-labelledby="limits">'));
+	// The owner signs the downside again with the owner key, the recovery path, so only the concentration limit waits.
+	const downside = w.operatorSigns({ entity: w.entity, field: "downside_limit_cents", owner: w.role.owner, reason: "signed again", signed_at: new Date().toISOString(), value: 45_000 });
+	assert.equal((await w.limits.setByOwner(downside)).ok, true);
+	page = (await c.get("/batch")).html;
+	assert.match(row(page, "downside_limit_cents"), /^Downside \$450\.00 You /);
+	assert.match(row(page, "concentration_limit_bps"), /^Concentration None Sign again /);
+	assert.deepEqual(notice(page), {
+		alert: true,
+		text: "The signature on your latest change to the concentration limit no longer verifies: the passkey that signed it was removed, or the signature is not yours. The CEO can propose no more owner cash until you sign the concentration limit again, with a value or a clear.",
+	});
 });
+
+// The blocked-field notice on the batch page: whether it is announced as an alert, and its text.
+function notice(html: string) {
+	const m = /<p ([^>]*)>(The signature on your latest change[\s\S]*?)<\/p>/.exec(html);
+	return m && { alert: /\brole="alert"/.test(m[1]!), text: m[2]!.replace(/<[^>]+>/g, "").replace(/&#39;/g, "'") };
+}
