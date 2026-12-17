@@ -125,11 +125,13 @@ export function provisioning(cfg: Config) {
 			roles.set(title, role);
 		}
 		// G-40 option (a): the move into Incubate checked the onboarding packet the venture's idea's latest pitch carried for
-		// each new vendor (packages/control/research/incubate.ts), so the plan's owner exception for that vendor carries it.
+		// each new vendor (packages/control/research/incubate.ts), so the plan's owner exception for that vendor carries that
+		// step whole: everything but the plan's own id and dependencies.
 		const pitched: Record<string, ProvisioningStep> = (business && (await pool.query("select p.packets from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0]?.packets) ?? {};
+		const carried = ({ id: _, needs: _n, ...rest }: Partial<ProvisioningStep>) => JSON.parse(JSON.stringify(rest));
 		for (const s of body.steps) {
 			const k = s.kind === "owner_exception" ? Object.values(pitched).find((x) => x.packet?.vendor === s.packet?.vendor) : undefined;
-			if (k && !isDeepStrictEqual(k.packet, JSON.parse(JSON.stringify(s.packet)))) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
+			if (k && !isDeepStrictEqual(carried(k), carried(s))) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
 		}
 		const t = totals(body, cfg.limits);
 		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {

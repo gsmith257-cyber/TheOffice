@@ -114,7 +114,8 @@ const all: Mutation[] = [
 	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
 	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
 	// G-40 option (a): a venture's owner exception carries the packet its idea's latest pitch carried for that vendor.
-	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (k && !isDeepStrictEqual(k.packet,", to: "if (k && false && !isDeepStrictEqual(k.packet," },
+	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (k && !isDeepStrictEqual(carried(k),", to: "if (k && false && !isDeepStrictEqual(carried(k)," },
+	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "!isDeepStrictEqual(carried(k), carried(s))", to: "!isDeepStrictEqual(k.packet, JSON.parse(JSON.stringify(s.packet)))" },
 	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
 ];
 

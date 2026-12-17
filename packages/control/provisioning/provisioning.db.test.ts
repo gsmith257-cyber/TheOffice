@@ -1158,6 +1158,10 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 	const other = structuredClone(w.plan);
 	(step(other, "data_account").packet as { terms_case: string }).terms_case = "case_other_terms";
 	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: other, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	// So is one that keeps the packet but changes the step's owner minutes and setup cost, which Incubate checked too.
+	const minutes = structuredClone(w.plan);
+	Object.assign(step(minutes, "data_account"), { owner_minutes: 30, setup_cents: 100 });
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: minutes, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
 	assert.equal(await countOf(PLANS, w.entity), 0);
 	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 });
