@@ -43,6 +43,7 @@ export type Figure<T> = { value: T; source: string; as_of: string | null } | { n
 type Room = { ceilings: number; room_cents: number };
 type Stage = { count: number; limit: number; free: number };
 export type Fundable = { fundable_cents: number; research_cents: number; pilot_cents: number; tranches: Room; test_loss_caps: Room };
+type Usage = { route: string; used_bps: number; left_before_switch_bps: number; week_resets_at: string | null } | { route: string; not_recorded: string };
 
 export type Constraints = {
 	at: Instant;
@@ -59,7 +60,7 @@ export type Constraints = {
 	owner_minutes: Figure<{ committed_per_month: number; ideas: number; unestimated: number }>;
 	owner_time_total: Figure<{ minutes_per_week: number; minutes_per_month_about: number }>;
 	staffing: Figure<readonly { route: string; amount_bps: number; assigned_bps: number; unassigned_bps: number }[]>;
-	usage: Figure<readonly { route: string; used_bps: number; left_before_switch_bps: number; week_resets_at: string | null }[]>;
+	usage: Figure<readonly Usage[]>;
 	research_usage_share: Figure<number>;
 	owner_capital_limits: Figure<{ downside_limit_cents: number; concentration_limit_bps: number }>;
 	policy: Record<string, unknown>;
@@ -159,8 +160,10 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		await c.query("select route from staffing_allowance where entity = $1 and department = 'research' union select route from worker where entity = $1 and department = 'research' and state <> 'retired' order by 1", [entity])
 	).rows.map((r) => r.route as string);
 	const accounts = routes.length ? await readAccounts(c, now, routes) : [];
-	// When each route's tool last reported its usage, which dates the usage figure.
-	const reportedAt = (await c.query("select reported_at from plan_account where id = any($1) and reported_at is not null", [routes])).rows.map((r) => new Date(r.reported_at).getTime());
+	// When each route's tool last reported its usage. The usage figure is as of the oldest report, so a route that never
+	// reported leaves it undated.
+	const reportedAt = new Map<string, Date | null>((await c.query("select id, reported_at from plan_account where id = any($1)", [routes])).rows.map((r) => [r.id, r.reported_at]));
+	const dates = accounts.map((a) => (a.reported ? (reportedAt.get(a.id)?.getTime() ?? null) : null));
 
 	return {
 		at,
@@ -187,12 +190,13 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 			: { not_recorded: "no research department allowance: the CEO assigns one at the weekly capital review (docs/spec/06-agents-and-models.md#staffing-allowances)" },
 		usage: accounts.length
 			? fig(
-					accounts.map((a) => {
+					accounts.map((a): Usage => {
+						if (!a.reported) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };
 						const used = usedBps(a, now);
-						return { route: a.id as string, used_bps: used, left_before_switch_bps: Math.max(0, policy.plan_usage.switch_at_bps - used), week_resets_at: a.reported && a.reported.week_resets_at > now ? iso(a.reported.week_resets_at) : null };
+						return { route: a.id, used_bps: used, left_before_switch_bps: Math.max(0, policy.plan_usage.switch_at_bps - used), week_resets_at: a.reported.week_resets_at > now ? iso(a.reported.week_resets_at) : null };
 					}),
-					"plan_usage and each route's last report, plan_usage.switch_at_bps; as of the oldest report",
-					reportedAt.length ? iso(Math.min(...reportedAt)) : null,
+					"plan_usage and each route's last report, plan_usage.switch_at_bps; as of the oldest report, undated while a route has none",
+					dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,
 				)
 			: { not_recorded: "no research route: a research allowance or worker names one" },
 		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which no build-plan entry builds yet` },
@@ -219,11 +223,24 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 const HEADER = "## Research constraints\n\nComputed by control from its records. Each figure names its source and date; not_recorded says what would record it.";
 
 // The per-route staffing and usage lists folded into totals, for a section over its share: the routes, the unassigned
-// allowance summed, the least left before the switch and the earliest reset. The money and stage figures stay whole.
+// allowance summed, the routes with no usage report, and of those with one the least left before the switch and the
+// earliest reset. The money and stage figures stay whole.
 function folded(x: Constraints) {
 	const staffing = "value" in x.staffing ? { ...x.staffing, value: { routes: x.staffing.value.length, amount_bps: sum(x.staffing.value.map((r) => r.amount_bps)), unassigned_bps: sum(x.staffing.value.map((r) => r.unassigned_bps)) } } : x.staffing;
-	const resets = "value" in x.usage ? x.usage.value.flatMap((r) => (r.week_resets_at ? [r.week_resets_at] : [])).sort() : [];
-	const usage = "value" in x.usage ? { ...x.usage, value: { routes: x.usage.value.length, least_left_before_switch_bps: Math.min(...x.usage.value.map((r) => r.left_before_switch_bps)), earliest_week_resets_at: resets[0] ?? null } } : x.usage;
+	const reported = "value" in x.usage ? x.usage.value.flatMap((r) => ("used_bps" in r ? [r] : [])) : [];
+	const resets = reported.flatMap((r) => (r.week_resets_at ? [r.week_resets_at] : [])).sort();
+	const usage =
+		"value" in x.usage
+			? {
+					...x.usage,
+					value: {
+						routes: x.usage.value.length,
+						not_reported: x.usage.value.length - reported.length,
+						least_left_before_switch_bps: reported.length ? Math.min(...reported.map((r) => r.left_before_switch_bps)) : null,
+						earliest_week_resets_at: resets[0] ?? null,
+					},
+				}
+			: x.usage;
 	return { ...x, staffing, usage, per_route: "the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them" };
 }
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);

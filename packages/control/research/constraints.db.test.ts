@@ -163,8 +163,16 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	assert.deepEqual(p.owner_time_total, { value: { minutes_per_week: 30, minutes_per_month_about: 130 }, source: "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", as_of: null });
 	const [route] = value(p.staffing);
 	assert.deepEqual(route, { route: route!.route, amount_bps: 10_000, assigned_bps: 6, unassigned_bps: 9_994 });
-	assert.deepEqual(value(p.usage), [{ route: route!.route, used_bps: 0, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps, week_resets_at: null }]);
+	// The route's tool never reported, so its usage is not recorded, not zero, and the figure has no date.
+	assert.deepEqual(p.usage, {
+		value: [{ route: route!.route, not_recorded: "no usage report from its tool yet: the runner records the next one" }],
+		source: "plan_usage and each route's last report, plan_usage.switch_at_bps; as of the oldest report, undated while a route has none",
+		as_of: null,
+	});
 	assert.equal(p.policy["loop.owner_minutes_per_idea_per_month"], OPERATING.loop.owner_minutes_per_idea_per_month);
+	assert.equal(p.policy["plan_usage.p3_after_week_bps"], OPERATING.plan_usage.p3_after_week_bps);
+	assert.equal(p.policy.stack, "each stack item starts on the free or lowest tier that does the job");
+	assert.match(p.policy.launch_cost as string, /^first test plus the stack: set-up plus each charge over the longer of forecast_horizon_months and its minimum term;/);
 	assert.equal(p.policy.forecast_horizon_months, 3);
 	assert.ok((p.policy.excluded_categories as string[]).includes("gambling"));
 });
@@ -187,6 +195,10 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.equal(value((await read(w.entity, T0)).usage).length, 3);
 	assert.ok(n <= (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000, `${n} tokens`);
 	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP), { ok: true, text });
+	// A section exactly at its share, a quarter of the cap, is used whole; one token over it folds.
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, 4 * tokens(text)), { ok: true, text });
+	const over = await researchSection(s.control, w.entity as LegalEntityId, T0, 4 * tokens(text) - 1);
+	assert.ok(over.ok && over.text !== text && over.text.includes('"per_route"'), JSON.stringify(over));
 	// Fifteen routes no longer fit as lists. The section folds them into totals, keeps the money and stage figures, and
 	// says the lists are left out: no `query` view lists them, so the totals are what research has.
 	for (const k of "defghijklmno") {
@@ -210,7 +222,7 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.ok(tokens(folded.text) <= share);
 	const line = (key: string) => JSON.parse(folded.text.split("\n").find((l) => l.startsWith(`{"${key}"`))!)[key];
 	assert.deepEqual(line("staffing").value, { routes: 15, amount_bps: staffing.reduce((a, r) => a + r.amount_bps, 0), unassigned_bps: staffing.reduce((a, r) => a + r.unassigned_bps, 0) });
-	assert.deepEqual(line("usage").value, { routes: 15, least_left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 7_000, earliest_week_resets_at: hoursAfter(T0, 3 * DAY) });
+	assert.deepEqual(line("usage").value, { routes: 15, not_reported: 14, least_left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 7_000, earliest_week_resets_at: hoursAfter(T0, 3 * DAY) });
 	assert.equal(usage.length, 15);
 	assert.match(line("per_route"), /^the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them$/);
 	assert.doesNotMatch(folded.text, /query/);
@@ -220,13 +232,42 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	// Over its share even folded, the section refuses the run rather than drop a figure: the share of the cap in force,
 	// here a fifth of the policy's.
 	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP / 5), { ok: false, tokens: tokens(folded.text), share: Math.floor((CAP / 5) * SHARE_BPS / 10_000) });
-	// The usage figure is as of the oldest route report, and a report from a past week counts nothing used.
-	const asOf = (c: Constraints) => (c.usage as { as_of: string | null }).as_of;
-	assert.equal(asOf(p), T0);
+	// Fourteen routes never reported, so the usage figure has no date. A report from a past week counts nothing used.
+	assert.equal((p.usage as { as_of: string | null }).as_of, null);
 	await s.admin.query("update plan_account set reported_at = $2, week_resets_at = $3 where id = $1", [`research-${process.pid}-o`, hoursAfter(T0, -8 * DAY), hoursAfter(T0, -DAY)]);
-	const stale = await read(w.entity, T0);
-	assert.equal(asOf(stale), hoursAfter(T0, -8 * DAY));
-	assert.equal(value(stale.usage).find((r) => r.route === `research-${process.pid}-o`)!.used_bps, 0);
+	const stale = value((await read(w.entity, T0)).usage).find((r) => r.route === `research-${process.pid}-o`);
+	assert.deepEqual(stale, { route: `research-${process.pid}-o`, used_bps: 0, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps, week_resets_at: null });
+});
+
+test("G-84 Unit: research usage is as of the oldest route report once every route has one, and folds to the least left and the earliest reset", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	const a = value((await read(w.entity, T0)).staffing)[0]!.route;
+	const b = `research-${process.pid}-usage-b`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [b, 300_000_000 + (process.pid % 100_000)]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, department, amount_bps, set_by, set_at) values ($1, $2, 'department', 'research', 5000, $3, now())", [w.entity, b, t.ceo.role]);
+	const report = (route: string, used: number, resetsIn: number, ago: number) =>
+		s.admin.query("update plan_account set used_bps = $2, week_resets_at = $3, reported_at = $4 where id = $1", [route, used, hoursAfter(T0, resetsIn), hoursAfter(T0, -ago)]);
+	const usage = async () => (await read(w.entity, T0)).usage as { value: readonly object[]; as_of: string | null };
+	// Only b has reported: a reads not recorded, and the figure has no date.
+	await report(b, 3_000, 2 * DAY, 1);
+	const one = await usage();
+	assert.equal(one.as_of, null);
+	assert.deepEqual(one.value, [
+		{ route: a, not_recorded: "no usage report from its tool yet: the runner records the next one" },
+		{ route: b, used_bps: 3_000, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 3_000, week_resets_at: hoursAfter(T0, 2 * DAY) },
+	]);
+	// Both have reported: the figure is as of the older report, five hours ago, not b's an hour ago.
+	await report(a, 1_000, 5 * DAY, 5);
+	const both = await read(w.entity, T0);
+	assert.equal((both.usage as { as_of: string | null }).as_of, hoursAfter(T0, -5));
+	// Folded, the totals keep b's smaller room before the switch and b's reset, the earlier.
+	const folded = JSON.parse(render(both, true).split("\n").find((l) => l.startsWith('{"usage"'))!).usage;
+	assert.deepEqual(folded, {
+		value: { routes: 2, not_reported: 0, least_left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 3_000, earliest_week_resets_at: hoursAfter(T0, 2 * DAY) },
+		source: (both.usage as { source: string }).source,
+		as_of: hoursAfter(T0, -5),
+	});
 });
 
 // An evidence pack for the idea whose launch cost is the one given, every operability line yes.
@@ -268,6 +309,7 @@ test("G-84 Unit: Screen's exit refuses a launch cost above what the constraints 
 	const record = await packOf(over);
 	assert.deepEqual(await overrideBudget(s.control, t.lead, { idea: over, record, up_to_cents: room + 1, reason: "worth it" }, T0), refusal("not_permitted", t.lead.role));
 	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: room + 1, reason: " " }, T0), refusal("invalid_field", "reason"));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: -1, reason: "below nothing" }, T0), refusal("invalid_field", "up_to_cents"));
 	ok(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: room, reason: "close to the room" }, T0));
 	assert.deepEqual(await out(), refusal("over_budget", "launch_cost"));
 	ok(await overrideBudget(s.control, t.ceo, { idea: over, record, up_to_cents: room + 1, reason: "the stack is shared with the live pilot" }, T0));
@@ -342,6 +384,9 @@ test("G-84 Unit: a stored evidence pack or model record with no launch cost is r
 	assert.match((short.fundable_cents as { source: string }).source, /deficit/);
 	const k = await screened(t, { first_test_cents: 1, stack_cents: 1 });
 	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: k, to: "model" }), refusal("over_budget", "launch_cost"));
+	// While the deficit lasts, even a launch that costs nothing is refused.
+	const free = await screened(t, { first_test_cents: 0, stack_cents: 0 });
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: free, to: "model" }), refusal("over_budget", "launch_cost"));
 });
 
 test("G-84 Unit: the research skills are the research lead and the roles that report to it", () => {

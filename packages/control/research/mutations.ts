@@ -361,7 +361,7 @@ const all: Mutation[] = [
 	},
 	{ name: "G-84 P25 the share not enforced", file: CN, from: "return tokens(fold) <= share ? { ok: true, text: fold }", to: "return true ? { ok: true, text: fold }" },
 	{ name: "G-84 S2 a section over its share is refused, not folded", file: CN, from: "return tokens(fold) <= share ? { ok: true, text: fold }", to: "return false ? { ok: true, text: fold }" },
-	{ name: "G-84 S2 the folded usage keeps the most left, not the least", file: CN, from: "least_left_before_switch_bps: Math.min(", to: "least_left_before_switch_bps: Math.max(" },
+	{ name: "G-84 S2 the folded usage keeps the most left, not the least", file: CN, from: "reported.length ? Math.min(...reported.map(", to: "reported.length ? Math.max(...reported.map(" },
 	{ name: "G-84 V1 the review figure from an older review", file: CN, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq desc limit 1 offset 1" },
 	{ name: "G-84 V2 free cash shown with the reserve left in", file: CN, from: 'fig(d.freeCash, "treasury state")', to: 'fig(d.freeCash + d.reserveTarget, "treasury state")' },
 	{ name: "G-84 V3 a commercially closed venture's tranche counted as promised", file: CN, from: "b.state not in ('commercially_closed', 'financially_closed')", to: "b.state not in ('financially_closed')" },
@@ -398,7 +398,7 @@ const all: Mutation[] = [
 	{ name: "G-84 N2 a pack with no launch cost read without a named refusal", file: R, from: '\tif (!pack.launch_cost) throw new Refusal("no_launch_cost", latest.id);\n', to: "" },
 	{ name: "G-84 N2 a model record with no launch cost read without a named refusal", file: R, from: '\tif (!m.record.launch_cost) throw new Refusal("no_launch_cost", m.id);\n', to: "" },
 	{ name: "G-84 N3 a deficit shown as zero", file: CN, from: "value: { fundable_cents: research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents,", to: "value: { fundable_cents: Math.max(0, research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents)," },
-	{ name: "G-84 N4 the usage figure dated now, not by its reports", file: CN, from: "reportedAt.length ? iso(Math.min(...reportedAt)) : null,", to: "at," },
+	{ name: "G-84 N4 the usage figure dated now, not by its reports", file: CN, from: "dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,", to: "at," },
 	{ name: "G-84 S3 an override names a record that is not the idea's current one", file: T, from: '\t\tif (r.record !== record) throw new Refusal("invalid_field", "record");\n', to: "" },
 	{
 		name: "G-84 V14 the Research lead may override",
@@ -433,7 +433,6 @@ const all: Mutation[] = [
 		file: T,
 		from: "if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0)",
 		to: "if (!Number.isSafeInteger(r.up_to_cents))",
-		equivalent: "no launch cost is below 0 (the schemas' minimum), so a negative override covers what 0 covers",
 	},
 	{ name: "G-84 V23 stale at exactly seven days", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: ">= REVIEW_STALE_DAYS * 86_400_000" },
 	{
@@ -463,6 +462,30 @@ const all: Mutation[] = [
 		from: '"the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them"',
 		to: "\"the per-route staffing and usage lists are folded to fit the share: query the research department's staffing allowances and plan usage by route for them\"",
 	},
+	{ name: "G-84 M11 the fold shows the latest reset, not the earliest", file: CN, from: "earliest_week_resets_at: resets[0] ?? null", to: "earliest_week_resets_at: resets[resets.length - 1] ?? null" },
+	{ name: "G-84 M12 the check clamps a deficit to zero", file: CN, from: 'const allowed = "value" in f ? f.value.fundable_cents : 0;', to: 'const allowed = "value" in f ? Math.max(0, f.value.fundable_cents) : 0;' },
+	{ name: "G-84 M14 usage dated by the newest report", file: CN, from: "iso(Math.min(...(dates as number[])))", to: "iso(Math.max(...(dates as number[])))" },
+	{ name: "G-84 M16 p3_after_week left out", file: CN, from: '\t\t\t"plan_usage.p3_after_week_bps": policy.plan_usage.p3_after_week_bps,\n', to: "" },
+	{
+		name: "G-84 M17 the stack rule narrowed to the forecast horizon",
+		file: CN,
+		from: "set-up plus each charge over the longer of forecast_horizon_months and its minimum term;",
+		to: "set-up plus each charge over forecast_horizon_months;",
+	},
+	{ name: "G-84 M19 a section exactly at its share folded", file: CN, from: "if (tokens(whole) <= share)", to: "if (tokens(whole) < share)" },
+	{
+		name: "G-84 F2 N3 a route that never reported shows nothing used",
+		file: CN,
+		from: 'if (!a.reported) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };',
+		to: "if (!a.reported) return { route: a.id, used_bps: 0, left_before_switch_bps: policy.plan_usage.switch_at_bps, week_resets_at: null };",
+	},
+	{
+		name: "G-84 F2 N3 usage dated by the routes that reported, though another never did",
+		file: CN,
+		from: "dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,",
+		to: "dates.some((d) => d !== null) ? iso(Math.min(...(dates.filter((d) => d !== null) as number[]))) : null,",
+	},
+	{ name: "G-84 F2 N3 the fold counts no route as unreported", file: CN, from: "not_reported: x.usage.value.length - reported.length,", to: "not_reported: 0," },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,

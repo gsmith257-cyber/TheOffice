@@ -73,7 +73,7 @@
 				"open_questions": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false } },
 				"launch_cost": {
 					"type": "object",
-					"description": "what launching the idea would cost, against the briefing's research constraints: the cheapest first test and the stack at the treasury's forecast horizon",
+					"description": "what launching the idea would cost, against the briefing's research constraints: the cheapest first test and the stack, set-up plus each charge over the longer of forecast_horizon_months and its minimum term",
 					"properties": {
 						"first_test_cents": { "type": "integer", "minimum": 0, "maximum": 100000000, "x-data-class": "business_internal", "x-money": true },
 						"stack_cents": { "type": "integer", "minimum": 0, "maximum": 100000000, "description": "set-up plus each charge over the longer of forecast_horizon_months and its minimum term, each item on its free or lowest tier", "x-data-class": "business_internal", "x-money": true },
