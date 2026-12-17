@@ -140,13 +140,11 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 	const none = { not_recorded: NO_TREASURY };
 	const noReview = { not_recorded: "no treasury review yet: the weekly capital review records treasury.reviewed (docs/spec/05-treasury.md#treasury-review)" };
 
-	const stage = async (name: keyof typeof IN_STAGE): Promise<Figure<Stage>> => {
+	const stage = async (name: keyof typeof IN_STAGE, source = `idea stages, loop.wip.${name}`): Promise<Figure<Stage>> => {
 		const count = (await c.query(IN_STAGE[name], [entity])).rows[0].n as number;
 		const limit = policy.loop.wip[name];
-		return fig({ count, limit, free: Math.max(0, limit - count) }, `idea stages, loop.wip.${name}`);
+		return fig({ count, limit, free: Math.max(0, limit - count) }, source);
 	};
-	const incubating = (await c.query("select count(*)::int as n from business where entity = $1 and not research and state = 'incubating'", [entity])).rows[0].n as number;
-	const pilots = policy.loop.wip.live_pilots;
 
 	// The owner minutes a month that ideas now in Incubate or Scale were estimated to need at Screen.
 	const minutes = (
@@ -186,7 +184,7 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 		open_tranches: "value" in f ? fig(f.value.tranches, "ceiling kind tranche of ventures not closed") : f,
 		open_test_loss_caps: "value" in f ? fig(f.value.test_loss_caps, "ceiling kind experiment_loss of experiments in Test") : f,
 		fundable_cents: "value" in f ? fig(f.value.fundable_cents, f.value.fundable_cents < 0 ? `${f.source}; negative: a deficit, more is promised than the envelopes hold, so nothing is fundable` : f.source) : f,
-		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: fig({ count: incubating, limit: pilots, free: Math.max(0, pilots - incubating) }, "ventures incubating, loop.wip.live_pilots") },
+		stages: { screen: await stage("screen"), model: await stage("model"), test: await stage("test"), live_pilots: await stage("live_pilots", "ventures incubating, loop.wip.live_pilots") },
 		owner_minutes: fig({ committed_per_month: minutes.reduce<number>((a, m) => a + (m ?? 0), 0), ideas: minutes.length, unestimated: minutes.filter((m) => m === null).length }, "ideas in Incubate or Scale, their latest evidence pack or memo"),
 		owner_time_total: fig(OWNER_TIME, "docs/spec/01-charter.md, owner time: one weekly batch of about 30 minutes; no policy key holds it", null),
 		staffing: allowances.length

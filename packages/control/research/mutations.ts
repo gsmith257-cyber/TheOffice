@@ -383,8 +383,10 @@ const all: Mutation[] = [
 	{ name: "f4: a terms review must list a data class", file: TERMS, from: "Array.isArray(d.data_classes) && d.data_classes.every(", to: "Array.isArray(d.data_classes) && d.data_classes.length > 0 && d.data_classes.every(" },
 	// G-84: the research constraints, the builder's plants (P) and the verifier's (V).
 	{ name: "G-84 P1 the review figure from the first review, not the latest", file: CN, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq limit 1" },
-	{ name: "G-84 P2 a full stage shown as open", file: CN, from: "free: Math.max(0, limit - count) }, `idea stages", to: "free: limit }, `idea stages" },
-	{ name: "G-84 P3 the live-pilot stage shown as open", file: CN, from: "free: Math.max(0, pilots - incubating)", to: "free: pilots" },
+	// Every stage, live pilots included, is one stage() call over research.ts's IN_STAGE, so P2 and V7 plant all four and
+	// P3 and V8 plant the live-pilot stage's own call and count.
+	{ name: "G-84 P2 a full stage shown as open", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: limit }, source)" },
+	{ name: "G-84 P3 the live-pilot stage counted from Test", file: CN, from: 'live_pilots: await stage("live_pilots", ', to: 'live_pilots: await stage("test", ' },
 	{ name: "G-84 P4 a closed venture's tranche counted as promised", file: CN, from: "not b.research and b.state not in ('commercially_closed', 'financially_closed')", to: "not b.research" },
 	{ name: "G-84 P5 a loss cap of an idea that left Test counted as promised", file: CN, from: "and i.stage = 'test')", to: ")" },
 	{ name: "G-84 P6 the stale rule a day late", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: "> (REVIEW_STALE_DAYS + 1) * 86_400_000" },
@@ -446,8 +448,8 @@ const all: Mutation[] = [
 	},
 	{ name: "G-84 V5 usage read from the last report whatever its week", file: CN, from: "const used = usedBps(a, now);", to: "const used = a.reported ? a.reported.used_bps : 0;" },
 	{ name: "G-84 V6 Test's places counted from Model", file: CN, from: 'test: await stage("test")', to: 'test: await stage("model")' },
-	{ name: "G-84 V7 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, `idea stages", to: "free: Math.max(1, limit - count) }, `idea stages" },
-	{ name: "G-84 V8 live pilots counting operating ventures", file: CN, from: "and not research and state = 'incubating'", to: "and not research and state in ('incubating', 'operating')" },
+	{ name: "G-84 V7 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, source)", to: "free: Math.max(1, limit - count) }, source)" },
+	{ name: "G-84 V8 live pilots counting operating ventures", file: R, from: "and state = 'incubating' and not research\",", to: "and state in ('incubating', 'operating') and not research\"," },
 	{ name: "G-84 V9 owner minutes from the oldest evidence pack", file: CN, from: "where p.idea = i.id order by e.seq desc limit 1)", to: "where p.idea = i.id order by e.seq limit 1)" },
 	{ name: "G-84 V10 the share doubled", file: CN, from: "export const SHARE_BPS = 2500;", to: "export const SHARE_BPS = 5000;" },
 	{ name: "G-84 V11 a cost equal to the fundable figure refused", file: CN, from: "if (costCents <= allowed) return;", to: "if (costCents < allowed) return;" },
