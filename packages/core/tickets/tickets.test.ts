@@ -61,6 +61,8 @@ test("SOD-11 and G-54: QA verifies a fix on the released code, and the developer
 
 test("each move is its actor's: QA or the GM triages, the owner claims, the claimant opens review, control ships, the GM declines", () => {
 	assert.equal(mayFile(null, biz, "synthetic_check"), null);
+	assert.equal(mayFile(qa, biz, "synthetic_check")?.reason, "not_a_check", "only the hourly checks file a check's ticket");
+	assert.equal(mayFile(gm, biz, "synthetic_check")?.reason, "not_a_check");
 	assert.equal(mayFile(qa, biz, "release_check"), null);
 	assert.equal(mayFile(dev, biz, "support_case"), null);
 	assert.equal(mayFile(dev, biz, "release_check")?.reason, "not_qa_or_gm");

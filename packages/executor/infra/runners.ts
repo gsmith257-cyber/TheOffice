@@ -13,7 +13,7 @@ import { armParams, type Send } from "./send.ts";
 // A venture's runner: its project on the internal GitLab, by GitLab's id, and its Container Apps job's resource id.
 export type Venture = { business: BusinessId; project: number; job: string };
 export type CiJob = { id: number; status: string; pipeline: { id: number; project_id: number } };
-export type Started = { ok: true; business: BusinessId; ci_job: number; execution: string | null } | { ok: false; business: BusinessId; ci_job: number; reason: "other_venture" };
+export type Started = { ok: true; business: BusinessId; ci_job: number; execution: string | null } | { ok: false; business: BusinessId; ci_job: number; reason: "other_venture" | "public_repository" };
 
 const LIVE = new Set(["Running", "Processing"]);
 
@@ -28,6 +28,9 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 	// One execution of the venture's own runner job, for a CI job of the venture's own project.
 	async function startRunner(v: Venture, ci: CiJob): Promise<Started> {
 		if (ci.pipeline?.project_id !== v.project) return { ok: false, business: v.business, ci_job: ci.id, reason: "other_venture" };
+		// PR-12e: a runner refuses a public repository, whose workflows anyone could write (G-77), however it became public.
+		const p = (await cfg.gitlab(calls.project(v.business))) as { visibility?: unknown };
+		if (p.visibility !== "private") return { ok: false, business: v.business, ci_job: ci.id, reason: "public_repository" };
 		const answer = (await cfg.arm({ operation: "job.start", params: jobParams(v), query: {}, body: null, key: `${v.business}:${ci.id}` })) as { name?: unknown } | null;
 		return { ok: true, business: v.business, ci_job: ci.id, execution: typeof answer?.name === "string" ? answer.name : null };
 	}

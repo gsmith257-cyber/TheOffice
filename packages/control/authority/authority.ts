@@ -12,6 +12,7 @@ import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallen
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
 import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrEscalate, route, treasuryApprover } from "../../core/authority/decision.ts";
 import { canonical, digestOf } from "../../core/authority/digest.ts";
+import { type ReleaseFacts, type ReleaseRefusal, releaseGate, revisionOf } from "../../core/authority/release.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
@@ -98,6 +99,7 @@ export type Refusal =
 	| "plan_exists"
 	| "not_filed"
 	| "controller_input_missing"
+	| ReleaseRefusal
 	| "apply_missing"
 	| ApplyRefusal
 	| StandingRefusal;
@@ -311,11 +313,57 @@ export function authority(cfg: Config) {
 				// Only control's staffing module files one, with the terms and decider it computed under the chain heads
 				// (packages/control/staffing). A draft an agent submits alone names no filed request.
 				return staffing && staffing.request === d.staffing ? { ...d, terms: staffing } : refuse("not_filed");
+			case "deploy.release": {
+				const revision = revisionOf(d.app, d.commit);
+				const f = await releaseFacts(pool, { ...d, revision });
+				const why = releaseGate(f);
+				return why ? refuse(why) : { ...d, revision, pipeline: f.ci!.pipeline, preview_check: f.preview!.id };
+			}
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
 				return refuse("registry_unavailable");
 		}
+	}
+
+	// G-60's facts for a release (PR-12e): the commit's latest pipeline as the executor read it, QA's latest release
+	// check of the commit, and the venture's open S1 and S2 tickets. Read at submit, at the GM's approval and again
+	// before the capability, so a ticket filed or a check failed in between stops the release. `request` is the release's
+	// own request once it has one, whose writes are not another's in flight.
+	async function releaseFacts(c: Db | pg.Pool, a: { business: BusinessId; app: string; commit: string; rollback: string | null; revision: string; fixes: readonly string[] }, request: string | null = null): Promise<ReleaseFacts> {
+		const serving = await one(
+			c,
+			`select d.payload ->> 'revision' as revision from event d where d.type = 'release.deployed' and d.business = $1 and d.payload ->> 'app' = $2 and d.payload ->> 'revision' <> $3
+			and not exists (select from event b where b.type = 'release.rolled_back' and b.business = $1 and b.payload ->> 'action_request' = d.payload ->> 'action_request') order by d.seq desc limit 1`,
+			[a.business, a.app, a.revision],
+		);
+		const ci = await one(c, "select pipeline, green from ci_result where business = $1 and commit_sha = $2 order by id desc limit 1", [a.business, a.commit]);
+		const preview = await one(c, "select id, passed from preview_check where business = $1 and commit_sha = $2 and revision = $3 order by id desc limit 1", [a.business, a.commit, revisionOf(a.app, a.commit)]);
+		const open = (
+			await c.query(
+				`select t.id from ticket t where t.business = $1 and t.severity in ('S1', 'S2') and t.state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying')
+				and not (t.id = any($2) and t.state = 'in_review' and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = $3 and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at > t.filed_at)) order by t.id`,
+				[a.business, a.fixes, a.commit],
+			)
+		).rows;
+		const predates = (
+			await c.query(
+				`select distinct t.id from ticket t join fix_merge f on f.ticket = t.id and f.business = t.business where t.business = $1 and t.severity in ('S1', 'S2') and t.state = 'in_review' and t.id = any($2)
+				and f.release_commit = $3 and f.fixed and t.pull_request = '!' || f.merge_request and f.merged_at <= t.filed_at order by t.id`,
+				[a.business, a.fixes, a.commit],
+			)
+		).rows;
+		const busy = await one(c, "select app_in_flight($1, $2, $3, null) as busy", [a.business, a.app, request]);
+		return {
+			ci: ci ? { pipeline: Number(ci.pipeline), green: ci.green === true } : null,
+			preview: preview ? { id: String(preview.id), passed: preview.passed === true } : null,
+			open_s1_s2: open.map((r) => String(r.id)),
+			fix_predates: predates.map((r) => String(r.id)),
+			rollback: a.rollback,
+			revision: a.revision,
+			serving: serving ? String(serving.revision) : null,
+			in_flight: busy?.busy === true,
+		};
 	}
 
 	async function liveProvider(c: Db | pg.Pool, d: { business: BusinessId; connector: string }): Promise<string> {
@@ -726,6 +774,11 @@ export function authority(cfg: Config) {
 			// trigger on decision refuses the same row.
 			if (q.action.kind === "staffing.request" && (title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input where staffing_request = $1", [q.action.staffing])))
 				return refuse("controller_input_missing");
+			// G-60: the GM approves a release only while its checks hold. A trigger on decision refuses the same row.
+			if (q.action.kind === "deploy.release" && r.outcome.outcome === "approved") {
+				const why = releaseGate(await releaseFacts(c, q.action, q.id));
+				if (why) return refuse(why);
+			}
 			let o = r.outcome;
 			if (o.outcome === "returned") {
 				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
@@ -927,6 +980,10 @@ export function authority(cfg: Config) {
 				return { replaced: blockers };
 			}
 			if (blockers.length) return refuse("blocked", blockers);
+			if (q.action.kind === "deploy.release") {
+				const why = releaseGate(await releaseFacts(c, q.action, q.id));
+				if (why) return refuse(why);
+			}
 			await checkCitations([...new Set(approvals.flatMap((d) => d.citations))], r.at);
 			if (prior) {
 				const payload = prior.payload as CapabilityPayload;

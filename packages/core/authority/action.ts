@@ -53,6 +53,10 @@ export type Drafts = {
 	"infra.change": Base<"infra.change"> & { business: BusinessId | null; plan: ChangePlanId; category: Category; ceilings: readonly CeilingId[] };
 	// A staffing request names the stf_ record control filed: a venture's names its business, a department's none.
 	"staffing.request": Base<"staffing.request"> & { business: BusinessId | null; staffing: StaffingRequestId };
+	// PR-12e: a release of a commit of the venture's repository to its Container Apps app, with the revision it rolls
+	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
+	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
+	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; image: string; rollback: string | null; fixes: readonly string[] };
 };
 
 // A call that puts back what a stop runbook write changed, as the write's provider.called row recorded it. `expect`:
@@ -97,6 +101,8 @@ export type Resolved = {
 	"infra.change": { plan_digest: string; vendor: VendorKey; merchant: string; account: LedgerAccount; terms: Terms; amount_cents: Cents; currency: "USD" };
 	// The filed request's terms, its decider among them, so an approval covers that hire and route and no other.
 	"staffing.request": { terms: StaffingTerms };
+	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
+	"deploy.release": { revision: string; pipeline: number; preview_check: string };
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
@@ -127,6 +133,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"billing.resume": ["connector", "pause", "expires_at"],
 	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 	"staffing.request": ["staffing", "expires_at"],
+	"deploy.release": ["commit", "app", "image", "rollback", "fixes", "expires_at"],
 };
 export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
 
@@ -190,6 +197,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"billing.resume": { ...business, connector: id("connector"), pause: id("action_request") },
 	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },
+	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), image: text, rollback: nullable(text), fixes: listOf(id("ticket")) },
 };
 
 export function parseDraft(raw: unknown): Parsed<Draft> {

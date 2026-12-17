@@ -86,6 +86,9 @@ grant select, insert on table change_review to office_control;
 grant select on table change_vote to office_audit;
 grant select on table change_vote to office_console;
 grant select, insert on table change_vote to office_control;
+grant select on table ci_result to office_console;
+grant select on table ci_result to office_control;
+grant select, insert on table ci_result to office_executor;
 grant select on table closed_period to office_audit;
 grant select on table closed_period to office_console;
 grant select, insert on table closed_period to office_control;
@@ -148,6 +151,9 @@ grant select on table external_transaction to office_control;
 grant select, insert on table external_transaction to office_executor;
 grant select on table fan_out_limit to office_console;
 grant select on table fan_out_limit to office_control;
+grant select on table fix_merge to office_console;
+grant select on table fix_merge to office_control;
+grant select, insert on table fix_merge to office_executor;
 grant select on table followup to office_console;
 grant select, insert, update (acting_role, level, held_since, due_at, acted_until, closed_at) on table followup to office_control;
 grant select on table followup to office_runner;
@@ -267,6 +273,8 @@ grant select on table policy_version to office_runner;
 grant select on table posting to office_audit;
 grant select on table posting to office_console;
 grant select, insert on table posting to office_control;
+grant select on table preview_check to office_console;
+grant select, insert on table preview_check to office_control;
 grant select on table processor_event to office_audit;
 grant select on table processor_event to office_console;
 grant select on table processor_event to office_control;
@@ -312,6 +320,8 @@ grant select on table statement_line to office_console;
 grant select, insert on table statement_line to office_control;
 grant select on table subscription to office_console;
 grant select, insert, update (renews_on, state, ends_on, last_used_on, review_task, cancel_task, cancel_closed_on, owner_role, vendor, plan_name, seats, unit_cents, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step, registered_at) on table subscription to office_control;
+grant select on table synthetic_run to office_console;
+grant select, insert on table synthetic_run to office_control;
 grant select on table task to office_console;
 grant select, insert, update (state) on table task to office_control;
 grant select on table task to office_runner;
@@ -365,6 +375,8 @@ grant execute on function purge_general_events to office_audit;
 grant execute on function library_search_problem to office_control;
 grant execute on function library_files_pinned to office_control;
 grant execute on function library_update_problem to office_control;
+grant execute on function release_refusal to office_control, office_executor;
+grant execute on function app_in_flight to office_control, office_executor;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
@@ -400,6 +412,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('change.planned', 'office_control', false, false),
 	('change.review_opened', 'office_control', false, false),
 	('change.voted', 'office_control', false, false),
+	('ci.read', 'office_executor', false, false),
 	('claim.proposed', 'office_control', false, false),
 	('claim.transitioned', 'office_control', false, false),
 	('connector.activated', 'office_control', false, false),
@@ -418,6 +431,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
+	('fix.read', 'office_executor', false, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
 	('followup.escalated', 'office_control', false, false),
@@ -468,8 +482,11 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('provisioning.step_started', 'office_control', false, false),
 	('provisioning.step_torn_down', 'office_control', false, false),
 	('readiness.reviewed', 'office_control', false, false),
+	('release.checked', 'office_control', false, false),
 	('release.deployed', 'office_executor', false, false),
+	('release.previewed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
+	('release.write_failed', 'office_executor', false, false),
 	('research.business_opened', 'office_control', false, false),
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
@@ -491,6 +508,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('subscription.started', 'office_control', true, false),
 	('suspense.cleared', 'office_control', true, false),
 	('suspense.opened', 'office_control', true, false),
+	('synthetic.checked', 'office_control', false, false),
 	('task.cancelled', 'office_control', false, false),
 	('task.capped', 'office_control', false, false),
 	('task.claimed', 'office_control', false, false),

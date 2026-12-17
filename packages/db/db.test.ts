@@ -106,7 +106,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", async (
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `account=16,action_kind=17,capability_operation=16,chain_head=2,event_type=${inserterOf.size},fan_out_limit=1,owner_capital_default=2,schema_migration=${migrations},write_freeze=1`);
+	assert.equal(r.stdout.trim(), `account=16,action_kind=18,capability_operation=20,chain_head=2,event_type=${inserterOf.size},fan_out_limit=1,owner_capital_default=2,schema_migration=${migrations},write_freeze=1`);
 	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -628,11 +628,13 @@ test("G-21: each event type is inserted by its one role, and refused for every o
 	}
 });
 
-test("G-21: office_executor reads only suspense events and the backfill.truncated and backup.finished rows it appends, and every other reader of event reads every row", () => {
+test("G-21: office_executor reads only suspense events, the backfill.truncated and backup.finished rows it appends, and its releases and rollbacks, and every other reader of event reads every row", () => {
 	seed();
-	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created"]) ok(sql(appendSql(type), as("office_control")));
+	for (const type of ["suspense.opened", "suspense.cleared", "vendor.recorded", "owner.exception_opened", "task.created", "release.checked", "synthetic.checked"]) ok(sql(appendSql(type), as("office_control")));
 	ok(sql(appendSql("provider.called", "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
-	for (const type of ["backfill.truncated", "backup.finished"]) ok(sql(appendSql(type), as("office_executor")));
+	for (const type of ["backfill.truncated", "backup.finished", "release.previewed", "ci.read", "fix.read"]) ok(sql(appendSql(type), as("office_executor")));
+	// PR-12e: a rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
+	for (const type of ["release.deployed", "release.rolled_back"]) ok(sql(appendSql(type, "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
 	const seen = (role: string, columns = "type") =>
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
 	const all = seen("");
@@ -643,8 +645,9 @@ test("G-21: office_executor reads only suspense events and the backfill.truncate
 	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
 		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
 		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
-	const readable = all.types.filter((t) => t.startsWith("suspense.") || t === "backfill.truncated" || t === "backup.finished");
-	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated', 'backup.finished');"));
+	const readable = all.types.filter((t) => t.startsWith("suspense.") || ["backfill.truncated", "backup.finished", "release.deployed", "release.rolled_back"].includes(t));
+	assert.deepEqual(readable.filter((t) => t.startsWith("release.")), ["release.deployed", "release.rolled_back"]);
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated', 'backup.finished', 'release.deployed', 'release.rolled_back');"));
 	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: readable, rows });
 });
 

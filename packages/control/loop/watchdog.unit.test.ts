@@ -227,7 +227,19 @@ test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minut
 	);
 	assert.ok(cron(CYCLES, TZ).includes("*/1 * * * * runners.dispatch"));
 	assert.ok(cron(CYCLES, TZ).includes("0 0 * * * self_hosted.version_check"));
-	assert.equal(CYCLES.at(-1), dispatch, "added after every earlier cycle");
+	assert.equal(CYCLES.at(-2), dispatch, "added after every earlier cycle, before PR-12e's");
+});
+
+test("G-33: the hourly synthetic checks run every hour on the hour, due an hour after, owned by control, as 14's cycle table says (PR-12e)", () => {
+	const hourly = cycleNamed("synthetic.hourly");
+	assert.ok(hourly);
+	assert.deepEqual([hourly.scope, hourly.owner, hourly.coalesce], ["entity", "control", undefined]);
+	const from = Date.parse("2026-12-07T09:00:00.000Z");
+	assert.deepEqual(
+		plan(hourly, TZ, from, from + 2 * 3_600_000).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
+		[["2026-12-07T09:00:00.000Z", "2026-12-07T10:00:00.000Z"], ["2026-12-07T10:00:00.000Z", "2026-12-07T11:00:00.000Z"]],
+	);
+	assert.equal(CYCLES.at(-1), hourly, "added after every earlier cycle");
 });
 
 const utc = (t: number) => new Date(t).toISOString();

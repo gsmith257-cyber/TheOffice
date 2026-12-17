@@ -1,0 +1,35 @@
+{
+	"note": "The designer sandbox image's build definition (build plan PR-12e). The operator builds it from vendored copies of the pinned checkouts, never from a download at run time. image.ts checks this file against roles/third-party.json and the engine's checksum line, and verifyEngine checks the binary at build time.",
+	"name": "office-designer-sandbox",
+	"base": "the runner's sandbox base image, pinned by digest by the operator at build time",
+	"skills": [
+		{ "name": "pstack", "commit": "4d5593ed7f5d978ab643800443aad3d8c131d289", "path": "pstack", "dest": "/opt/plugins/pstack" },
+		{ "name": "impeccable", "commit": "89dd7ea1627fa5a68fc528212293fa9e46ee8972", "path": ".claude/skills/impeccable", "dest": "/opt/skills/impeccable" }
+	],
+	"engine": {
+		"version": "0.1.32",
+		"asset": "impeccable-linux-x64",
+		"sha256": "739c719efdca8f93e0c7ce1499588c47d26bbde2f8bb63b093cd6a5ccf6a6913",
+		"manifest": ".claude/skills/impeccable/scripts/engine-checksums.txt",
+		"manifest_line": "0.1.32 impeccable-linux-x64 739c719efdca8f93e0c7ce1499588c47d26bbde2f8bb63b093cd6a5ccf6a6913",
+		"dest": "/opt/impeccable/bin/impeccable"
+	},
+	"env": {
+		"IMPECCABLE_BIN": "/opt/impeccable/bin/impeccable",
+		"IMPECCABLE_LIVE_COPY_AGENT": "off",
+		"DO_NOT_TRACK": "1",
+		"IMPECCABLE_NO_TELEMETRY": "1",
+		"IMPECCABLE_NO_UPDATE_CHECK": "1"
+	},
+	"files": {
+		"/work/.impeccable/config.json": "{\"telemetry\": false}"
+	},
+	"network": ["gitlab.office.internal"],
+	"steps": [
+		"copy the vendored pstack checkout at its pinned commit to /opt/plugins/pstack",
+		"copy the vendored impeccable checkout's .claude/skills/impeccable at its pinned commit to /opt/skills/impeccable",
+		"copy the vendored engine binary to /opt/impeccable/bin/impeccable and run verifyEngine against engine.sha256 and the checkout's manifest line; stop the build on a mismatch",
+		"write /work/.impeccable/config.json with telemetry off",
+		"install no agent CLI beyond the runner's own Claude Code, and no hook outside the managed settings"
+	]
+}

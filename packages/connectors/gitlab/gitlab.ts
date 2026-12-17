@@ -3,9 +3,9 @@
 // its platform vault scope. Every request the executor builds passes `check` before its provider.called row, so the
 // rules below hold whatever built the call:
 //
-//   visibility  a project is created private and nothing else. The manifest lists no route that edits a project, so
-//               the executor's guard refuses a visibility change, and check() refuses a `visibility` key anywhere but
-//               a private project's creation (G-77).
+//   visibility  a project is created private and nothing else. check() refuses a `visibility` key anywhere but a
+//               private project's creation, and the manifest's one project edit, projects.update, may set only the
+//               pipeline variables setting below (G-77).
 //   tokens      the only token minted is a project access token on one venture's project, with the sandbox's scopes,
 //               at most the Developer role, and an expiry. GitLab documents that such a token reaches no other project
 //               and creates no other token. The manifest lists no group, personal or impersonation token route.
@@ -18,7 +18,11 @@
 // GitLab's documents, from its official source mirror (github.com/gitlabhq/gitlabhq, doc/), read 29 November 2026 as
 // docs/spec/18 cites: user/project/settings/project_access_tokens.md (one project, no other tokens) and the REST API
 // pages for projects, project access tokens, runners (POST /user/runners with runner_type project_type), jobs and the
-// version endpoint.
+// version endpoint. PR-12e's calls from the same mirror, read 12 December 2026: api/merge_requests.md (merge_commit_sha
+// is null until merged, squash_commit_sha empty until merged, sha the source branch's head) with
+// user/project/merge_requests/methods (a fast-forward merge creates no merge commit), api/repositories.md (compare with
+// straight=true is `from..to`, and its commits list is always complete) and api/projects.md (PUT /projects/:id sets
+// ci_pipeline_variables_minimum_override_role).
 import { readFileSync } from "node:fs";
 import type { Action } from "../../core/authority/action.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
@@ -95,6 +99,7 @@ export const calls = {
 	}),
 	jobs: (business: BusinessId, scope: "pending" | "running"): Call => ({ operation: "jobs.list", params: { project: projectPath(business) }, query: { scope }, body: null, key: null }),
 	version: (): Call => ({ operation: "version.get", params: {}, query: {}, body: null, key: null }),
+	pipelineVariables: (business: BusinessId): Call => ({ operation: "projects.update", params: { project: projectPath(business) }, query: {}, body: { ...NO_PIPELINE_VARIABLES }, key: `${projectPath(business)}:pipeline-variables` }),
 };
 
 // The project a request names, decoded from its path, or null for a request that names none.
@@ -138,7 +143,35 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, ["runner_type", "project_id", "description", "locked", "run_untagged", "tag_list"], "a runner");
 		if (b.runner_type !== "project_type" || !Number.isSafeInteger(b.project_id) || b.locked !== true) throw new Disallowed(`${PROVIDER}: a runner is a project runner locked to its one project`);
 	}
+	// PR-12e: the executor's only commit installs the CI template on the default branch, and its only variables are the
+	// license check's inputs, which a Developer token cannot read or change.
+	if (r.method === "POST" && /^\/api\/v4\/projects\/[^/]+\/repository\/commits$/.test(r.path)) {
+		only(r.body, ["branch", "commit_message", "actions"], "a commit");
+		const acts = b.actions as { action?: unknown; file_path?: unknown; content?: unknown }[] | undefined;
+		const ok = b.branch === "main" && Array.isArray(acts) && acts.length === 1 && ["create", "update"].includes(String(acts[0]!.action)) && acts[0]!.file_path === CI_FILE && typeof acts[0]!.content === "string";
+		if (!ok) throw new Disallowed(`${PROVIDER}: the executor commits only ${CI_FILE} to main`);
+	}
+	// PR-12e: the one project edit lets no one run a pipeline with variables, which would override the license check's
+	// inputs. It sets exactly that, and nothing else of the project.
+	if (r.method === "PUT" && /^\/api\/v4\/projects\/[^/]+$/.test(r.path)) {
+		only(r.body, Object.keys(NO_PIPELINE_VARIABLES), "a project edit");
+		if (Object.entries(NO_PIPELINE_VARIABLES).some(([k, v]) => b[k] !== v)) throw new Disallowed(`${PROVIDER}: a project edit sets only ${JSON.stringify(NO_PIPELINE_VARIABLES)}`);
+	}
+	const variable = /^\/api\/v4\/projects\/[^/]+\/variables(?:\/([^/]+))?$/.exec(r.path);
+	if (variable && (r.method === "POST" || r.method === "DELETE")) {
+		if (r.method === "POST") only(r.body, ["key", "value", "protected", "masked"], "a CI variable");
+		const key = r.method === "POST" ? b.key : decodeURIComponent(variable[1] ?? "");
+		if (!(CI_VARIABLES as readonly unknown[]).includes(key) || (r.method === "POST" && typeof b.value !== "string")) throw new Disallowed(`${PROVIDER}: the executor sets only ${CI_VARIABLES.join(" and ")}`);
+	}
 }
+
+// The CI template's file and the license check's inputs (packages/executor/deploy/ci.ts).
+export const CI_FILE = ".gitlab-ci.yml";
+export const CI_VARIABLES = ["OFFICE_LICENSES_ALLOWED", "OFFICE_LICENSE_EXCEPTIONS"] as const;
+// The project setting installCi sets first: no one may run a pipeline with pipeline variables, which take precedence
+// over project variables (doc/ci/variables, api/projects.md, read 12 December 2026). GitLab 17.1 to 17.7 apply the
+// role only with restrict_user_defined_variables on, and later versions keep the two consistent, so both are sent.
+export const NO_PIPELINE_VARIABLES = { ci_pipeline_variables_minimum_override_role: "no_one_allowed", restrict_user_defined_variables: true } as const;
 
 // The adapter the executor loads. No action kind maps to a GitLab write yet: build plan PR-12e adds the repository and
 // sandbox actions, and until then the executor's write path refuses every action, and its `call` refuses every GitLab

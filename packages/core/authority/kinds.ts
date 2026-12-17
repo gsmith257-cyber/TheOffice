@@ -82,6 +82,10 @@ export const ACTION_KINDS = {
 	// PR-12c: a staffing request beyond the hiring manager's own allowance. control files it with its StaffingFacts and
 	// routes it to the director, the CEO, or the owner as a policy change (docs/spec/06-agents-and-models.md#who-decides-a-hire).
 	"staffing.request": kind({ permission: "staff", effect: "internal" }),
+	// PR-12e, G-60: a release, approved by the venture's GM. control refuses it unless CI is green on the release commit,
+	// QA passed it on a preview environment, no S1 or S2 ticket is open in the venture and it names its rollback
+	// (release.ts); the executor deploys it (packages/executor/deploy).
+	"deploy.release": kind({ permission: "infra", data: ["business_internal"], approval: { mode: "all", titles: ["gm"] } }),
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;
