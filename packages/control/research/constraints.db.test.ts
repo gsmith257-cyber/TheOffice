@@ -131,7 +131,9 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	const card = await screened(t, { first_test_cents: 1, stack_cents: 1 }, 10);
 	await filePack(t, card, { first_test_cents: 1, stack_cents: 1 }, 40);
 	await bypass("update idea set stage = 'incubate' where id = $1", [card]);
-	// A retired worker's allowance went back to Research's, and its own route is no research route.
+	// A retired worker's allowance went back to Research's: one on the allowance's route counts as unassigned, and
+	// another's own route is no research route.
+	await t.worker("research.idea_card", "creative", "retired");
 	const retired = await t.worker("research.idea_card", "creative", "retired");
 	const own = `research-${process.pid}-retired`;
 	await s.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'codex', $2)", [own, 200_000_000 + (process.pid % 100_000)]);
