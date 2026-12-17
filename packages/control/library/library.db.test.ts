@@ -762,6 +762,9 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 	const task = () => w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
 	const finish = (run: string) => s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
 	const record = (x: { search: string; hits: { item: string }[] }) => ({ query: "terms of service", search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "new", reason: "nothing fits" } });
+	// A run that searched and reports only the record citing its search, with no result.
+	const citationOnly = (t: string, x: { run: string; search: string; hits: { item: string }[] }) =>
+		s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [x.run, t, JSON.stringify(record(x)), sha256(JSON.stringify(record(x)))]);
 	// The answer of each path: control's reuseProblem, 0039's library_search_problem, and acceptByPerson.
 	const answers = async (t: string) => [
 		(await reuseProblem(s.control, w.entity, { run: null, task: t })) ?? "ok",
@@ -804,7 +807,7 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 		const a = await w.searched(t, "compliance", "legal", "terms of service");
 		await w.ran(t, "compliance", record(a), a.run);
 		const b = await w.searched(t, "compliance", "legal", "terms of service");
-		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [b.run, t, JSON.stringify(record(b)), sha256(JSON.stringify(record(b)))]);
+		await citationOnly(t, b);
 		await finish(b.run);
 		assert.deepEqual(await answers(t), all("ok"));
 	}
@@ -848,7 +851,7 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 	{
 		const t = await task();
 		const a = await w.searched(t, "compliance", "legal", "terms of service");
-		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [a.run, t, JSON.stringify(record(a)), sha256(JSON.stringify(record(a)))]);
+		await citationOnly(t, a);
 		await finish(a.run);
 		assert.deepEqual(await answers(t), all("ok"));
 	}
@@ -859,7 +862,7 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 		const a = await w.started(t, "compliance");
 		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'fixture.result', $3, $4)", [a, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
 		const b = await w.searched(t, "compliance", "legal", "terms of service");
-		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [b.run, t, JSON.stringify(record(b)), sha256(JSON.stringify(record(b)))]);
+		await citationOnly(t, b);
 		assert.deepEqual(await answers(t), all("search_after_result"));
 	}
 	// A task with no run has no record.
