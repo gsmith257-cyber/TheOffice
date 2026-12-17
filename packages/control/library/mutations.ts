@@ -83,6 +83,10 @@ const all: Mutation[] = [
 	{ name: "control-item-case-any-license", file: CONTROL, from: "and o.payload ->> 'license' = $3 and", to: "and ($4::text is null or o.payload ->> 'license' = $3) and" },
 	{ name: "control-item-case-about-dependency", file: CONTROL, from: "o.payload ->> 'dependency' is not distinct from $4", to: "($4::text is null or o.payload ->> 'dependency' = $4)" },
 	{ name: "control-item-case-any-business", file: CONTROL, from: "k.business is null or k.business = $5)", to: "k.business is null or k.business = $5 or true)" },
+	// G-82: a license is an SPDX expression under the one rule venture CI reads it with (core/provisioning/license.ts).
+	{ name: "control-dependency-license-exact", file: CONTROL, from: "!allowedLicense(d.license, cfg.allowed)", to: "!cfg.allowed.includes(d.license)" },
+	{ name: "control-item-license-exact", file: CONTROL, from: "!allowedLicense(s.license, cfg.allowed)", to: "!cfg.allowed.includes(s.license)" },
+	{ name: "core-item-license-exact", file: CORE, from: "!allowedLicense(item.license, allowedLicenses)", to: "!allowedLicenses.includes(item.license)" },
 	// G-81: for a person's acceptance, the search is of the run that recorded the task's newest result, before its results.
 	{ name: "control-person-judges-search-run", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce(s.run, $3::text) as run) j" },
 	{ name: "control-person-stale-search-accepted", file: CONTROL, from: `if (s.run !== s.judged) return "stale_search";`, to: "" },
