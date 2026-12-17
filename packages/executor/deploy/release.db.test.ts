@@ -954,3 +954,45 @@ test("C: a preview and a release of one app wait for each other: each is refused
 	assert.equal((await v.dep.preview({ business, app: APP, ...c4 })).ok, true);
 	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
 });
+
+test("B: a rollback whose record was lost after its switch is recorded by the next run, which files its S1, and the next release goes", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	const { entity, business } = v;
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const rec = deliveryRecord({ pool: executor, entity });
+	const lost = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.rolled_back" ? Promise.reject(new Error("control died")) : rec(r)) });
+	await assert.rejects(lost.rollback({ business, release: r2.request, check: "checkout", at: v.now() }), /control died/);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	// Until it is recorded, the rollback is a write in flight: the app's next preview waits, and so would a release.
+	const c3 = await goodCommit(v, "c3", false);
+	assert.deepEqual(await v.dep.preview({ business, app: APP, ...c3 }), { ok: false, reason: "release_in_flight" });
+	const draft = { ...c3, rollback: revisionOf(APP, fix), fixes: [] };
+	// The next run's checks pass on the rolled-back site; it records the rollback and files its S1, once.
+	await v.age(10 * 60_000);
+	const run = await v.hourly();
+	assert.deepEqual([run.failed, run.rolled_back, run.tickets.length], [[], [], 1]);
+	const ev = (await s.admin.query("select payload from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r2.request])).rows.map((x) => x.payload);
+	assert.deepEqual(ev.map((p) => [p.from, p.to, p.check]), [[revisionOf(APP, r2.action.commit), revisionOf(APP, fix), "checkout"]]);
+	assert.deepEqual((await v.hourly()).tickets, []);
+	// The next release goes once the GM settles that S1; a fixture write stands for the GM's won't-fix here.
+	await raw("update ticket set state = 'wont_fix', reason = $2 where id = $1", [run.tickets[0], "fixture: the GM's won't-fix"]);
+	assert.equal((await v.dep.preview({ business, app: APP, ...c3 })).ok, true);
+	done(await v.rel.checkPreview({ entity, business, commit: c3.commit, revision: revisionOf(APP, c3.commit), by: v.role.qa, passed: true, findings: [], at: v.now() }));
+	const r3 = await v.approve(draft);
+	assert.deepEqual(await v.dep.release(r3.cap, r3.action), { ok: true, revision: revisionOf(APP, c3.commit) });
+});
+
+test("B: a release whose record was lost after its switch is recorded when it is sent again, and sends nothing", async () => {
+	const { v, bad, r2 } = await broken(await fixed());
+	const rec = deliveryRecord({ pool: executor, entity: v.entity });
+	const lost = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.deployed" ? Promise.reject(new Error("control died")) : rec(r)) });
+	await assert.rejects(lost.release(r2.cap, r2.action), /control died/);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
+	assert.equal(v.switches(), sent, "the retry sends nothing");
+	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.deployed' and payload ->> 'action_request' = $1", [r2.request])).rows[0].count), 1);
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "already_claimed" }, "a recorded release is a replay");
+	await v.age(20 * 60_000);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request], "the recorded release is judged");
+});

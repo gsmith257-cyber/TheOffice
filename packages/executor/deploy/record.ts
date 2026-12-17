@@ -75,7 +75,7 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			const payload =
 				"preview" in x
 					? { connector: x.connector, app: x.app, preview: x.preview, operation: x.operation, call_sha256: x.call_sha256 }
-					: { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), operation: x.operation, call_sha256: x.call_sha256 };
+					: { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), ...(x.check ? { check: x.check } : {}), operation: x.operation, call_sha256: x.call_sha256 };
 			await c.query("select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), cfg.entity, x.business, payload]);
 			if (release?.claim) {
 				const { claim } = release;
@@ -106,15 +106,19 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 	};
 }
 
-// A release's release.deployed payload, which a rollback reads for its app and named rollback, and where its
-// release.rolled_back, if any, went.
+// A release's release.deployed payload, which a rollback reads for its app and named rollback, where its
+// release.rolled_back, if any, went, and whether its rollback has a provider.called row and no outcome: the release's
+// switch has its outcome, so its request's only write in flight is its rollback's.
 export async function deployedOf(pool: pg.Pool, release: string): Promise<DeployedRelease | null> {
 	const r = (
 		await pool.query(
-			`select d.payload, (select b.payload ->> 'to' from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = $1 order by b.seq desc limit 1) as rolled_back_to
+			`select d.payload, (select b.payload ->> 'to' from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = $1 order by b.seq desc limit 1) as rolled_back_to,
+				app_in_flight(d.payload ->> 'business', d.payload ->> 'app', null, null) and not app_in_flight(d.payload ->> 'business', d.payload ->> 'app', $1, null) as rollback_called
 			from event d where d.type = 'release.deployed' and d.payload ->> 'action_request' = $1 order by d.seq desc limit 1`,
 			[release],
 		)
 	).rows[0];
-	return r ? { business: r.payload.business, capability: r.payload.capability, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback, rolled_back_to: r.rolled_back_to } : null;
+	return r
+		? { business: r.payload.business, capability: r.payload.capability, app: r.payload.app, revision: r.payload.revision, rollback: r.payload.rollback, rolled_back_to: r.rolled_back_to, rollback_called: r.rollback_called === true }
+		: null;
 }

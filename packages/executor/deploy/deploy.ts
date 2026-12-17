@@ -41,13 +41,14 @@ export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknow
 // rollback's, which claims nothing, or one of a preview's two writes, which names the preview's revision and the venture's
 // Container Apps connector, since it has no action request.
 export type Called = { business: BusinessId; app: string; operation: string; call_sha256: string } & (
-	| { request: string; claim: { capability: string; nonce: string } | null }
+	// A rollback's row names the check that failed, so a run that settles a rollback whose record was lost names it too.
+	| { request: string; claim: { capability: string; nonce: string } | null; check?: string }
 	| { preview: string; connector: string }
 );
 export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
-export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null };
+export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null; rollback_called: boolean };
 
 const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringify(c)).digest("hex");
 
@@ -151,6 +152,12 @@ export function deployer(cfg: {
 		const call = switchTo(r, a.revision, v.value.idempotency_key);
 		const claim = { capability: v.value.capability, nonce: v.value.nonce };
 		const unclaimed = await cfg.called({ business: a.business, app: a.app, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });
+		const recorded = async (): Promise<Deployed> => {
+			await cfg.record({ type: "release.deployed", business: a.business, payload: { action_request: v.value.request, capability: v.value.capability, business: a.business, app: a.app, commit: a.commit, revision: a.revision, rollback: a.rollback, at: iso() } });
+			return { ok: true, revision: a.revision };
+		};
+		// A release whose switch landed and whose record was lost: claimed, its revision serving, and nothing records it.
+		if (unclaimed === "already_claimed" && serving === a.revision && !(await cfg.deployedOf(v.value.request))) return recorded();
 		if (unclaimed) return { ok: false, reason: unclaimed };
 		// The claim keeps the switch at most once, so a call whose answer is lost is not sent again: when the release's
 		// revision serves after all, it is recorded; otherwise the error stands and the claim stays for the operator.
@@ -160,8 +167,7 @@ export function deployer(cfg: {
 			const after = await revisionsOf(r).catch(() => null);
 			if (after?.serving !== a.revision) throw e;
 		}
-		await cfg.record({ type: "release.deployed", business: a.business, payload: { action_request: v.value.request, capability: v.value.capability, business: a.business, app: a.app, commit: a.commit, revision: a.revision, rollback: a.rollback, at: iso() } });
-		return { ok: true, revision: a.revision };
+		return recorded();
 	}
 
 	async function rollback(x: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }> {
@@ -172,17 +178,23 @@ export function deployer(cfg: {
 		// rollback moved it, and switching it back to this release's rollback would undo that.
 		const r = ref(d.business, d.app);
 		const { serving } = await revisionsOf(r);
+		const recorded = async (): Promise<{ revision: string }> => {
+			await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, capability: d.capability, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
+			return { revision: d.rollback };
+		};
+		// A rollback whose switch landed and whose record was lost: its row has no outcome, and the rollback revision
+		// serves. Only its record is missing.
+		if (d.rollback_called && serving === d.rollback) return recorded();
 		if (serving !== d.revision) throw new Error(`not_live: ${x.release}'s revision ${d.revision} is not the one serving ${d.app}, ${serving ?? "none (traffic is split)"}`);
 		const call = switchTo(r, d.rollback, `${x.release}:rollback`);
 		// A rollback claims no capability: its call row is refused when another write to the app is in flight, or when the
 		// release's rollback is already recorded, a rollback that ran since this one read the release. That is done, not
 		// refused: answer with its revision.
-		const refused = await cfg.called({ business: d.business, app: d.app, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null });
+		const refused = await cfg.called({ business: d.business, app: d.app, request: x.release, operation: call.operation, call_sha256: callDigest(call), claim: null, check: x.check });
 		if (refused === "already_rolled_back") return { revision: d.rollback };
 		if (refused) throw new Error(`${refused}: the rollback of ${x.release} was refused`);
 		await cfg.arm(call);
-		await cfg.record({ type: "release.rolled_back", business: d.business, payload: { action_request: x.release, capability: d.capability, app: d.app, from: d.revision, to: d.rollback, check: x.check, at: x.at } });
-		return { revision: d.rollback };
+		return recorded();
 	}
 
 	return { preview, release, rollback, readCi, readFix };

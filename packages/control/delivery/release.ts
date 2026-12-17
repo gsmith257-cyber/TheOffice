@@ -153,6 +153,23 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		return { tickets, filed };
 	}
 
+	// A rollback whose switch went out and whose record was lost: its provider.called row, which names the failed check,
+	// has no release.rolled_back. The executor's rollback records it when the rollback revision serves, and sends it again
+	// when the release's still does, so a run calls it again before it files the rollbacks' S1s.
+	async function settleRollbacks(business: string, at: string): Promise<void> {
+		const rows = (
+			await pool.query(
+				`select distinct on (p.payload ->> 'action_request') p.payload ->> 'action_request' as release, p.payload ->> 'check' as check from event p
+				where p.type = 'provider.called' and p.business = $1 and p.payload ? 'action_request' and not (p.payload ? 'capability')
+					and exists (select from event d where d.type = 'release.deployed' and d.business = $1 and d.payload ->> 'action_request' = p.payload ->> 'action_request')
+					and not exists (select from event b where b.type = 'release.rolled_back' and b.business = $1 and b.payload ->> 'action_request' = p.payload ->> 'action_request')
+				order by p.payload ->> 'action_request', p.seq`,
+				[business],
+			)
+		).rows;
+		for (const r of rows) await cfg.rollback({ business, release: r.release, check: String(r.check), at });
+	}
+
 	// One hourly run: every venture's checks, each recorded; a failure files or keeps its ticket, and first rolls back the
 	// venture's latest release of the last hour, or unchecked, whose S1 is filed from the recorded rollback. A
 	// venture whose run fails stops no other venture's: the run fails once every venture has run, naming the ones that
@@ -181,6 +198,7 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	// judged, and the run's rows are recorded together at the end, so a run that stops first, its rollback refused or
 	// control down, records no check: its release stays unchecked and the next run judges it again.
 	async function checkSite(x: { entity: string; at: string; horizon: Horizon }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
+		await settleRollbacks(site.business, x.at);
 		out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
 		const live = await liveRelease(site.business, x.horizon);
 		let release = live?.judge ? live.release : null;
