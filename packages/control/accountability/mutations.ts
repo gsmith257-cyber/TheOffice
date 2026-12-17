@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -184,13 +184,13 @@ const broken = await Promise.resolve()
 	.then(async () => {
 		for (const which of new Set(["accountability", "core", ...mutations.flatMap((m) => (m.suite ? [m.suite] : []))] as Suite[])) {
 			const failed = await suite(baseline, which);
-			if (failed) return `${which}: ${failed.text}`;
+			if (failed) return { ...failed, text: `${which}: ${failed.text}` };
 		}
 		return null;
 	})
 	.finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	console.log(unmutatedFails(broken));
 	process.exit(1);
 }
 const lines: string[] = [];
