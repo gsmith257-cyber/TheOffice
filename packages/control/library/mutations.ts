@@ -49,7 +49,7 @@ const all: Mutation[] = [
 	{ name: "control-search-hides-company-items", file: CONTROL, from: "(i.business is null or i.business = any($4))", to: "(i.business = any($4))" },
 	// Unit and G-82: moving or deleting a published tag is refused, and a tag is v<semver> in the library group only.
 	{ name: "tags-move-published", file: TAGS, from: `if (commit !== x.commit) return { ok: false, reason: "tag_exists", commit: String(commit) };`, to: "", suite: "tags" },
-	{ name: "tags-left-unprotected", file: TAGS, from: "if (protection === null) await send(libraryCalls.protectTag(x.slug, tag));", to: "", suite: "tags" },
+	{ name: "tags-left-unprotected", file: TAGS, from: "if (protection === null) await send(libraryCalls.protectTag(x.slug, tag));", to: "if (protection === null) void 0;", suite: "tags" },
 	{ name: "tags-weak-protection-accepted", file: TAGS, from: `else if (!noOne(protection.create_access_levels)) return`, to: "else if (false) return", suite: "tags" },
 	{ name: "tags-405-not-tag-exists", file: TAGS, from: "if (errorStatus(e) !== 400 && errorStatus(e) !== 405) throw e;", to: "if (errorStatus(e) !== 400) throw e;", suite: "tags" },
 	{ name: "tags-race-not-reread", file: TAGS, from: "\t\t\t\tcommit = await at();\n\t\t\t\tif (commit === undefined) throw e;", to: "\t\t\t\tthrow e;", suite: "tags" },
