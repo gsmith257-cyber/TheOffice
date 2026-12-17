@@ -118,7 +118,9 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 
 	// The venture's live release when the run began: its latest release.deployed by record order, up to the run's
 	// horizon, the last event of the general chain, where release events are, recorded before its checks ran, that is
-	// not rolled back. event.seq counts each chain on its own, so the horizon is that chain's. A failure rolls it back
+	// not rolled back by that horizon either, so a rollback an overlapping run records while this run's checks run leaves
+	// this run judging the release it checked. event.seq counts each chain on its own, so the horizon is that chain's.
+	// A failure rolls it back
 	// when it was recorded within the hour before the run began, by the database's clock, which stamps both, or when it
 	// is unchecked: no recorded run named it as its live release, so a missed hourly run, or a run that stopped before
 	// recording its checks, leaves it for the next run. A release a later one hid, live again after that one's rollback,
@@ -128,7 +130,7 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 			`select d.payload ->> 'action_request' as release, d.at > $2::timestamptz - interval '1 hour'
 				or not exists (select from synthetic_run s where s.business = $1 and s.release = d.payload ->> 'action_request') as judge
 			from event d where d.business = $1 and d.chain = 'general' and d.type = 'release.deployed' and d.seq <= $3
-				and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
+				and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request' and b.chain = 'general' and b.seq <= $3)
 			order by d.seq desc limit 1`,
 			[business, horizon.now, horizon.seq],
 		);

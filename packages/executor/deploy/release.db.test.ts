@@ -1095,3 +1095,29 @@ test("nit 7: split traffic has no serving revision, so a release whose rollback 
 	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "bad_rollback_revision", detail: `${revisionOf(APP, fix)} is not the revision serving ${APP}, none (traffic is split)` });
 	assert.equal(v.switches(), sent);
 });
+
+// The seventh fix round: the fourth verifier's findings (build plan PR-12e).
+
+test("D: a run judges the release live when it began, so an overlapping run's rollback during its checks leaves it nothing to send", async () => {
+	const { v, fix, r1, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	// r1 inside the hour by the database's clock, r2 five minutes old.
+	await raw("update event set at = now() - interval '30 minutes' where type = 'release.deployed' and payload ->> 'action_request' = $1", [r1.request]);
+	await raw("update event set at = now() - interval '5 minutes' where type = 'release.deployed' and payload ->> 'action_request' = $1", [r2.request]);
+	let sent = 0;
+	const run = await v.rel.hourly({
+		entity: v.entity, at: v.now(),
+		sites: async () => {
+			const results = await v.live();
+			// An overlapping run rolls r2 back onto r1 while this run's checks run on r2.
+			assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+			sent = v.switches();
+			return [{ business: v.business, results }];
+		},
+	});
+	assert.deepEqual(run.rolled_back, [r2.request], "this run judges r2, which it checked, not r1");
+	assert.equal(v.switches(), sent, "r2 is already rolled back, so this run sends nothing");
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	const rolled = (await s.admin.query("select payload ->> 'action_request' as r from event where type = 'release.rolled_back' and business = $1", [v.business])).rows.map((x) => x.r);
+	assert.deepEqual(rolled, [r2.request]);
+});
