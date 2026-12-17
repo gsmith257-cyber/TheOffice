@@ -14,13 +14,15 @@
 // A release's traffic switch, a rollback's and a preview's two writes are each recorded as provider.called before they
 // are sent, as executor.ts records every call, and the release's call claims its capability's nonce in that transaction,
 // so a replayed release sends nothing. The database serializes the writes to one app: a row is refused as
-// release_in_flight while another write to the app has a row and no outcome yet. A preview's or a release's write that
+// release_in_flight while another write to the app has a row and no outcome yet. Each run of a preview names itself in
+// its rows and its outcome, which settles its own rows, and another run's of that preview only once those are older
+// than the manifest's landing bound, when their writes can no longer land. A preview's or a release's write that
 // the provider refused with a 4xx answer, as executor.ts reads one, and that a read-back shows did nothing, has its
 // outcome, release.write_failed; a lost answer, or a read-back that shows the effect or cannot be read, stays in flight
 // for the watchdog. A rollback is a later call of the claimed release and claims nothing: a release already rolled back
 // answers with the revision it went to and sends nothing, and one whose switch did not land is sent again by the next
 // run. A preview keeps the serving revision's traffic and replays as the same revision.
-import { createHash, type KeyObject } from "node:crypto";
+import { createHash, type KeyObject, randomUUID } from "node:crypto";
 import { verifyCapability, type SignedCapability } from "../../core/authority/capability.ts";
 import type { ActionOf } from "../../core/authority/action.ts";
 import { digestOf } from "../../core/authority/digest.ts";
@@ -42,11 +44,11 @@ export type Recorded = { type: "release.previewed" | "release.deployed" | "relea
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | ReleaseRefusal;
 // One write's provider.called row, for the app it writes: a release's switch, whose `claim` is its capability, a
 // rollback's, which claims nothing, or one of a preview's two writes, which names the preview's revision and the venture's
-// Container Apps connector, since it has no action request.
+// Container Apps connector, since it has no action request, and the run of the preview it is part of.
 export type Called = { business: BusinessId; app: string; operation: string; call_sha256: string } & (
 	// A rollback's row names the check that failed, so a run that settles a rollback whose record was lost names it too.
 	| { request: string; claim: { capability: string; nonce: string } | null; check?: string }
-	| { preview: string; connector: string }
+	| { preview: string; connector: string; run: string }
 );
 export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
@@ -131,17 +133,18 @@ export function deployer(cfg: {
 		if (!(await readCi(x.business, x.commit)).green) return { ok: false, reason: "ci_not_green" };
 		const r = ref(x.business, x.app);
 		const revision = revisionOf(x.app, x.commit);
+		const run = randomUUID();
 		// Each write commits its provider.called row first and is refused while another write to the app is in flight. The
 		// preview is in flight from its first row, so the revision serving, read after it, is still serving when the
 		// traffic write keeps it at 100. A refused write whose effect, the revision or its label, is absent is settled.
 		const write = async (call: Call, noEffect: () => Promise<boolean>): Promise<ClaimRefusal | null> => {
 			const call_sha256 = callDigest(call);
-			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), operation: call.operation, call_sha256 });
+			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), run, operation: call.operation, call_sha256 });
 			if (refused) return refused;
 			try {
 				await cfg.arm(call);
 			} catch (e) {
-				await settleRefused(e, x.business, noEffect, { app: x.app, preview: revision, operation: call.operation, call_sha256 });
+				await settleRefused(e, x.business, noEffect, { app: x.app, preview: revision, run, operation: call.operation, call_sha256 });
 				throw e;
 			}
 			return null;
@@ -154,7 +157,7 @@ export function deployer(cfg: {
 			async () => !(await trafficOf(r)).some((t) => t.label === PREVIEW_LABEL && t.revisionName === revision),
 		);
 		if (labelled) return { ok: false, reason: labelled };
-		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image: x.image, revision, at: iso() } });
+		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image: x.image, revision, run, at: iso() } });
 		return { ok: true, revision };
 	}
 

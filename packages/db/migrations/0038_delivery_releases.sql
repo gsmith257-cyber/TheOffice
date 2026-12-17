@@ -105,12 +105,18 @@ create index fix_merge_ticket on fix_merge (ticket, release_commit);
 -- The database serializes the writes to one app (docs/spec/16-objectives-and-delivery.md#releases): a write is in
 -- flight from its provider.called row until its outcome. A deploy.release's switch row, which carries its capability,
 -- waits for its release.deployed, or its release.write_failed when the provider refused the switch and it did not land,
--- and its rollback's row for its release.rolled_back; a preview's rows, which name the preview's revision and app, wait
--- for a release.previewed of that revision, or a release.write_failed of a refused write of that preview, recorded after
--- them, so running the same preview again settles a preview that stopped. A lost answer has no outcome until the
--- watchdog's. `p_request` and `p_preview` are the caller's own writes, which do not count. Security definer, so the
--- executor, which reads no other call's provider.called row, can run it.
-create function app_in_flight(p_business text, p_app text, p_request text, p_preview text) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+-- and its rollback's row for its release.rolled_back; a preview's rows, which name the preview's revision, app and run,
+-- wait for a release.previewed of that revision, or a release.write_failed of a refused write of that preview, recorded
+-- after them by the same run. A run's outcome settles another run's earlier rows of that preview only when they were
+-- older than the landing bound at the outcome, so running a preview again settles a run that stopped once the stopped
+-- run's writes can no longer land. A lost answer has no outcome until the watchdog's. `p_request` and `p_run` are the
+-- caller's own writes, which do not count; a run of `p_preview` is refused while another run of that preview has a row
+-- younger than the bound and no outcome, and goes past older ones, which its own outcome then settles. The bound is
+-- containerapps.json's retry.max_landing_seconds, mirrored here (release.db.test.ts checks that the two agree), plus
+-- the second that event.at's truncation can hide. Security definer, so the executor, which reads no other call's
+-- provider.called row, can run it.
+create function app_in_flight(p_business text, p_app text, p_request text, p_preview text, p_run text default null) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+	with b as (select interval '300 seconds' + interval '1 second' as landing)
 	select exists (
 		select from action_request q join event p on p.type = 'provider.called' and p.payload ->> 'action_request' = q.id
 		where q.action ->> 'kind' = 'deploy.release' and q.action ->> 'business' = p_business and q.action ->> 'app' = p_app and q.id is distinct from p_request
@@ -118,12 +124,15 @@ create function app_in_flight(p_business text, p_app text, p_request text, p_pre
 				and o.type = case when p.payload ? 'capability' then 'release.deployed' else 'release.rolled_back' end)
 			and not (p.payload ? 'capability' and exists (select from event o where o.type = 'release.write_failed' and o.business = p_business and o.payload ->> 'action_request' = q.id))
 	) or exists (
-		select from event p where p.type = 'provider.called' and p.business = p_business and p.payload ? 'preview' and p.payload ->> 'app' = p_app
-			and p.payload ->> 'preview' is distinct from p_preview
+		select from b, event p where p.type = 'provider.called' and p.business = p_business and p.payload ? 'preview' and p.payload ->> 'app' = p_app
+			and p.payload ->> 'run' is distinct from p_run
+			and (p.payload ->> 'preview' is distinct from p_preview or p.at + b.landing > now())
 			and not exists (select from event o where o.type = 'release.previewed' and o.business = p_business and o.chain = p.chain and o.seq > p.seq
-				and o.payload ->> 'app' = p_app and o.payload ->> 'revision' = p.payload ->> 'preview')
+				and o.payload ->> 'app' = p_app and o.payload ->> 'revision' = p.payload ->> 'preview'
+				and (o.payload ->> 'run' = p.payload ->> 'run' or p.at + b.landing < o.at))
 			and not exists (select from event o where o.type = 'release.write_failed' and o.business = p_business and o.chain = p.chain and o.seq > p.seq
-				and o.payload ->> 'app' = p_app and o.payload ->> 'preview' = p.payload ->> 'preview')
+				and o.payload ->> 'app' = p_app and o.payload ->> 'preview' = p.payload ->> 'preview'
+				and (o.payload ->> 'run' = p.payload ->> 'run' or p.at + b.landing < o.at))
 	)
 $$;
 create index event_provider_called_request on event ((payload ->> 'action_request')) where type = 'provider.called';

@@ -70,11 +70,11 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			const release = "request" in x ? x : null;
 			if (release && !release.claim && (await has(c, "release.rolled_back", release.request))) return await refused("already_rolled_back");
 			// A release's claim checks its app below, with G-60; a rollback or a preview checks it here.
-			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null])).rows[0].busy)
+			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4, $5) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null, "preview" in x ? x.run : null])).rows[0].busy)
 				return await refused("release_in_flight");
 			const payload =
 				"preview" in x
-					? { connector: x.connector, app: x.app, preview: x.preview, operation: x.operation, call_sha256: x.call_sha256 }
+					? { connector: x.connector, app: x.app, preview: x.preview, run: x.run, operation: x.operation, call_sha256: x.call_sha256 }
 					: { action_request: x.request, ...(x.claim ? { capability: x.claim.capability, nonce: x.claim.nonce } : {}), ...(x.check ? { check: x.check } : {}), operation: x.operation, call_sha256: x.call_sha256 };
 			await c.query("select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), cfg.entity, x.business, payload]);
 			if (release?.claim) {

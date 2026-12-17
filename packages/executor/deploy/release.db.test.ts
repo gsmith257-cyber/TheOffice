@@ -1130,6 +1130,11 @@ const refusing = (v: Awaited<ReturnType<typeof venture>>, keys: readonly string[
 	return deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (keys.includes(c.key ?? "") ? Promise.reject(new ArmError(400, "InvalidParameterValue")) : arm(c)) });
 };
 const writeFailed = async (business: string) => (await s.admin.query("select payload from event where type = 'release.write_failed' and business = $1 order by seq", [business])).rows.map((x) => x.payload);
+// How long a Container Apps write may still land after it was sent, which bounds how long a preview's row holds the app.
+const LANDING_S = CONTAINER_APPS.retry.max_landing_seconds;
+// A preview's provider.called rows, stamped `secs` seconds before the database's clock now.
+const agePreview = (business: string, revision: string, secs: number) =>
+	raw("update event set at = now() - make_interval(secs => $3) where business = $1 and type = 'provider.called' and payload ->> 'preview' = $2", [business, revision, secs]);
 
 test("E: a preview write the provider refused and that did nothing is settled, so the app's next preview goes and the hourly run rolls back", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
@@ -1189,6 +1194,8 @@ test("E: a rollback refused release_in_flight while a preview of its app has a l
 	await assert.rejects(v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), /^Error: release_in_flight/);
 	assert.equal(v.switches(), sent);
 	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	// A rerun waits until the stopped run's writes can no longer land.
+	await agePreview(v.business, revisionOf(APP, c3.commit), LANDING_S + 3);
 	assert.equal((await v.dep.preview({ business: v.business, app: APP, ...c3 })).ok, true);
 	assert.deepEqual(await v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf(APP, fix) });
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
@@ -1202,6 +1209,7 @@ test("E: a repeated preview of one revision whose record is lost keeps the app i
 	const lost = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.previewed" ? Promise.reject(new Error("control died")) : rec(r)) });
 	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), /control died/);
 	assert.deepEqual(await deployerOf(v, v.w.glSend, async () => null).release(r2.cap, r2.action), { ok: false, reason: "release_in_flight" });
+	await agePreview(v.business, revisionOf(APP, c3.commit), LANDING_S + 3);
 	assert.equal((await v.dep.preview({ business: v.business, app: APP, ...c3 })).ok, true);
 	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
 });
@@ -1240,4 +1248,64 @@ test("G: a rollback whose switch did not land is sent again by the next run, rec
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 	const rolled = (await s.admin.query("select payload ->> 'to' as to from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r2.request])).rows;
 	assert.deepEqual(rolled, [{ to: revisionOf(APP, fix) }]);
+});
+
+// The eighth fix round: the fifth verifier's findings (build plan PR-12e).
+
+const rolledBack = async (business: string) => (await s.admin.query("select payload ->> 'action_request' as r from event where type = 'release.rolled_back' and business = $1 order by seq", [business])).rows.map((x) => x.r);
+
+// Run Y of c3's preview is held at its label write while run X of the same preview starts: X, whose label write the
+// provider would refuse or apply, is refused before it writes, and the hourly rollback of r2 waits for Y.
+async function samePreviewTwice(xRefused: boolean) {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const rev = revisionOf(APP, c3.commit);
+	const hold = holdWrite(v, `${rev}:preview`);
+	const y = deployerOf(v, v.w.glSend, undefined, { arm: hold.arm }).preview({ business: v.business, app: APP, ...c3 });
+	await hold.reached;
+	const sent = v.switches();
+	const x = xRefused ? refusing(v, [`${rev}:preview`]) : v.dep;
+	assert.deepEqual(await x.preview({ business: v.business, app: APP, ...c3 }), { ok: false, reason: "release_in_flight" });
+	assert.deepEqual(await writeFailed(v.business), []);
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.switches(), sent, "nothing is written while Y's label write is in flight");
+	// Y's write lands with the revision it read, r2's; the rollback of r2 goes after it, and stands.
+	hold.open();
+	assert.deepEqual(await y, { ok: true, revision: rev });
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	assert.deepEqual(await rolledBack(v.business), [r2.request]);
+}
+
+test("SF1: a second run of a preview whose label write is refused waits for the first run's write in flight, and the rollback is not undone", async () => {
+	await samePreviewTwice(true);
+});
+
+test("SF1: a second run of a preview that would succeed waits for the first run's write in flight, and the rollback is not undone", async () => {
+	await samePreviewTwice(false);
+});
+
+test("SF1: a preview run whose answer was lost holds the app; a rerun goes once its rows are older than the landing bound, and settles them", async () => {
+	const { v, fix, bad, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const rev = revisionOf(APP, c3.commit);
+	const arm = armOf(v);
+	const lost = deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (c.key === `${rev}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
+	// 0038 mirrors containerapps.json's bound.
+	assert.match((await s.admin.query("select pg_get_functiondef('app_in_flight'::regproc) as d")).rows[0].d, new RegExp(`interval '${LANDING_S} seconds'`));
+	// Inside the bound, by the database's clock, the label write may still land: a rerun and the rollback are refused.
+	await agePreview(v.business, rev, LANDING_S - 3);
+	assert.deepEqual(await v.dep.preview({ business: v.business, app: APP, ...c3 }), { ok: false, reason: "release_in_flight" });
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	// Past the bound it can no longer land, but nothing has settled it: the rollback still waits.
+	await agePreview(v.business, rev, LANDING_S + 3);
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	// The rerun goes, and its outcome settles the lost run's rows, so the rollback goes.
+	assert.deepEqual(await v.dep.preview({ business: v.business, app: APP, ...c3 }), { ok: true, revision: rev });
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
