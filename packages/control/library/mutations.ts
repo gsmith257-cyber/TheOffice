@@ -70,7 +70,7 @@ const all: Mutation[] = [
 	// G-49 and G-83: the launch digest covers the legal instances, and a version is the template it renders.
 	{ name: "gate-digest-skips-library", file: GATE, from: "legal.length ? ({ ...o, library } as Offer) : o", to: "o" },
 	{ name: "gate-no-template-mismatch", file: GATE, from: "f.sha256 !== templateSha(t.text)) failures.push", to: "f.sha256 !== templateSha(t.text) && false) failures.push" },
-	{ name: "check-any-secret", file: GITLAB, from: "if (ref !== LIBRARY_SECRET) throw", to: "if (false) throw", suite: "tags" },
+	{ name: "check-any-secret", file: GITLAB, from: "never deleted or changed`);\n\tif (ref !== LIBRARY_SECRET) throw", to: "never deleted or changed`);\n\tif (false) throw", suite: "tags" },
 	{ name: "check-any-protection", file: GITLAB, from: "if (b.create_access_level !== 0) throw", to: "if (false) throw", suite: "tags" },
 	// G-83: one open update task per instance, target and urgency, under the instance's lock; an ended task no longer counts.
 	{ name: "control-update-no-instance-lock", file: CONTROL, from: "await c.query(\"select pg_advisory_xact_lock(hashtext($1))\", [`library-update:${u.business}:${u.item}`]);", to: "" },
