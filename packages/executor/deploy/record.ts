@@ -4,10 +4,27 @@
 // as its event. control's release checks read ci_result; its synthetic checks read release.deployed and
 // release.rolled_back.
 import type pg from "pg";
+import { blockedBy, type OwnerStop, type StopScope, type Subject } from "../../core/authority/hold.ts";
+import type { ActionKind } from "../../core/authority/kinds.ts";
 import type { ReleaseRefusal } from "../../core/authority/release.ts";
 import { newId } from "../../core/ids.ts";
-import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
+import type { BusinessId, ConnectorId, HoldId, LegalEntityId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
+
+// An owner stop's hold row, as executor.ts reads one.
+const stopOf = (h: Record<string, unknown>): OwnerStop => {
+	const ref = h.scope_ref as never;
+	const s: StopScope =
+		h.scope === "action_class"
+			? { scope: "action_class", business: ref, kind: h.kind as ActionKind }
+			: h.scope === "business"
+				? { scope: "business", business: ref, except: h.except_kinds as ActionKind[] }
+				: h.scope === "entity"
+					? { scope: "entity", entity: ref }
+					: { scope: "portfolio" };
+	return { ...s, id: h.id as HoldId, class: "stop", placed_at: new Date(String(h.placed_at)).toISOString() as Instant };
+};
 
 const has = async (c: pg.ClientBase, type: "release.deployed" | "release.rolled_back", release: string): Promise<boolean> =>
 	Boolean((await c.query("select from event where type = $1 and payload ->> 'action_request' = $2", [type, release])).rowCount);
@@ -68,6 +85,12 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			await c.query("select lock_chain_heads()");
 			const refused = async (r: ClaimRefusal) => (await c.query("rollback"), r);
 			const release = "request" in x ? x : null;
+			// A write an owner stop covers is never sent (send.ts's direct), so it commits no row that would hold the app:
+			// the stop refuses the row here, as executor.ts's recordCall refuses a call's row (G-20). A release's switch and
+			// its rollback are deploy.release calls; a preview's write is a write no request covers.
+			const stops = (await c.query("select * from hold where class = 'stop' and released_at is null")).rows.map(stopOf);
+			const subject: Subject = { entity: cfg.entity, business: x.business, kind: release ? "deploy.release" : "write", connector: "connector" in x ? (x.connector as ConnectorId) : null, expires_at: null, approvals: [] };
+			if (blockedBy(subject, { holds: [], stops, revoked: new Set() }, new Date().toISOString() as Instant).length) return await refused("owner_stop");
 			if (release && !release.claim && (await has(c, "release.rolled_back", release.request))) return await refused("already_rolled_back");
 			// A release's claim checks its app below, with G-60; a rollback or a preview checks it here.
 			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4, $5) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null, "preview" in x ? x.run : null])).rows[0].busy)

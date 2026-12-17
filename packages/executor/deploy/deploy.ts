@@ -41,7 +41,7 @@ type Release = ActionOf<"deploy.release">;
 export type AppRef = { subscription: string; group: string; app: string };
 export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
-export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | ReleaseRefusal;
+export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | "owner_stop" | ReleaseRefusal;
 // One write's provider.called row, for the app it writes: a release's switch, whose `claim` is its capability, a
 // rollback's, which claims nothing, or one of a preview's two writes, which names the preview's revision and the venture's
 // Container Apps connector, since it has no action request, and the run of the preview it is part of.

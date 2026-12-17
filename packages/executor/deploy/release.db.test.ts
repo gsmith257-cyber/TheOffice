@@ -1459,3 +1459,25 @@ test("SF3: a preview's release.write_failed does not settle a release's switch w
 	// A release r4 of c3 is still refused while r2's switch is in flight.
 	assert.equal(reason(await v.a.submit({ requester: v.role.dev, task: v.task, draft: v.draft({ ...c3, rollback: revisionOf(APP, fix), fixes: [] }), at: v.now() })), "release_in_flight");
 });
+
+test("N1: a preview write that an owner stop keeps from being sent commits no row, so the rollback goes once the stop is lifted", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	// The executor's own request path refuses every call while a stop is in force.
+	const send = direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: async () => Boolean((await s.admin.query("select from hold where class = 'stop' and released_at is null")).rowCount) });
+	// The owner stops the venture while the preview reads the app's revisions, before its first row.
+	let stop: string | null = null;
+	const placing = async (c: Parameters<typeof send>[0]) => {
+		const got = await send(c);
+		if (stop === null && c.operation === "revisions.list") stop = ok(await v.a.stop({ scope: { scope: "business", business: v.business, except: [] }, owner: v.role.owner, at: v.now() }));
+		return got;
+	};
+	const sent = v.switches();
+	assert.deepEqual(await deployerOf(v, v.w.glSend, undefined, { arm: placing }).preview({ business: v.business, app: APP, ...c3 }), { ok: false, reason: "owner_stop" });
+	assert.equal(await previewRows(v.business, revisionOf(APP, c3.commit)), 0, "no row for a write that is never sent");
+	assert.equal(v.switches(), sent);
+	ok(await v.a.releaseHold({ hold: stop as never, by: v.role.owner, at: v.now() }));
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});
