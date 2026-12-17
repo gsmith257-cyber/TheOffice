@@ -17,6 +17,7 @@ const SUITES = {
 	arm: ["packages/executor/arm.unit.test.ts"],
 	route: ["packages/executor/route.unit.test.ts"],
 	send: ["packages/executor/infra/send.unit.test.ts"],
+	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -27,6 +28,7 @@ const ARM = "packages/executor/arm.ts";
 const IDENTITY = "packages/executor/identity.ts";
 const ROUTE = "packages/executor/route.ts";
 const SEND = "packages/executor/infra/send.ts";
+const RECONCILE = "packages/executor/infra/reconcile.ts";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -37,6 +39,9 @@ const all: Mutation[] = [
 	m("the identity's token is kept past its expiry", IDENTITY, "if (kept && o.now() < kept.until)", "if (kept)", "arm", "the managed identity's token is read with its header and client id, and kept until shortly before it expires"),
 	m("the Send seam sends before the record", SEND, "await o.record?.(r, c);\n\t\treturn transport.send(r);", "const sent = transport.send(r);\n\t\tawait o.record?.(r, c);\n\t\treturn sent;", "send", "each call is recorded before it is sent, with the digest of the request that leaves"),
 	m("the Send seam records under the owner stop", SEND, "\t\tif (await o.stopped()) throw new OwnerStopped(", "\t\tawait o.record?.(requestFor(m, c, \"\"), c);\n\t\tif (await o.stopped()) throw new OwnerStopped(", "send", "under an owner stop a call is neither recorded nor sent"),
+	m("reconciliation withdraws a change that may still land", RECONCILE, "if (cfg.now() - a.started_at < landingMs) return", "if (false) return", "reconcile", "an ended deployment is recorded with its outcome, and one that can no longer land is withdrawn"),
+	m("reconciliation records no ended deployment", RECONCILE, "const s: Settled = { call: a.call, outcome: found.outcome, receipt: found.receipt };\n\t\tawait cfg.record(s);", "const s: Settled = { call: a.call, outcome: found.outcome, receipt: found.receipt };", "reconcile", "an ended deployment is recorded with its outcome, and one that can no longer land is withdrawn"),
+	m("one throwing lookup stops reconciliation", RECONCILE, "\t\t\t} catch (e) {\n\t\t\t\tthrew.push(", "\t\t\t} catch (e) {\n\t\t\t\tthrow e;\n\t\t\t\tthrew.push(", "reconcile", "one attempt whose lookup throws stops none after it, and the run reports it"),
 	m("an unknown host goes to some transport", ROUTE, "const t = Object.hasOwn(routes, r.host) ? routes[r.host] : undefined;", "const t = routes[r.host] ?? Object.values(routes)[0];", "route", "a host with no transport is refused before anything leaves"),
 ];
 
