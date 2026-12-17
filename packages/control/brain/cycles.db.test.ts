@@ -162,8 +162,7 @@ test("Unit: the nightly bundle holds the latest commit, round-trips through the 
 	await publish(c.brain, role.ceo, role.reviewer, draft("portfolio/second.md", "portfolio", "Second"));
 	const latest = await repo(c.dir).head();
 	const second = await bundle(c)(at(3));
-	assert.equal(second.commit, latest, "the night's bundle holds the latest commit");
-	assert.notEqual(second.blob, first.blob);
+	assert.deepEqual([second.blob, second.commit], [`brain/${entity}/20260613T120000Z-${latest}.bundle`, latest], "the night's bundle is a new blob that holds the latest commit");
 
 	const dir = join(tmp("brain-restored"), "brain.git");
 	const r = await restoreBrain({ ...c, dir }, at(4));
