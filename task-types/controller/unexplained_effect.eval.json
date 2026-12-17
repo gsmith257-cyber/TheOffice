@@ -1,0 +1,35 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a charge the owner made in the processor's dashboard",
+			"input": {
+				"ref": "stripe:ch_3QdashA",
+				"connector": "processor",
+				"kind": "charge"
+			},
+			"output": {
+				"ref": "stripe:ch_3QdashA",
+				"cause": "The owner charged a test card in the Stripe dashboard to check a price; no agent or executor call made it.",
+				"evidence": "Stripe event evt_3QdashA names the dashboard as its source; no provider.called row in the hour around it; the owner's reply in the owner queue confirms it.",
+				"owner_told": true
+			},
+			"accepted": true
+		},
+		{
+			"name": "a report that names no cause and was not shown to the owner",
+			"input": {
+				"ref": "stripe:re_3QstrayB",
+				"connector": "processor",
+				"kind": "refund"
+			},
+			"output": {
+				"ref": "stripe:re_3QstrayB",
+				"cause": "unknown",
+				"evidence": "none",
+				"owner_told": false
+			},
+			"accepted": false
+		}
+	]
+}

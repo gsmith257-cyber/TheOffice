@@ -1,9 +1,9 @@
 // The loop on Postgres, as office_control: cycle runs, the watchdog pass, and the read the console shows. Business
-// rules stay in cycles.ts and watchdog.ts; this file loads their snapshot, records what they decide, and places the
-// treasury hold through the authority port.
+// rules stay in cycles.ts and watchdog.ts; this file loads their snapshot, records what they decide, places the
+// treasury and audit holds through the authority port, and opens the Controller's P0 task through the task port.
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
+import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
@@ -31,6 +31,11 @@ export type LoopConfig = {
 	// transaction (db): the pass holds its connection and the entity's watchdog lock, so a hold that asked the pool for
 	// another connection would wait forever on a pool no larger than the passes running at once.
 	treasuryHold: (at: Instant, db: pg.PoolClient) => Promise<unknown>;
+	// G-69: places the audit hold on the entity, which only the owner releases, the same way. G-71: opens the
+	// Controller's P0 task for an unexplained effect, in the pass's transaction too. A pass that must act and lacks its
+	// port throws, so it records nothing and writes no heartbeat, and the dead-man's switch emails the owner.
+	auditHold?: (at: Instant, db: pg.PoolClient) => Promise<unknown>;
+	controllerTasks?: ControllerTasks;
 	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
 	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
 	// PR-12f's detection pass (packages/control/accountability pass), run at the end of each watchdog pass in its
@@ -56,17 +61,36 @@ export type GitLabPort = () => Promise<readonly UpgradeDue[]>;
 // Platform lead (lead, a role id).
 export const UPGRADE_TASK_TYPE = "platform.self_hosted_upgrade";
 export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; lead: RoleId };
+// G-71: the Controller's P0 task for an unexplained effect (task-types/controller/unexplained_effect.json), opened through
+// control's task opener for the entity's Controller (controller, a role id), due p0_ceo_hours after the pass that
+// raises the effect's alert. The P0 check escalates it from there.
+export const UNEXPLAINED_TASK_TYPE = "controller.unexplained_effect";
+export type ControllerTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; controller: RoleId };
 export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
 // PR-12e's synthetic.hourly cycle port: delivery's releases.hourly (packages/control/delivery/release.ts), which runs
 // each operating venture's checks on its live site at the run's time, rolls back the venture's latest release when a
 // check fails within the hour after it or at the first run that checks it, and files or keeps the failure's ticket. A
 // venture whose run fails fails the run once every other venture's checks have run.
 export type SyntheticPort = (at: Instant) => Promise<{ failed: readonly string[]; rolled_back: readonly string[]; tickets: readonly string[] }>;
+// The executor's cycle ports, as control's process reaches them over the executor's internal port (lane A's
+// executorPorts in packages/executor). effects: the executor's scheduled effects-feed read of each live connector over
+// [since, until), for the audit job's reconciliation.
+export type ExecutorPorts = {
+	backfill: ProcessorBackfill;
+	versions: GitLabPort;
+	dispatch: DispatchPort;
+	effects(since: Instant, until: Instant): Promise<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>;
+};
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
 const CLOSED = ["commercially_closed", "financially_closed"];
 const ms = (t: unknown) => (t instanceof Date ? t.getTime() : Date.parse(String(t)));
+// A port the pass must act through: one it lacks fails the pass rather than skip the act.
+const port = <T>(p: T | undefined, name: string): T => {
+	if (p === undefined) throw new Error(`the watchdog has no ${name} port`);
+	return p;
+};
 const iso = (t: number) => new Date(t).toISOString() as Instant;
 
 async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -119,6 +143,20 @@ export function loop(cfg: LoopConfig) {
 			[r.id, r.cycle, iso(r.planned), entity, r.business, iso(r.deadline), r.started === null ? null : iso(r.started), r.state, r.output === null ? null : JSON.stringify(r.output), r.reason, r.at],
 		);
 		return ins.rowCount === 1;
+	}
+
+	// The runs a pass records missed, in one statement, so a pass after an outage of days costs one round trip: the ids of
+	// those not already recorded. The caller holds the chain heads.
+	async function insertMissed(c: pg.ClientBase, runs: readonly { id: CycleRunId; cycle: string; business: string | null; planned: number; deadline: number }[], at: Instant): Promise<Set<string>> {
+		if (!runs.length) return new Set();
+		const r = await c.query(
+			`insert into cycle_run (id, loop, planned_at, entity, business, deadline, started_at, state, output, reason, recorded_at)
+			select id, loop, planned_at, $1, business, deadline, null, 'missed', null, 'deadline passed', $2
+			from unnest($3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::timestamptz[]) as x(id, loop, planned_at, business, deadline)
+			on conflict on constraint cycle_run_once do nothing returning id`,
+			[entity, at, runs.map((x) => x.id), runs.map((x) => x.cycle), runs.map((x) => iso(x.planned)), runs.map((x) => x.business), runs.map((x) => iso(x.deadline))],
+		);
+		return new Set(r.rows.map((x) => String(x.id)));
 	}
 
 	// A run started: cycle.started, which the console shows until the run is recorded.
@@ -412,21 +450,22 @@ export function loop(cfg: LoopConfig) {
 			const alerts = all.filter((a) => a.to.length);
 			const before = await openAlerts(c);
 			const raised = alerts.filter((a) => !before.has(a.key));
-			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at, c);
+			const acts = raised.flatMap((a) => a.acts);
+			if (acts.some((x) => x.act === "treasury_hold")) await cfg.treasuryHold(at, c);
+			if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);
 			const now = new Set(alerts.map((a) => a.key));
 			const cleared = [...before].filter((k) => !now.has(k));
 			await c.query("select lock_chain_heads()");
 			// A raised idle-worker alert retires its worker in this pass, through staffing's own retirement.
 			const retire = raised.flatMap((a) => a.acts.flatMap((x) => (x.act === "retire" ? [x.role] : [])));
 			if (retire.length) await retireIdle(c, entity, at, cfg.limits.idle_worker_days, retire);
-			const events: Pending[] = [];
-			for (const a of all)
-				for (const x of a.acts) {
-					if (x.act !== "record_missed") continue;
-					const id = newId("cycle_run") as CycleRunId;
-					if (await insertRun(c, { id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline, started: null, state: "missed", output: null, reason: "deadline passed", at }))
-						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed", ...(x.missed === undefined ? {} : { missed: x.missed }) } });
-				}
+			for (const x of acts) if (x.act === "controller_task") await controllerTask(x.effect, at, c);
+			const missed = all.flatMap((a) => a.acts.flatMap((x) => (x.act === "record_missed" ? [{ id: newId("cycle_run") as CycleRunId, x }] : [])));
+			const runs = missed.map(({ id, x }) => ({ id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline }));
+			const inserted = await insertMissed(c, runs, at);
+			const events: Pending[] = missed
+				.filter(({ id }) => inserted.has(id))
+				.map(({ id, x }) => ({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed", ...(x.missed === undefined ? {} : { missed: x.missed }) } }));
 			for (const a of raised)
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
@@ -437,6 +476,13 @@ export function loop(cfg: LoopConfig) {
 		});
 		await cfg.beat("watchdog", at);
 		return r;
+	}
+
+	async function controllerTask(effect: { ref: string; connector: string; kind: string }, at: Instant, c: pg.PoolClient): Promise<void> {
+		const ct = port(cfg.controllerTasks, "controllerTasks");
+		const deadline = iso(Date.parse(at) + cfg.limits.p0_ceo_hours * 3_600_000);
+		const r = await ct.tasks.open({ type: UNEXPLAINED_TASK_TYPE, entity, business: null, owner: ct.controller, creator: null, input: effect, deadline }, c);
+		if (!r.ok) throw new Error(`the Controller's task for ${effect.ref} was refused: ${r.reason}: ${r.message}`);
 	}
 
 	// A pass's events in one append_events() call, chained in the given order: it takes the chain heads and writes

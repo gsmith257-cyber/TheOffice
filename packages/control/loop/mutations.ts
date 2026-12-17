@@ -1,0 +1,123 @@
+// Plant one PR-17 defect at a time in a copy of the repository, and check that the test named for it fails: control's
+// start check, the watchdog's audit and treasury holds and the Controller's P0 task (G-69, G-71), the producer each
+// cycle runs through, the clock the scheduler reads, the key on control's port, and the pass's one insert of its missed
+// runs. `--check` only checks that each target text appears once. Arguments, if any, run only the mutations whose names
+// contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/loop/mutations.ts [--check] [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const SUITES = {
+	unit: ["packages/control/loop/watchdog.unit.test.ts"],
+	loop: ["packages/control/loop/loop.db.test.ts"],
+	main: ["packages/control/loop/main.db.test.ts"],
+};
+type Suite = keyof typeof SUITES;
+// The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
+// plant runs only those.
+type Mutation = { name: string; file: string; from: string; to: string; suites: Suite[]; only: string };
+const MAIN = "packages/control/loop/main.ts";
+const STORE = "packages/control/loop/store.ts";
+const WATCH = "packages/control/loop/watchdog.ts";
+const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
+
+const all: Mutation[] = [
+	m("G-31: control starts without its start check", MAIN, "const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);", "const refusals: string[] = [];", "G-31", "main"),
+	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
+	m("G-71: an unexplained effect alerts without the treasury hold", WATCH, 'acts: [{ act: "treasury_hold" }, { act: "controller_task",', 'acts: [{ act: "controller_task",', "G-71", "unit", "loop"),
+	m("G-71: an unexplained effect opens no P0 task", STORE, 'for (const x of acts) if (x.act === "controller_task") await controllerTask(x.effect, at, c);', "", "G-71", "loop"),
+	m("PR-17: a cycle runs through another cycle's producer", MAIN, '"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),', '"infra.plan_expiry": (p, at) => l.reviewCases(p, at, async () => []),', "virtual Monday", "main"),
+	m("PR-17: the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
+	m("PR-17: control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),
+	m(
+		"PR-17: the pass inserts its missed runs one at a time",
+		STORE,
+		"const inserted = await insertMissed(c, runs, at);",
+		"const inserted = new Set<string>();\n\t\t\tfor (const r of runs) for (const id of await insertMissed(c, [r], at)) inserted.add(id);",
+		"one statement",
+		"loop",
+	),
+];
+
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "loop-mutant-"));
+	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
+	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
+	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
+	return dir;
+}
+
+// What failed, or null when every suite passes. `only` runs just the tests whose names match it.
+async function suites(dir: string, names: Suite[], only?: string): Promise<Failure | null> {
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...(only ? [`--test-name-pattern=${only}`] : []), ...names.flatMap((n) => SUITES[n])], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+function planted(x: Mutation): string {
+	const source = readFileSync(join(repo, x.file), "utf8");
+	const count = source.split(x.from).length - 1;
+	if (count !== 1) throw new Error(`the target text appears ${count} times in ${x.file}, not once`);
+	return source.replace(x.from, () => x.to);
+}
+
+async function mutant(x: Mutation): Promise<string> {
+	let source: string;
+	try {
+		source = planted(x);
+	} catch (e) {
+		return `FAIL ${x.name}: ${(e as Error).message}`;
+	}
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, x.file), source);
+		const failed = await judged(() => suites(dir, x.suites, x.only));
+		return failed ? caught(x.name, failed) : `FAIL ${x.name}: the tests still pass`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const args = process.argv.slice(2);
+const check = args.includes("--check");
+const names = args.filter((a) => a !== "--check");
+const mutations = names.length ? all.filter((x) => names.some((n) => x.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+if (check) {
+	const bad = mutations.flatMap((x) => {
+		try {
+			planted(x);
+			return [];
+		} catch (e) {
+			return [`FAIL ${x.name}: ${(e as Error).message}`];
+		}
+	});
+	console.log(bad.length ? bad.join("\n") : `all ${mutations.length} targets appear once`);
+	process.exit(bad.length ? 1 : 0);
+}
+// The baseline: every suite, whole, passes on the unmutated copy.
+const baseline = copy();
+const broken = await suites(baseline, Object.keys(SUITES) as Suite[]).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(unmutatedFails(broken));
+	process.exit(1);
+}
+console.log("ok   baseline: the unmutated copy passes every suite");
+const lines: string[] = [];
+for (const x of mutations) console.log((lines[lines.length] = await mutant(x)));
+const survived = lines.filter(failsSuite).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

@@ -11,6 +11,10 @@ export type Act =
 	// missed: for a coalescing cycle, the runs missed since its last completed one, which this one record stands for.
 	| { act: "record_missed"; run: Planned; missed?: number }
 	| { act: "treasury_hold" }
+	// G-69: the audit hold on the entity's new commitments, which only the owner releases.
+	| { act: "audit_hold" }
+	// G-71: the Controller's P0 task for one unexplained provider effect.
+	| { act: "controller_task"; effect: { ref: string; connector: string; kind: string } }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
 export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit";
@@ -230,12 +234,21 @@ function backups(s: Snapshot): Alert[] {
 	return [...failed, ...stale];
 }
 
-// The audit job's findings (docs/spec/17-audit-and-transcripts.md, G-69 and G-71): a broken chain alerts the owner, and
-// an unexplained provider effect alerts the Controller and the owner and places a treasury hold on the entity.
+// The audit job's findings (docs/spec/17-audit-and-transcripts.md, G-69 and G-71): a broken chain alerts the owner and
+// places the audit hold on the entity, and an unexplained provider effect alerts the Controller and the owner, places
+// a treasury hold on the entity and opens the Controller's P0 task for it.
 function audit(s: Snapshot): Alert[] {
 	return [
-		...(s.audit?.broken ?? []).map((b): Alert => ({ check: "audit", key: `audit/broken/${b.chain}/${b.seq}/${b.reason}`, to: [at("owner")], subject: `the ${b.chain} chain is broken at seq ${b.seq}: ${b.reason}`, acts: [] })),
-		...(s.audit?.unexplained ?? []).map((u): Alert => ({ check: "audit", key: `audit/unexplained/${u.ref}`, to: [at("controller"), at("owner")], subject: `${u.connector} reports a ${u.kind} the trail does not explain: ${u.ref}`, acts: [{ act: "treasury_hold" }] })),
+		...(s.audit?.broken ?? []).map((b): Alert => ({ check: "audit", key: `audit/broken/${b.chain}/${b.seq}/${b.reason}`, to: [at("owner")], subject: `the ${b.chain} chain is broken at seq ${b.seq}: ${b.reason}`, acts: [{ act: "audit_hold" }] })),
+		...(s.audit?.unexplained ?? []).map(
+			(u): Alert => ({
+				check: "audit",
+				key: `audit/unexplained/${u.ref}`,
+				to: [at("controller"), at("owner")],
+				subject: `${u.connector} reports a ${u.kind} the trail does not explain: ${u.ref}`,
+				acts: [{ act: "treasury_hold" }, { act: "controller_task", effect: { ref: u.ref, connector: u.connector, kind: u.kind } }],
+			}),
+		),
 	];
 }
 

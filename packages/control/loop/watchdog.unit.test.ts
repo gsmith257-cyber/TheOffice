@@ -227,7 +227,7 @@ test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minut
 	);
 	assert.ok(cron(CYCLES, TZ).includes("*/1 * * * * runners.dispatch"));
 	assert.ok(cron(CYCLES, TZ).includes("0 0 * * * self_hosted.version_check"));
-	assert.equal(CYCLES.at(-2), dispatch, "added after every earlier cycle, before PR-12e's");
+	assert.equal(CYCLES.indexOf(dispatch) + 1, CYCLES.findIndex((c) => c.name === "synthetic.hourly"), "added after every earlier cycle, before PR-12e's");
 });
 
 test("G-33: the hourly synthetic checks run every hour on the hour, due an hour after, owned by control, as 14's cycle table says (PR-12e)", () => {
@@ -239,7 +239,20 @@ test("G-33: the hourly synthetic checks run every hour on the hour, due an hour 
 		plan(hourly, TZ, from, from + 2 * 3_600_000).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
 		[["2026-12-07T09:00:00.000Z", "2026-12-07T10:00:00.000Z"], ["2026-12-07T10:00:00.000Z", "2026-12-07T11:00:00.000Z"]],
 	);
-	assert.equal(CYCLES.at(-1), hourly, "added after every earlier cycle");
+	assert.equal(CYCLES.indexOf(hourly) + 1, CYCLES.findIndex((c) => c.name === "library.updates"), "added after every earlier cycle, before PR-17's");
+});
+
+test("PR-17: control's jobs are cycles after every earlier one, owned by control: the library updates, the venture evaluation after the backfill, and the brain's two", () => {
+	const names = ["library.updates", "venture.evaluation", "brain.reverify", "brain.bundle"];
+	assert.deepEqual(CYCLES.slice(-4).map((c) => [c.name, c.scope, c.owner]), names.map((n) => [n, "entity", "control"]));
+	const evaluation = cycleNamed("venture.evaluation")!;
+	const backfill = cycleNamed("processor.backfill")!;
+	const day = Date.parse("2026-12-07T07:00:00.000Z");
+	const [b] = plan(backfill, TZ, day, day + 86_400_000);
+	const [v] = plan(evaluation, TZ, day, day + 86_400_000);
+	assert.ok(b && v && v.planned >= b.deadline, "the evaluation runs once the day's backfill is due");
+	const reverify = cycleNamed("brain.reverify")!;
+	assert.equal(plan(reverify, TZ, day, day + 7 * 86_400_000).length, 1, "weekly");
 });
 
 const utc = (t: number) => new Date(t).toISOString();
@@ -297,12 +310,12 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
-test("Unit: an open chain break alerts the owner, and an unexplained effect alerts the Controller and the owner and holds treasury", () => {
+test("Unit: an open chain break alerts the owner and holds the entity, and an unexplained effect alerts the Controller and the owner, holds treasury and opens the Controller's task", () => {
 	assert.deepEqual(fire("audit", {}), [], "no findings, no alert");
 	const a = fire("audit", { audit: { broken: [{ chain: "accounting", seq: 18, reason: "segment_mismatch", at: NOW }], unexplained: [{ ref: "processor:ch_a", connector: "processor", kind: "charge", at: NOW }] } });
 	assert.deepEqual(a.map((x) => [x.key, x.to.map((r) => r.title), x.acts]), [
-		["audit/broken/accounting/18/segment_mismatch", ["owner"], []],
-		["audit/unexplained/processor:ch_a", ["controller", "owner"], [{ act: "treasury_hold" }]],
+		["audit/broken/accounting/18/segment_mismatch", ["owner"], [{ act: "audit_hold" }]],
+		["audit/unexplained/processor:ch_a", ["controller", "owner"], [{ act: "treasury_hold" }, { act: "controller_task", effect: { ref: "processor:ch_a", connector: "processor", kind: "charge" } }]],
 	]);
 	assert.equal(pass({ ...empty, audit: { broken: [], unexplained: [] } }, L).length, pass(empty, L).length, "the check is one more call at the end of the pass");
 });

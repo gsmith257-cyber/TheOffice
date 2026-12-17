@@ -1,0 +1,429 @@
+// Build plan PR-17: control's process. startControl runs G-31's start check before anything else, builds authority with
+// staffing and treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the watchdog on the
+// operating policy's interval, and serves control's port, where the executor's public host forwards the confirmation and
+// unsubscribe links (lane A). Every time comes from deps.clock: nothing here reads the system clock. A cycle with no
+// producer yet is a finding, listed in what startControl returns and in the startup log, never a silent skip.
+//   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
+//   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
+//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [CLOCK_OFFSET_FILE=...] node main.ts
+import { createHmac, createPrivateKey, createPublicKey, type KeyObject, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { type IsoDay } from "../../core/authority/owner-decisions.ts";
+import type { Environment } from "../../core/connector/manifest.ts";
+import type { LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
+import { parseBoardPolicy } from "../../core/infra/board.ts";
+import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { parsePolicy as parseTreasury } from "../../core/treasury/policy.ts";
+import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
+import { confirmEndpoint } from "../../connectors/sendgrid/contact.ts";
+import { type CheckResult, releases, type Rollback, type Sites } from "../delivery/release.ts";
+import { delivery } from "../delivery/delivery.ts";
+import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
+import { authority } from "../authority/authority.ts";
+import { reopenDue } from "../compliance/cases.ts";
+import { improvementControl } from "../improvement/improvement.ts";
+import { infra } from "../infra/infra.ts";
+import { library } from "../library/library.ts";
+import { provisioning } from "../provisioning/provisioning.ts";
+import { staffing } from "../staffing/staffing.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
+import { type VentureSources, ventures } from "../ventures/ventures.ts";
+import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
+import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
+import { CYCLES, type Cycle, dayOf, plan } from "./cycles.ts";
+import { type Heartbeat, heartbeats } from "./heartbeat.ts";
+import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
+import { limitsOf } from "./watchdog.ts";
+
+const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+
+export type ControlEnv = {
+	OFFICE_ENV: Environment;
+	DATABASE_URL: string;
+	ENTITY: LegalEntityId;
+	// The entity's IANA time zone, which every cycle time is local to.
+	ENTITY_TZ: string;
+	PORT: number;
+	EXECUTOR_INTERNAL: string;
+	// The ventures' live sites are https://<app>.<SITES_DOMAIN>. Without it the hourly synthetic checks have no producer.
+	SITES_DOMAIN?: string;
+};
+// owner: the owner's public key. signing: control's capability signing key. internal: the key the executor's internal
+// port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
+// executor/unsubscribe-key.
+export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer };
+export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }> };
+export type ControlDeps = {
+	clock: Clock;
+	ports: ExecutorPorts;
+	keys: ControlKeys;
+	brain?: Brain;
+	ventureSources?: Partial<VentureSources>;
+	fetchFn?: typeof fetch;
+	// The executor's rollback of a release whose check failed. ExecutorPorts has none yet.
+	rollback?: Rollback;
+	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
+	beat?: (beat: Heartbeat, at: Instant) => Promise<void>;
+	log?: (line: string) => void;
+};
+export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
+
+export class StartRefused extends Error {
+	readonly refusals: readonly string[];
+	constructor(refusals: readonly string[]) {
+		super(`control may not start: ${refusals.join(", ")}`);
+		this.refusals = refusals;
+	}
+}
+
+// Why each cycle no producer here runs has none yet.
+export const MISSING: Readonly<Record<string, string>> = {
+	"reconcile.daily": "no code runs the bank feed sync's reconciliation yet",
+	"venture.daily_review": "an agent cycle: no runner records a GM's daily report as the cycle's output yet",
+	"research.weekly_review": "an agent cycle: no runner records the Research lead's ranking yet",
+	"capital.weekly_review": "an agent cycle: no runner records the CEO's capital memo yet",
+	"close.monthly": "an agent cycle: no runner records the Controller's close package yet",
+	"scoring.monthly": "an agent cycle: no runner records the independent reviewer's scoring yet",
+	"audit.segment": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
+	"audit.verification": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
+	"transcript.purge": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
+	"mail.subscriptions": "it runs in the executor, and ExecutorPorts has no mail subscriptions port",
+	"mail.isolation_test": "it reads the tenant through the executor, and ExecutorPorts has no isolation port",
+	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
+	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
+	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
+	"venture.evaluation": "no venture sources were given (lane G's)",
+};
+
+const ROLES = ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead"] as const;
+const NEEDED = ["owner", "ceo", "controller", "compliance", "platform_lead"] as const;
+const BACK_MS = 8 * 86_400_000;
+const BODY_LIMIT = 16 * 1024;
+const iso = (t: number) => new Date(t).toISOString() as Instant;
+export const MAC_HEADER = "x-office-mac";
+export const macOf = (key: string, path: string, body: string): string => createHmac("sha256", key).update(`${path}\n${body}`, "utf8").digest("base64url");
+const same = (a: string, b: string) => {
+	const x = Buffer.from(a);
+	const y = Buffer.from(b);
+	return x.length === y.length && timingSafeEqual(x, y);
+};
+
+type Producer = (planned: Instant, at: Instant) => Promise<unknown>;
+
+export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<Control> {
+	const { clock, keys } = deps;
+	const { ENTITY: entity, ENTITY_TZ: tz } = env;
+	const log = deps.log ?? ((line: string) => console.log(line));
+	const failed = (e: unknown) => log(`control: ${e instanceof Error ? e.message : String(e)}`);
+	const fetchFn = deps.fetchFn ?? fetch;
+	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
+	try {
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map() });
+		// G-31: before control serves anything.
+		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
+		if (refusals.length) throw new StartRefused(refusals);
+
+		const role: Partial<Record<(typeof ROLES)[number], RoleId>> = {};
+		for (const r of (await pool.query("select name, min(id) as id from role where business is null and name = any($1) group by name", [ROLES])).rows) role[r.name as (typeof ROLES)[number]] = r.id as RoleId;
+		const lacking = NEEDED.filter((t) => !role[t]).map((t) => `role_missing:${t}`);
+		const doc = (await pool.query("select document from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.document;
+		const treasuryPolicy = doc === undefined ? null : parseTreasury(doc);
+		if (!treasuryPolicy?.ok) lacking.push("treasury_policy_missing");
+		const staffingPolicy = parseStaffing(OPERATING);
+		const board = parseBoardPolicy(OPERATING.review_board);
+		if (!staffingPolicy.ok || !board.ok) lacking.push("operating_policy_invalid");
+		if (lacking.length || !treasuryPolicy?.ok || !staffingPolicy.ok || !board.ok) throw new StartRefused(lacking);
+		const r = role as Record<(typeof NEEDED)[number], RoleId> & { research_lead?: RoleId };
+		const company: CompanyRoles = { ceo: r.ceo, owner: r.owner, leads: Object.fromEntries(DEPARTMENTS.flatMap((d) => (role[LEADS[d] as (typeof ROLES)[number]] ? [[d, role[LEADS[d] as (typeof ROLES)[number]]]] : []))) };
+
+		const registry = loadTaskTypes();
+		staffing({ pool, entity, authority: a, registry, policy: staffingPolicy.value });
+		const tasks = taskControl({
+			pool,
+			registry,
+			policy: OPERATING.loop.ladder,
+			briefingCap: OPERATING.loop.briefing_max_tokens,
+			// control's process opens tasks and accepts no run, so it reviews none.
+			review: async () => {
+				throw new Error("control's process reviews no run");
+			},
+			tz,
+			caps: { tasks_per_role_per_day: OPERATING.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role },
+			now: () => Date.parse(clock.now()),
+		});
+		await tasks.sync();
+		const inf = infra({ pool, entity, authority: a, board: board.value, tz });
+		const prov = provisioning({
+			pool,
+			entity,
+			tz,
+			infra: inf,
+			tasks,
+			roles: company,
+			limits: { forecast_horizon_months: treasuryPolicy.value.forecast_horizon_months, ...OPERATING.provisioning },
+			// The provider read that verifies an account the owner made goes through the executor, which has no port for it yet.
+			verify: async () => false,
+		});
+		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open });
+		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });
+		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
+		const rollback: Rollback = deps.rollback ?? (async () => Promise.reject(new Error("control has no rollback port: ExecutorPorts has none")));
+		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
+		const ven = deps.ventureSources ? ventures({ pool, policy: OPERATING.ventures, sources: deps.ventureSources, ownerKey: keys.owner, now: () => clock.now() }) : null;
+
+		const by = r.controller;
+		const hold = (cls: "treasury" | "audit") => async (at: Instant, db: pg.PoolClient) => {
+			const placed = await a.placeHold({ scope: { scope: "entity", entity }, class: cls, by, at }, db);
+			if (!placed.ok) throw new Error(`the ${cls} hold was refused: ${JSON.stringify(placed)}`);
+			return placed;
+		};
+
+		// The cycles a producer here runs, and since when each has been live (filled in below, before the first pass).
+		const producers = new Map<string, Producer>();
+		const live: Record<string, Instant> = {};
+		const l = loop({
+			pool,
+			entity,
+			tz,
+			live,
+			limits: limitsOf(OPERATING, treasuryPolicy.value),
+			treasuryHold: hold("treasury"),
+			auditHold: hold("audit"),
+			controllerTasks: { tasks, controller: r.controller },
+			beat: deps.beat ?? (async () => undefined),
+			accountability: (db, at) => acc.pass(db, at),
+		});
+		const now = () => clock.now();
+		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
+		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
+		const get: Get = async (url) => {
+			const res = await fetchFn(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
+			return { status: res.status, body: await res.text() };
+		};
+		// Each operating venture's live site, by its latest deployed release's app.
+		const sites: Sites = async () => {
+			const rows = (
+				await pool.query(
+					`select b.id as business, (select d.payload ->> 'app' from event d where d.business = b.id and d.type = 'release.deployed' order by d.seq desc limit 1) as app
+					from business b where b.entity = $1 and b.state = 'operating' order by b.id`,
+					[entity],
+				)
+			).rows.filter((x) => x.app);
+			return Promise.all(rows.map(async (x) => ({ business: String(x.business), results: (await runChecks(site(String(x.app)), get)) as CheckResult[] })));
+		};
+		const table: Record<string, Producer | null> = {
+			"treasury.weekly_review": (p, at) => l.review(p, at),
+			"money.invariants": (p, at) => l.moneyCheck(p, at),
+			"improvement.weekly_review": (p, at) => l.reviewImprovements(p, at, (x) => improvement.review(x)),
+			"compliance.case_review": (p, at) => l.reviewCases(p, at, async (t, day) => reopenDue(pool, { entity, policyVersion: await policyVersion(), role: r.compliance, tz }, t, day, [])),
+			"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),
+			"subscription.daily_review": (p, at) => l.reviewSubscriptions(p, at, (x) => prov.review(x)),
+			"processor.backfill": (p, at) => l.backfillProcessors(p, at, deps.ports.backfill),
+			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
+			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
+			"synthetic.hourly": env.SITES_DOMAIN ? (p, at) => l.checkSites(p, at, (t) => rel.hourly({ entity, at: t, sites })) : null,
+			// G-83: the library's update tasks, as their cycle.
+			"library.updates": (p) => l.run("library.updates", null, p, async () => lib.updates(now()), now),
+			"brain.reverify": deps.brain ? (p) => l.run("brain.reverify", null, p, async () => ({ sampled: (await deps.brain!.reverify(now())).sampled }), now) : null,
+			"brain.bundle": deps.brain ? (p) => l.run("brain.bundle", null, p, async () => ({ blob: (await deps.brain!.bundle(now())).blob }), now) : null,
+			// G-42: each operating venture's evaluation, after the day's processor backfill.
+			"venture.evaluation": ven
+				? (p) =>
+						l.run(
+							"venture.evaluation",
+							null,
+							p,
+							async () => {
+								const at = now();
+								const evaluated: object[] = [];
+								for (const b of (await pool.query("select id from business where entity = $1 and state = 'operating' order by id", [entity])).rows) {
+									const v = await ven.evaluate({ entity, business: b.id, at });
+									if (!v.ok) throw new Error(`venture ${b.id}'s evaluation was refused: ${v.reason}`);
+									evaluated.push({ business: b.id, verdict: v.verdict, moved: v.moved });
+								}
+								return { evaluated };
+							},
+							now,
+						)
+				: null,
+		};
+		const findings: string[] = [];
+		for (const c of CYCLES) {
+			const p = table[c.name];
+			if (p && c.scope === "entity") producers.set(c.name, p);
+			else findings.push(`cycle ${c.name}: ${p ? "a business cycle, which this scheduler does not plan" : (MISSING[c.name] ?? "no producer")}`);
+		}
+		if (!deps.rollback) findings.push("port rollback: ExecutorPorts has none, so a failed synthetic check rolls nothing back");
+		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
+		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
+
+		// Each cycle run here is live from its first recorded run, or from now.
+		const start = Date.parse(clock.now());
+		const first = new Map<string, number>();
+		for (const x of (await pool.query("select loop, min(planned_at) as at from cycle_run where entity = $1 group by loop", [entity])).rows) first.set(String(x.loop), (x.at as Date).getTime());
+		for (const name of producers.keys()) live[name] = iso(Math.min(first.get(name) ?? start, start));
+		const wired = CYCLES.filter((c) => producers.has(c.name));
+
+		// In-flight work, so a driver can wait until nothing runs (settled) and stop waits for it.
+		const inflight = new Set<Promise<unknown>>();
+		const track = <T>(p: Promise<T>): Promise<T> => {
+			inflight.add(p);
+			const done = () => void inflight.delete(p);
+			p.then(done, done);
+			return p;
+		};
+		// Each cycle's next planned time not yet run, and the cycles running now.
+		const next = new Map<string, number>();
+		const busy = new Set<string>();
+		async function runDue(c: Cycle, due: number[], upTo: number): Promise<void> {
+			busy.add(c.name);
+			try {
+				for (const planned of due) {
+					try {
+						const out = await producers.get(c.name)!(iso(planned), clock.now());
+						const rec = (out as { recorded?: unknown }).recorded ?? out;
+						if (rec && typeof rec === "object" && "ok" in rec && rec.ok === true && "state" in rec && rec.state === "missed") log(`control: ${c.name} at ${iso(planned)} was recorded missed`);
+					} catch (e) {
+						// Retried from this run at the next tick, while its deadline has not passed.
+						next.set(c.name, planned);
+						failed(e);
+						return;
+					}
+				}
+				next.set(c.name, upTo + 1);
+			} finally {
+				busy.delete(c.name);
+			}
+		}
+		// Every minute: each idle cycle's runs planned up to now whose deadline has not passed, in order. A coalescing
+		// cycle runs only its latest. A run whose deadline passed is the watchdog's to record missed. A tick in the same
+		// minute as the last plans nothing: a jump of the rehearsal's clock fires a tick for each minute it skips, all at
+		// one instant, and planning is the tick's whole cost.
+		let minute = Number.NaN;
+		function tick(): void {
+			const t = Date.parse(clock.now());
+			if (Math.floor(t / 60_000) === minute) return;
+			minute = Math.floor(t / 60_000);
+			for (const c of wired) {
+				if (busy.has(c.name)) continue;
+				const all = plan(c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
+				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
+				if (due.length) void track(runDue(c, due, t));
+				else next.set(c.name, t + 1);
+			}
+		}
+		let pass: Promise<unknown> | null = null;
+		// A pass that finds the last one still running waits on it rather than start a second.
+		const watchdog = { watch: (at: Instant) => (pass ??= track(l.watch(at)).finally(() => (pass = null))) };
+		const stops = [clock.every(60_000, tick), watchEvery(watchdog as Pick<typeof l, "watch">, OPERATING.loop.watchdog_interval_minutes, clock, failed)];
+		tick();
+
+		const server = createServer((req, res) => void serve(req, res).catch((e) => (failed(e), res.headersSent || res.writeHead(500).end())));
+		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
+			const path = new URL(req.url ?? "/", "http://control").pathname;
+			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
+			if (!handler || req.method !== "POST") return void res.writeHead(404).end();
+			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
+			let raw = "";
+			for await (const chunk of req) {
+				raw += chunk;
+				if (raw.length > BODY_LIMIT) return void res.writeHead(413).end();
+			}
+			const body = JSON.parse(raw) as { method?: unknown; url?: unknown };
+			if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
+			const page = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
+			const text = JSON.stringify(page);
+			res.writeHead(200, { "content-type": "application/json", [MAC_HEADER]: macOf(keys.internal, path, text) }).end(text);
+		}
+		await new Promise<void>((resolve) => server.listen(env.PORT, resolve));
+		const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+		log(`control: started for ${entity} at ${iso(start)}, ${producers.size} of ${CYCLES.length} cycles run here, ${findings.length} findings`);
+		for (const f of findings) log(`control: finding: ${f}`);
+
+		async function settled(): Promise<void> {
+			while (inflight.size) await Promise.allSettled([...inflight]);
+		}
+		return {
+			url,
+			findings,
+			settled,
+			stop: async () => {
+				for (const s of stops) s();
+				await new Promise<void>((resolve) => server.close(() => resolve()));
+				await settled();
+				await pool.end();
+			},
+		};
+	} catch (e) {
+		await pool.end();
+		throw e;
+	}
+}
+
+// The executor's ports, through lane A's client (packages/executor/main.ts executorPorts), loaded at the first call.
+function executorClient(base: string, key: string, fetchFn: typeof fetch): ExecutorPorts {
+	const CLIENT: string = "../../executor/main.ts";
+	let client: Promise<ExecutorPorts> | undefined;
+	const get = () =>
+		(client ??= import(CLIENT).then((m) => {
+			if (typeof m.executorPorts !== "function") throw new Error("this build has no executor client (lane A's executorPorts)");
+			return m.executorPorts(base, async () => key, fetchFn) as ExecutorPorts;
+		}));
+	return {
+		backfill: async () => (await get()).backfill(),
+		versions: async () => (await get()).versions(),
+		dispatch: async () => (await get()).dispatch(),
+		effects: async (since, until) => (await get()).effects(since, until),
+	};
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const e = process.env;
+	const need = (k: string): string => {
+		const v = e[k];
+		if (!v) {
+			console.error(`control: ${k} is unset`);
+			process.exit(2);
+		}
+		return v;
+	};
+	const officeEnv = need("OFFICE_ENV");
+	if (officeEnv !== "production" && officeEnv !== "development") {
+		console.error(`control: OFFICE_ENV is ${officeEnv}, not production or development`);
+		process.exit(2);
+	}
+	const env: ControlEnv = {
+		OFFICE_ENV: officeEnv,
+		DATABASE_URL: need("DATABASE_URL"),
+		ENTITY: need("ENTITY") as LegalEntityId,
+		ENTITY_TZ: need("ENTITY_TZ"),
+		PORT: Number(need("PORT")),
+		EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
+		...(e.SITES_DOMAIN ? { SITES_DOMAIN: e.SITES_DOMAIN } : {}),
+	};
+	const keys: ControlKeys = {
+		owner: createPublicKey(readFileSync(need("OWNER_PUBLIC_KEY"), "utf8")),
+		signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
+		internal: readFileSync(need("INTERNAL_KEY"), "utf8").trim(),
+		unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
+	};
+	// The nightly rehearsal's compressed clock, when it names its offset file; else the system clock.
+	const clock: Clock = e.CLOCK_OFFSET_FILE ? loopClock(offsetClock(e.CLOCK_OFFSET_FILE)) : systemClock;
+	const beat = e.HEARTBEAT_CONTAINER ? heartbeats(fetch, e.HEARTBEAT_CONTAINER, async () => (await import("../../audit/job.ts")).storageToken(e, fetch)) : undefined;
+	try {
+		const control = await startControl(env, { clock, keys, ports: executorClient(env.EXECUTOR_INTERNAL, keys.internal, fetch), ...(beat ? { beat } : {}) });
+		const stop = () => void control.stop().then(() => process.exit(0));
+		process.once("SIGTERM", stop);
+		process.once("SIGINT", stop);
+	} catch (err) {
+		if (!(err instanceof StartRefused)) throw err;
+		console.log(err.refusals.join("\n"));
+		process.exit(1);
+	}
+}
