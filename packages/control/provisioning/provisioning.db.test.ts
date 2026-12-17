@@ -1314,31 +1314,52 @@ test("Unit: a retry of an accepted venture plan returns it after its terms case 
 	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: changed, at: T1 }), refusedAt("data_account", "packet_terms_not_allowed"));
 });
 
-// accept reads the pitch and the terms reviews after it locks the chain heads, so a terms case reopened by a
-// transaction that commits while accept waits for that lock refuses the plan. The accepting pool's sessions give up on
-// a lock after 10 s.
-test("G-40 option (a): a terms case reopened while accept waits for the chain heads' lock refuses the plan", async () => {
-	const w = await world();
+// accept reads the pitch, the stored plan and the terms reviews after it locks the chain heads. This holds that lock in
+// a session of `by`, makes `change` there, sends the world's plan `n` times at once on a pool whose sessions give up on
+// a lock after 10 s, and commits once every send waits for the lock.
+async function whileLocked(w: W, n: number, by: pg.Pool, change: (held: pg.PoolClient) => Promise<unknown>) {
 	const u = new URL(s.url);
 	u.username = "office_control";
-	const pool = new pg.Pool({ connectionString: u.toString(), max: 4, options: "-c lock_timeout=10s" });
-	const held = await pool.connect();
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 4 * n, options: "-c lock_timeout=10s" });
+	const held = await by.connect();
 	let open = true;
 	try {
 		await held.query("begin");
 		await held.query("select lock_chain_heads()");
-		await reopenCase(held, w.caseCx, (step(w.plan, "data_account").packet as { terms_case: string }).terms_case, "the vendor changed its terms", T1);
-		const accepted = provisioning({ ...w.cfg, pool }).accept({ by: w.role.gm, plan: w.plan, at: T1 });
+		await change(held);
+		const accepted = Promise.all(Array.from({ length: n }, () => provisioning({ ...w.cfg, pool }).accept({ by: w.role.gm, plan: structuredClone(w.plan), at: T1 })));
 		const waits = "select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'";
-		for (const until = Date.now() + 10_000; !(await s.admin.query(waits)).rows[0].n; await new Promise((r) => setTimeout(r, 20))) if (Date.now() > until) assert.fail("accept never waited for the chain heads");
+		for (const until = Date.now() + 10_000; (await s.admin.query(waits)).rows[0].n < n; await new Promise((r) => setTimeout(r, 20))) if (Date.now() > until) assert.fail("accept never waited for the chain heads");
 		await held.query("commit");
 		open = false;
-		assert.deepEqual(await accepted, refusedAt("data_account", "packet_terms_not_allowed"));
-		assert.equal(await countOf(PLANS, w.entity), 0);
+		return await accepted;
 	} finally {
 		if (open) await held.query("rollback");
 		held.release();
 		await close(pool);
 	}
+}
+
+test("G-40 option (a): a terms case reopened while accept waits for the chain heads' lock refuses the plan", async () => {
+	const w = await world();
+	const [accepted] = await whileLocked(w, 1, s.control, (held) => reopenCase(held, w.caseCx, (step(w.plan, "data_account").packet as { terms_case: string }).terms_case, "the vendor changed its terms", T1));
+	assert.deepEqual(accepted, refusedAt("data_account", "packet_terms_not_allowed"));
+	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
+test("G-40 x G-74: a pitch recorded while accept waits for the chain heads' lock sets the stack budget the plan is held to", async () => {
+	const w = await pitchedWorld();
+	// The example plan commits $110.58 and the venture's first pitch set aside $200. Its later pitch sets aside $110.57.
+	const later = "insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) select entity, idea, name, 11057, offer_kind, partners, filed_by, owner_minutes, packets, filed_at from pitch where idea = (select id from idea where business = $1)";
+	const [accepted] = await whileLocked(w, 1, s.admin, (held) => held.query(later, [w.business]));
+	assert.deepEqual(accepted, { ok: false, reason: "over_pitch_stack_budget", problems: [{ step: null, code: "over_pitch_stack_budget" }] });
+	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
+test("Unit: one plan sent twice while another session holds the chain heads' lock is stored once, and both sends return it", async () => {
+	const w = await world();
+	const [first, second] = await whileLocked(w, 2, s.control, async () => {});
+	assert.deepEqual(ok(second!), ok(first!));
+	assert.equal(await countOf(PLANS, w.entity), 1);
 });
 

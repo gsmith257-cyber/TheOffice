@@ -146,6 +146,13 @@ const all: Mutation[] = [
 		from: "const accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {",
 		to: "const early = new Map<string, boolean>();\n\t\tfor (const s of body.steps) if (s.packet?.terms_case) early.set(s.packet.terms_case, await termsAllow(pool, entity, s.packet.terms_case));\n\t\tconst accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {\n\t\t\tconst termsAllow = async (_c: unknown, _e: unknown, k: string) => early.get(k) ?? false;",
 	},
+	// Combine D2: the pitch is read after the lock too. The plant reads it on the pool before the transaction.
+	{
+		name: "N4: accept reads the pitch before it waits for the chain heads",
+		file: CONTROL,
+		from: 'const accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {\n\t\t\tconst pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =\n\t\t\t\tbusiness ? (await c.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;',
+		to: 'const pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =\n\t\t\tbusiness ? (await pool.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;\n\t\tconst accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {',
+	},
 	// The combine's join b: a venture's plan commits no more than its latest pitch set aside for the stack.
 	{ name: "join b: a venture's plan may commit more than its pitch's stack budget", file: CONTROL, from: 'if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });', to: "" },
 	{ name: "join b: a plan committing exactly the pitch's stack budget is refused", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.committed_cents >= Number(pitch.stack_budget_cents)" },
