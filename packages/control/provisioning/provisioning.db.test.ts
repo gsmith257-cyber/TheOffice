@@ -1232,3 +1232,40 @@ test("G-40 option (a): every owner exception of a venture's plan cites a terms r
 	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 });
 
+type Step = Record<string, unknown> & { packet: Record<string, unknown> };
+// A world whose venture's idea moved into Incubate on a pitch carrying `packets` by partner: by default the data
+// provider's step, whose packet names its draft manifest's provider as a pitched packet does. `accept` sends the plan
+// with an edit, under its own label when it names one.
+async function pitchedWorld(packets: (pitched: Step) => Record<string, Step> = (pitched) => ({ "data-api": pitched })) {
+	const w = await world();
+	step(w.plan, "data_account").packet = { ...(step(w.plan, "data_account").packet as object), manifest: { provider: "data-api" } };
+	const { id: _, ...pitched } = step(w.plan, "data_account") as Step;
+	const idea = newId("idea");
+	await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, w.business]);
+	const packs = packets(pitched);
+	await s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, Object.keys(packs), w.role.ceo, packs, T0]);
+	const accept = (edit: (p: { id: string; steps: Record<string, unknown>[] }) => void, label?: string) => {
+		const p = structuredClone(w.plan);
+		if (label) p.id = label;
+		edit(p);
+		return w.p.accept({ by: w.role.gm, plan: p, at: T1 });
+	};
+	return { ...w, pitched, accept };
+}
+const refusedAt = (step: string, code: string) => ({ ok: false, reason: code, problems: [{ step, code }] });
+
+test("G-40 option (a): with two pitched steps from one vendor, an owner exception equal to a pitched step it matches is accepted, and one equal to neither is refused", async () => {
+	// The vendor's second product, at its own provider. A step for it matches both pitched steps by the vendor's name.
+	const title = "Account at the data provider's second product";
+	const w = await pitchedWorld((pitched) => ({ "data-api": pitched, "data-api-b": { ...pitched, title, packet: { ...pitched.packet, manifest: { provider: "data-api-b" } } } }));
+	const second = (provider: string) => (p: { steps: Record<string, unknown>[] }) => {
+		const b = structuredClone(step(p, "data_account")) as Step;
+		Object.assign(b, { id: "data_account_b", title });
+		b.packet.manifest = { provider };
+		p.steps.push(b);
+	};
+	// The second product's title with the first product's provider is equal to neither pitched step.
+	assert.deepEqual(await w.accept(second("data-api")), refusedAt("data_account_b", "pitch_packet_mismatch"));
+	ok(await w.accept(second("data-api-b")));
+});
+

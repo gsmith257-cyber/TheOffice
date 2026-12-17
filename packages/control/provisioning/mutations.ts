@@ -114,14 +114,17 @@ const all: Mutation[] = [
 	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
 	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
 	// G-40 option (a): a venture's owner exception carries the packet its idea's latest pitch carried for that vendor.
-	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "pitchedFor(s, x) && !isDeepStrictEqual(carried(x), carried(s))", to: "pitchedFor(s, x) && false" },
-	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "!isDeepStrictEqual(carried(x), carried(s))", to: "!isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet)))" },
+	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (matches.length && !matches.some(", to: "if (false && !matches.some(" },
+	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "matches.some((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "matches.some((x) => isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet))))" },
 	{ name: "f3: a step is the pitched partner's only by its vendor's name", file: CONTROL, from: ' || (typeof provider(x) === "string" && provider(x) === provider(s))', to: "" },
 	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: "if (!(await termsAllow(pool, entity, s.packet!.terms_case)))", to: "if (false)" },
 	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of exceptions)\n\t\t\tif (!(await termsAllow", to: "for (const s of exceptions.slice(-1))\n\t\t\tif (!(await termsAllow" },
-	{ name: "f3: a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions)\n\t\t\tif (pitched.some(", to: "for (const s of exceptions.slice(0, 1))\n\t\t\tif (pitched.some(" },
+	{ name: "f3: a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions) {\n\t\t\tconst matches", to: "for (const s of exceptions.slice(0, 1)) {\n\t\t\tconst matches" },
 	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
 	{ name: "f3: the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
+	// The third verifier's findings and surviving plants, each caught by a behaviour test.
+	{ name: "f4: an owner exception must equal every pitched step it matches", file: CONTROL, from: "!matches.some((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "!matches.every((x) => isDeepStrictEqual(carried(x), carried(s)))" },
+	{ name: "f4: an owner exception matching two pitched steps passes unchecked", file: CONTROL, from: "if (matches.length && ", to: "if (matches.length === 1 && " },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The
