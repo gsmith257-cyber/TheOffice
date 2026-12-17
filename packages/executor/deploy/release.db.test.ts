@@ -1225,3 +1225,19 @@ test("F: two resends of a release whose record was lost record it once, the firs
 	const receipts = Number((await s.admin.query("select count(*) from receipt where action_request = $1", [r2.request])).rows[0].count);
 	assert.deepEqual({ deployed: await n("release.deployed"), executed: await n("action.executed"), receipts }, { deployed: 1, executed: 1, receipts: 1 });
 });
+
+test("G: a rollback whose switch did not land is sent again by the next run, recorded once, and leaves Azure on the rollback revision", async () => {
+	const { v, fix, bad, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	// The rollback's switch is refused and r2 still serves; its row stays in flight.
+	await assert.rejects(refusing(v, [`${r2.request}:rollback`]).rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), /400/);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	const sent = v.switches();
+	await v.age(10 * 60_000);
+	const run = await v.hourly();
+	assert.deepEqual(run.rolled_back, [r2.request]);
+	assert.equal(v.switches(), sent + 1, "the run sends the rollback once");
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	const rolled = (await s.admin.query("select payload ->> 'to' as to from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [r2.request])).rows;
+	assert.deepEqual(rolled, [{ to: revisionOf(APP, fix) }]);
+});
