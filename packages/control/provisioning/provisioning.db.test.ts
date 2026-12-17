@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
 import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
@@ -24,7 +25,7 @@ import type { LineKey } from "../ledger/statement.ts";
 import { loop } from "../loop/store.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
 
@@ -140,7 +141,7 @@ async function world(minTerm = 1) {
 	await tasks.sync();
 	// The provider check the owner's accounts pass: the data provider's account is verified and enters the registry.
 	const verified: string[] = [];
-	const p = provisioning({
+	const cfg: Parameters<typeof provisioning>[0] = {
 		pool: s.control,
 		entity,
 		tz: "UTC",
@@ -156,13 +157,15 @@ async function world(minTerm = 1) {
 			}
 			return true;
 		},
-	});
+	};
+	const p = provisioning(cfg);
 	const research = newId("business") as BusinessId;
 	await s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true)", [research, entity]);
 	const compliance = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'compliance')", [compliance, research]);
 	const terms = (found: object | null = ALLOWS) => termsReview({ entity, research, policyVersion, compliance, owner: role.owner }, found);
-	const reopen = (id: string) => caseTx(s.control, (c) => reopenCase(c, { entity, policyVersion, role: compliance, tz: "UTC" }, id, "the vendor changed its terms", T1));
+	const caseCx: CaseCtx = { entity, policyVersion, role: compliance, tz: "UTC" };
+	const reopen = (id: string) => caseTx(s.control, (c) => reopenCase(c, caseCx, id, "the vendor changed its terms", T1));
 	const plan = { ...structuredClone(example), business };
 	for (const id of ["mailbox", "data_account"]) (step(plan, id).packet as { terms_case: string }).terms_case = await terms();
 	// A change plan for a step, drafted by its role, at the step's price.
@@ -189,7 +192,7 @@ async function world(minTerm = 1) {
 	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
 	// this shared database it may be another fixture's Platform lead.
 	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
-	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf, terms, reopen };
+	return { entity, business, role, worker, task, a, x, tasks, cfg, p, plan, body, verified, stateOf, ownerOf, terms, caseCx, reopen };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -1309,5 +1312,33 @@ test("Unit: a retry of an accepted venture plan returns it after its terms case 
 	const changed = structuredClone(w.plan);
 	step(changed, "app").title = "another app";
 	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: changed, at: T1 }), refusedAt("data_account", "packet_terms_not_allowed"));
+});
+
+// accept reads the pitch and the terms reviews after it locks the chain heads, so a terms case reopened by a
+// transaction that commits while accept waits for that lock refuses the plan. The accepting pool's sessions give up on
+// a lock after 10 s.
+test("G-40 option (a): a terms case reopened while accept waits for the chain heads' lock refuses the plan", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_control";
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 4, options: "-c lock_timeout=10s" });
+	const held = await pool.connect();
+	let open = true;
+	try {
+		await held.query("begin");
+		await held.query("select lock_chain_heads()");
+		await reopenCase(held, w.caseCx, (step(w.plan, "data_account").packet as { terms_case: string }).terms_case, "the vendor changed its terms", T1);
+		const accepted = provisioning({ ...w.cfg, pool }).accept({ by: w.role.gm, plan: w.plan, at: T1 });
+		const waits = "select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'";
+		for (const until = Date.now() + 10_000; !(await s.admin.query(waits)).rows[0].n; await new Promise((r) => setTimeout(r, 20))) if (Date.now() > until) assert.fail("accept never waited for the chain heads");
+		await held.query("commit");
+		open = false;
+		assert.deepEqual(await accepted, refusedAt("data_account", "packet_terms_not_allowed"));
+		assert.equal(await countOf(PLANS, w.entity), 0);
+	} finally {
+		if (open) await held.query("rollback");
+		held.release();
+		await close(pool);
+	}
 });
 
