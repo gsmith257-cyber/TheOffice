@@ -1,10 +1,11 @@
 // Unit (build plan PR-14): each launch-gate check fails on a fixture that breaks it, under its playbook's tests.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { dayAfter } from "./cases.ts";
 import { CHECK_IDS, CHECKS } from "./checks.ts";
-import { loadLibrary, placeholders, render, sha256, sourceConfirmed, TemplateError, templateConfirmed } from "./library.ts";
+import { COUNSEL_PATH, loadLibrary, placeholders, render, sha256, sourceConfirmed, TemplateError, templateConfirmed } from "./library.ts";
 import { decides, evaluate, LAUNCH, lint, loadPlaybooks, mergePatch, passedUnder, ref, runCheck } from "./playbook.ts";
 import { offerDigest, type Venture } from "./venture.ts";
 
@@ -113,4 +114,15 @@ test("A review date is the local day the given number of days after the instant'
 	assert.equal(dayAfter("2027-01-02T03:30:00.000Z" as Instant, 30, "America/New_York"), "2027-01-31");
 	assert.equal(dayAfter("2027-01-02T04:00:00.000Z" as Instant, 30, "America/Los_Angeles"), "2027-01-31");
 	assert.equal(dayAfter("2026-12-31T23:00:00.000Z" as Instant, 30, "Asia/Tokyo"), "2027-01-31");
+});
+
+test("the registry refuses a template file that migration 0039 would never take for counsel's confirmation, by 0039's own path rule (TEMPLATE-NAME-DRIFT)", () => {
+	const registry = (file: string) => (path: string) =>
+		({ "sources.json": JSON.stringify({ sources: [] }), "templates.json": JSON.stringify({ templates: [{ id: "terms", version: 2, file, variables: [], check: "service_terms", counsel: null }] }) })[path] ?? "The terms.";
+	assert.throws(() => loadLibrary(registry("templates/Terms_v2.md")), (e) => e instanceof TemplateError && e.message.includes("templates/Terms_v2.md"));
+	assert.equal(loadLibrary(registry("templates/terms-v2.md")).templates.get("terms")?.file, "templates/terms-v2.md");
+	// Every template in playbooks/ loads, and the rule's text is 0039's, character for character.
+	assert.equal(lib.templates.size, 7);
+	const sql = readFileSync(new URL("../../db/migrations/0039_library.sql", import.meta.url), "utf8");
+	assert.deepEqual([...sql.matchAll(/f ->> 'path' ~ '([^']*)'/g)].map((m) => m[1]), [COUNSEL_PATH]);
 });

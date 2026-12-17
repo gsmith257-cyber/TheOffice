@@ -16,12 +16,19 @@ export type Source = { id: string; cite: string; url: string | null; read_on: Is
 export type Template = { id: string; version: number; file: string; variables: readonly string[]; check: string; counsel: Counsel | null; text: string };
 export type Library = { sources: ReadonlyMap<string, Source>; templates: ReadonlyMap<string, Template> };
 
-export function loadLibrary(): Library {
-	const sources = (JSON.parse(readPlaybookFile("sources.json")) as { sources: Source[] }).sources;
-	const templates = (JSON.parse(readPlaybookFile("templates.json")) as { templates: Omit<Template, "text">[] }).templates;
+// The path a template's file sits at, playbooks/<file>, as migration 0039 matches it before it takes counsel's
+// confirmation of a library version's file: the same text, which a unit test compares with 0039's.
+export const COUNSEL_PATH = "^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\.md$";
+
+// The registry from playbooks/, or from `read` in a test. A template whose file 0039 would never take for counsel's
+// confirmation is refused here, before any library version names it.
+export function loadLibrary(read: (path: string) => string = readPlaybookFile): Library {
+	const sources = (JSON.parse(read("sources.json")) as { sources: Source[] }).sources;
+	const templates = (JSON.parse(read("templates.json")) as { templates: Omit<Template, "text">[] }).templates;
+	for (const t of templates) if (!new RegExp(COUNSEL_PATH).test(`playbooks/${t.file}`)) throw new TemplateError(`template ${t.id}: playbooks/${t.file} is not a lower-case Markdown path in playbooks/, which migration 0039 takes for counsel's confirmation`);
 	return {
 		sources: new Map(sources.map((s) => [s.id, s])),
-		templates: new Map(templates.map((t) => [t.id, { ...t, text: readPlaybookFile(t.file) }])),
+		templates: new Map(templates.map((t) => [t.id, { ...t, text: read(t.file) }])),
 	};
 }
 

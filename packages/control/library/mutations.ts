@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The suites a plant can run instead of this package's database tests: a package folder and its test files.
-const SUITES = { core: ["packages/core", ["library/library.test.ts"]], tags: ["packages/executor", ["library/tags.unit.test.ts"]] } as const;
+const SUITES = { core: ["packages/core", ["library/library.test.ts"]], tags: ["packages/executor", ["library/tags.unit.test.ts"]], compliance: ["packages/control/compliance", ["playbook.unit.test.ts"]] } as const;
 type Mutation = { name: string; file: string; from: string; to: string; suite?: keyof typeof SUITES };
 
 const CORE = "core/library/library.ts";
@@ -26,6 +26,7 @@ const GITLAB = "connectors/gitlab/gitlab.ts";
 const TAGS = "executor/library/tags.ts";
 const MANIFEST = "connectors/gitlab/manifest.json";
 const GATE = "control/compliance/gate.ts";
+const COMPLIANCE = "control/compliance/library.ts";
 const all: Mutation[] = [
 	// G-82: the author never approves its own item.
 	{ name: "core-self-approval", file: CORE, from: `else if (item.reviewer === item.author) out.push({ code: "self_approved" });`, to: "", suite: "core" },
@@ -98,6 +99,9 @@ const all: Mutation[] = [
 	{ name: "db-counsel-path-no-end-anchor", file: DB, from: "[a-z0-9-]+\\.md$'", to: "[a-z0-9-]+\\.md'" },
 	{ name: "db-counsel-path-no-start-anchor", file: DB, from: "~ '^playbooks/", to: "~ 'playbooks/" },
 	{ name: "db-counsel-path-any-case", file: DB, from: "f ->> 'path' ~ '^playbooks/", to: "f ->> 'path' ~* '^playbooks/" },
+	// G-82: the template registry refuses a file 0039 would never take, by 0039's own path rule.
+	{ name: "compliance-template-any-file", file: COMPLIANCE, from: "for (const t of templates) if (!new RegExp(COUNSEL_PATH)", to: "for (const t of templates) if (false && !new RegExp(COUNSEL_PATH)", suite: "compliance" },
+	{ name: "compliance-counsel-path-drifts", file: COMPLIANCE, from: `"^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\\\.md$"`, to: `"^playbooks/([a-z0-9_-]+/)*[a-z0-9_-]+\\\\.md$"`, suite: "compliance" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
