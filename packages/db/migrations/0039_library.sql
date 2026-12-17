@@ -115,8 +115,9 @@ begin
 	if old.status = 'draft' and new.status = 'approved' and exists (select from library_version where item = new.item and status = 'approved' and string_to_array(version, '.')::integer[] > string_to_array(new.version, '.')::integer[]) then
 		raise exception 'library %@%: older_than_approved', new.item, new.version using errcode = '23514';
 	end if;
-	-- Counsel confirms a template's text in playbooks/, where the launch gate compares it with the text it renders.
-	if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists (select from jsonb_array_elements(new.files) f where f ->> 'sha256' = new.counsel ->> 'sha256' and starts_with(f ->> 'path', 'playbooks/')) then
+	-- Counsel confirms a template's text in a Markdown file in playbooks/ (the registry's are in playbooks/templates/),
+	-- where the launch gate compares it with the text it renders. The path has no dot segment, so it never leaves there.
+	if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists (select from jsonb_array_elements(new.files) f where f ->> 'sha256' = new.counsel ->> 'sha256' and f ->> 'path' ~ '^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\.md$') then
 		raise exception 'library %@%: legal_unconfirmed', new.item, new.version using errcode = '23514';
 	end if;
 	if new.status = 'deprecated' and not exists (select from library_version where item = new.item and status = 'approved' and string_to_array(version, '.')::integer[] > string_to_array(new.version, '.')::integer[]) then

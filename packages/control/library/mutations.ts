@@ -34,6 +34,7 @@ const all: Mutation[] = [
 	// G-82: a legal item is approved only with counsel's confirmation of one of its files.
 	{ name: "control-legal-without-counsel", file: CONTROL, from: "counsel_confirmed: counsel !== null }", to: "counsel_confirmed: true }" },
 	{ name: "db-legal-without-counsel", file: DB, from: "if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists", to: "if false and not exists" },
+	{ name: "db-counsel-path-climbs-out", file: DB, from: "f ->> 'path' ~ '^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\.md$'", to: "starts_with(f ->> 'path', 'playbooks/')" },
 	// G-82: versions are semver.
 	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", suite: "core" },
 	// G-81: a reusable result is accepted only with its search record, in control and in the database.

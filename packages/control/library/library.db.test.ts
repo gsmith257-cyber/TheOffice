@@ -1193,3 +1193,20 @@ test("item cards: the scan covers a code version's dependencies, which runners a
 	assert.equal(reason(r), "scan");
 	assert.equal((await s.admin.query("select count(*)::int as n from library_version v join library_item i on i.id = v.item where i.entity = $1", [w.entity])).rows[0].n, 0);
 });
+
+test("G-82 in the database: counsel's confirmation counts only for a Markdown file in playbooks/, never one a path climbs out to (DB-COUNSEL-PATH)", async () => {
+	const w = await world(s, types.dir);
+	const item = newId("library_item");
+	const sha = sha256("some confirmed text");
+	await s.control.query("insert into library_item (id, name, entity, kind, business) values ($1, 'climbing-terms', $2, 'legal', null)", [item, w.entity]);
+	const draft = (version: string, path: string) =>
+		s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) values ($1, $2, 'draft', 'Terms', 'Terms of service.', $3, $3, 'company-owned', $4, '{}', now())", [item, version, w.role("compliance"), JSON.stringify([{ path, sha256: sha }])]);
+	const approve = (version: string) => direct("update library_version set status = 'approved', reviewer = $2, counsel = $3, approved_at = now() where item = $1 and version = $4", [item, w.role("independent-reviewer"), counsel(sha), version]);
+	await draft("1.0.0", "playbooks/../elsewhere/not-a-template.md");
+	assert.equal(await approve("1.0.0"), "legal_unconfirmed");
+	await draft("1.1.0", "playbooks/templates/../../elsewhere/terms.md");
+	assert.equal(await approve("1.1.0"), "legal_unconfirmed");
+	// The registry's templates sit in playbooks/templates/.
+	await draft("1.2.0", "playbooks/templates/climbing-terms.md");
+	assert.equal(await approve("1.2.0"), "taken");
+});

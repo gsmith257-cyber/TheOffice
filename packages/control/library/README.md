@@ -19,7 +19,7 @@ A card is frontmatter whose every value is JSON. When the brain refuses a card, 
 
 `reuseProblem` is G-81 for `control/tasks`: a result of a `reusable_kind` type is judged `library` without its `library.search` report. `withdrawnLegal` gives the launch gate its `library_withdrawn` blockers. Each change rewrites the item's `ITEM.md` in the brain when a brain is configured.
 
-Migration 0039 holds the same rules for a direct write: the lifecycle moves, a fixed content, no self-approval, counsel for a legal approval, versions in order, and an accepted reusable result with its record.
+Migration 0039 holds the same rules for a direct write: the lifecycle moves, a fixed content, no self-approval, counsel for a legal approval (of a Markdown file in `playbooks/` whose path has no dot segment), versions in order, and an accepted reusable result with its record.
 
 - `node --test library.db.test.ts` with `DATABASE_URL` runs every case of `spec/library/check.ts` against Postgres, the database's own refusals, the update job, the cards, the search's 500 ms bound for 1,000 items, and the Result: a second venture launches from the first one's legal templates, brand and site starter.
 - `node mutations.ts` with `DATABASE_URL` plants one defect at a time and checks that a suite fails.
