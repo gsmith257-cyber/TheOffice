@@ -155,12 +155,15 @@ export function taskControl(cfg: {
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
 	async function sync(): Promise<Map<string, string>> {
 		const names = [...registry.types.keys(), "adhoc"];
-		// A type whose output the library holds carries its kind, which the database's G-81 check reads.
+		// A type whose output the library holds carries its kind, and every type its output's report kind, which the
+		// database's G-81 check reads as the type's result.
 		const kinds = names.map((n) => registry.types.get(n)?.reusable_kind ?? null);
+		const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);
 		await pool.query(
-			`insert into task_type (id, name, automation_level, reusable_kind) select id, name, 'per_business', kind from unnest($1::text[], $2::text[], $3::text[]) as x(id, name, kind)
-			on conflict (name) do update set reusable_kind = excluded.reusable_kind where task_type.reusable_kind is distinct from excluded.reusable_kind`,
-			[names.map(() => newId("task_type")), names, kinds],
+			`insert into task_type (id, name, automation_level, reusable_kind, result_kind) select id, name, 'per_business', kind, result from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as x(id, name, kind, result)
+			on conflict (name) do update set reusable_kind = excluded.reusable_kind, result_kind = excluded.result_kind
+			where (task_type.reusable_kind, task_type.result_kind) is distinct from (excluded.reusable_kind, excluded.result_kind)`,
+			[names.map(() => newId("task_type")), names, kinds, results],
 		);
 		return new Map((await pool.query("select id, name from task_type where name = any($1)", [names])).rows.map((r) => [r.name, r.id]));
 	}
@@ -421,7 +424,7 @@ export function taskControl(cfg: {
 		const output = (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
 		// G-81: a result that passes its schema and is of a kind the library holds needs its search record, before any
 		// reviewer is asked.
-		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task }) : null;
+		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task, result: t.output.kind }) : null;
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
 			let verdict: Verdict;
@@ -484,7 +487,7 @@ export function taskControl(cfg: {
 		if (x.by === r.owner_role) return refuse("self_review", `${x.by} owns task ${x.task} and may not accept it`);
 		if (by.name !== person || (by.business !== null && by.business !== r.business)) return refuse("wrong_person", `${r.name} is accepted by the ${person}`);
 		// G-81: a person accepts a result the library holds only with the task's search record.
-		const reuse = x.accepted && t?.reusable_kind ? await reuseProblem(pool, r.entity, { run: null, task: x.task }) : null;
+		const reuse = x.accepted && t?.reusable_kind ? await reuseProblem(pool, r.entity, { run: null, task: x.task, result: t.output.kind }) : null;
 		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);

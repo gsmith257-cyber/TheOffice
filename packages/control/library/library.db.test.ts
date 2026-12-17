@@ -722,6 +722,38 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run2, t2])).rows[0].p, "search_after_result");
 });
 
+test("G-81: a result is a report of the task type's output kind, so a progress note before the search is none, for a run and a person's acceptance alike (PROGRESS-FIRST)", async () => {
+	const w = await world(s, types.dir);
+	const report = (run: string, t: string, n: number, kind: string, body: object) =>
+		s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, $2, $3, $4, $5, $6)", [run, n, t, kind, JSON.stringify(body), sha256(JSON.stringify(body))]);
+	const record = (x: { search: string; hits: { item: string }[] }) => ({ query: "terms of service", search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "new", reason: "nothing fits" } });
+	// A run notes its progress, then searches, records its citation and reports its result.
+	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const run = await w.started(t, "compliance");
+	await report(run, t, 1, "progress.note", { note: "reading the brief" });
+	const x = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms of service", run }));
+	await report(run, t, 2, "library.search", record(x));
+	await report(run, t, 3, OUTPUT, { summary: "ok" });
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, null);
+	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t, result: OUTPUT }), null);
+	const v = await w.tc.judgeRun(run);
+	assert.ok(v.ok && v.verdict.via !== "person" && v.verdict.accepted, JSON.stringify(v));
+	// A person's acceptance: run A searches, records and reports its result; a redo B only notes its progress. A's
+	// result is still the task's newest, so A is judged on its own record.
+	const p = await w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
+	const a = await w.searched(p, "compliance", "legal", "terms of service");
+	await w.ran(p, "compliance", record(a), a.run);
+	const b = await w.started(p, "compliance");
+	await report(b, p, 1, "progress.note", { note: "checking the terms again" });
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [b]);
+	assert.equal(await reuseProblem(s.control, w.entity, { run: null, task: p, result: OUTPUT }), null);
+	assert.equal((await s.control.query("select library_search_problem(null, $1) as p", [p])).rows[0].p, null);
+	assert.equal(reason(await w.tc.acceptByPerson({ task: p, by: w.role("counsel"), accepted: true, reason: null })), "ok");
+	// The database reads the output kind the loaded registry wrote beside each type's library kind.
+	assert.deepEqual((await s.admin.query("select reusable_kind, result_kind from task_type where name = 'compliance.legal_documents'")).rows, [{ reusable_kind: "legal", result_kind: OUTPUT }]);
+});
+
 test("G-81 in the database: a search row takes the database's clock, so a direct write backdated before the result is judged search_after_result (DB-SEARCH-CLOCK)", async () => {
 	const w = await world(s, types.dir);
 	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
@@ -735,7 +767,7 @@ test("G-81 in the database: a search row takes the database's clock, so a direct
 	const body = { query: "terms", search: String(row.id), considered: [], decision: { kind: "new", reason: "made it first" } };
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
-	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t }), "search_after_result");
+	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t, result: OUTPUT }), "search_after_result");
 });
 
 test("G-81 in the database: a result report takes the database's clock, so a direct write forward-dated past its search is judged search_after_result (DB-REPORT-CLOCK)", async () => {
@@ -752,7 +784,7 @@ test("G-81 in the database: a result report takes the database's clock, so a dir
 	await s.control.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
 	await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
-	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t }), "search_after_result");
+	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t, result: OUTPUT }), "search_after_result");
 	const v = await w.tc.judgeRun(run);
 	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_after_result", JSON.stringify(v));
 });
@@ -765,9 +797,9 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 	// A run that searched and reports only the record citing its search, with no result.
 	const citationOnly = (t: string, x: { run: string; search: string; hits: { item: string }[] }) =>
 		s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [x.run, t, JSON.stringify(record(x)), sha256(JSON.stringify(record(x)))]);
-	// The answer of each path: control's reuseProblem, 0039's library_search_problem, and acceptByPerson.
+	// The answer of each path: control's reuseProblem, 0042's library_search_problem, and acceptByPerson.
 	const answers = async (t: string) => [
-		(await reuseProblem(s.control, w.entity, { run: null, task: t })) ?? "ok",
+		(await reuseProblem(s.control, w.entity, { run: null, task: t, result: OUTPUT })) ?? "ok",
 		(await s.control.query("select library_search_problem(null, $1) as p", [t])).rows[0].p ?? "ok",
 		reason(await w.tc.acceptByPerson({ task: t, by: w.role("counsel"), accepted: true, reason: null })),
 	];

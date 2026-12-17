@@ -22,6 +22,8 @@ const CORE = "core/library/library.ts";
 const CONTROL = "control/library/library.ts";
 const TASKS = "control/tasks/tasks.ts";
 const DB = "db/migrations/0039_library.sql";
+// 0042 replaces 0039's library_search_problem, so a plant on that function changes 0042's copy.
+const DB42 = "db/migrations/0042_task_result_kind.sql";
 const GITLAB = "connectors/gitlab/gitlab.ts";
 const TAGS = "executor/library/tags.ts";
 const MANIFEST = "connectors/gitlab/manifest.json";
@@ -63,7 +65,7 @@ const all: Mutation[] = [
 	{ name: "control-ascii-words", file: CONTROL, from: "match(/[\\p{L}\\p{N}]+/gu)", to: "match(/[a-z0-9]+/g)" },
 	{ name: "db-search-skips-slug", file: DB, from: "replace(coalesce((select name from library_item where id = new.item), ''), '-', ' ') || ' ' || new.title", to: "new.title" },
 	{ name: "core-blank-query-trimmed", file: CORE, from: "!/[\\p{L}\\p{Nd}]/u.test(record.query)", to: "!record.query.trim()", suite: "core" },
-	{ name: "db-blank-query-spaces", file: DB, from: `or not ((r ->> 'query') collate "und-x-icu" ~ '[[:alnum:]]')`, to: `or r ->> 'query' ~ '^\\s*$'` },
+	{ name: "db-blank-query-spaces", file: DB42, from: `or not ((r ->> 'query') collate "und-x-icu" ~ '[[:alnum:]]')`, to: `or r ->> 'query' ~ '^\\s*$'` },
 	{ name: "db-instance-any-business", file: DB, from: "if coalesce((select business from library_item where id = new.item), new.business) <> new.business then", to: "if false then" },
 	// G-49 and G-83: the launch digest covers the legal instances, and a version is the template it renders.
 	{ name: "gate-digest-skips-library", file: GATE, from: "legal.length ? ({ ...o, library } as Offer) : o", to: "o" },
@@ -88,8 +90,8 @@ const all: Mutation[] = [
 	{ name: "db-update-urgency-unchecked", file: DB, from: "\tcheck (urgent = (due_at = opened_at))", to: "\tcheck (true)" },
 	{ name: "control-submit-no-item-lock", file: CONTROL, from: "\t\t\tawait lockItem(c, s);\n", to: "" },
 	{ name: "control-dependency-case-not-decided", file: CONTROL, from: "where k.id = $1 and k.state = 'decided' and", to: "where k.id = $1 and (k.state = 'decided' or $4::text is not null) and" },
-	{ name: "db-person-judges-search-run", file: DB, from: "j := coalesce(j, s.run);", to: "j := coalesce(s.run, j);" },
-	{ name: "db-person-stale-search-accepted", file: DB, from: "if s.run <> j then return 'stale_search'; end if;", to: "" },
+	{ name: "db-person-judges-search-run", file: DB42, from: "j := coalesce(j, s.run);", to: "j := coalesce(s.run, j);" },
+	{ name: "db-person-stale-search-accepted", file: DB42, from: "if s.run <> j then return 'stale_search'; end if;", to: "" },
 	// G-82: a dependency's case, like the item's own, is the company's or the item's own business's.
 	{ name: "control-dependency-case-any-business", file: CONTROL, from: "and (k.business is null or k.business = $5)", to: "and ($4::text is not null or k.business is null or k.business = $5)" },
 	// G-81 in the database: a search row's time is the database's clock, whatever a direct write names.
@@ -106,13 +108,20 @@ const all: Mutation[] = [
 	// tie between results is broken by run id alike in control and 0039; a report's time is the database's clock; and
 	// the loader's path rule is case-sensitive, as 0039's.
 	{ name: "f9-control-record-of-task", file: CONTROL, from: "order by r.run = j.run desc, ", to: "order by " },
-	{ name: "f9-db-record-of-task", file: DB, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
+	{ name: "f9-db-record-of-task", file: DB42, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
 	{ name: "f9-control-no-result-refused", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce($3::text, null) as run) j" },
-	{ name: "f9-db-no-result-refused", file: DB, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
+	{ name: "f9-db-no-result-refused", file: DB42, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
 	{ name: "f9-control-result-tie-id-asc", file: CONTROL, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
-	{ name: "f9-db-result-tie-id-asc", file: DB, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "f9-db-result-tie-id-asc", file: DB42, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
 	{ name: "f9-db-report-clock-from-caller", file: DB, from: "\tnew.recorded_at := now();\n", to: "" },
 	{ name: "f9-compliance-path-any-case", file: COMPLIANCE, from: "new RegExp(COUNSEL_PATH)", to: `new RegExp(COUNSEL_PATH, "i")`, suite: "compliance" },
+	// The combine's join d (PROGRESS-FIRST): a result is a report of the task type's output kind. The first is the v3
+	// verifier's v3-13, re-anchored on the kind control now passes.
+	{ name: "join d: control's late check counts any report kind (v3-13)", file: CONTROL, from: "where r.run = j.run and r.kind = $4 and r.recorded_at < s.searched_at", to: "where r.run = j.run and (r.kind <> 'library.search' or r.kind = $4) and r.recorded_at < s.searched_at" },
+	{ name: "join d: control's person path judges the run of any report", file: CONTROL, from: "where task = $2 and kind = $3 order by", to: "where task = $2 and (kind <> 'library.search' or kind = $3) order by" },
+	{ name: "join d: the database's late check counts any report kind", file: DB42, from: "where run = j and kind <> 'library.search' and kind = coalesce(k, kind) and recorded_at", to: "where run = j and kind <> 'library.search' and recorded_at" },
+	{ name: "join d: the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
+	{ name: "join d: the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
