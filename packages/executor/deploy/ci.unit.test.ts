@@ -15,7 +15,8 @@ import { type Call, Disallowed, type Request } from "../connector.ts";
 import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { ciCalls, ciStatus, exceptionsOf, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
 import { ciImage, type Ran } from "./fake.ts";
-import { allowedLicense, checkLicenses, licenseInputs } from "./license.ts";
+import { allowedLicense } from "../../core/provisioning/license.ts";
+import { checkLicenses, licenseInputs } from "./license.ts";
 import { checkRunnerJob, type Template } from "./runner-job.ts";
 
 const ALLOWED: readonly string[] = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning.open_source_allowed;

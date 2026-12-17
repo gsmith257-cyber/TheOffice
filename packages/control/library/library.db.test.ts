@@ -1353,6 +1353,25 @@ test("G-82: a dependency's license stands only on a case of the company or the i
 	okOf(await w.lib.submit(code("a-for-a", w.biz.biz_a, await allowing(w.biz.biz_a))));
 });
 
+test("G-82: a license is an SPDX expression under venture CI's rule, and a case names the whole expression (LICENSE-EXPR)", async () => {
+	const w = await world(s, types.dir);
+	const code = (slug: string, dependency: object) => ({ ...codeOf1(w, slug)("1.0.0"), dependencies: [dependency] }) as never;
+	const allowing = (license: string) => termsCase(w, { dependency: "dual-lib", license }, ["allow"], "decided", null);
+	const refused = (license: string) => ({ ok: false, reason: "dependency_license_not_allowed", errors: [`dual-lib@1.0.0: ${license}`] });
+	// An OR needs one allowed side, so it needs no case.
+	okOf(await w.lib.submit(code("or-one-allowed", { name: "dual-lib", version: "1.0.0", license: "MIT OR GPL-3.0-only" })));
+	// An AND needs every side: one outside the list is refused without a case, and with a case about that side alone.
+	const and = { name: "dual-lib", version: "1.0.0", license: "MIT AND GPL-3.0-only" };
+	assert.deepEqual(await w.lib.submit(code("and-no-case", and)), refused(and.license));
+	assert.deepEqual(await w.lib.submit(code("and-side-case", { ...and, terms_case: await allowing("GPL-3.0-only") })), refused(and.license));
+	okOf(await w.lib.submit(code("and-case", { ...and, terms_case: await allowing(and.license) })));
+	// No exception is on the list yet, so a WITH needs a case.
+	assert.deepEqual(await w.lib.submit(code("with", { name: "dual-lib", version: "1.0.0", license: "Apache-2.0 WITH LLVM-exception" })), refused("Apache-2.0 WITH LLVM-exception"));
+	// The item's own license reads the same way.
+	okOf(await w.lib.submit({ ...codeOf1(w, "own-or")("1.0.0"), license: "MIT OR GPL-3.0-only" }));
+	assert.equal(reason(await w.lib.submit({ ...codeOf1(w, "own-and")("1.0.0"), license: "MIT AND GPL-3.0-only" })), "license_not_allowed");
+});
+
 test("search: an adapting search returns deprecated versions too, and a reusing one only approved versions (v16)", async () => {
 	const w = await world(s, types.dir);
 	const item = await publishLegal(w, "terms-of-service", ["1.0.0", "1.1.0"]);

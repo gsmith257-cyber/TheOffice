@@ -3,6 +3,7 @@
 // (library.test.ts) and against control on Postgres, so a rule changes in all three or in none. This file adds what
 // control needs around the model: who reviews each kind, the search record parsed at the boundary, and the item card.
 import type { RoleTitle } from "../authority/kinds.ts";
+import { allowedLicense } from "../provisioning/license.ts";
 
 export const KINDS = ["legal", "brand", "design", "code", "infra", "vendor", "support"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -52,7 +53,7 @@ export function checkItem(item: Item, allowedLicenses: readonly string[]): Probl
 	// A license outside the list stands only on a terms case decided to allow it: a case of the item's entity whose newest
 	// decision is allow or allow_with_conditions, whose facts name this license and no dependency, and which is the
 	// company's or the item's own business's. The item names the case here; control reads the case.
-	if (item.license !== "company-owned" && !allowedLicenses.includes(item.license) && !item.terms_case) out.push({ code: "license_not_allowed" });
+	if (item.license !== "company-owned" && !allowedLicense(item.license, allowedLicenses) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!SHA256.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	return out;
 }

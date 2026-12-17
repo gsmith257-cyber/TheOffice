@@ -27,7 +27,7 @@ office:license:
   script:
     - pnpm install --frozen-lockfile --offline --ignore-scripts --ignore-pnpmfile
     - pnpm licenses list --json --prod > licenses.json
-    - node /opt/office/license.ts licenses.json
+    - node /opt/office/packages/executor/deploy/license.ts licenses.json
 
 # impeccable's detector on the UI files the change touches, from the engine baked into the image. Findings are the
 # job's artifact, which QA files as tickets by severity; exit 2 means findings, any other failure fails the job. git

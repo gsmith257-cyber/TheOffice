@@ -7,7 +7,7 @@ Build plan PR-12e. The executor's side of [releases](../../../docs/spec/16-objec
 | `deploy.ts` | `preview`, `release` and `rollback` on a venture's Container Apps app in multiple revision mode, through the `Send` seam and `containerapps.json` |
 | `record.ts` | the executor's records: a `ci_result` row and `ci.read` for each CI read, `release.previewed`, `release.deployed`, `release.rolled_back`, `release.write_failed`, and each traffic switch's `provider.called` row with the release's claim |
 | `ci.ts`, `ci/gitlab-ci.yml` | installs the CI template, sets the two license variables, and reads a commit's CI: green only on the template, byte for byte, with `office:test`, `office:license` and `office:detect` passed |
-| `license.ts` | the license job: every dependency's SPDX expression against `provisioning.open_source_allowed`, unless a decided `license_exception` case excepts it |
+| `license.ts` | the license job: every dependency's SPDX expression against `provisioning.open_source_allowed` under the shared rule in `packages/core/provisioning/license.ts`, unless a decided `license_exception` case excepts it |
 | `runner-job.ts` | `checkRunnerJob`: one manual execution, one replica, no retry, `run-single --max-builds 1`, only the runner token as a secret, no identity or registry credential, no role grant on runner jobs |
 | `fake.ts` | the fake Container Apps and the CI image the fake runner job runs |
 
@@ -35,7 +35,7 @@ Nothing calls this code in a running process yet. The deployer (`preview`, `rele
 Builders hold no production credentials, so each of these runs on the operator's subscription. Each step from 3 on is blocked on PR-17's wiring: until then no running executor calls `installCi`, `preview`, `release` or `rollback`.
 
 1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
-2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line.
+2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line. Copy `packages/executor/deploy/license.ts` and the rule it imports, `packages/core/provisioning/license.ts`, under `/opt/office/` at their repository paths, which the template's license job runs.
 3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job. Check that Settings, CI/CD, Variables shows `no_one_allowed` as the minimum role for pipeline variables, which `installCi` sets first, and that a pipeline run with `OFFICE_LICENSES_ALLOWED` overridden is refused.
 4. Preview that commit and open the `preview` label's URL. QA records the release check with `releases.checkPreview`.
 5. Submit `deploy.release` with a rollback, have the GM approve it, and let the executor release it. Check that all traffic moved and that a second run of the same capability is refused `already_claimed`.

@@ -7,6 +7,7 @@ import type pg from "pg";
 import { isTitle, mayRead, scan } from "../brain/claim.ts";
 import { loadLibrary, sha256 as templateSha } from "../compliance/library.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import { allowedLicense } from "../../core/provisioning/license.ts";
 import {
 	acceptResult,
 	card,
@@ -256,14 +257,14 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (!Array.isArray(s.dependencies) || !s.dependencies.every((d) => typeof d === "object" && d !== null && field(d.name) && field(d.version) && field(d.license) && (d.terms_case === undefined || typeof d.terms_case === "string")))
 				refuse("invalid_item", ["a code item lists its dependencies, each with its name, version and licence"]);
 			const outside: string[] = [];
-			for (const d of s.dependencies!) if (!cfg.allowed.includes(d.license) && !(await allows(d.terms_case, { license: d.license, dependency: d.name, business: s.business }))) outside.push(`${d.name}@${d.version}: ${d.license}`);
+			for (const d of s.dependencies!) if (!allowedLicense(d.license, cfg.allowed) && !(await allows(d.terms_case, { license: d.license, dependency: d.name, business: s.business }))) outside.push(`${d.name}@${d.version}: ${d.license}`);
 			if (outside.length) refuse("dependency_license_not_allowed", outside);
 		}
 		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
 		const problems = checkItem(draft, cfg.allowed);
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
 		// A license outside the list stands only on a terms case decided to allow it.
-		if (s.license !== "company-owned" && !cfg.allowed.includes(s.license) && !(await allows(s.terms_case, { license: s.license, dependency: null, business: s.business }))) refuse("license_not_allowed", ["no terms case of the entity is decided to allow it"]);
+		if (s.license !== "company-owned" && !allowedLicense(s.license, cfg.allowed) && !(await allows(s.terms_case, { license: s.license, dependency: null, business: s.business }))) refuse("license_not_allowed", ["no terms case of the entity is decided to allow it"]);
 		// Every field the card shows, scanned as the brain will scan the card.
 		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance, s.dependencies ?? []].map((x) => JSON.stringify(x))].join("\n");
 		const found = scan(text);

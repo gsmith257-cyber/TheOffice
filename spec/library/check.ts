@@ -35,6 +35,7 @@ export const ITEM_CASES: [string, Partial<Item>, string][] = [
 	["a version that is not semver", { version: "v2" }, "bad_version"],
 	["a version with a leading zero, which semver forbids", { version: "01.0.0" }, "bad_version"],
 	["a license outside the allowed list", { license: "GPL-3.0-only" }, "license_not_allowed"],
+	["a license expression with an AND side outside the allowed list", { license: "MIT AND GPL-3.0-only" }, "license_not_allowed"],
 	["a third-party asset with no terms case", { license: "commercial font license", terms_case: undefined }, "license_not_allowed"],
 	["a file without a hash", { files: [{ path: "terms.md", sha256: "" }] }, "file_unpinned"],
 	["an unknown kind", { kind: "music" as any }, "unknown_kind"],

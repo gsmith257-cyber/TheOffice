@@ -1,5 +1,6 @@
 // Reference model for the company library in docs/spec/19-company-library.md:
 // item checks, the reuse-before-create rule, and update tasks when an item changes.
+import { allowedLicense } from "../../packages/core/provisioning/license.ts";
 
 export const KINDS = ["legal", "brand", "design", "code", "infra", "vendor", "support"] as const;
 export type Kind = (typeof KINDS)[number];
@@ -50,7 +51,8 @@ export function checkItem(item: Item, allowedLicenses: string[]): Problem[] {
 		else if (item.reviewer === item.author) out.push({ code: "self_approved" });
 	}
 	if (item.kind === "legal" && item.status === "approved" && !item.counsel_confirmed) out.push({ code: "legal_unconfirmed" });
-	if (item.license !== "company-owned" && !allowedLicenses.includes(item.license) && !item.terms_case) out.push({ code: "license_not_allowed" });
+	// A license is an SPDX expression, read by the one rule venture CI reads it with (spec 18, Policy).
+	if (item.license !== "company-owned" && !allowedLicense(item.license, allowedLicenses) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!/^[0-9a-f]{64}$/.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	return out;
 }
