@@ -765,7 +765,7 @@ test("The owner's release by hand: after a release control allows, no purchase r
 	assert.equal(w.purchases(fake), 0, "no purchase reaches the provider after the release");
 });
 
-test("G-71: the window read compares effect times as instants, whatever offset the provider writes them in, and stores them in UTC", async () => {
+test("G-71: the window read compares effect times as instants, whatever offset the provider writes them in, stores them in UTC, and keeps each effect's order", async () => {
 	const w = await world();
 	const { cap } = await w.ready();
 	const { ex, fake, clock } = await w.start();
@@ -773,12 +773,13 @@ test("G-71: the window read compares effect times as instants, whatever offset t
 	// The same instants written five hours behind UTC: as strings they sort before the window's start.
 	const read = fake.effects.read;
 	const behind = (at: string) => new Date(Date.parse(at) - 5 * 3_600_000).toISOString().replace("Z", "-05:00");
-	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e, at: behind(e.at) })) }))(read(...a)) } });
+	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e, at: behind(e.at), order: "ord_utc" })) }))(read(...a)) } });
 	const since = new Date(clock.now() - 60_000).toISOString() as Instant;
 	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
 	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 1 });
-	const stored = (await s.admin.query("select payload -> 'effects' -> 0 ->> 'at' as at from event where entity = $1 and type = 'effects.read'", [w.entity])).rows[0].at;
-	assert.equal(stored, new Date(Date.parse(stored)).toISOString(), "stored in UTC");
+	const row = (await s.admin.query("select payload -> 'effects' -> 0 ->> 'at' as at, payload -> 'effects' -> 0 ->> 'order' as order from event where entity = $1 and type = 'effects.read'", [w.entity])).rows[0];
+	assert.equal(row.at, new Date(Date.parse(row.at)).toISOString(), "stored in UTC");
+	assert.equal(row.order, "ord_utc", "the order a processor's sale names is stored with it");
 });
 
 test("G-71: the executor reads a window of the effects feed through the adapter, and the audit job explains the charge the trail holds and finds the two it does not", async () => {

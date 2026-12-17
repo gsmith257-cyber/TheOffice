@@ -73,7 +73,7 @@ const all: Mutation[] = [
 	m("another connector's checkout explains a sale", AUDIT, "p.payload ->> 'connector' = w.connector and ", "", "auditdb", EXPLAINED),
 	m("the Stripe feed drops the charge's order", STRIPE, ', ...(typeof order === "string" && ORDER.test(order) ? { order } : {}) }];', " }];", "processor", "G-71: the effects feed reads the window's balance transactions to the last page, as charges, refunds and payouts named by their source"),
 	m("the Stripe feed asks for no expanded source", STRIPE, ', "expand[]": "data.source" }, body: null', " }, body: null", "effectsdb", SALE_E2E),
-	m("the executor's effects read drops the order", EXECUTOR, "else if (t >= from && t < to) effects.push({ ...e, at: new Date(t).toISOString() });", "else if (t >= from && t < to) effects.push({ kind: e.kind, ref: e.ref, at: new Date(t).toISOString(), amount_cents: e.amount_cents });", "effectsdb", SALE_E2E),
+	m("the executor's effects read drops the order", EXECUTOR, "else if (t >= from && t < to) effects.push({ ...e, at: new Date(t).toISOString() });", "else if (t >= from && t < to) effects.push({ kind: e.kind, ref: e.ref, at: new Date(t).toISOString(), amount_cents: e.amount_cents });", "executordb", "G-71: the window read compares effect times as instants, whatever offset the provider writes them in, stores them in UTC, and keeps each effect's order"),
 	m("an unknown host goes to some transport", ROUTE, "const t = Object.hasOwn(routes, r.host) ? routes[r.host] : undefined;", "const t = routes[r.host] ?? Object.values(routes)[0];", "route", "a host with no transport is refused before anything leaves"),
 ];
 
