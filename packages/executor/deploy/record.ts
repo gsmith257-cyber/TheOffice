@@ -9,8 +9,9 @@ import { newId } from "../../core/ids.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
 
-const rolledBack = async (c: pg.ClientBase, release: string): Promise<boolean> =>
-	Boolean((await c.query("select from event where type = 'release.rolled_back' and payload ->> 'action_request' = $1", [release])).rowCount);
+const has = async (c: pg.ClientBase, type: "release.deployed" | "release.rolled_back", release: string): Promise<boolean> =>
+	Boolean((await c.query("select from event where type = $1 and payload ->> 'action_request' = $2", [type, release])).rowCount);
+const rolledBack = (c: pg.ClientBase, release: string): Promise<boolean> => has(c, "release.rolled_back", release);
 
 export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (r: Recorded) => Promise<void> {
 	return async (r) => {
@@ -19,9 +20,9 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			await c.query("begin");
 			await c.query("select lock_chain_heads()");
 			const p = r.payload;
-			// Two rollbacks that passed their call rows before either recorded switch to the same revision; the second
-			// records nothing.
-			if (r.type === "release.rolled_back" && (await rolledBack(c, String(p.action_request)))) {
+			// Two rollbacks that passed their call rows before either recorded switch to the same revision, and two resends
+			// of a release whose record was lost both find it serving; the second of each records nothing.
+			if ((r.type === "release.rolled_back" || r.type === "release.deployed") && (await has(c, r.type, String(p.action_request)))) {
 				await c.query("commit");
 				return;
 			}

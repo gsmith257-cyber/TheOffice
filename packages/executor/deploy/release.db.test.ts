@@ -1205,3 +1205,23 @@ test("E: a repeated preview of one revision whose record is lost keeps the app i
 	assert.equal((await v.dep.preview({ business: v.business, app: APP, ...c3 })).ok, true);
 	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
 });
+
+test("F: two resends of a release whose record was lost record it once, the first held at its record while the second records", async () => {
+	const { v, bad, r2 } = await broken(await fixed());
+	const rec = deliveryRecord({ pool: executor, entity: v.entity });
+	const lost = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.deployed" ? Promise.reject(new Error("control died")) : rec(r)) });
+	await assert.rejects(lost.release(r2.cap, r2.action), /control died/);
+	let open!: () => void;
+	const gate = new Promise<void>((r) => (open = r));
+	let reach!: () => void;
+	const reached = new Promise<void>((r) => (reach = r));
+	const slow = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.deployed" ? (reach(), gate.then(() => rec(r))) : rec(r)) });
+	const first = slow.release(r2.cap, r2.action);
+	await reached;
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
+	open();
+	assert.deepEqual(await first, { ok: true, revision: revisionOf(APP, bad) });
+	const n = async (type: string) => Number((await s.admin.query("select count(*) from event where type = $2 and payload ->> 'action_request' = $1", [r2.request, type])).rows[0].count);
+	const receipts = Number((await s.admin.query("select count(*) from receipt where action_request = $1", [r2.request])).rows[0].count);
+	assert.deepEqual({ deployed: await n("release.deployed"), executed: await n("action.executed"), receipts }, { deployed: 1, executed: 1, receipts: 1 });
+});
