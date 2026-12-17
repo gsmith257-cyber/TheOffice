@@ -1236,7 +1236,7 @@ test("G-40 option (a): every owner exception of a venture's plan cites a terms r
 type Step = Record<string, unknown> & { packet: Record<string, unknown> };
 // A world whose venture's idea moved into Incubate on a pitch carrying `packets` by partner: by default the data
 // provider's step, whose packet names its draft manifest's provider as a pitched packet does. `accept` sends the plan
-// with an edit, under its own label when it names one.
+// with an edit.
 async function pitchedWorld(packets: (pitched: Step) => Record<string, Step> = (pitched) => ({ "data-api": pitched })) {
 	const w = await world();
 	step(w.plan, "data_account").packet = { ...(step(w.plan, "data_account").packet as object), manifest: { provider: "data-api" } };
@@ -1245,13 +1245,12 @@ async function pitchedWorld(packets: (pitched: Step) => Record<string, Step> = (
 	await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, w.business]);
 	const packs = packets(pitched);
 	await s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, Object.keys(packs), w.role.ceo, packs, T0]);
-	const accept = (edit: (p: { id: string; steps: Record<string, unknown>[] }) => void, label?: string) => {
+	const accept = (edit: (p: { steps: Record<string, unknown>[] }) => void) => {
 		const p = structuredClone(w.plan);
-		if (label) p.id = label;
 		edit(p);
 		return w.p.accept({ by: w.role.gm, plan: p, at: T1 });
 	};
-	return { ...w, pitched, accept };
+	return { ...w, accept };
 }
 const refusedAt = (step: string, code: string) => ({ ok: false, reason: code, problems: [{ step, code }] });
 
