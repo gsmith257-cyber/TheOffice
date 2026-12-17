@@ -14,14 +14,21 @@ export interface FeedSource {
 }
 
 // What each launch connector lacks for the executor's window read (its adapter's `effects`), checked against its
-// manifest and adapter on 11 December 2026. Until each has one, its FeedSource answers the gap.
+// manifest, adapter and provider documents on 17 December 2026. Until each has one, its FeedSource answers the gap.
+// The processor's and the mailbox's adapters read a window (build plan PR-17).
 export const LAUNCH_GAPS: Record<string, string> = {
-	processor:
-		"the adapter has no effects window read: its balance_transactions call is built only for a payout Stripe reconciled, though the list can be read without a payout and paged with starting_after; a charge also ties to its checkout only through metadata.order, which the checkout's provider.called row holds as a request digest, not in plain",
-	"m365-mail": "messages.delta is read for the inbox by the inbound cycle; sent.lookup's query names only $filter, so a window of Sent Items gets Graph's first page and no next link",
-	sendgrid: "messages.lookup has a fixed limit of 10 and the adapter sets its query to one key, so it cannot page a day's send log from Email Activity",
+	sendgrid:
+		"Email Activity's message list takes at most 1000 messages a request and offers no next page, filters by a message's last event time rather than when it was sent, and lists no message's unique_args, so a window read can neither page a day's send log nor name a send by the key its receipt holds",
 };
 export const gapFeed = (connector: string): FeedSource => ({ connector, read: async () => ({ connector, gap: LAUNCH_GAPS[connector] ?? "no effects feed reader" }) });
+
+// The effect kinds a feed lists that the trail cannot explain yet, by provider and kind, with why. The job reports how
+// many the window lists as a gap, never as unexplained effects, until the trail holds their story.
+export const KIND_GAPS: Record<string, string> = {
+	"stripe charge":
+		"a sale ties to the hosted checkout that opened it only through the charge's metadata.order, and the checkout's provider.called row holds its request as a digest, not the order in plain, so the trail cannot tell a checkout's sale from a charge made in Stripe's dashboard",
+	"stripe payout": "Stripe pays out on its own schedule with no call of the executor's, and treasury's bank reconciliation, not the trail, matches each payout",
+};
 
 // A connector's feed as the executor read it. The job makes no provider call: the executor, which holds the keys, read
 // the feed through the connector's own adapter, before the job runs. So the window is read up to the end of the
@@ -81,8 +88,16 @@ export async function reconcile(ctx: { db: pg.Pool; entity: string }, feeds: Fee
 			out.gaps.push(read);
 			continue;
 		}
-		const ok = await explained(ctx.db, read.effects);
-		for (const e of read.effects) {
+		const gapped = new Map<string, number>();
+		const effects = read.effects.filter((e) => {
+			const kind = `${e.provider} ${e.kind}`;
+			if (!Object.hasOwn(KIND_GAPS, kind)) return true;
+			gapped.set(kind, (gapped.get(kind) ?? 0) + 1);
+			return false;
+		});
+		for (const [kind, n] of gapped) out.gaps.push({ connector: read.connector, gap: `${n} ${kind} effect${n === 1 ? "" : "s"} not reconciled: ${KIND_GAPS[kind]}` });
+		const ok = await explained(ctx.db, effects);
+		for (const e of effects) {
 			if (ok.has(key(e))) {
 				out.matched++;
 				continue;

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import type { Action, StoredRestore } from "@theoffice/core/authority/action.ts";
 import { canonical } from "@theoffice/core/authority/digest.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
-import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type Step } from "@theoffice/executor/connector.ts";
+import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type FeedEffect, type Step } from "@theoffice/executor/connector.ts";
 
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
 export const HOST = "api.stripe.com";
@@ -36,6 +36,18 @@ function refundCall(a: Extract<Action, { kind: "refund" }>, key: string): Call {
 	if (a.currency !== "USD" || !Number.isSafeInteger(a.amount_cents) || a.amount_cents <= 0) throw new Disallowed("stripe: a refund is a positive amount of US cents");
 	return { operation: "refund", params: {}, query: {}, body: { charge: a.original_charge, amount: a.amount_cents, metadata: { [KEY_FIELD]: key } }, key };
 }
+
+// The effect kind of each balance transaction type the effects feed lists (Stripe's balance transaction `type`, read
+// 17 December 2026 at docs.stripe.com/api/balance_transactions/list). A card sale is `charge`, and a sale by another
+// payment method `payment`; their refunds are `refund` and `payment_refund`.
+export const FEED_KINDS: Readonly<Record<string, "charge" | "refund" | "payout">> = { charge: "charge", payment: "charge", refund: "refund", payment_refund: "refund", payout: "payout" };
+
+// A window edge in seconds since the epoch, or Disallowed for a time that does not parse.
+const seconds = (t: string): number => {
+	const ms = Date.parse(t);
+	if (Number.isNaN(ms)) throw new Disallowed(`stripe: ${JSON.stringify(t)} is not a time`);
+	return ms / 1000;
+};
 
 type Listed = { object?: unknown; data?: unknown; has_more?: unknown };
 const rows = (answer: unknown): Record<string, unknown>[] => {
@@ -108,6 +120,30 @@ export class Stripe implements Adapter {
 		const open = action.void_open_invoices ? await pages(PARSED, listCall("open_invoices"), read) : [];
 		return pauseCalls(listed, idsOf({ object: "list", data: open }), action.void_open_invoices, key);
 	}
+
+	// The effects feed (G-71): the balance transactions Stripe created from the window's start, which is the processor's
+	// own record of charges, refunds and payouts, page by page through nextPage until Stripe answers has_more false.
+	// Stripe takes `created` in whole seconds, so the read starts at the window's first second. The manifest's keys allow
+	// no upper bound (core's manifest parser admits only `created[gte]` of Stripe's bracketed keys), so the read runs to
+	// the newest transaction, and the executor keeps only the effects inside [since, until). Each effect is named by its
+	// source, the object the trail names: a refund's re_ id, as the refund's receipt records it. Other transaction types,
+	// such as fees, transfers and adjustments, are not effects of this feed.
+	readonly effects = {
+		window: (since: string, until: string): Call => {
+			seconds(until);
+			return { operation: "balance_transactions", params: {}, query: { "created[gte]": String(Math.floor(seconds(since))) }, body: null, key: null };
+		},
+		read: (call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } => {
+			if ((answer as Listed)?.object !== "list" || !Array.isArray((answer as Listed).data)) throw new Error(`stripe: ${call.operation} did not answer with a list`);
+			const effects = rows(answer).flatMap((t): FeedEffect[] => {
+				const kind = FEED_KINDS[String(t.type)];
+				if (!kind) return [];
+				const at = Number.isSafeInteger(t.created) ? new Date((t.created as number) * 1000).toISOString() : String(t.created);
+				return [{ kind, ref: typeof t.source === "string" && PROVIDER_ID.test(t.source) ? t.source : String(t.id), at, amount_cents: Number.isSafeInteger(t.amount) ? Math.abs(t.amount as number) : null }];
+			});
+			return { effects, next: nextPage(PARSED, call, answer) };
+		},
+	};
 
 	// A lost refund is found by the key its metadata carries, among the most recent refunds. The call carries the key so
 	// read() can match it; the transport sends an idempotency key only on a POST.
