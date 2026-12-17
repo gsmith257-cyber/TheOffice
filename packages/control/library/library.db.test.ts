@@ -1133,7 +1133,8 @@ test("G-82: an item's own license outside the list stands only on a terms case o
 	const refused = { ok: false, reason: "license_not_allowed", errors: ["no terms case of the entity is decided to allow it"] };
 	// A refusal, another entity's allowing case, an allowing case reopened, and an allowing case later refused.
 	assert.deepEqual(await w.lib.submit(font("blocked", await termsCase(w, facts, ["block"]))), refused);
-	assert.deepEqual(await w.lib.submit(font("foreign", await termsCase(other, facts, ["allow"]))), refused);
+	// Another entity's case is the company's there, so only its entity refuses it (p26).
+	assert.deepEqual(await w.lib.submit(font("foreign", await termsCase(other, facts, ["allow"], "decided", null))), refused);
 	assert.deepEqual(await w.lib.submit(font("reopened", await termsCase(w, facts, ["allow"], "open"))), refused);
 	assert.deepEqual(await w.lib.submit(font("overturned", await termsCase(w, facts, ["allow", "block"]))), refused);
 	okOf(await w.lib.submit(font("allowed", await termsCase(w, facts, ["allow_with_conditions"]))));
