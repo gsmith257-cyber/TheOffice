@@ -27,7 +27,7 @@ import { readFileSync } from "node:fs";
 import type { Action } from "../../core/authority/action.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
 import type { BusinessId } from "../../core/ids.ts";
-import { SEMVER, SLUG } from "../../core/library/library.ts";
+import { isFilePath, SEMVER, SLUG } from "../../core/library/library.ts";
 import { type Adapter, type Call, Disallowed, type Effect, type Request } from "../../executor/connector.ts";
 
 // An error answer from GitLab, with its HTTP status: the transport throws it, and the fake answers with it.
@@ -218,12 +218,10 @@ export const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const TAG_ROUTE = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/(.*))?$/;
 export const libraryPath = (slug: string): string => `${LIBRARY_GROUP}/${slug}`;
 export const tagOf = (version: string): string => `v${version}`;
-// The library's own rules for a slug and a version (packages/core/library), and a file's path in an item's tree:
-// relative, with no empty, "." or ".." segment, and no backslash, "%" or NUL. A sandbox input (packages/runner/sandbox)
-// is held to the same rules.
+// The library's own rules for a slug, a version and a file's path in an item's tree (packages/core/library). A sandbox
+// input (packages/runner/sandbox) is held to the same rules.
 export const isLibraryProject = (p: string | null): boolean => p !== null && p.startsWith(`${LIBRARY_GROUP}/`) && SLUG.test(p.slice(LIBRARY_GROUP.length + 1));
 export const isTag = (t: unknown): t is string => typeof t === "string" && t.startsWith("v") && SEMVER.test(t.slice(1));
-export const isFilePath = (p: string): boolean => !/[\\%\0]/.test(p) && p.split("/").every((s) => s !== "" && s !== "." && s !== "..");
 
 export const libraryCalls = {
 	tag: (slug: string, tag: string): Call => ({ operation: "library.tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),

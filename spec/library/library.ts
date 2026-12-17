@@ -54,6 +54,8 @@ export function checkItem(item: Item, allowedLicenses: string[]): Problem[] {
 	// A license is an SPDX expression, read by the one rule venture CI reads it with (spec 18, Policy).
 	if (item.license !== "company-owned" && !allowedLicense(item.license, allowedLicenses) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!/^[0-9a-f]{64}$/.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
+	// A file's path is relative, with no empty, "." or ".." segment, and no backslash, "%" or NUL.
+	for (const f of item.files) if (/[\\%\0]/.test(f.path) || f.path.split("/").some((s) => s === "" || s === "." || s === "..")) out.push({ code: "file_path", detail: f.path });
 	return out;
 }
 

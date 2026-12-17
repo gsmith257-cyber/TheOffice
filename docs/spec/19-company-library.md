@@ -36,7 +36,7 @@ The library is the `library/` directory of the [brain](09-memory.md#layout), one
 - provenance: the task that made it and the items it came from
 - the variables of a template, and what it fits: offer kinds, jurisdictions and business shapes
 - approvals: the reviewer, the case id, and counsel's confirmation for a legal item
-- each file with its SHA-256, or a GitLab project and tag
+- each file with its path and SHA-256, or a GitLab project and tag. A path is relative, with no empty, `.` or `..` segment and no backslash, `%` or NUL, the only path the executor reads for a sandbox. The library refuses any other as `file_path`.
 
 Binary files sit in object storage under `library/<id>/<version>/`. The brain's publisher writes items the way it writes claims: the author never approves its own item, and the redactor in gate G-25 scans every item for customer data and secrets.
 

@@ -12,7 +12,7 @@ test("every case in spec/library/check.ts passes against the port, the same case
 	assert.deepEqual(model.failures, []);
 	assert.deepEqual(ported.failures, []);
 	assert.equal(ported.cases, model.cases);
-	assert.equal(ported.cases, 38);
+	assert.equal(ported.cases, 41);
 });
 
 test("a search record is parsed at the boundary, and anything else is no record", () => {

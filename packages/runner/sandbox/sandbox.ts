@@ -5,7 +5,8 @@
 // sandbox runs impeccable with live mode, telemetry and the update check off (docs/spec/16#design-work-uses-impeccable),
 // with the engine baked into the image (designer.image.json, image.ts). checkSandbox holds these rules on the
 // definition the runner starts, whatever built it.
-import { businessOf, COMMIT, HOST, isFilePath, isLibraryProject, isTag, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
+import { businessOf, COMMIT, HOST, isLibraryProject, isTag, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
+import { isFilePath } from "../../core/library/library.ts";
 import type { BusinessId } from "../../core/ids.ts";
 
 export const SANDBOX_KINDS = ["developer", "designer", "qa"] as const;

@@ -38,6 +38,9 @@ export const ITEM_CASES: [string, Partial<Item>, string][] = [
 	["a license expression with an AND side outside the allowed list", { license: "MIT AND GPL-3.0-only" }, "license_not_allowed"],
 	["a third-party asset with no terms case", { license: "commercial font license", terms_case: undefined }, "license_not_allowed"],
 	["a file without a hash", { files: [{ path: "terms.md", sha256: "" }] }, "file_unpinned"],
+	["a file path with a %, which the executor's read refuses", { files: [{ path: "terms%41.md", sha256: "a".repeat(64) }] }, "file_path"],
+	["a file path with a backslash, which the executor's read refuses", { files: [{ path: "docs\\terms.md", sha256: "a".repeat(64) }] }, "file_path"],
+	["a file path that leaves its item's tree", { files: [{ path: "../terms.md", sha256: "a".repeat(64) }] }, "file_path"],
 	["an unknown kind", { kind: "music" as any }, "unknown_kind"],
 	["no owner role", { owner_role: "" }, "no_owner_role"],
 ];

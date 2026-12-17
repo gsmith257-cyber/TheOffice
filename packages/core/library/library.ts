@@ -55,8 +55,13 @@ export function checkItem(item: Item, allowedLicenses: readonly string[]): Probl
 	// company's or the item's own business's. The item names the case here; control reads the case.
 	if (item.license !== "company-owned" && !allowedLicense(item.license, allowedLicenses) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!SHA256.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
+	for (const f of item.files) if (!isFilePath(f.path)) out.push({ code: "file_path", detail: f.path });
 	return out;
 }
+
+// A file's path in an item's tree: relative, with no empty, "." or ".." segment, and no backslash, "%" or NUL. The GitLab
+// connector holds the executor's reads of a file to the same rule (spec 19, Item cards).
+export const isFilePath = (p: string): boolean => !/[\\%\0]/.test(p) && p.split("/").every((s) => s !== "" && s !== "." && s !== "..");
 
 const find = (items: readonly Item[], id: string, version: string) => items.find((i) => i.id === id && i.version === version);
 
