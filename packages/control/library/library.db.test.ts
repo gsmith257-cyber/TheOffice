@@ -703,8 +703,8 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	const w = await world(s, types.dir);
 	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 	const run = await w.started(t, "compliance");
-	// The result first, then the search, then the record citing it.
-	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [run, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+	// The result first, then the search, then the record citing it, each in its own transaction.
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'fixture.result', $3, $4)", [run, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
 	const x = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms", run }));
 	const body = { query: "terms", search: x.search, considered: [], decision: { kind: "new", reason: "made it first" } };
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
@@ -715,7 +715,7 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	// The log's time is the database's: a caller's `at` before the result changes nothing (SEARCH-AT).
 	const t2 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 	const run2 = await w.started(t2, "compliance");
-	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [run2, t2, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'fixture.result', $3, $4)", [run2, t2, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
 	const x2 = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms", run: run2, at: "2026-01-01T00:00:00.000Z" } as Parameters<typeof w.lib.search>[0]));
 	const body2 = { ...body, search: x2.search };
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run2, t2, JSON.stringify(body2), sha256(JSON.stringify(body2))]);
@@ -727,7 +727,7 @@ test("G-81 in the database: a search row takes the database's clock, so a direct
 	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
 	const run = await w.started(t, "compliance");
 	const result = { summary: "ok" };
-	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '10 minutes')", [run, t, JSON.stringify(result), sha256(JSON.stringify(result))]);
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'fixture.result', $3, $4)", [run, t, JSON.stringify(result), sha256(JSON.stringify(result))]);
 	const row = (
 		await s.control.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, null, $3, 'legal', 'terms', false, '[]', now() - interval '1 day') returning id, searched_at = now() as now", [w.entity, w.role("compliance"), run])
 	).rows[0];
@@ -736,6 +736,25 @@ test("G-81 in the database: a search row takes the database's clock, so a direct
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
 	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t }), "search_after_result");
+});
+
+test("G-81 in the database: a result report takes the database's clock, so a direct write forward-dated past its search is judged search_after_result (DB-REPORT-CLOCK)", async () => {
+	const w = await world(s, types.dir);
+	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const run = await w.started(t, "compliance");
+	const result = { summary: "ok" };
+	const row = (
+		await s.control.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() + interval '1 day') returning recorded_at = now() as now", [run, t, JSON.stringify(result), sha256(JSON.stringify(result))])
+	).rows[0];
+	assert.equal(row.now, true, "the forward-dated time is the database's now()");
+	const x = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms", run }));
+	const body = { query: "terms", search: x.search, considered: [], decision: { kind: "new", reason: "made it first" } };
+	await s.control.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
+	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t }), "search_after_result");
+	const v = await w.tc.judgeRun(run);
+	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_after_result", JSON.stringify(v));
 });
 
 test("G-81: a person's acceptance judges the run that recorded the task's newest result, on that run's own record, in control, the database and acceptByPerson alike (SEARCH-AFTER-RESULT-PERSON, PERSON-REDO, OVERLAP)", async () => {
@@ -803,11 +822,12 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 			if (last === "bare") await w.ran(t, "compliance", undefined, bare);
 			assert.deepEqual(await answers(t), all(last === "good" ? "ok" : "stale_search"), `${last}'s result is the newest, ${low} has the lower id`);
 		}
-	// Run A records the result an hour ago; run B, which records no result, then searches and records the citation.
+	// Run A records the result; run B, which records no result, then searches and records the citation. A's result is
+	// judged on the task's newest record, B's, and B's search came after it (the third verifier's attack).
 	{
 		const t = await task();
 		const a = await w.started(t, "compliance");
-		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [a, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'fixture.result', $3, $4)", [a, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
 		const b = await w.searched(t, "compliance", "legal", "terms of service");
 		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [b.run, t, JSON.stringify(record(b)), sha256(JSON.stringify(record(b)))]);
 		assert.deepEqual(await answers(t), all("search_after_result"));

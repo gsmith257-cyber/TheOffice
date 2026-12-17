@@ -235,6 +235,13 @@ begin
 	return new;
 end $$;
 create trigger library_search_now before insert on library_search for each row execute function library_search_now();
+-- A report's time is the database's clock too, so no write dates a result after the search that came later.
+create function task_report_now() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	new.recorded_at := now();
+	return new;
+end $$;
+create trigger task_report_now before insert on task_report for each row execute function task_report_now();
 
 -- acceptResult (spec/library/library.ts) on the record of the run judged, then the search it cites: the code it
 -- refuses with, or null. The run judged is the run named, or for a person's acceptance, which names no run, the run
