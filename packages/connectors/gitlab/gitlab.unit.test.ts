@@ -130,6 +130,16 @@ test("a call names its venture's project by path, and an action's call only its 
 	await assert.rejects(send(calls.createProject(newId("business"), gl.group.id), action), Disallowed);
 });
 
+test("the fake answers each project with its own group's path: a venture's under ventures/, a library item's under library/", async () => {
+	const gl = new FakeGitLab({ automationToken: AUTOMATION, libraryToken: "glpat-library-a" });
+	const b = newId("business");
+	const venture = (await gl.send(requestFor(m, calls.createProject(b, gl.group.id), AUTOMATION))) as { id: number; path_with_namespace: string };
+	assert.equal(venture.path_with_namespace, projectPath(b));
+	const item = gl.libraryProject("brand-kit-a", { "README.md": "# kit\n" });
+	const read = (await gl.api("glpat-library-a", "GET", `/api/v4/projects/${encodeURIComponent("library/brand-kit-a")}`)) as { id: number; path_with_namespace: string };
+	assert.deepEqual([read.id, read.path_with_namespace], [item.id, "library/brand-kit-a"]);
+});
+
 test("a runner is a project runner locked to its project, and no route moves it to another", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
