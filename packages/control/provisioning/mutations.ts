@@ -130,8 +130,8 @@ const all: Mutation[] = [
 	{ name: "f4: the compare skips the step's title, role, creates and teardown", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, needs: _n, title: _t, owner_role: _r, creates: _c, teardown: _d, ...rest }: ProvisioningStep)" },
 	{ name: "f4: the compare also holds the step's needs", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, ...rest }: ProvisioningStep)" },
 	{ name: "f4: a step matches a pitched step only by its provider", file: CONTROL, from: 'x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s))', to: 'typeof provider(x) === "string" && provider(x) === provider(s)' },
-	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !stored ?", to: "const exceptions = business ?" },
-	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "and label = $3 and body = $4::jsonb\", [entity", to: "and label = $3 and $4::text is not null\", [entity" },
+	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !(await storedAs(pool))?.same ?", to: "const exceptions = business ?" },
+	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "const exceptions = business && !(await storedAs(pool))?.same ?", to: "const exceptions = business && !(await storedAs(pool)) ?" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

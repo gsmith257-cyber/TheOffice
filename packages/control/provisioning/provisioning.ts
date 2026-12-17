@@ -133,10 +133,12 @@ export function provisioning(cfg: Config) {
 		const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));
 		const provider = (x: ProvisioningStep): unknown => (x.packet as { manifest?: { provider?: unknown } } | undefined)?.manifest?.provider;
 		const pitchedFor = (s: ProvisioningStep, x: ProvisioningStep) => x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s));
-		// A retry of a stored plan returns it without these checks, which it passed when stored: a terms case reopened since
-		// then must not refuse the retry that opens what a crash left unopened.
-		const stored: ProvisioningPlanId | undefined = (await pool.query("select id from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3 and body = $4::jsonb", [entity, business, body.id, JSON.stringify(body)])).rows[0]?.id;
-		const exceptions = business && !stored ? body.steps.filter((s) => s.kind === "owner_exception") : [];
+		// The plan stored under this business and label, if any, and whether it is this same plan. A retry of a stored plan
+		// skips these checks, which it passed when stored: a terms case reopened since then must not refuse the retry that
+		// opens what a crash left unopened.
+		const storedAs = async (c: pg.Pool | pg.ClientBase): Promise<{ id: ProvisioningPlanId; same: boolean } | undefined> =>
+			(await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];
+		const exceptions = business && !(await storedAs(pool))?.same ? body.steps.filter((s) => s.kind === "owner_exception") : [];
 		// A pitched step is carried once: a second copy would open a second owner exception for one account.
 		const carriedOnce = new Set<ProvisioningStep>();
 		for (const s of exceptions) {
@@ -153,15 +155,15 @@ export function provisioning(cfg: Config) {
 		for (const s of exceptions)
 			if (!(await termsAllow(pool, entity, s.packet!.terms_case))) return refuse("packet_terms_not_allowed", { problems: [{ step: s.id, code: "packet_terms_not_allowed" }] });
 		const t = totals(body, cfg.limits);
-		const id = stored ?? (await tx(async (c): Promise<ProvisioningPlanId | null> => {
-			const stored = (await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];
+		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {
+			const stored = await storedAs(c);
 			if (stored) return stored.same ? stored.id : null;
 			const id = newId("provisioning_plan") as ProvisioningPlanId;
 			await c.query("insert into provisioning_plan (id, business, entity, label, body, accepted_at) values ($1, $2, $3, $4, $5, $6)", [id, business, entity, body.id, JSON.stringify(body), r.at]);
 			for (const s of body.steps) await c.query("insert into provisioning_step (plan, step, kind, owner_role) values ($1, $2, $3, $4)", [id, s.id, s.kind, roles.get(s.owner_role.replaceAll("-", "_"))]);
 			await append(c, "provisioning.planned", business, { plan: id, label: body.id, by: r.by, committed_cents: t.committed_cents, monthly_cents: t.monthly_cents, owner_minutes: t.owner_minutes, owner_exceptions: t.owner_exceptions });
 			return id;
-		}));
+		});
 		if (!id) return refuse("label_taken");
 		// On a retry this opens only what a crash before it left unopened.
 		await advance({ plan: id, at: r.at });
