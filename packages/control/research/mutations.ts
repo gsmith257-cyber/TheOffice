@@ -22,6 +22,7 @@ const P = "control/research/power.ts";
 const T = "control/research/team.ts";
 const RT = "db/migrations/0034_research_team.sql";
 const I = "control/research/incubate.ts";
+const TERMS = "control/research/terms.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
 // The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
@@ -343,9 +344,9 @@ const all: Mutation[] = [
 	{ name: "f1: the packets skip the provisioning step checks", file: I, from: 'if (problem) throw refuse(problem.code, problem.step ?? "packets");', to: "" },
 	{ name: "f1: the pitch's own owner minutes are not counted", file: I, from: "max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes", to: "max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch" },
 	{ name: "f1: the packets' commitments ignore the stack's share", file: I, from: "stack_budget_cents: Number(pitch.stack_budget_cents), steps: fresh", to: "stack_budget_cents: Number.MAX_SAFE_INTEGER, steps: fresh" },
-	{ name: "f1: a terms review need not allow agent use", file: I, from: ' || terms?.agent_use !== true) throw refuse("packet_terms_not_allowed", provider);', to: ') throw refuse("packet_terms_not_allowed", provider);' },
-	{ name: "f1: a terms review need not allow automated access", file: I, from: ' || terms?.automated_access !== true || ', to: " || " },
-	{ name: "f1: a blocked terms review allows", file: I, from: 'if (terms?.outcome === "block" || ', to: "if (" },
+	{ name: "f1: a terms review need not allow agent use", file: TERMS, from: " && d.agent_use === true", to: "" },
+	{ name: "f1: a terms review need not allow automated access", file: TERMS, from: " && d.automated_access === true", to: "" },
+	{ name: "f1: a blocked terms review allows", file: TERMS, from: 'd.outcome !== "block" && ', to: "" },
 	{ name: "f1: a draft manifest of another provider passes", file: I, from: "const m = parseManifest(k.manifest);\n\tif (!m.ok || m.value.provider !== provider)", to: "const m = parseManifest(k.manifest);\n\tif (!m.ok)" },
 	{ name: "f1: a draft manifest may claim the owner's date", file: I, from: 'if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);', to: "" },
 	{ name: "f1: a pending partner is recorded verified", file: I, from: "recovery: m.value.recovery, verified_at: null };", to: 'recovery: m.value.recovery, verified_at: "2026-01-01T00:00:00.000Z" as Instant };' },

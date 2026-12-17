@@ -16,6 +16,7 @@ import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
+import { tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
 import { authority } from "../authority/authority.ts";
 import { infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
@@ -54,6 +55,8 @@ const approve = (): DecisionOutcome => ({ outcome: "approved", expires_at: WEEK 
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${JSON.stringify(r)}`));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "controller", "independent_reviewer", "platform_lead", "qa"];
+// What a terms review that allows an onboarding packet found (docs/spec/18-venture-infrastructure.md).
+const ALLOWS = { automated_access: true, agent_use: true };
 const ARM = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg-digest/providers/";
 const rid = (path: string): ResourceId => ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseResourceId(ARM + path, "id"));
 const RESOURCES: Record<string, string> = {
@@ -83,15 +86,32 @@ const fakeAzure = (): Applier & { calls: string[] } => {
 	return { calls, apply: async (c) => (calls.push(`${c.change} ${c.resource}`), { receipt: `arm-op-${calls.length}`, outcome: "succeeded" }) };
 };
 
+// Compliance's terms review of a vendor: a case on the entity's research business, referred to counsel, whose decision
+// the owner records with what it found, answering the referral. With no findings the case stays referred, undecided.
+// Compliance's role is the research business's, so no company role holds the title a test below names for nobody.
+type Reviewers = { entity: LegalEntityId; research: BusinessId; policyVersion: string; compliance: RoleId; owner: RoleId };
+async function termsReview(x: Reviewers, found: object | null): Promise<string> {
+	const cx = { entity: x.entity, policyVersion: x.policyVersion, role: x.compliance, tz: "UTC" } as never;
+	const id = await caseTx(s.control, async (c) => (await openCase(c, cx, x.research, { reason: "vendor_terms", activity: "an account at a new vendor", authorities: [], affected: null, review_on: "2027-06-01" }, T0)).case);
+	await caseTx(s.control, (c) => referCase(c, cx, id, { to: "counsel", reason: "whether the terms allow the packet" }, T0));
+	if (!found) return id;
+	const human = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
+	await caseTx(s.control, (c) => decideCase(c, { ...(cx as object), role: x.owner } as never, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
+	await s.admin.query("update owner_exception set cleared_at = $2 where act like $1", [`decide compliance case ${id} %`, T0]);
+	return id;
+}
+
 // One entity with a funded treasury, one venture with a GM and a procurement worker, a role for each title, owner-signed
-// spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra.
+// spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra. The
+// example plan's owner exceptions cite terms reviews that allow their packets.
 async function world(minTerm = 1) {
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
 	// The launch policy with a wider velocity cap: at $100 a day the example's reservations would spread over several days.
 	const policy = { ...(vectors.policy as object), velocity_cap: { window_hours: 24, max_cents: 1_000_000 } };
-	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, policy]);
+	const policyVersion = newId("policy_version");
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [policyVersion, entity, policy]);
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Digest')", [business, entity]);
 	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
 	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" ? business : null, t]);
@@ -137,7 +157,13 @@ async function world(minTerm = 1) {
 			return true;
 		},
 	});
+	const research = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true)", [research, entity]);
+	const compliance = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'compliance')", [compliance, research]);
+	const terms = (found: object | null = ALLOWS) => termsReview({ entity, research, policyVersion, compliance, owner: role.owner }, found);
 	const plan = { ...structuredClone(example), business };
+	for (const id of ["mailbox", "data_account"]) (step(plan, id).packet as { terms_case: string }).terms_case = await terms();
 	// A change plan for a step, drafted by its role, at the step's price.
 	const body = (step: string, change = "create"): ChangePlanBody => {
 		const st = example.steps.find((x: { id: string }) => x.id === step);
@@ -162,7 +188,7 @@ async function world(minTerm = 1) {
 	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
 	// this shared database it may be another fixture's Platform lead.
 	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
-	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf };
+	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf, terms };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -1145,6 +1171,8 @@ test("Unit: a daily review between a started step's reservation and its advance 
 
 test("G-40 option (a): a venture's owner exception for a vendor its idea's latest pitch named carries the packet that pitch carried", async () => {
 	const w = await world();
+	// The data provider's packet names its draft manifest's provider, as a pitched packet does.
+	(step(w.plan, "data_account").packet as { manifest?: object }).manifest = { provider: "data-api" };
 	const { id: _, ...pitched } = step(w.plan, "data_account");
 	// The venture's idea moved into Incubate on its latest pitch, whose packet for the data provider is the plan's step.
 	// An earlier pitch carried another quote.
@@ -1162,6 +1190,35 @@ test("G-40 option (a): a venture's owner exception for a vendor its idea's lates
 	const minutes = structuredClone(w.plan);
 	Object.assign(step(minutes, "data_account"), { owner_minutes: 30, setup_cents: 100 });
 	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: minutes, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	// A step that renames the vendor but keeps the provider is still the pitched partner's.
+	const renamed = structuredClone(w.plan);
+	(step(renamed, "data_account").packet as { vendor: string }).vendor = "Example Data API, Inc.";
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: renamed, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	// One that renames both is another vendor's, and still cites a terms review that allows its packet: an undecided case,
+	// or another entity's, is refused by name.
+	const elsewhere = (terms_case: string) => {
+		const p = structuredClone(w.plan);
+		Object.assign(step(p, "data_account").packet as object, { vendor: "Another data API", manifest: { provider: "data-api-b" }, terms_case });
+		return w.p.accept({ by: w.role.gm, plan: p, at: T1 });
+	};
+	const refused = { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "data_account", code: "packet_terms_not_allowed" }] };
+	assert.deepEqual(await elsewhere("case_never_decided"), refused);
+	assert.deepEqual(await elsewhere(await w.terms(null)), refused);
+	assert.deepEqual(await elsewhere(await (await world()).terms()), refused);
+	assert.equal(await countOf(PLANS, w.entity), 0);
+	ok(await elsewhere(await w.terms()));
+});
+
+test("G-40 option (a): every owner exception of a venture's plan cites a terms review that allows its packet, whether or not a pitch named it", async () => {
+	const w = await world();
+	// The venture came from no idea. The probe PP2: a step citing a case nobody decided.
+	const undecided = structuredClone(w.plan);
+	Object.assign(step(undecided, "data_account").packet as object, { vendor: "Example Data API, Inc.", terms_case: "case_never_decided" });
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: undecided, at: T1 }), { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "data_account", code: "packet_terms_not_allowed" }] });
+	// The mailbox's review allows it, so the first owner exception is not the only one checked.
+	const mailbox = structuredClone(w.plan);
+	(step(mailbox, "mailbox").packet as { terms_case: string }).terms_case = await w.terms(null);
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: mailbox, at: T1 }), { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "mailbox", code: "packet_terms_not_allowed" }] });
 	assert.equal(await countOf(PLANS, w.entity), 0);
 	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 });

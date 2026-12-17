@@ -18,6 +18,7 @@ import { stateOn, within } from "../treasury/treasury.ts";
 import { openVenture } from "../ventures/ventures.ts";
 import { cut, isObject, text } from "./memo.ts";
 import { actingAs, append, type Ctx, type Db, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
+import { termsAllow } from "./terms.ts";
 
 export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months"> };
 export type IncubateReason =
@@ -271,20 +272,12 @@ const PARTS: readonly [string, (k: NonNullable<Packet["packet"]>) => boolean][] 
 	["manifest", (k) => isObject(k.manifest)],
 	["verify", (k) => text(k.verify)],
 ];
-// A partner at a vendor the company has never used. Its packet's terms review is a decided compliance case of the entity
-// whose latest decision allows automated access and agent use, and its draft manifest passes the core schema for this
-// partner with no recovery date: only the owner's command sets one, once the owner has created the account. The partner
-// enters the recovery inventory pending, and the venture's launch waits for that date.
+// A partner at a vendor the company has never used. Its packet's terms review allows it, and its draft manifest passes
+// the core schema for this partner with no recovery date: only the owner's command sets one, once the owner has created
+// the account. The partner enters the recovery inventory pending, and the venture's launch waits for that date.
 async function pending(c: Db, entity: LegalEntityId, provider: string, s: Packet): Promise<Recoverable> {
 	const k = s.packet!;
-	const terms = (
-		await c.query(
-			`select (select d.payload from event d where d.type = 'case.decided' and d.payload ->> 'case' = k.id order by d.seq desc limit 1) as decision
-			from compliance_case k join business b on b.id = k.business where k.id = $1 and b.entity = $2 and k.state = 'decided'`,
-			[k.terms_case, entity],
-		)
-	).rows[0]?.decision;
-	if (terms?.outcome === "block" || terms?.automated_access !== true || terms?.agent_use !== true) throw refuse("packet_terms_not_allowed", provider);
+	if (!(await termsAllow(c, entity, k.terms_case))) throw refuse("packet_terms_not_allowed", provider);
 	const m = parseManifest(k.manifest);
 	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
 	if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);
