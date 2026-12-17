@@ -275,10 +275,17 @@ test("G-18: the database takes an owner's row only as the document signed, at it
 	const later = new Date(NOW + ++clock * 1000).toISOString();
 	for (const signed_at of [later.replace("Z", "123Z"), later.replace("Z", "+00:00")])
 		assert.deepEqual(await own.setByOwner(doc({ value: 5, signed_at })), { ok: false, reason: "invalid_limit" }, signed_at);
+	// Probe R8: a year below 1 round-trips through toISOString, but the database's timestamptz has no year 0, so on a
+	// field with no owner row yet it is refused by name rather than thrown as 22008.
+	for (const signed_at of ["0000-12-31T23:59:59.999Z", "-000001-01-01T00:00:00.000Z"])
+		assert.deepEqual(await own.setByOwner(doc({ field: "concentration_limit_bps", value: 5, signed_at })), { ok: false, reason: "invalid_limit" }, signed_at);
 	assert.deepEqual([await count(), (await inForce(e.entity)).downside_limit_cents.value], [2, 20_000]);
 	// Within five minutes of the clock is skew, not the future.
 	ok(await own.setByOwner(doc({ value: 4, signed_at: new Date(Date.now() + 240_000).toISOString() })));
 	assert.equal((await inForce(e.entity)).downside_limit_cents.value, 4);
+	// Year 1 is the first the database takes: a field with no owner row yet takes a document dated then.
+	ok(await own.setByOwner(doc({ field: "concentration_limit_bps", value: 5_000, signed_at: "0001-01-01T00:00:00.000Z" })));
+	assert.equal((await inForce(e.entity)).concentration_limit_bps.value, 5_000);
 });
 
 // A venture that meets every condition but the limits: 30 paid orders over 60 days, contribution above zero.
@@ -522,6 +529,22 @@ test("G-18: only an operating venture gets a proposal, and its option is the one
 	const { id: _, ...again } = row;
 	assert.equal(await sqlState(insertProposal(again)), "23514", "a proposal for a venture that is not operating");
 	assert.equal((await proposals(biz)).length, 1);
+});
+
+test("G-18: an option whose commitment or low case's cash is not an integer is no option, so the proposal refuses as no_memo_option", async () => {
+	const { e, own } = await ownEntity();
+	ok(await own.setByCeo({ role: roles.ceo as RoleId, run: review(), field: "downside_limit_cents", value: null, reason: "the entity's first event", at: new Date().toISOString() }));
+	const biz = await eligible(e);
+	await tranche(biz, 10_000);
+	// Probe R7's two shapes, a forecast with no low case and one with no commitment, and a fractional commitment.
+	const highOnly = { base: { cash_cents: 10_000, probability_bps: 5_000 }, high: { cash_cents: 30_000, probability_bps: 5_000 } };
+	for (const over of [{ cases: highOnly }, { commitment_cents: undefined }, { commitment_cents: 10_000.5 }]) {
+		await memo([[biz, 10_000, -1_000, over]], e);
+		assert.deepEqual(await reasons(biz, e), ["no_memo_option"], JSON.stringify(over));
+	}
+	assert.equal((await proposals(biz)).length, 0);
+	await option(biz, 10_000, -1_000, e);
+	assert.ok((await propose(biz, roles.ceo as RoleId, e)).ok);
 });
 
 test("G-18: staleness is per entity and field, a CEO clear leaves the owner's value, a business role named ceo acts nowhere, and only tranches and losses count", async () => {

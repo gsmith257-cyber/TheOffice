@@ -16,6 +16,8 @@ import { type OwnerSession, ownerKeys } from "../authority/authority.ts";
 export const LIMIT_DOCUMENT_KEYS = ["entity", "field", "owner", "reason", "signed_at", "value"] as const;
 // How far past control's clock an owner's document may be dated: the database holds the same bound (0040).
 export const SKEW_MS = 5 * 60_000;
+// The earliest signed_at the database's timestamptz takes: it has no year 0.
+const FIRST_YEAR = Date.parse("0001-01-01T00:00:00.000Z");
 // The one task type whose runs change a limit (task-types/ceo/capital_review.json).
 export const CAPITAL_REVIEW = "ceo.capital_review";
 export type LimitRefusal = "owner_signature_required" | "not_permitted" | "not_granted" | "changed_this_run" | "wrong_entity" | "invalid_limit" | "stale_setting";
@@ -133,7 +135,7 @@ export function ownerCapitalLimits(cfg: { pool: pg.Pool; entity: LegalEntityId; 
 			// signed_at is the instant to the millisecond as toISOString writes it, so the row's set_at is exactly the time
 			// signed, which the database checks against the document.
 			const at = typeof b.signed_at === "string" ? Date.parse(b.signed_at) : Number.NaN;
-			if (Number.isNaN(at) || iso(at) !== b.signed_at || at > Date.now() + SKEW_MS) return refuse("invalid_limit");
+			if (Number.isNaN(at) || iso(at) !== b.signed_at || at < FIRST_YEAR || at > Date.now() + SKEW_MS) return refuse("invalid_limit");
 			const prior = (await c.query("select id from owner_capital_limit where entity = $1 and document = $2", [entity, signed])).rows[0];
 			if (prior) return Number(prior.id);
 			const latest = (await c.query("select max(set_at) as at from owner_capital_limit where entity = $1 and field = $2 and title = 'owner'", [entity, change.field])).rows[0].at;

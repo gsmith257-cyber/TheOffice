@@ -193,7 +193,8 @@ export async function fileCapitalMemo(pool: pg.Pool, ctx: Ctx, policy: ResearchP
 }
 
 // G-18 reads a venture's option in the entity's latest filed capital memo from the forecast archive: the tranche it
-// commits and its low case's incremental cash. Null when that memo has no option for the venture. fileCapitalMemo
+// commits and its low case's incremental cash. Null when that memo has no option for the venture, or the option's
+// commitment or low case's cash is not an integer, so a malformed forecast refuses as no option. fileCapitalMemo
 // archives each option, with its forecast.archived event, and then appends capital.memo, all under the chain heads, so
 // a memo's options are the forecast.archived events before it with no other capital.memo between. Migration 0040's
 // proposal trigger reads the same way.
@@ -205,5 +206,7 @@ export const CAPITAL_OPTION_SQL = `with m as (select chain, seq from event where
 	order by a.seq desc limit 1`;
 export async function capitalOption(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<{ forecast: ForecastId; commitment_cents: number; low_cash_cents: number } | null> {
 	const r = (await c.query(CAPITAL_OPTION_SQL, [entity, business])).rows[0];
-	return r ? { forecast: r.id, commitment_cents: Number(r.prediction.commitment_cents), low_cash_cents: Number(r.prediction.cases.low.cash_cents) } : null;
+	const commitment = r?.prediction.commitment_cents;
+	const low = r?.prediction.cases?.low?.cash_cents;
+	return Number.isSafeInteger(commitment) && Number.isSafeInteger(low) ? { forecast: r.id, commitment_cents: commitment, low_cash_cents: low } : null;
 }
