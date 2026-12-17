@@ -35,6 +35,10 @@ test("the license check passes allowed licenses and SPDX expressions, and refuse
 	for (const good of ["MIT AND (ISC OR GPL-3.0-only)", "(MIT OR GPL-3.0-only) AND ISC", "((MIT))", "mit", "apache-2.0 OR GPL-3.0-only", "(BSD-3-Clause AND (ISC OR (GPL-2.0-only AND MIT)))"])
 		assert.ok(allowedLicense(good, ALLOWED), good);
 	for (const bad of ["MIT AND (GPL-3.0-only OR (ISC AND GPL-2.0-only))", "(MIT", "MIT)", "MIT ISC", "MIT and ISC", "MIT OR", "(MIT OR GPL-3.0-only) AND GPL-3.0-only"]) assert.ok(!allowedLicense(bad, ALLOWED), bad);
+	// SPDX 2.3 Annex D's precedence: AND binds tighter than OR, so this is MIT OR (GPL-3.0-only AND GPL-2.0-only).
+	assert.ok(allowedLicense("MIT OR GPL-3.0-only AND GPL-2.0-only", ALLOWED));
+	// WITH binds tighter than AND, so this is (Apache-2.0 WITH LLVM-exception) AND MIT.
+	assert.ok(allowedLicense("Apache-2.0 WITH LLVM-exception AND MIT", ALLOWED, ["LLVM-exception"]));
 	// WITH needs its exception on a list that starts empty, so an exception fails until it is listed.
 	assert.ok(!allowedLicense("Apache-2.0 WITH LLVM-exception", ALLOWED));
 	assert.ok(allowedLicense("Apache-2.0 WITH LLVM-exception", ALLOWED, ["LLVM-exception"]));
