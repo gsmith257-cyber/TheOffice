@@ -137,9 +137,16 @@ export function provisioning(cfg: Config) {
 		// refuse the retry that opens what a crash left unopened.
 		const retry = (await pool.query("select from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3 and body = $4::jsonb", [entity, business, body.id, JSON.stringify(body)])).rowCount;
 		const exceptions = business && !retry ? body.steps.filter((s) => s.kind === "owner_exception") : [];
+		// A pitched step is carried once: a second copy would open a second owner exception for one account.
+		const carriedOnce = new Set<ProvisioningStep>();
 		for (const s of exceptions) {
 			const matches = pitched.filter((x) => pitchedFor(s, x));
-			if (matches.length && !matches.some((x) => isDeepStrictEqual(carried(x), carried(s)))) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
+			if (!matches.length) continue;
+			const same = matches.filter((x) => isDeepStrictEqual(carried(x), carried(s)));
+			if (!same.length) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
+			const once = same.find((x) => !carriedOnce.has(x));
+			if (!once) return refuse("pitched_step_repeated", { problems: [{ step: s.id, code: "pitched_step_repeated" }] });
+			carriedOnce.add(once);
 		}
 		// Every owner exception of a venture's plan cites a terms review that allows its packet, by the move into Incubate's
 		// own check, so a step that renames its vendor away from the pitch still needs one.

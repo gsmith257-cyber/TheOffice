@@ -1270,6 +1270,13 @@ test("G-40 option (a): with two pitched steps from one vendor, an owner exceptio
 	ok(await w.accept(second("data-api-b")));
 });
 
+test("G-40 option (a): a venture's plan carries each pitched step once", async () => {
+	const w = await pitchedWorld();
+	// The same step again under another id would open a second owner exception for one account.
+	assert.deepEqual(await w.accept((p) => p.steps.push({ ...structuredClone(step(p, "data_account")), id: "data_account_b" })), refusedAt("data_account_b", "pitched_step_repeated"));
+	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
 test("Unit: a retry of an accepted venture plan returns it after its terms case reopens, and a changed plan under its label is checked again", async () => {
 	const w = await world();
 	const first = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
