@@ -134,24 +134,24 @@ export function deployer(cfg: {
 		// Each write commits its provider.called row first and is refused while another write to the app is in flight. The
 		// preview is in flight from its first row, so the revision serving, read after it, is still serving when the
 		// traffic write keeps it at 100. A refused write whose effect, the revision or its label, is absent is settled.
-		const write = async (call: Call, landed: () => Promise<boolean>): Promise<ClaimRefusal | null> => {
+		const write = async (call: Call, noEffect: () => Promise<boolean>): Promise<ClaimRefusal | null> => {
 			const call_sha256 = callDigest(call);
 			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), operation: call.operation, call_sha256 });
 			if (refused) return refused;
 			try {
 				await cfg.arm(call);
 			} catch (e) {
-				await settleRefused(e, x.business, async () => !(await landed()), { app: x.app, preview: revision, operation: call.operation, call_sha256 });
+				await settleRefused(e, x.business, noEffect, { app: x.app, preview: revision, operation: call.operation, call_sha256 });
 				throw e;
 			}
 			return null;
 		};
-		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`), async () => (await revisionsOf(r)).names.includes(revision));
+		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`), async () => !(await revisionsOf(r)).names.includes(revision));
 		if (made) return { ok: false, reason: made };
 		const current = await live(r);
 		const labelled = await write(
 			update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: current, weight: 100 }, { revisionName: revision, weight: 0, label: PREVIEW_LABEL }] } } } }, `${revision}:preview`),
-			async () => (await trafficOf(r)).some((t) => t.label === PREVIEW_LABEL && t.revisionName === revision),
+			async () => !(await trafficOf(r)).some((t) => t.label === PREVIEW_LABEL && t.revisionName === revision),
 		);
 		if (labelled) return { ok: false, reason: labelled };
 		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image: x.image, revision, at: iso() } });

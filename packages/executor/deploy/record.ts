@@ -11,7 +11,6 @@ import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.t
 
 const has = async (c: pg.ClientBase, type: "release.deployed" | "release.rolled_back", release: string): Promise<boolean> =>
 	Boolean((await c.query("select from event where type = $1 and payload ->> 'action_request' = $2", [type, release])).rowCount);
-const rolledBack = (c: pg.ClientBase, release: string): Promise<boolean> => has(c, "release.rolled_back", release);
 
 export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (r: Recorded) => Promise<void> {
 	return async (r) => {
@@ -69,7 +68,7 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			await c.query("select lock_chain_heads()");
 			const refused = async (r: ClaimRefusal) => (await c.query("rollback"), r);
 			const release = "request" in x ? x : null;
-			if (release && !release.claim && (await rolledBack(c, release.request))) return await refused("already_rolled_back");
+			if (release && !release.claim && (await has(c, "release.rolled_back", release.request))) return await refused("already_rolled_back");
 			// A release's claim checks its app below, with G-60; a rollback or a preview checks it here.
 			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null])).rows[0].busy)
 				return await refused("release_in_flight");
