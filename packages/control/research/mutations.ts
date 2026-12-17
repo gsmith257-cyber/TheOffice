@@ -335,7 +335,7 @@ const all: Mutation[] = [
 		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
 		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead", "worker"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
 	},
-	{ name: "G-84 P17 any override covers any cost", file: CN, from: "if (costCents + Number(held) <= Number(o.rows[0].up_to)) return;", to: "return;" },
+	{ name: "G-84 P17 any override covers any cost", file: CN, from: "if (costCents + held <= Number(o.rows[0].up_to)) return;", to: "return;" },
 	{ name: "G-84 P18 the first override counts, not the latest", file: CN, from: "payload ->> 'record' = $3 order by seq desc limit 1", to: "payload ->> 'record' = $3 order by seq limit 1" },
 	{ name: "G-84 P19 the override allowed past Simulate", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw', to: 'if (idea.stage === "archived") throw' },
 	{
@@ -446,7 +446,7 @@ const all: Mutation[] = [
 	{
 		name: "G-84 F2 S1 an override covers each registration alone, not with the loss caps its idea holds in Test",
 		file: CN,
-		from: "if (costCents + Number(held) <= Number(o.rows[0].up_to)) return;",
+		from: "if (costCents + held <= Number(o.rows[0].up_to)) return;",
 		to: "if (costCents <= Number(o.rows[0].up_to)) return;",
 	},
 	{

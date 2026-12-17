@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type BusinessId, type IdeaId, type LegalEntityId, type ModelRecordId, newId } from "../../core/ids.ts";
+import { type BusinessId, type IdeaId, type LegalEntityId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { compose, sections, tokens } from "../briefings/briefing.ts";
@@ -15,9 +15,9 @@ import { taskControl } from "../tasks/tasks.ts";
 import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { type Constraints, type ConstraintsPolicy, OPERATING, RESEARCH_SKILLS, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
 import { OPERABILITY } from "./memo.ts";
-import { moveIdea, registerExperiment } from "./research.ts";
-import { digestModel, finish, holdbacks, ok, operating, PASSING, simulated, type Team, team } from "./team-fixture.ts";
-import { fileEvidencePack, fileIdeaCard, fileModelRecord, fileSimulationReport, overrideBudget, submitSimulation } from "./team.ts";
+import { latestModel, moveIdea, registerExperiment } from "./research.ts";
+import { digestModel, ok, operating, simulate, simulated, type Team, team } from "./team-fixture.ts";
+import { fileEvidencePack, fileIdeaCard, fileModelRecord, overrideBudget } from "./team.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const DAY = 24;
@@ -290,7 +290,7 @@ const screened = async (t: Team, cost: Cost, minutes?: number) => {
 // The ids of an idea's latest evidence pack and latest model record.
 const packOf = async (i: IdeaId): Promise<string> =>
 	(await s.admin.query("select p.id from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [i])).rows[0].id;
-const modelOf = async (i: IdeaId): Promise<string> => (await s.admin.query("select m.id from model_record m where m.idea = $1 and not exists (select from model_record n where n.replaces = m.id)", [i])).rows[0].id;
+const modelOf = async (i: IdeaId): Promise<string> => (await latestModel(s.admin, i))!.id;
 
 test("G-84 Unit: Screen's exit refuses a launch cost above what the constraints allow, unless the CEO argues for it", async () => {
 	const w = await world(s);
@@ -514,15 +514,6 @@ test("G-84 Unit: a registration into Test re-checks its spend ceiling, so two id
 	ok(await register(c));
 });
 
-// Simulate an idea's latest model record with passing runs and file the report, as `simulated` does after the move.
-const simulate = async (t: Team, i: IdeaId) => {
-	const model = (await modelOf(i)) as ModelRecordId;
-	const base = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea: i, model, kind: "base" }, T0)).run;
-	const rerun = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea: i, model, kind: "rerun", of: base }, T0)).run;
-	for (const r of [base, rerun]) await finish(s, r, PASSING);
-	ok(await fileSimulationReport(s.control, t.sims, operating, { idea: i, model, base_run: base, rerun, sensitivity: [], most_sensitive: "cac_cents", notes: "base and rerun match" }, T0));
-};
-
 test("G-84 Unit: one override bounds the loss caps its idea holds in Test, not each registration alone", async () => {
 	const w = await world(s);
 	const t = await team(s, w);
@@ -535,7 +526,7 @@ test("G-84 Unit: one override bounds the loss caps its idea holds in Test, not e
 	await ceiling(await venture(w, "incubating"), "tranche", env.research! + env.pilot! - 1_000);
 	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: await modelOf(i), up_to_cents: 56_000, reason: "two tests of the digest" }, T0));
 	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "simulate" }));
-	await simulate(t, i);
+	assert.equal(await simulate(s, t, i, await modelOf(i), T0), true);
 	const register = () => registerExperiment(s.control, t.lead, operating, { experiment: newId("experiment"), idea: i }, T0);
 	ok(await register());
 	// The second test with the first's 28,000 loss cap holds 56,000 under the override; a third would hold 84,000.

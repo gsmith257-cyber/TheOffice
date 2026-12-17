@@ -153,8 +153,14 @@ export async function simulated(
 	);
 	if (x.afford !== false) await afford(s, t, idea, at);
 	ok(await moveIdea(s.control, x.lead ?? t.lead, operating, { idea, to: "simulate" }));
+	return simulate(s, t, idea, model, at, x.result);
+}
+
+// Simulate an idea's model record while the idea is in Simulate: a base run and its rerun with the result given, and the
+// report. Returns whether the report passed.
+export async function simulate(s: Scratch, t: Team, idea: IdeaId, model: string, at: Instant, result: object = PASSING): Promise<boolean> {
 	const base = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "base" }, at)).run;
 	const rerun = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "rerun", of: base }, at)).run;
-	for (const r of [base, rerun]) await finish(s, r, x.result ?? PASSING);
+	for (const r of [base, rerun]) await finish(s, r, result);
 	return ok(await fileSimulationReport(s.control, t.sims, operating, { idea, model, base_run: base, rerun, sensitivity: [], most_sensitive: "cac_cents", notes: "base and rerun match" }, at)).passes;
 }

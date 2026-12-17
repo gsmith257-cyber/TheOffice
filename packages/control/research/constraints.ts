@@ -69,24 +69,26 @@ export type Constraints = {
 const NO_TREASURY = "no treasury for the entity: control opens one when the entity is set up (docs/spec/05-treasury.md)";
 const iso = (t: number) => new Date(t).toISOString();
 
+// The room still open on the entity's ceilings of a kind that match `open`: each one's limit less what it used.
+async function room(c: pg.ClientBase, entity: LegalEntityId, kind: string, open: string, args: unknown[] = []): Promise<Room> {
+	const r = (
+		await c.query(
+			`select count(*)::int as n, coalesce(sum(greatest(0, x.limit_cents - x.used_cents)), 0)::bigint as room from ceiling x join business b on b.id = x.business
+			where b.entity = $1 and x.kind = $2 and ${open}`,
+			[entity, kind, ...args],
+		)
+	).rows[0];
+	return { ceilings: r.n, room_cents: Number(r.room) };
+}
+
 // What a launch may cost: the research and pilot envelopes left, less the room still open on the tranche ceilings of
 // ventures that are not closed and on the loss caps of experiments in Test, since that authority is already promised.
 export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise<Figure<Fundable>> {
 	const env = (await c.query("select category, remaining_cents from envelope where entity = $1 and category in ('research', 'pilot')", [entity])).rows;
 	if (env.length !== 2) return { not_recorded: NO_TREASURY };
 	const left = (k: string) => Number(env.find((r) => r.category === k)!.remaining_cents);
-	const room = async (kind: string, open: string): Promise<Room> => {
-		const r = (
-			await c.query(
-				`select count(*)::int as n, coalesce(sum(greatest(0, x.limit_cents - x.used_cents)), 0)::bigint as room from ceiling x join business b on b.id = x.business
-				where b.entity = $1 and x.kind = $2 and ${open}`,
-				[entity, kind],
-			)
-		).rows[0];
-		return { ceilings: r.n, room_cents: Number(r.room) };
-	};
-	const tranches = await room("tranche", "not b.research and b.state not in ('commercially_closed', 'financially_closed')");
-	const test_loss_caps = await room("experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test')");
+	const tranches = await room(c, entity, "tranche", "not b.research and b.state not in ('commercially_closed', 'financially_closed')");
+	const test_loss_caps = await room(c, entity, "experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test')");
 	const [research_cents, pilot_cents] = [left("research"), left("pilot")];
 	return {
 		value: { fundable_cents: research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents, research_cents, pilot_cents, tranches, test_loss_caps },
@@ -109,14 +111,8 @@ export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: nu
 		[entity, idea, record],
 	);
 	if (!o.rows[0]) throw new Refusal("over_budget", "launch_cost");
-	const held = (
-		await c.query(
-			`select coalesce(sum(greatest(0, x.limit_cents - x.used_cents)), 0)::bigint as room from ceiling x join experiment e on e.id = x.experiment join idea i on i.id = e.idea
-			where e.idea = $1 and x.kind = 'experiment_loss' and i.stage = 'test'`,
-			[idea],
-		)
-	).rows[0].room;
-	if (costCents + Number(held) <= Number(o.rows[0].up_to)) return;
+	const held = (await room(c, entity, "experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test' and e.idea = $3)", [idea])).room_cents;
+	if (costCents + held <= Number(o.rows[0].up_to)) return;
 	throw new Refusal("over_budget", "launch_cost");
 }
 
