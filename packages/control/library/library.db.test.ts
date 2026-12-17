@@ -716,6 +716,22 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run2, t2])).rows[0].p, "search_after_result");
 });
 
+test("G-81 in the database: a search row takes the database's clock, so a direct write backdated before the result is judged search_after_result (DB-SEARCH-CLOCK)", async () => {
+	const w = await world(s, types.dir);
+	const t = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const run = await w.started(t, "compliance");
+	const result = { summary: "ok" };
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '10 minutes')", [run, t, JSON.stringify(result), sha256(JSON.stringify(result))]);
+	const row = (
+		await s.control.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, null, $3, 'legal', 'terms', false, '[]', now() - interval '1 day') returning id, searched_at = now() as now", [w.entity, w.role("compliance"), run])
+	).rows[0];
+	assert.equal(row.now, true, "the backdated time is the database's now()");
+	const body = { query: "terms", search: String(row.id), considered: [], decision: { kind: "new", reason: "made it first" } };
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run, t, JSON.stringify(body), sha256(JSON.stringify(body))]);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
+	assert.equal(await reuseProblem(s.control, w.entity, { run, task: t }), "search_after_result");
+});
+
 test("G-81: a person's acceptance takes the search of the task's newest run that recorded a result, made before that run's results, in control, the database and acceptByPerson alike (SEARCH-AFTER-RESULT-PERSON, PERSON-REDO)", async () => {
 	const w = await world(s, types.dir);
 	const task = () => w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");

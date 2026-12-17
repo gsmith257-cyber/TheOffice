@@ -225,9 +225,16 @@ create table library_search (
 	query text not null check (length(query) <= 1000),
 	adapt boolean not null,
 	hits jsonb not null check (jsonb_typeof(hits) = 'array'),
-	searched_at timestamptz not null
+	searched_at timestamptz not null default now()
 );
 create index library_search_run on library_search (run);
+-- The log's time is the database's clock, as a report's is, whatever time a write names.
+create function library_search_now() returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+	new.searched_at := now();
+	return new;
+end $$;
+create trigger library_search_now before insert on library_search for each row execute function library_search_now();
 
 -- acceptResult (spec/library/library.ts) on the newest `library.search` report of the run, or of the task for a
 -- person's acceptance, then the search it cites: the code it refuses with, or null. The cited search is of the same

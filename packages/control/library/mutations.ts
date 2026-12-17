@@ -91,6 +91,8 @@ const all: Mutation[] = [
 	{ name: "db-person-stale-search-accepted", file: DB, from: "if s.run <> j then return 'stale_search'; end if;", to: "" },
 	// G-82: a dependency's case, like the item's own, is the company's or the item's own business's.
 	{ name: "control-dependency-case-any-business", file: CONTROL, from: "and (k.business is null or k.business = $5)", to: "and ($4::text is not null or k.business is null or k.business = $5)" },
+	// G-81 in the database: a search row's time is the database's clock, whatever a direct write names.
+	{ name: "db-search-clock-from-caller", file: DB, from: "\tnew.searched_at := now();\n", to: "" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
