@@ -395,6 +395,8 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	await caseTx(s.control, (c) => referCase(c, cx, changed, { to: "counsel", reason: "the vendor's new terms" }, T0));
 	await caseTx(s.control, (c) => decideCase(c, { ...x.t.owner, tz: "UTC" }, changed, { outcome: "block", conditions: [], review_on: "2027-06-01", human: COUNSEL, ...ALLOWS }, T0));
 	await refused({ packets: { [NEW]: packetOf(changed) } }, "packet_terms_not_allowed", NEW);
+	// In spec 10's order, every new vendor's packet is judged before any partner's recovery date, here stripe's missing one.
+	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? manifest("processor") : MANIFESTS[p])), refusal("packet_terms_not_allowed", NEW));
 	// The draft manifest passes the core schema for this partner, and only the owner's command dates its recovery.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: manifest("sendgrid") }) } }, "partner_manifest_invalid", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);

@@ -319,8 +319,10 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 		const limits = { ...policy.provisioning, forecast_horizon_months: money.forecast_horizon_months, max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes };
 		const problem = check({ id: pitch.id, business: idea.id, stack_budget_cents: Number(pitch.stack_budget_cents), steps: fresh.map((p) => ({ ...pitch.packets[p]!, id: p })) }, limits)[0];
 		if (problem) throw refuse(problem.code, problem.step ?? "packets");
+		// Spec 10's order: every new vendor's packet before any partner's manifest and recovery date.
 		const inventory: Recoverable[] = [];
-		for (const p of pitch.partners) inventory.push(fresh.includes(p) ? await pending(c, ctx.entity, p, pitch.packets[p]!) : recoverable(p, manifestOf(p), at));
+		for (const p of fresh) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));
+		for (const p of pitch.partners) if (!fresh.includes(p)) inventory.push(recoverable(p, manifestOf(p), at));
 		const tranche = Number(decision.tranche_cents);
 		if (tranche > derive(state, money).envelopes.pilot) throw refuse("tranche_over_pilot", "tranche_cents");
 		const opened = await openVenture(c, { entity: ctx.entity, name: pitch.name, by: ctx.role, at });

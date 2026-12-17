@@ -25,7 +25,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | Table | Inserted by | Updated by |
 |---|---|---|
 | `entity` | `control`, on the owner's command | nobody |
-| `business` | `control`, when the CEO signs a funded pitch | `control`, only `state`, through the business lifecycle |
+| `business` | `control`, when the CEO moves a funded pitch into Incubate | `control`, only `state`, through the business lifecycle |
 | `environment` | `control`, when a business is incubated | nobody |
 | `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
 | `role` | `control` | nobody. A role is a stable identity. |
