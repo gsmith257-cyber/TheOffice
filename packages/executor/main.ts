@@ -1,0 +1,332 @@
+// The deployed executor process (build plan PR-17). It reads its own secrets from the vault, refuses to start on a
+// credential problem (G-26), starts the executor and recovers every capability a crash left claimed before it takes
+// another (entry.ts start), then serves two listeners:
+//   public    the mail connectors' endpoints (host.ts): Graph's change notifications at /graph/notify, the unsubscribe
+//             route at /unsubscribe and SendGrid's confirmation route at /confirm
+//   internal  the control process's port, which answers only a request carrying the internal key and signs each
+//             answer with it, so control's client (executorPorts) refuses an answer that did not come from here
+// and runs the daily effects read over every live connector whose adapter has an effects feed (G-71). It writes the
+// egress list from the live manifests (G-26). Every time comes from `deps.clock`.
+//   OFFICE_ENV=development DATABASE_URL=postgresql://office_executor@... ENTITY=ent_... VAULT=<file or Key Vault URL> \
+//   HOST_PORT=8080 INTERNAL_PORT=8081 PUBLIC_BASE=https://hooks.example.com node packages/executor/main.ts
+import { createHmac, createPublicKey, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { type Environment, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
+import { gitlab } from "../connectors/gitlab/gitlab.ts";
+import { gitlabTransport } from "../connectors/gitlab/transport.ts";
+import { m365Mail } from "../connectors/m365-mail/mail.ts";
+import { approvedBody } from "../connectors/m365-mail/store.ts";
+import { Stripe } from "../connectors/processor/stripe.ts";
+import { stripeTransport } from "../connectors/processor/transport.ts";
+import { sendgrid } from "../connectors/sendgrid/sendgrid.ts";
+import { sendgridTransport } from "../connectors/sendgrid/transport.ts";
+import { armTransport } from "./arm.ts";
+import type { Adapter, Clock, Transport } from "./connector.ts";
+import { CONTAINER_APPS } from "./deploy/deploy.ts";
+import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
+import { mailHost, type Page, serve } from "./host.ts";
+import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
+import { power } from "./infra/power.ts";
+import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
+import { dispatchPort, runners } from "./infra/runners.ts";
+import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
+import { versionCheck } from "./infra/version.ts";
+import { publicRead, routeByHost } from "./route.ts";
+import { startProblems } from "./start.ts";
+import { fileVault, KEY_VAULT_RESOURCE, keyVault, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
+
+// The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
+export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
+
+export type ExecutorEnv = {
+	OFFICE_ENV: Environment;
+	DATABASE_URL: string;
+	ENTITY: LegalEntityId;
+	// A Key Vault URL (https://...), or the path of a file vault.
+	VAULT: string;
+	HOST_PORT: number;
+	INTERNAL_PORT: number;
+	PUBLIC_BASE: string;
+	// The company GitLab VM's resource id and region. Without them the GitLab ports answer that nothing ran.
+	GITLAB_VM?: string;
+	GITLAB_LOCATION?: string;
+};
+
+export type ExecutorDeps = {
+	clock: MainClock;
+	fetchFn?: typeof fetch;
+	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
+	transports?: Readonly<Record<string, Transport>>;
+	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
+	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string }) => ReadonlyMap<string, Adapter>;
+};
+
+// The executor's own secrets, in PROCESS_SCOPE.
+export const INTERNAL_KEY = "executor/internal-key";
+export const CONTROL_KEY = "executor/capability-public-key";
+export const UNSUBSCRIBE_KEY = "executor/unsubscribe-key";
+export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
+export const GITLAB_CA = "platform/gitlab-ca";
+
+export const NOTIFY_PATH = "/graph/notify";
+export const DAY_MS = 86_400_000;
+const MINUTE_MS = 60_000;
+
+// The process did not start: its environment or a credential was refused. The message names a reference, never a secret.
+export class StartRefused extends Error {}
+
+// G-26: every host the live manifests may reach, once each, sorted.
+export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
+
+// The internal port's answer signature: an HMAC of the route and the body under the internal key.
+export const MAC_HEADER = "x-office-mac";
+export const macOf = (key: string, path: string, body: string): string => createHmac("sha256", key).update(`${path}\n${body}`, "utf8").digest("base64url");
+const same = (a: string, b: string): boolean => {
+	const [x, y] = [Buffer.from(a), Buffer.from(b)];
+	return x.length === y.length && timingSafeEqual(x, y);
+};
+
+export type Route = (body: Record<string, unknown>) => Promise<unknown>;
+
+async function readBody(req: IncomingMessage): Promise<string | null> {
+	let text = "";
+	for await (const chunk of req) {
+		text += String(chunk);
+		if (text.length > 1 << 20) return null;
+	}
+	return text;
+}
+
+// The control process's port. A request without the key is answered 401 with nothing else; every other answer is
+// signed with the key.
+export function internalServer(key: string, routes: Readonly<Record<string, Route>>, failed: (e: unknown) => void): Server {
+	return createServer((req, res) => {
+		const path = new URL(req.url ?? "/", "http://internal.invalid").pathname;
+		if (!same(req.headers.authorization ?? "", `Bearer ${key}`)) return void res.writeHead(401).end();
+		const answer = (status: number, value: unknown) => {
+			const text = JSON.stringify(value);
+			res.writeHead(status, { "content-type": "application/json", [MAC_HEADER]: macOf(key, path, text) }).end(text);
+		};
+		(async () => {
+			const route = req.method === "POST" && Object.hasOwn(routes, path) ? routes[path] : undefined;
+			if (!route) return answer(404, { error: "no such route" });
+			const text = await readBody(req);
+			if (text === null) return answer(413, { error: "too large" });
+			const body = text ? JSON.parse(text) : {};
+			answer(200, await route(typeof body === "object" && body !== null ? body : {}));
+		})().catch((e: unknown) => {
+			failed(e);
+			if (!res.headersSent) answer(500, { error: e instanceof Error ? e.message : String(e) });
+		});
+	});
+}
+
+// Control's client for the internal port (packages/control/loop/store.ts's ports). It sends the key and refuses an
+// answer whose signature is not the key's for that route.
+export function executorPorts(base: string, key: () => Promise<string>, fetchFn: typeof fetch = fetch) {
+	const post = async <T>(path: string, body: object = {}): Promise<T> => {
+		const k = await key();
+		const r = await fetchFn(`${base.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${k}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10 * MINUTE_MS) });
+		const text = await r.text();
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(k, path, text))) throw new Error(`the executor's answer to ${path} does not carry the key`);
+		if (!r.ok) throw new Error(`the executor answered ${path} with ${r.status}: ${text}`);
+		return JSON.parse(text) as T;
+	};
+	const backfill: ProcessorBackfill = () => post("/backfill");
+	const versions: GitLabPort = () => post("/versions");
+	const dispatch: DispatchPort = () => post("/dispatch");
+	const effects = (since: Instant, until: Instant) => post<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>("/effects", { since, until });
+	return { backfill, versions, dispatch, effects };
+}
+
+const listen = (server: Server, port: number): Promise<number> =>
+	new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(port, () => resolve((server.address() as AddressInfo).port));
+	});
+const close = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
+const unavailable = async (): Promise<Page> => ({ status: 503, contentType: "text/plain; charset=utf-8", body: "unavailable" });
+
+// The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
+// passes its own. No footer or sender is on file yet, so a mail send is refused until control supplies them.
+function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
+	const body = approvedBody(base.pool);
+	return new Map<string, Adapter>([
+		["stripe", new Stripe()],
+		["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: base.unsubscribe }))],
+		["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: base.unsubscribe, confirm: base.confirm })],
+		["gitlab", gitlab({ now })],
+	]);
+}
+
+export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
+	const problems = startProblems(env.OFFICE_ENV, []);
+	if (problems.length) throw new StartRefused(problems.join("; "));
+	const { clock } = deps;
+	const fetchFn = deps.fetchFn ?? fetch;
+	const environment = env.OFFICE_ENV;
+	const now = () => clock.now();
+	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
+	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn }), environment, fetchFn }) : fileVault(env.VAULT, environment);
+	const own = async (ref: string) => (await vault(PROCESS_SCOPE, ref)).secret;
+	const refused = (e: unknown): never => {
+		throw e instanceof VaultRefused ? new StartRefused(`executor: ${e.message}`) : e;
+	};
+	const internalKey = await own(INTERNAL_KEY).catch(refused);
+	const controlKey = createPublicKey(await own(CONTROL_KEY).catch(refused));
+	const unsubscribe = { base: `${env.PUBLIC_BASE}/unsubscribe`, key: Buffer.from(await own(UNSUBSCRIBE_KEY).catch(refused), "utf8") };
+
+	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 8 });
+	const timers: (() => void)[] = [];
+	const servers: Server[] = [];
+	const stop = async () => {
+		for (const t of timers.splice(0)) t();
+		await Promise.all(servers.splice(0).map(close));
+		await pool.end();
+	};
+	try {
+		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm` });
+		const arm = armTransport({ fetchFn });
+		let gl: Transport | null = null;
+		const transport = routeByHost({
+			"api.stripe.com": stripeTransport(fetchFn),
+			"api.sendgrid.com": sendgridTransport({ environment, fetchFn }),
+			"management.azure.com": arm,
+			"gitlab.com": publicRead(fetchFn),
+			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
+			...deps.transports,
+		});
+		const started = await start({ pool, entity: env.ENTITY, environment, controlKey, adapters, vault, transport, clock }).catch(refused);
+		const ex = started.executor;
+		const failed = (e: unknown) => console.error(`executor: ${e instanceof Error ? e.message : String(e)}`);
+
+		const live = async () => (await pool.query("select c.id, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' order by c.id", [env.ENTITY])).rows as { id: ConnectorId; provider: string }[];
+		const manifestOf = (provider: string): Manifest | null => {
+			const a = adapters.get(provider);
+			const p = a ? parseManifest(a.manifest) : null;
+			return p?.ok ? p.value : null;
+		};
+		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES] : [];
+		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra]);
+
+		// The daily effects read (G-71): each live connector whose adapter lists an effects feed, over the last day.
+		const effects = async (since: Instant, until: Instant) => {
+			const out: { connector: ConnectorId; ok: boolean; effects?: number }[] = [];
+			for (const c of await live()) {
+				if (!adapters.get(c.provider)?.effects) continue;
+				const r = await ex.readEffects(c.id, since, until).catch(() => ({ ok: false as const }));
+				out.push(r.ok ? { connector: c.id, ok: true, effects: r.effects } : { connector: c.id, ok: false });
+			}
+			return out;
+		};
+		timers.push(clock.every(DAY_MS, () => void effects(iso(now() - DAY_MS), iso(now())).catch(failed)));
+
+		// The processor.backfill cycle's port, through each processor connector's executor `call`.
+		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver: (connector) => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) }) });
+
+		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
+		let dispatch: DispatchPort = async () => ({ started: [], running: false });
+		let versions: GitLabPort = async () => [];
+		if (env.GITLAB_VM) {
+			const stopped = toolsStopped({ pool, entity: env.ENTITY });
+			const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
+			const glAdapter = gitlab({ now });
+			const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
+			const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
+			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
+			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
+			const ci = runners({ gitlab: glSend, arm: armSend, ventures: () => [] });
+			const tool = power({
+				vm: env.GITLAB_VM,
+				location: env.GITLAB_LOCATION ?? "",
+				arm: armSend,
+				gitlab: glSend,
+				clock,
+				idleMinutes: policy.self_hosted_idle_minutes_before_stop,
+				backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * MINUTE_MS },
+				record: backupRecord({ pool, entity: env.ENTITY, tool: "gitlab", vm: env.GITLAB_VM }),
+				lastBackup: await latestBackup({ pool, entity: env.ENTITY, tool: "gitlab" }),
+				busy: ci.busy,
+			});
+			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
+			dispatch = dispatchPort(ci, tool);
+			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
+			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
+			versions = versionCheck({ releases, current, policy: { max_minor_releases_behind: policy.self_hosted_max_minor_releases_behind, security_patch_days: policy.self_hosted_security_patch_days }, now });
+		}
+
+		const mail = adapters.get("m365-mail");
+		const mailManifest = mail ? manifestOf("m365-mail") : null;
+		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()) }) : null;
+		const host = mailHost({
+			notifyPath: NOTIFY_PATH,
+			unsubscribePath: "/unsubscribe",
+			subscriptions: inbound ? inbound.subscriptions : async () => [],
+			wake: inbound ? inbound.wake : async () => undefined,
+			unsubscribe: unavailable,
+			confirm: { path: "/confirm", handle: unavailable },
+			now: () => iso(now()),
+			failed,
+		});
+		const pub = serve(host, failed);
+		servers.push(pub);
+		const hostPort = await listen(pub, env.HOST_PORT);
+		const internal = internalServer(
+			internalKey,
+			{
+				"/backfill": () => backfill(),
+				"/versions": () => versions(),
+				"/dispatch": () => dispatch(),
+				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
+				"/egress": () => egress(),
+			},
+			failed,
+		);
+		servers.push(internal);
+		const internalPort = await listen(internal, env.INTERNAL_PORT);
+		return { url: `http://127.0.0.1:${hostPort}`, internal: `http://127.0.0.1:${internalPort}`, refused: started.refused, failed: started.failed, egress, stop };
+	} catch (e) {
+		await stop();
+		throw e;
+	}
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	// The composition root's clock: the wall clock, which the rehearsal replaces with its offset clock.
+	const clock: MainClock = {
+		now: () => Date.now(),
+		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+		every: (ms, tick) => {
+			const t = setInterval(tick, ms);
+			return () => clearInterval(t);
+		},
+	};
+	const e = process.env;
+	const env: ExecutorEnv = {
+		OFFICE_ENV: e.OFFICE_ENV as Environment,
+		DATABASE_URL: e.DATABASE_URL ?? "",
+		ENTITY: (e.ENTITY ?? "") as LegalEntityId,
+		VAULT: e.VAULT ?? "",
+		HOST_PORT: Number(e.HOST_PORT ?? 0),
+		INTERNAL_PORT: Number(e.INTERNAL_PORT ?? 0),
+		PUBLIC_BASE: e.PUBLIC_BASE ?? "",
+		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
+	};
+	try {
+		const x = await startExecutor(env, { clock });
+		console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
+		const quit = () => void x.stop().then(() => process.exit(0));
+		process.once("SIGTERM", quit);
+		process.once("SIGINT", quit);
+	} catch (err) {
+		console.error(err instanceof StartRefused ? err.message : `executor: ${err instanceof Error ? err.message : String(err)}`);
+		process.exit(1);
+	}
+}

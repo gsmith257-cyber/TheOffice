@@ -18,6 +18,9 @@ const SUITES = {
 	route: ["packages/executor/route.unit.test.ts"],
 	send: ["packages/executor/infra/send.unit.test.ts"],
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
+	main: ["packages/executor/main.unit.test.ts"],
+	maindb: ["packages/executor/main.db.test.ts"],
+	entry: ["packages/executor/entry.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -29,6 +32,8 @@ const IDENTITY = "packages/executor/identity.ts";
 const ROUTE = "packages/executor/route.ts";
 const SEND = "packages/executor/infra/send.ts";
 const RECONCILE = "packages/executor/infra/reconcile.ts";
+const MAIN = "packages/executor/main.ts";
+const ENTRY = "packages/executor/entry.ts";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -42,6 +47,11 @@ const all: Mutation[] = [
 	m("reconciliation withdraws a change that may still land", RECONCILE, "if (cfg.now() - a.started_at < landingMs) return", "if (false) return", "reconcile", "an ended deployment is recorded with its outcome, and one that can no longer land is withdrawn"),
 	m("reconciliation records no ended deployment", RECONCILE, "const s: Settled = { call: a.call, outcome: found.outcome, receipt: found.receipt };\n\t\tawait cfg.record(s);", "const s: Settled = { call: a.call, outcome: found.outcome, receipt: found.receipt };", "reconcile", "an ended deployment is recorded with its outcome, and one that can no longer land is withdrawn"),
 	m("one throwing lookup stops reconciliation", RECONCILE, "\t\t\t} catch (e) {\n\t\t\t\tthrew.push(", "\t\t\t} catch (e) {\n\t\t\t\tthrow e;\n\t\t\t\tthrew.push(", "reconcile", "one attempt whose lookup throws stops none after it, and the run reports it"),
+	m("the internal port answers without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${key}`)) return void res.writeHead(401).end();', "", "main", "the internal port answers only a request that carries its key"),
+	m("control's client accepts an answer without the key", MAIN, 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(k, path, text)))', "if (false)", "main", "control's client refuses an answer that the key did not sign"),
+	m("the egress list misses a manifest host", MAIN, "manifests.flatMap((m) => m.endpoints)", "manifests.flatMap((m) => m.endpoints.slice(1))", "main", "the egress list holds every host of the live manifests, once each"),
+	m("the main starts with a connector's credential of another environment", MAIN, "const started = await start({ pool, entity: env.ENTITY, environment, controlKey, adapters, vault, transport, clock }).catch(refused);", "const started = await start({ pool, entity: env.ENTITY, environment, controlKey, adapters, vault: async (c, r) => ({ ...(await vault(c, r).catch(() => ({ ref: r, secret: \"\" }))), environment }), transport, clock });", "maindb", "a live connector whose credential is tagged for another environment stops the start (G-26)"),
+	m("the start skips recovery", ENTRY, "return { executor: ex, refused, recovered: await ex.recover(), failed: [] };", "return { executor: ex, refused, recovered: [], failed: [] };", "entry", "the entry's start runs recover() before any capability: a reply a crash left claimed is resolved and its draft deleted"),
 	m("an unknown host goes to some transport", ROUTE, "const t = Object.hasOwn(routes, r.host) ? routes[r.host] : undefined;", "const t = routes[r.host] ?? Object.values(routes)[0];", "route", "a host with no transport is refused before anything leaves"),
 ];
 
