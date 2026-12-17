@@ -129,15 +129,16 @@ export function provisioning(cfg: Config) {
 		// each new vendor (packages/control/research/incubate.ts). The plan's owner exception for that vendor, by its name or
 		// by the provider its draft manifest names, carries that step whole: everything but the plan's own id and needs.
 		const pitched: ProvisioningStep[] = Object.values((business && (await pool.query("select p.packets from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0]?.packets) ?? {});
-		const carried = ({ id: _, needs: _n, ...rest }: Partial<ProvisioningStep>) => JSON.parse(JSON.stringify(rest));
-		const provider = (x: Partial<ProvisioningStep>): unknown => (x.packet as { manifest?: { provider?: unknown } } | undefined)?.manifest?.provider;
+		const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));
+		const provider = (x: ProvisioningStep): unknown => (x.packet as { manifest?: { provider?: unknown } } | undefined)?.manifest?.provider;
 		const pitchedFor = (s: ProvisioningStep, x: ProvisioningStep) => x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s));
-		for (const s of body.steps)
-			if (s.kind === "owner_exception" && pitched.some((x) => pitchedFor(s, x) && !isDeepStrictEqual(carried(x), carried(s)))) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
+		const exceptions = business ? body.steps.filter((s) => s.kind === "owner_exception") : [];
+		for (const s of exceptions)
+			if (pitched.some((x) => pitchedFor(s, x) && !isDeepStrictEqual(carried(x), carried(s)))) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
 		// Every owner exception of a venture's plan cites a terms review that allows its packet, by the move into Incubate's
 		// own check, so a step that renames its vendor away from the pitch still needs one.
-		for (const s of body.steps)
-			if (business && s.kind === "owner_exception" && !(await termsAllow(pool, entity, s.packet!.terms_case))) return refuse("packet_terms_not_allowed", { problems: [{ step: s.id, code: "packet_terms_not_allowed" }] });
+		for (const s of exceptions)
+			if (!(await termsAllow(pool, entity, s.packet!.terms_case))) return refuse("packet_terms_not_allowed", { problems: [{ step: s.id, code: "packet_terms_not_allowed" }] });
 		const t = totals(body, cfg.limits);
 		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {
 			const stored = (await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];

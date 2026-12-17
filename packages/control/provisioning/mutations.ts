@@ -117,8 +117,9 @@ const all: Mutation[] = [
 	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "pitchedFor(s, x) && !isDeepStrictEqual(carried(x), carried(s))", to: "pitchedFor(s, x) && false" },
 	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "!isDeepStrictEqual(carried(x), carried(s))", to: "!isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet)))" },
 	{ name: "f3: a step is the pitched partner's only by its vendor's name", file: CONTROL, from: ' || (typeof provider(x) === "string" && provider(x) === provider(s))', to: "" },
-	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: 'if (business && s.kind === "owner_exception" && !(await termsAllow(pool, entity, s.packet!.terms_case)))', to: "if (false)" },
-	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of body.steps)\n\t\t\tif (business && s.kind", to: "for (const s of body.steps.filter((x) => x.kind === \"owner_exception\").slice(-1))\n\t\t\tif (business && s.kind" },
+	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: "if (!(await termsAllow(pool, entity, s.packet!.terms_case)))", to: "if (false)" },
+	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of exceptions)\n\t\t\tif (!(await termsAllow", to: "for (const s of exceptions.slice(-1))\n\t\t\tif (!(await termsAllow" },
+	{ name: "f3: a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions)\n\t\t\tif (pitched.some(", to: "for (const s of exceptions.slice(0, 1))\n\t\t\tif (pitched.some(" },
 	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
 	{ name: "f3: the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
 ];

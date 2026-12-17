@@ -16,7 +16,7 @@ import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
-import { tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
+import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
 import { authority } from "../authority/authority.ts";
 import { infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
@@ -91,12 +91,12 @@ const fakeAzure = (): Applier & { calls: string[] } => {
 // Compliance's role is the research business's, so no company role holds the title a test below names for nobody.
 type Reviewers = { entity: LegalEntityId; research: BusinessId; policyVersion: string; compliance: RoleId; owner: RoleId };
 async function termsReview(x: Reviewers, found: object | null): Promise<string> {
-	const cx = { entity: x.entity, policyVersion: x.policyVersion, role: x.compliance, tz: "UTC" } as never;
+	const cx: CaseCtx = { entity: x.entity, policyVersion: x.policyVersion, role: x.compliance, tz: "UTC" };
 	const id = await caseTx(s.control, async (c) => (await openCase(c, cx, x.research, { reason: "vendor_terms", activity: "an account at a new vendor", authorities: [], affected: null, review_on: "2027-06-01" }, T0)).case);
 	await caseTx(s.control, (c) => referCase(c, cx, id, { to: "counsel", reason: "whether the terms allow the packet" }, T0));
 	if (!found) return id;
 	const human = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
-	await caseTx(s.control, (c) => decideCase(c, { ...(cx as object), role: x.owner } as never, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
+	await caseTx(s.control, (c) => decideCase(c, { ...cx, role: x.owner }, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
 	await s.admin.query("update owner_exception set cleared_at = $2 where act like $1", [`decide compliance case ${id} %`, T0]);
 	return id;
 }
