@@ -62,16 +62,12 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 		try {
 			await c.query("begin");
 			await c.query("select lock_chain_heads()");
+			const refused = async (r: ClaimRefusal) => (await c.query("rollback"), r);
 			const release = "request" in x ? x : null;
-			if (release && !release.claim && (await rolledBack(c, release.request))) {
-				await c.query("rollback");
-				return "already_rolled_back";
-			}
+			if (release && !release.claim && (await rolledBack(c, release.request))) return await refused("already_rolled_back");
 			// A release's claim checks its app below, with G-60; a rollback or a preview checks it here.
-			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null])).rows[0].busy) {
-				await c.query("rollback");
-				return "release_in_flight";
-			}
+			if (!release?.claim && (await c.query("select app_in_flight($1, $2, $3, $4) as busy", [x.business, x.app, release?.request ?? null, "preview" in x ? x.preview : null])).rows[0].busy)
+				return await refused("release_in_flight");
 			const payload =
 				"preview" in x
 					? { connector: x.connector, app: x.app, preview: x.preview, operation: x.operation, call_sha256: x.call_sha256 }
@@ -86,14 +82,10 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 				);
 				if (k.rowCount !== 1) {
 					const why = (await c.query("select k.claimed_at is not null as claimed, q.state, k.expires_at <= clock_timestamp() as expired from capability k join action_request q on q.id = k.action_request where k.id = $1", [claim.capability])).rows[0];
-					await c.query("rollback");
-					return why?.claimed ? "already_claimed" : why && why.state !== "ready" ? "not_ready" : why?.expired ? "expired" : "unknown_capability";
+					return await refused(why?.claimed ? "already_claimed" : why && why.state !== "ready" ? "not_ready" : why?.expired ? "expired" : "unknown_capability");
 				}
 				const gate = (await c.query("select release_refusal(action, id) as why from action_request where id = $1", [release.request])).rows[0]?.why as ReleaseRefusal | null | undefined;
-				if (gate !== null) {
-					await c.query("rollback");
-					return gate ?? "unknown_capability";
-				}
+				if (gate !== null) return await refused(gate ?? "unknown_capability");
 			}
 			await c.query("commit");
 			return null;
