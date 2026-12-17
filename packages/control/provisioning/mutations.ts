@@ -132,6 +132,10 @@ const all: Mutation[] = [
 	{ name: "f4: a step matches a pitched step only by its provider", file: CONTROL, from: 'x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s))', to: 'typeof provider(x) === "string" && provider(x) === provider(s)' },
 	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !(await storedAs(pool))?.same ?", to: "const exceptions = business ?" },
 	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "const exceptions = business && !(await storedAs(pool))?.same ?", to: "const exceptions = business && !(await storedAs(pool)) ?" },
+	// The combine's join b: a venture's plan commits no more than its latest pitch set aside for the stack.
+	{ name: "join b: a venture's plan may commit more than its pitch's stack budget", file: CONTROL, from: 'if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });', to: "" },
+	{ name: "join b: a plan committing exactly the pitch's stack budget is refused", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.committed_cents >= Number(pitch.stack_budget_cents)" },
+	{ name: "join b: the pitch's stack budget holds only the plan's monthly charges", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.monthly_cents > Number(pitch.stack_budget_cents)" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

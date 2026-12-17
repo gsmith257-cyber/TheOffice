@@ -1237,14 +1237,14 @@ type Step = Record<string, unknown> & { packet: Record<string, unknown> };
 // A world whose venture's idea moved into Incubate on a pitch carrying `packets` by partner: by default the data
 // provider's step, whose packet names its draft manifest's provider as a pitched packet does. `accept` sends the plan
 // with an edit.
-async function pitchedWorld(packets: (pitched: Step) => Record<string, Step> = (pitched) => ({ "data-api": pitched })) {
+async function pitchedWorld(packets: (pitched: Step) => Record<string, Step> = (pitched) => ({ "data-api": pitched }), stackBudget = 20_000) {
 	const w = await world();
 	step(w.plan, "data_account").packet = { ...(step(w.plan, "data_account").packet as object), manifest: { provider: "data-api" } };
 	const { id: _, ...pitched } = step(w.plan, "data_account") as Step;
 	const idea = newId("idea");
 	await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, w.business]);
 	const packs = packets(pitched);
-	await s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, Object.keys(packs), w.role.ceo, packs, T0]);
+	await s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', $7, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, Object.keys(packs), w.role.ceo, packs, T0, stackBudget]);
 	const accept = (edit: (p: { steps: Record<string, unknown>[] }) => void) => {
 		const p = structuredClone(w.plan);
 		edit(p);
@@ -1288,6 +1288,15 @@ test("G-40 option (a): a venture's plan carries each pitched step once", async (
 	// The same step again under another id would open a second owner exception for one account.
 	assert.deepEqual(await w.accept((p) => p.steps.push({ ...structuredClone(step(p, "data_account")), id: "data_account_b" })), refusedAt("data_account_b", "pitched_step_repeated"));
 	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
+test("G-40 x G-74: a venture's plan commits no more than its idea's latest pitch set aside for the stack", async () => {
+	// The example plan commits $110.58 to the forecast horizon, within the $150 the plan itself declares.
+	const over = await pitchedWorld(undefined, 11_057);
+	assert.deepEqual(await over.accept(() => {}), { ok: false, reason: "over_pitch_stack_budget", problems: [{ step: null, code: "over_pitch_stack_budget" }] });
+	assert.equal(await countOf(PLANS, over.entity), 0);
+	const at = await pitchedWorld(undefined, 11_058);
+	assert.equal(ok(await at.accept(() => {})).committed_cents, 11_058);
 });
 
 test("Unit: a retry of an accepted venture plan returns it after its terms case reopens, and a changed plan under its label is checked again", async () => {

@@ -15,7 +15,7 @@ import { openVenture, ventures } from "../ventures/ventures.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "./capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, READINESS, reviewReadiness } from "./incubate.ts";
 import { OPERABILITY } from "./memo.ts";
-import { type Ctx, moveIdea, registerExperiment } from "./research.ts";
+import { type Ctx, latestModel, moveIdea, registerExperiment } from "./research.ts";
 import { afford, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
 
@@ -173,6 +173,29 @@ test("G-40 funding decision: the CEO signs a pitch in Pitch against the latest c
 	const moved = (await s.admin.query("select payload from event where entity = $1 and type = 'idea.moved' and payload ->> 'idea' = $2 and payload ->> 'to' = 'archived'", [x.w.entity, idea])).rows;
 	assert.deepEqual(moved, [{ payload: { idea, from: "pitch", to: "archived", reason: "declined: the best use of the pilot envelope" } }]);
 	assert.deepEqual(await decide(x, idea, latest), refusal("wrong_stage", "archived"));
+});
+
+test("G-40 x G-84: a pitch's stack budget is at most the stack its idea's latest model record states at the forecast horizon", async () => {
+	const x = await pitched();
+	const { idea } = x;
+	// The team fixture's model record states a stack of $150, counted to the forecast horizon.
+	const model = (await latestModel(s.admin, idea))!;
+	assert.equal(model.record.launch_cost.stack_cents, 15_000);
+	assert.deepEqual(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 15_001 }), T1), refusal("stack_over_model", "stack_budget_cents"));
+	assert.equal((await s.admin.query("select from pitch where idea = $1", [idea])).rowCount, 0);
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { stack_budget_cents: 15_000 }), T1));
+	// A model record stored with no launch cost states no stack to hold a pitch to.
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query("update model_record set record = record - 'launch_cost' where id = $1", [model.id]);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+	assert.deepEqual(await filePitch(s.control, x.t.lead, pitchOf(idea), T1), refusal("no_launch_cost", model.id));
+	assert.equal((await s.admin.query("select from pitch where idea = $1", [idea])).rowCount, 1);
 });
 
 test("G-28 on funding: a fund above the threshold needs the independent reviewer's challenge on this pitch, named by the CEO", async () => {

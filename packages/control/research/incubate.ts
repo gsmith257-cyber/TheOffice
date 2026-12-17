@@ -17,7 +17,7 @@ import { OFFER_KINDS, type OfferKind } from "../compliance/venture.ts";
 import { stateOn, within } from "../treasury/treasury.ts";
 import { openVenture } from "../ventures/ventures.ts";
 import { cut, isObject, text } from "./memo.ts";
-import { actingAs, append, type Ctx, type Db, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
+import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
 import { termsAllow } from "./terms.ts";
 
 export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months"> };
@@ -30,6 +30,7 @@ export type IncubateReason =
 	| "stale_memo"
 	| "not_in_memo"
 	| "stack_over_tranche"
+	| "stack_over_model"
 	| "not_physical"
 	| "no_funding_decision"
 	| "not_funded"
@@ -112,6 +113,11 @@ export async function filePitch(pool: pg.Pool, ctx: Ctx, raw: unknown, at: Insta
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["research_lead"]);
 		await inPitch(c, ctx, p.idea);
+		// The stack's share is at most the stack the idea's latest model record states, counted to the forecast horizon as
+		// provisioning counts a commitment (G-84). The pitch is the first record that sets it, so its filing checks it.
+		const model = await latestModel(c, p.idea);
+		if (!model?.record.launch_cost) throw refuse("no_launch_cost", model?.id ?? p.idea);
+		if (p.stack_budget_cents > model.record.launch_cost.stack_cents) throw refuse("stack_over_model", "stack_budget_cents");
 		const pitch = String(
 			(
 				await c.query(

@@ -129,7 +129,9 @@ export function provisioning(cfg: Config) {
 		// each new vendor (packages/control/research/incubate.ts). A plan's owner exception matches a pitched step by its
 		// vendor's name or by the provider its draft manifest names, and is equal to a pitched step it matches in everything
 		// but the plan's own id and needs.
-		const pitched: ProvisioningStep[] = Object.values((business && (await pool.query("select p.packets from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0]?.packets) ?? {});
+		const pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =
+			business ? (await pool.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;
+		const pitched: ProvisioningStep[] = Object.values(pitch?.packets ?? {});
 		const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));
 		const provider = (x: ProvisioningStep): unknown => (x.packet as { manifest?: { provider?: unknown } } | undefined)?.manifest?.provider;
 		const pitchedFor = (s: ProvisioningStep, x: ProvisioningStep) => x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s));
@@ -154,7 +156,10 @@ export function provisioning(cfg: Config) {
 		// own check, so a step that renames its vendor away from the pitch still needs one.
 		for (const s of exceptions)
 			if (!(await termsAllow(pool, entity, s.packet!.terms_case))) return refuse("packet_terms_not_allowed", { problems: [{ step: s.id, code: "packet_terms_not_allowed" }] });
+		// The plan commits, to the forecast horizon, no more than the latest pitch set aside for the stack, whatever the
+		// plan itself declares (docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 		const t = totals(body, cfg.limits);
+		if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });
 		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {
 			const stored = await storedAs(c);
 			if (stored) return stored.same ? stored.id : null;

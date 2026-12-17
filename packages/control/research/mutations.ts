@@ -577,6 +577,10 @@ const all: Mutation[] = [
 	{ name: "join a: the limits figure is dated by the earliest setting", file: CN, from: ".sort().at(-1) ?? null", to: ".sort().at(0) ?? null" },
 	{ name: "join a: an owner key does not change the figure", file: CN, from: "const limits = ownerKey ? await", to: "const limits = false ? await" },
 	{ name: "join a: a research run's briefing gets no owner key", file: K, from: "cfg.briefingCap, cfg.ownerKey ?? null)", to: "cfg.briefingCap, null)" },
+	// A pitch's stack budget is held to its model record's stack (join b).
+	{ name: "join b: a pitch may set aside more than its model record's stack", file: I, from: 'if (p.stack_budget_cents > model.record.launch_cost.stack_cents) throw refuse("stack_over_model", "stack_budget_cents");', to: "" },
+	{ name: "join b: a pitch equal to its model record's stack is refused", file: I, from: "if (p.stack_budget_cents > model.record.launch_cost.stack_cents)", to: "if (p.stack_budget_cents >= model.record.launch_cost.stack_cents)" },
+	{ name: "join b: a model record with no launch cost read without a named refusal", file: I, from: 'if (!model?.record.launch_cost) throw refuse("no_launch_cost", model?.id ?? p.idea);', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
