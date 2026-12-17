@@ -116,6 +116,40 @@ test("the runner main claims an open task and runs its scripted FAKE: session en
 	}
 });
 
+// Two runners: the late one reads the queue, then waits in control's request while the other runs the task to its end
+// and lets go of the lock. The late one then gets the lock, and its check of agent_run under it is all that stops a
+// second run.
+test("a runner whose queue read came before another runner's run does not run the task again", async () => {
+	const task = await openTask();
+	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
+	let release = () => {};
+	const gate = new Promise<void>((r) => (release = r));
+	let asked = () => {};
+	const reading = new Promise<void>((r) => (asked = r));
+	const base = setup([{ print: "reviewed" }]);
+	const late = await startRunner(env, { clock: wall, cli, setup: { ...base, request: async (t) => {
+				if (t === task) {
+					asked();
+					await gate;
+				}
+				return base.request(t);
+			} }, log: () => {} });
+	const first = await startRunner(env, { clock: wall, cli, setup: setup([{ print: "reviewed" }]), log: () => {} });
+	try {
+		const lateRound = late.round();
+		await reading;
+		const ran = (await first.round()).find((r) => r.task === task);
+		assert.ok(ran && "kind" in ran.outcome && ran.outcome.kind === "finished", JSON.stringify(ran));
+		release();
+		assert.deepEqual((await lateRound).filter((r) => r.task === task), [], "a runner whose queue read came before another's run does not run the task again");
+		assert.equal((await runOf(task)).length, 1, "the task has one run");
+	} finally {
+		release();
+		await late.stop();
+		await first.stop();
+	}
+});
+
 test("stop waits for the session in flight, so no CLI child outlives the runner", async () => {
 	const task = await openTask();
 	const marker = `marker-${task}`;
