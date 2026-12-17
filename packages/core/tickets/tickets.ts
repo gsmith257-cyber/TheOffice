@@ -77,9 +77,11 @@ export type TicketView = { business: string; state: TicketState; owner_role: str
 const of = (by: Actor, t: { business: string }, ...titles: string[]) => by !== null && titles.includes(by.title) && (by.business === null || by.business === t.business);
 
 // Filing: a check (null), QA or the GM of the venture, and the support worker for a support case it classified as a
-// bug (16's ticket sources).
+// bug (16's ticket sources). Only the hourly checks file a synthetic check's ticket, which they file once per open
+// problem under the venture's lock; QA triages it.
 export function mayFile(by: Actor, business: string, source: Source): Problem | null {
 	if (by === null) return null;
+	if (source === "synthetic_check") return problem("not_a_check", "only the hourly synthetic checks file a synthetic_check ticket");
 	const own = by.business === null || by.business === business;
 	return own && (by.title === "qa" || by.title === "gm" || (by.title === "worker" && source === "support_case")) ? null : problem("not_qa_or_gm", "a check, QA, the GM or a support case files a venture's tickets");
 }

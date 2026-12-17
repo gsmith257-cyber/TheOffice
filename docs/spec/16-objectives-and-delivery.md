@@ -81,7 +81,7 @@ The executor deploys. Before the traffic switch it rechecks through `control` an
 
 QA finds problems, files them as tickets and verifies the fixes. Tickets come from five sources:
 
-- **Synthetic checks.** Scheduled browser journeys run against each live site every hour: page loads, signup, checkout in the processor's test mode, and the venture's key flows.
+- **Synthetic checks.** Scheduled browser journeys run against each live site every hour: page loads, signup, checkout in the processor's test mode, and the venture's key flows. Only the hourly run files this source's tickets, once per open problem, and `control` refuses QA or the GM filing one as `not_a_check`; QA triages the run's ticket.
 - **Error monitoring.** The site's error logs.
 - **Support cases.** The GM's support work classifies a customer report as a bug.
 - **Release checks.** QA explores each release candidate before it ships.
