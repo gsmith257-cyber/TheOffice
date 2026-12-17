@@ -59,6 +59,22 @@ function done<T>(r: T | { ok: false; reason: string; message: string }): T {
 	return r as T;
 }
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+// A fixture write by the superuser with the triggers off: event is append-only, and these tests move a release's
+// recorded instant, which the database stamps, to stand for the database's clock passing.
+const raw = async (sql: string, params: unknown[]) => {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query(sql, params);
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+};
 
 // A venture whose product runs as a Container Apps app, its GitLab project with the CI template, its people, and
 // control's authority, delivery and releases over one scratch database.
@@ -147,7 +163,13 @@ async function venture() {
 	};
 	// The app updates the fake received: each preview's two and each traffic switch.
 	const switches = () => apps.received.filter((q) => q.method === "PATCH").length;
-	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, merge, live, hourly, draft, approve, switches };
+	// Time passes on both clocks: the world's, which control's runs name, and the database's, which stamps each release
+	// and which the within-the-hour rule reads.
+	const age = async (ms: number) => {
+		w.clock.advance(ms);
+		await raw("update event set at = at - make_interval(secs => $2::double precision / 1000) where business = $1 and type = 'release.deployed'", [business, ms]);
+	};
+	return { w, now, entity, business, role, task, a, d, dep, rel, apps, site, change, merge, live, hourly, draft, approve, switches, age };
 }
 
 test("Result: a fixture bug a synthetic check finds becomes a ticket, a developer fixes it with a regression test, QA verifies it, and the release ships", async () => {
@@ -282,7 +304,7 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	assert.deepEqual(await named(), blocked);
 
 	// The next hourly run passes on the released code, and QA, who wrote no part of the fix, closes the ticket.
-	v.w.clock.advance(10 * 60_000);
+	await v.age(10 * 60_000);
 	assert.deepEqual((await v.hourly()).failed, []);
 	assert.ok(await v.rel.lastPass(business, "checkout"));
 	assert.deepEqual(done(await v.d.verify({ entity, ticket, by: role.qa, check: { passed: true, on: r.request }, at: v.now() })), { ok: true, state: "closed", checkout_held: false });
@@ -298,7 +320,7 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", bad));
 
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	const out = await v.hourly();
 	assert.deepEqual(out.rolled_back, [r2.request]);
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix), "all traffic back on the named rollback");
@@ -314,7 +336,7 @@ test("Unit: a failed synthetic check within an hour after a release rolls it bac
 	// A failure more than an hour after a release rolls nothing back: the first release, now live again, is 2 hours and
 	// 21 minutes old when its own revision starts failing.
 	v.apps.sites.set("registry.office.internal/qha:fix", badSite);
-	v.w.clock.advance(60_000);
+	await v.age(60_000);
 	const late = await v.hourly();
 	assert.deepEqual([late.failed, late.rolled_back], [[`${business}/checkout`], []]);
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix));
@@ -324,7 +346,7 @@ test("Unit: the first hourly run after a release rolls it back when it fails, ev
 	const { v, fix, r2 } = await broken(await fixed());
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	// The next run is missed: the first check of the release comes 90 minutes after it.
-	v.w.clock.advance(90 * 60_000);
+	await v.age(90 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
 	assert.equal(v.apps.live("qha-web"), revisionOf("qha-web", fix));
 });
@@ -342,14 +364,14 @@ test("Unit: a run whose checks fail twice rolls back only the latest unchecked r
 	const r3 = await v.approve({ commit: worse, image: "registry.office.internal/qha:worse", rollback: revisionOf(APP, bad), fixes: [] });
 	assert.equal((await v.dep.release(r3.cap, r3.action)).ok, true);
 
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	const first = await v.hourly();
 	assert.deepEqual(first.failed, [`${business}/page_loads`, `${business}/checkout`]);
 	assert.deepEqual(first.rolled_back, [r3.request], "one rollback a run: the latest release only");
 	assert.equal(v.apps.live(APP), revisionOf(APP, bad), "traffic on the revision before it");
 
 	// The next run is more than an hour after r2, but no run checked r2 while it was live, so this run judges it.
-	v.w.clock.advance(60 * 60_000);
+	await v.age(60 * 60_000);
 	const next = await v.hourly();
 	assert.deepEqual([next.failed, next.rolled_back], [[`${business}/checkout`], [r2.request]]);
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
@@ -364,7 +386,7 @@ test("Unit: a run whose checks fail twice rolls back only the latest unchecked r
 
 	// r1, live again, was checked while it served before r2, so a later failure rolls nothing back.
 	v.apps.sites.set("registry.office.internal/qha:fix", badSite);
-	v.w.clock.advance(60 * 60_000);
+	await v.age(60 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, []);
 });
 
@@ -438,7 +460,7 @@ test("S3: a release's switch and its rollback each record action.executed with a
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	ok(await v.a.claimed({ request: r2.request }));
 	assert.deepEqual(await v.a.finish({ request: r2.request, at: v.now() }), { ok: true, value: { state: "succeeded" } });
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
 	assert.deepEqual(await outcomes(r2.request), [["effect_confirmed", r2.cap.payload.capability], ["effect_confirmed", r2.cap.payload.capability]], "the switch's and the rollback's");
 	assert.deepEqual(await v.a.finish({ request: r2.request, at: v.now() }), { ok: true, value: { state: "succeeded" } });
@@ -449,7 +471,7 @@ test("S4: control dying between a rollback and its S1 still ends with one S1, fi
 	const { v, r2 } = x;
 	const { entity, business } = v;
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	let dead = false;
 	const dying = { ...v.d, file: async (y: Parameters<typeof v.d.file>[0]) => (dead ? v.d.file(y) : ((dead = true), Promise.reject(new Error("control died after the rollback")))) };
 	const rel = releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) });
@@ -458,11 +480,11 @@ test("S4: control dying between a rollback and its S1 still ends with one S1, fi
 	const s1 = async () => (await s.admin.query("select id, evidence ->> 'rolled_back' as release from ticket where business = $1 and severity = 'S1' and state <> 'closed'", [business])).rows.map((t) => t.release);
 	assert.deepEqual(await s1(), []);
 	// The next hour passes on the rolled-back site, and files the rollback's S1; the hour after files nothing more.
-	v.w.clock.advance(60 * 60_000);
+	await v.age(60 * 60_000);
 	const next = await v.hourly();
 	assert.deepEqual([next.failed, next.tickets.length], [[], 1]);
 	assert.deepEqual(await s1(), [r2.request]);
-	v.w.clock.advance(60 * 60_000);
+	await v.age(60 * 60_000);
 	assert.deepEqual((await v.hourly()).tickets, []);
 	assert.deepEqual(await s1(), [r2.request]);
 });
@@ -510,7 +532,7 @@ async function broken(x: Awaited<ReturnType<typeof fixed>>) {
 	const { entity, business, role } = v;
 	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
 	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
-	v.w.clock.advance(2 * 60 * 60_000);
+	await v.age(2 * 60 * 60_000);
 	await v.hourly();
 	done(await v.d.verify({ entity, ticket: x.first, by: role.qa, check: { passed: true, on: x.r1.request }, at: v.now() }));
 	const badSite = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
@@ -562,7 +584,7 @@ test("the claim: a request control expired, or a capability past its expiry by t
 	assert.equal(reason(await v.a.issue({ request: x.r1.request, at: new Date(v.w.clock.now() + 11 * 60_000).toISOString() as Instant })), "capability_expired");
 	assert.deepEqual(await v.dep.release(x.r1.cap, x.r1.action), { ok: false, reason: "not_ready" });
 	// The database's clock passed a ready request's capability expiry.
-	v.w.clock.advance(60_000);
+	await v.age(60_000);
 	const r = await v.approve({ commit: x.fix, image: "registry.office.internal/qha:fix", rollback: "qha-web--base", fixes: [x.first] });
 	await s.admin.query("update capability set issued_at = clock_timestamp() - interval '11 minutes', expires_at = clock_timestamp() - interval '1 minute' where id = $1", [r.cap.payload.capability]);
 	assert.deepEqual(await v.dep.release(r.cap, r.action), { ok: false, reason: "expired" });
@@ -601,9 +623,9 @@ test("a synthetic check failing again while its ticket is verifying keeps that t
 	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
 	assert.equal((await s.admin.query("select state from ticket where id = $1", [x.first])).rows[0].state, "verifying");
 	// The next run passes on the release. Hours later, outside its rollback window, the released site loses its price again.
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	assert.deepEqual((await v.hourly()).failed, []);
-	v.w.clock.advance(2 * 60 * 60_000);
+	await v.age(2 * 60 * 60_000);
 	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
 	const tickets = Number((await s.admin.query("select count(*) from ticket where business = $1", [business])).rows[0].count);
 	const run = await v.hourly();
@@ -621,13 +643,13 @@ test("N1: a run whose rollback throws records no synthetic_run row, so the next 
 	const { v, fix, r2 } = await broken(await fixed());
 	const { entity, business } = v;
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
-	v.w.clock.advance(50 * 60_000);
+	await v.age(50 * 60_000);
 	const at = v.now();
 	const down = releases({ pool: s.control, delivery: v.d, checks: CHECKS, rollback: async () => Promise.reject(new Error("executor unreachable")) });
 	await assert.rejects(down.hourly({ entity, at, sites: async () => [{ business, results: await v.live() }] }), /executor unreachable/);
 	assert.equal(await ranAt(business, at), 0, "the run whose rollback failed records none of its checks");
 	// The next run, 70 minutes after the release: no run checked it, so this one judges it.
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
@@ -643,7 +665,7 @@ test("N1: a run that stops after filing one check's ticket records no row, and t
 	const at = v.now();
 	await assert.rejects(releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) }).hourly({ entity, at, sites: async () => [{ business, results: await v.live() }] }), /control died/);
 	assert.equal(await ranAt(business, at), 0);
-	v.w.clock.advance(60 * 60_000);
+	await v.age(60 * 60_000);
 	const next = await v.hourly();
 	assert.deepEqual(next.failed, [`${business}/page_loads`, `${business}/checkout`]);
 	assert.equal(next.tickets.length, 1, "page_loads keeps the ticket the stopped run filed; checkout files its own");
@@ -656,7 +678,7 @@ test("N2: the live release is the latest one recorded and not rolled back, whate
 	const { entity, business, role } = v;
 	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
 	done(await v.d.ship({ entity, ticket: x.first, release: x.r1.request, at: v.now() }));
-	v.w.clock.advance(60_000);
+	await v.age(60_000);
 	assert.deepEqual((await v.hourly()).failed, []);
 	done(await v.d.verify({ entity, ticket: x.first, by: role.qa, check: { passed: true, on: x.r1.request }, at: v.now() }));
 	const badSite = { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') };
@@ -665,7 +687,7 @@ test("N2: the live release is the latest one recorded and not rolled back, whate
 	assert.equal((await v.dep.preview({ business, app: APP, commit: bad, image: "registry.office.internal/qha:bad" })).ok, true);
 	done(await v.rel.checkPreview({ entity, business, commit: bad, revision: revisionOf(APP, bad), by: role.qa, passed: true, findings: [], at: v.now() }));
 	const r2 = await v.approve({ commit: bad, image: "registry.office.internal/qha:bad", rollback: revisionOf(APP, fix), fixes: [] });
-	v.w.clock.advance(5 * 60_000);
+	await v.age(5 * 60_000);
 	// control's clock is a minute behind the executor's: the run names an instant before r2's record, and its checks see
 	// r2's site.
 	const runAt = new Date(v.w.clock.now() - 60_000).toISOString();
@@ -682,7 +704,7 @@ test("N2: a run recorded after a release checks it, even at the release's own in
 	assert.equal((await s.admin.query("select payload ->> 'at' as at from event where type = 'release.deployed' and payload ->> 'action_request' = $1", [x.r1.request])).rows[0].at, v.now(), "the run's instant is the release's");
 	assert.deepEqual((await v.hourly()).failed, []);
 	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') });
-	v.w.clock.advance(61 * 60_000);
+	await v.age(61 * 60_000);
 	const late = await v.hourly();
 	assert.deepEqual([late.failed, late.rolled_back], [[`${v.business}/checkout`], []]);
 });
@@ -733,7 +755,7 @@ test("N4: a merge request merged before its ticket was filed fixes nothing, and 
 	// An unrelated change, merged as !1 a minute before the checkout bug is found.
 	const other = await v.change({ "about.html": "<p>About</p>\n" });
 	await v.merge(1);
-	v.w.clock.advance(60_000);
+	await v.age(60_000);
 	await v.hourly();
 	const t = (await s.admin.query("select id from ticket where business = $1", [business])).rows[0].id as string;
 	done(await v.d.triage({ entity, ticket: t, by: role.qa, severity: "S1", breaks: ["checkout"], owner: role.dev, at: v.now() }));
@@ -769,7 +791,7 @@ test("a release whose switch answer is lost after the claim is recorded when its
 	});
 	assert.deepEqual(await lost.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
 	assert.equal(Number((await s.admin.query("select count(*) from event where type = 'release.deployed' and payload ->> 'action_request' = $1", [r2.request])).rows[0].count), 1);
-	v.w.clock.advance(20 * 60_000);
+	await v.age(20 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request], "a recorded release is judged and rolled back");
 
 	// A switch that never reached Container Apps: nothing is recorded, and the claim stays spent.
@@ -797,4 +819,60 @@ test("a venture the checks' port lists twice is checked once a run", async () =>
 	const results = await v.live();
 	await v.rel.hourly({ entity: v.entity, at: v.now(), sites: async () => [{ business: v.business, results }, { business: v.business, results }] });
 	assert.equal(await ranAt(v.business, v.now()), results.length);
+});
+
+// The third verifier's findings and nits (build plan PR-12e, G-60).
+
+// r1, the fix, serves and was checked two hours ago, and its site then breaks on its own; r2 is made good and released
+// while the run's checks run, after the run read its horizon. Judging r2 by r1's failures would roll a good release back
+// onto the broken one.
+async function releasedDuringRun(accountingAhead: boolean) {
+	const x = await broken(await fixed());
+	const { v, r2 } = x;
+	v.apps.sites.set("registry.office.internal/qha:bad", v.site);
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
+	// event.seq counts each chain on its own: an accounting event far ahead of the general chain, where releases are.
+	if (accountingAhead)
+		await s.admin.query(
+			"insert into event (id, chain, seq, prev_hash, hash, type, at, entity, actor, policy_version, payload) select $1, 'accounting', (select max(seq) from event) + 100000, repeat('0', 64), repeat('1', 64), (select type from event_type where accounting limit 1), now(), $2, 'fixture', (select id from policy_version where entity = $2 limit 1), '{}'::jsonb",
+			[newId("event"), v.entity],
+		);
+	const out = await v.rel.hourly({
+		entity: v.entity, at: v.now(),
+		sites: async () => {
+			const results = await v.live();
+			assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+			return [{ business: v.business, results }];
+		},
+	});
+	return { ...x, out };
+}
+
+test("A: a release recorded while a run's checks run is not judged by that run, whichever chain's seq is ahead", async () => {
+	for (const accountingAhead of [false, true]) {
+		const { v, bad, r2, out } = await releasedDuringRun(accountingAhead);
+		assert.deepEqual(out.rolled_back, [], `accounting chain ahead: ${accountingAhead}`);
+		assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+		// The next run judges r2, which now passes.
+		await v.age(10 * 60_000);
+		assert.deepEqual((await v.hourly()).rolled_back, []);
+		assert.equal((await s.admin.query("select release from synthetic_run where business = $1 order by id desc limit 1", [v.business])).rows[0].release, r2.request);
+	}
+});
+
+test("nit 1: the within-the-hour rule reads one clock, the database's, whatever instant control's run names", async () => {
+	const x = await fixed();
+	const { v } = x;
+	assert.equal((await v.dep.release(x.r1.cap, x.r1.action)).ok, true);
+	assert.deepEqual((await v.hourly()).failed, [], "a run checks r1");
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') });
+	const recordedAgo = (ago: string) => raw("update event set at = date_trunc('second', now()) - $2::interval where type = 'release.deployed' and payload ->> 'action_request' = $1", [x.r1.request, ago]);
+	// Just past the hour by the database's clock, while control's run names r1's own instant: nothing rolls back.
+	await recordedAgo("1 hour 1 second");
+	assert.deepEqual((await v.rel.hourly({ entity: v.entity, at: v.now(), sites: async () => [{ business: v.business, results: await v.live() }] })).rolled_back, []);
+	// Inside the hour by the database's clock, while control's run names an instant two hours later: r1 rolls back.
+	await recordedAgo("59 minutes");
+	const late = new Date(v.w.clock.now() + 2 * 60 * 60_000).toISOString();
+	assert.deepEqual((await v.rel.hourly({ entity: v.entity, at: late, sites: async () => [{ business: v.business, results: await v.live() }] })).rolled_back, [x.r1.request]);
+	assert.equal(v.apps.live(APP), "qha-web--base");
 });

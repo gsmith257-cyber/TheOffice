@@ -37,6 +37,9 @@ export type CheckResult = { check: string; passed: boolean; evidence: Record<str
 export type Rollback = (r: { business: string; release: string; check: string; at: string }) => Promise<{ revision: string }>;
 // The checks' port: each operating venture's site, run now.
 export type Sites = (at: string) => Promise<{ business: string; results: CheckResult[] }[]>;
+// An hourly run's start, read from the database before its checks run: the general chain's last seq and the database's
+// clock.
+type Horizon = { seq: string; now: Date };
 
 export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" | "fileIn">; checks: readonly CheckDef[]; rollback: Rollback }) {
 	const { pool } = cfg;
@@ -96,19 +99,20 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	}
 
 	// The venture's live release when the run began: its latest release.deployed by record order, up to the run's
-	// horizon, the last event recorded before its checks ran, that is not rolled back. No instant of the executor's is
-	// compared with the run's to choose it. A failure rolls it back when it is within the hour before the run or unchecked:
-	// no recorded run named it as its live release, so a missed hourly run, or a run that stopped before recording its
-	// checks, leaves it for the next run. A release a later one hid, live again after that one's rollback, is unchecked
-	// until a run names it.
-	async function liveRelease(business: string, at: string, horizon: string): Promise<{ release: string; judge: boolean } | null> {
+	// horizon, the last event of the general chain, where release events are, recorded before its checks ran, that is
+	// not rolled back. event.seq counts each chain on its own, so the horizon is that chain's. A failure rolls it back
+	// when it was recorded within the hour before the run began, by the database's clock, which stamps both, or when it
+	// is unchecked: no recorded run named it as its live release, so a missed hourly run, or a run that stopped before
+	// recording its checks, leaves it for the next run. A release a later one hid, live again after that one's rollback,
+	// is unchecked until a run names it.
+	async function liveRelease(business: string, horizon: Horizon): Promise<{ release: string; judge: boolean } | null> {
 		const r = await pool.query(
-			`select d.payload ->> 'action_request' as release, (d.payload ->> 'at')::timestamptz > $2::timestamptz - interval '1 hour'
+			`select d.payload ->> 'action_request' as release, d.at > $2::timestamptz - interval '1 hour'
 				or not exists (select from synthetic_run s where s.business = $1 and s.release = d.payload ->> 'action_request') as judge
-			from event d where d.business = $1 and d.type = 'release.deployed' and d.seq <= $3
+			from event d where d.business = $1 and d.chain = 'general' and d.type = 'release.deployed' and d.seq <= $3
 				and not exists (select from event b where b.business = $1 and b.type = 'release.rolled_back' and b.payload ->> 'action_request' = d.payload ->> 'action_request')
 			order by d.seq desc limit 1`,
-			[business, at, horizon],
+			[business, horizon.now, horizon.seq],
 		);
 		return r.rows[0] ? { release: r.rows[0].release, judge: r.rows[0].judge === true } : null;
 	}
@@ -156,7 +160,8 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	async function hourly(x: { entity: string; at: string; sites: Sites }): Promise<{ failed: string[]; rolled_back: string[]; tickets: string[] }> {
 		const out = { failed: [] as string[], rolled_back: [] as string[], tickets: [] as string[] };
 		const errors: string[] = [];
-		const horizon = String((await pool.query("select coalesce(max(seq), 0) as seq from event")).rows[0].seq);
+		const head = (await pool.query("select coalesce(max(seq), 0) as seq, now() as now from event where chain = 'general'")).rows[0];
+		const horizon: Horizon = { seq: String(head.seq), now: head.now };
 		// A venture listed twice is checked once, from its first listing, so a run rolls it back at most once.
 		const seen = new Set<string>();
 		const sites = (await x.sites(x.at)).filter((site) => !seen.has(site.business) && seen.add(site.business));
@@ -175,9 +180,9 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 	// check rolls it back, and a later failing check files or keeps its own ticket. Tickets are filed as the checks are
 	// judged, and the run's rows are recorded together at the end, so a run that stops first, its rollback refused or
 	// control down, records no check: its release stays unchecked and the next run judges it again.
-	async function checkSite(x: { entity: string; at: string; horizon: string }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
+	async function checkSite(x: { entity: string; at: string; horizon: Horizon }, site: Awaited<ReturnType<Sites>>[number], out: { failed: string[]; rolled_back: string[]; tickets: string[] }): Promise<void> {
 		out.tickets.push(...(await rollbackTickets(x.entity, site.business, x.at)).filed);
-		const live = await liveRelease(site.business, x.at, x.horizon);
+		const live = await liveRelease(site.business, x.horizon);
 		let release = live?.judge ? live.release : null;
 		const rows: { r: CheckResult; ticket: string | null; rolled: string | null }[] = [];
 		for (const r of site.results) {
