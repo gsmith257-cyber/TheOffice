@@ -369,6 +369,10 @@ const all: Mutation[] = [
 	{ name: "f2: a recovery date after the move passes", file: I, from: 'if (Date.parse(owner_recoverable_verified_at) > Date.parse(at)) throw refuse("recovery_after_move", provider);', to: "" },
 	// The third verifier's findings and surviving plants, each caught by a behaviour test.
 	{ name: "f4: a terms review's data class may be blank", file: TERMS, from: ' && x.trim() !== "")', to: ")" },
+	{ name: "f4: termsAllow takes any truthy agent use", file: TERMS, from: "d.agent_use === true", to: "Boolean(d.agent_use)" },
+	{ name: "f4: termsAllow takes commercial use unless it is false", file: TERMS, from: "d.commercial_use === true", to: "d.commercial_use !== false" },
+	{ name: "f4: termsAllow refuses an allow with conditions", file: TERMS, from: 'd.outcome !== "block"', to: 'd.outcome === "allow"' },
+	{ name: "f4: the move judges only the first new vendor before the known partners", file: I, from: "for (const p of fresh) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));\n\t\tfor (const p of pitch.partners) if (!fresh.includes(p)) inventory.push(recoverable(p, manifestOf(p), at));", to: "for (const p of fresh.slice(0, 1)) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));\n\t\tfor (const p of pitch.partners) if (!fresh.includes(p)) inventory.push(recoverable(p, manifestOf(p), at));\n\t\tfor (const p of fresh.slice(1)) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));" },
 	{ name: "f4: a terms review must list a data class", file: TERMS, from: "Array.isArray(d.data_classes) && d.data_classes.every(", to: "Array.isArray(d.data_classes) && d.data_classes.length > 0 && d.data_classes.every(" },
 ];
 

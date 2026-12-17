@@ -383,7 +383,7 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	// The terms review is a decided case of this entity that records 18's four facts, each allowing: the data classes,
 	// automated access, agent use and commercial use.
 	await refused({ packets: { [NEW]: packetOf(await termsReview(x, null)) } }, "packet_terms_not_allowed", NEW);
-	for (const found of [{ agent_use: false }, { automated_access: false }, { commercial_use: false }, { data_classes: undefined }, { data_classes: "customer_contact" }, { data_classes: [42] }, { data_classes: [""] }, { data_classes: [" "] }, { outcome: "block" }])
+	for (const found of [{ agent_use: false }, { automated_access: false }, { commercial_use: false }, { data_classes: undefined }, { data_classes: "customer_contact" }, { data_classes: [42] }, { data_classes: [""] }, { data_classes: [" "] }, { agent_use: "true" }, { commercial_use: undefined }, { outcome: "block" }])
 		await refused({ packets: { [NEW]: packetOf(await termsReview(x, { ...ALLOWS, ...found })) } }, "packet_terms_not_allowed", NEW);
 	// Another entity's review allows nothing here. Nor does a review reopened after its allow, or decided again as block:
 	// the case's state and its latest decision count.
@@ -396,15 +396,21 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	await caseTx(s.control, (c) => decideCase(c, { ...x.t.owner, tz: "UTC" }, changed, { outcome: "block", conditions: [], review_on: "2027-06-01", human: COUNSEL, ...ALLOWS }, T0));
 	await refused({ packets: { [NEW]: packetOf(changed) } }, "packet_terms_not_allowed", NEW);
 	// In spec 10's order, every new vendor's packet is judged before any partner's recovery date, here stripe's missing one.
-	assert.deepEqual(await move(x, idea, (p) => (p === "stripe" ? manifest("processor") : MANIFESTS[p])), refusal("packet_terms_not_allowed", NEW));
+	const unverified: ManifestOf = (p) => (p === "stripe" ? manifest("processor") : MANIFESTS[p]);
+	assert.deepEqual(await move(x, idea, unverified), refusal("packet_terms_not_allowed", NEW));
+	// So is the second of two new vendors, here blocked.
+	const maps = packetOf(await termsReview(x, { ...ALLOWS, outcome: "block" }), { title: "Account at the maps provider" }, { vendor: "an example maps API", manifest: { ...DRAFT, provider: "acme-maps" } });
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW, "acme-maps"], owner_minutes: 30, packets: { [NEW]: packetOf(allowed), "acme-maps": maps } }), T1));
+	ok(await decide(x, idea, m));
+	assert.deepEqual(await move(x, idea, unverified), refusal("packet_terms_not_allowed", "acme-maps"));
 	// The draft manifest passes the core schema for this partner, and only the owner's command dates its recovery.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: manifest("sendgrid") }) } }, "partner_manifest_invalid", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: recoverable(DRAFT) }) } }, "draft_claims_recovery", NEW);
 	assert.deepEqual(await stageOf(idea), { stage: "pitch", business: null });
 	// A complete packet: the venture opens, the partner with a connector keeps its date, and the new one is pending. Its
-	// terms review shares no data class with the vendor, an empty list.
-	const shared = await termsReview(x, { ...ALLOWS, data_classes: [] });
+	// terms review allows with conditions, and shares no data class with the vendor, an empty list.
+	const shared = await termsReview(x, { ...ALLOWS, outcome: "allow_with_conditions", conditions: ["no resale of the data"], data_classes: [] });
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], owner_minutes: 45, packets: { [NEW]: packetOf(shared) } }), T1));
 	ok(await decide(x, idea, m));
 	const { business } = ok(await move(x, idea));

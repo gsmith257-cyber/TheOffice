@@ -1270,6 +1270,20 @@ test("G-40 option (a): with two pitched steps from one vendor, an owner exceptio
 	ok(await w.accept(second("data-api-b")));
 });
 
+test("G-40 option (a): an owner exception that changes any field of the pitched step but its id and needs is refused, and one with other needs is accepted", async () => {
+	const w = await pitchedWorld();
+	const edits: [string, (d: Step) => void][] = [
+		["title", (d) => (d.title = "Another account")],
+		["creates", (d) => (d.creates = { kind: "account", name: "another account" })],
+		["teardown", (d) => (d.teardown = "leave the account open")],
+		["owner_role", (d) => (d.owner_role = "controller")],
+		// It keeps the vendor's name and names another provider.
+		["provider", (d) => (d.packet.manifest = { provider: "data-api-b" })],
+	];
+	for (const [field, edit] of edits) assert.deepEqual(await w.accept((p) => edit(step(p, "data_account") as Step)), refusedAt("data_account", "pitch_packet_mismatch"), field);
+	ok(await w.accept((p) => (step(p, "data_account").needs = ["repo"])));
+});
+
 test("G-40 option (a): a venture's plan carries each pitched step once", async () => {
 	const w = await pitchedWorld();
 	// The same step again under another id would open a second owner exception for one account.
