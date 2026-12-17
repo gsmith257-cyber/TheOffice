@@ -1345,3 +1345,117 @@ test("SF2: a revision write refused as a suffix conflict, made after the preview
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
+
+// SF3: what leaves a write in flight, and what settles only its own rows.
+
+// r2 released and c3 built, not previewed; `arm` stands in front of the fake Container Apps for c3's preview.
+async function previewOverR2(arm: (v: Awaited<ReturnType<typeof venture>>, rev: string, fake: ReturnType<typeof armOf>) => ReturnType<typeof armOf>) {
+	const { v, bad, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const rev = revisionOf(APP, c3.commit);
+	return { v, bad, c3, rev, dep: deployerOf(v, v.w.glSend, undefined, { arm: arm(v, rev, armOf(v)) }) };
+}
+// The app is held: no release.write_failed, the hourly rollback of r2 is refused and sends nothing, and r2 serves.
+async function stillHeld(v: Awaited<ReturnType<typeof venture>>, bad: string) {
+	assert.deepEqual(await writeFailed(v.business), []);
+	const sent = v.switches();
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.switches(), sent);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+}
+
+for (const [write, key] of [["revision", "revision"], ["label", "preview"]] as const)
+	test(`SF3: a ${write} write the provider applies and answers 400 stays in flight`, async () => {
+		const { v, bad, c3, rev, dep } = await previewOverR2((_, rev, arm) => async (c) => (c.key === `${rev}:${key}` ? arm(c).then(() => Promise.reject(new ArmError(400, "InvalidParameterValue"))) : arm(c)));
+		await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), /400/);
+		if (write === "revision") assert.ok(v.apps.apps.get(APP)!.revisions.some((x) => x.name === rev && x.image === c3.image), "the revision write landed");
+		else assert.equal(v.apps.apps.get(APP)!.labels.get("preview"), rev, "the label write landed");
+		await stillHeld(v, bad);
+	});
+
+test("SF3: a refused revision write whose read-back fails stays in flight", async () => {
+	let reads = true;
+	const { v, bad, c3, dep } = await previewOverR2((_, rev, arm) => async (c) => {
+		if (c.key === `${rev}:revision`) return ((reads = false), Promise.reject(new ArmError(400, "InvalidParameterValue")));
+		if (!reads && c.operation === "revisions.list") return ((reads = true), Promise.reject(new NoResponse("timeout")));
+		return arm(c);
+	});
+	await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), /400/);
+	await stillHeld(v, bad);
+});
+
+test("SF3: a revision write answered 500 stays in flight", async () => {
+	const { v, bad, c3, dep } = await previewOverR2((_, rev, arm) => async (c) => (c.key === `${rev}:revision` ? Promise.reject(new ArmError(500, "InternalServerError")) : arm(c)));
+	await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), /500/);
+	await stillHeld(v, bad);
+});
+
+// r2's switch fails as `fail` answers it, with r1 live inside the hour and failing its checks: the switch stays in
+// flight, its request gets no receipt, and the hourly run, which would roll r1 back, is refused.
+async function switchStaysInFlight(fail: (arm: ReturnType<typeof armOf>) => ReturnType<typeof armOf>, status: RegExp) {
+	const { v, fix, r1, r2 } = await broken(await fixed());
+	await raw("update event set at = now() - interval '30 minutes' where type = 'release.deployed' and payload ->> 'action_request' = $1", [r1.request]);
+	await assert.rejects(deployerOf(v, v.w.glSend, undefined, { arm: fail(armOf(v)) }).release(r2.cap, r2.action), status);
+	assert.deepEqual(await writeFailed(v.business), []);
+	assert.deepEqual((await s.admin.query("select count(*)::int as n from receipt where action_request = $1", [r2.request])).rows, [{ n: 0 }]);
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') });
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+}
+
+test("SF3: a refused switch whose read-back fails stays in flight, and its request is not failed", async () => {
+	let reads = true;
+	await switchStaysInFlight((arm) => async (c) => {
+		if (c.operation === "app.update") return ((reads = false), Promise.reject(new ArmError(400, "ContainerAppInvalidTraffic")));
+		if (!reads && c.operation === "revisions.list") return ((reads = true), Promise.reject(new NoResponse("timeout")));
+		return arm(c);
+	}, /400/);
+});
+
+test("SF3: a switch answered 503 stays in flight", async () => {
+	await switchStaysInFlight((arm) => async (c) => (c.operation === "app.update" ? Promise.reject(new ArmError(503, "ServiceUnavailable")) : arm(c)), /503/);
+});
+
+test("SF3: a run's refused write settles only its own rows, not a later run's lost write of the same preview", async () => {
+	const { v, bad, c3, rev } = await previewOverR2((_, __, arm) => arm);
+	await assert.rejects(refusing(v, [`${rev}:preview`]).preview({ business: v.business, app: APP, ...c3 }), /400/);
+	assert.equal((await writeFailed(v.business)).length, 1);
+	const arm = armOf(v);
+	const lost = deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (c.key === `${rev}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
+	const sent = v.switches();
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.switches(), sent);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+});
+
+test("SF3: one preview's refused write does not settle another preview's lost write", async () => {
+	const { v, bad, c3, rev, dep } = await previewOverR2((_, rev, arm) => async (c) => (c.key === `${rev}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)));
+	await assert.rejects(dep.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
+	// Even past the landing bound, c3's rows wait for an outcome of c3: c4's preview is refused release_in_flight before
+	// any write, and a refused write of c4 records its own outcome only.
+	await agePreview(v.business, rev, LANDING_S + 3);
+	const c4 = await goodCommit(v, "c4", false);
+	assert.deepEqual(await v.dep.preview({ business: v.business, app: APP, ...c4 }), { ok: false, reason: "release_in_flight" });
+	await deliveryRecord({ pool: executor, entity: v.entity })({ type: "release.write_failed", business: v.business, payload: { app: APP, preview: revisionOf(APP, c4.commit), run: "c4-run", operation: "app.update", call_sha256: "x", status: 400, at: v.now() } });
+	const sent = v.switches();
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.switches(), sent);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+});
+
+test("SF3: a preview's release.write_failed does not settle a release's switch whose answer was lost", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	const c3 = await goodCommit(v, "c3");
+	// c4's revision write is refused and settled as release.write_failed.
+	const c4 = await goodCommit(v, "c4", false);
+	await assert.rejects(refusing(v, [`${revisionOf(APP, c4.commit)}:revision`]).preview({ business: v.business, app: APP, ...c4 }), /400/);
+	assert.equal((await writeFailed(v.business)).length, 1);
+	// r2's switch answer is lost and its revision does not serve: its row has no outcome.
+	const arm = armOf(v);
+	await assert.rejects(deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (c.key === r2.cap.payload.idempotency_key ? Promise.reject(new NoResponse("timeout")) : arm(c)) }).release(r2.cap, r2.action), NoResponse);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	// A release r4 of c3 is still refused while r2's switch is in flight.
+	assert.equal(reason(await v.a.submit({ requester: v.role.dev, task: v.task, draft: v.draft({ ...c3, rollback: revisionOf(APP, fix), fixes: [] }), at: v.now() })), "release_in_flight");
+});
