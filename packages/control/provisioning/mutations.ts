@@ -113,17 +113,38 @@ const all: Mutation[] = [
 	{ name: "a step's term starts on the day it registers", file: CONTROL, from: "renewsAfter(await firstDayOf(c, sub), step.min_term_months, today)", to: "addMonths(today, termMonths(step.min_term_months))" },
 	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
 	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
+	// G-40 option (a): a venture's owner exception carries the packet its idea's latest pitch carried for that vendor.
+	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (false) return refuse(" },
+	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "matches.filter((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "matches.filter((x) => isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet))))" },
+	{ name: "f3: a step is the pitched partner's only by its vendor's name", file: CONTROL, from: ' || (typeof provider(x) === "string" && provider(x) === provider(s))', to: "" },
+	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: "if (!(await termsAllow(pool, entity, s.packet!.terms_case)))", to: "if (false)" },
+	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of exceptions)\n\t\t\tif (!(await termsAllow", to: "for (const s of exceptions.slice(-1))\n\t\t\tif (!(await termsAllow" },
+	{ name: "f3: a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions) {\n\t\t\tconst matches", to: "for (const s of exceptions.slice(0, 1)) {\n\t\t\tconst matches" },
+	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
+	{ name: "f3: the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
+	// The third verifier's findings and surviving plants, each caught by a behaviour test.
+	{ name: "f4: an owner exception must equal every pitched step it matches", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (same.length < matches.length) return refuse(" },
+	{ name: "f4: an owner exception matching two pitched steps passes unchecked", file: CONTROL, from: "if (!matches.length) continue;", to: "if (matches.length !== 1) continue;" },
+	{ name: "f4: a venture's plan may carry a pitched step twice", file: CONTROL, from: "const once = same.find((x) => !carriedOnce.has(x));", to: "const once = same[0];" },
+	{ name: "f4: the compare reads only the packet, owner minutes and setup cost", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));", to: "const carried = ({ packet, owner_minutes, setup_cents }: ProvisioningStep) => JSON.parse(JSON.stringify({ packet, owner_minutes, setup_cents }));" },
+	{ name: "f4: the compare skips the step's title, role, creates and teardown", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, needs: _n, title: _t, owner_role: _r, creates: _c, teardown: _d, ...rest }: ProvisioningStep)" },
+	{ name: "f4: the compare also holds the step's needs", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, ...rest }: ProvisioningStep)" },
+	{ name: "f4: a step matches a pitched step only by its provider", file: CONTROL, from: 'x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s))', to: 'typeof provider(x) === "string" && provider(x) === provider(s)' },
+	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !(await storedAs(pool))?.same ?", to: "const exceptions = business ?" },
+	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "const exceptions = business && !(await storedAs(pool))?.same ?", to: "const exceptions = business && !(await storedAs(pool)) ?" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the files they read.
+// The packages the tests import, with each package's node_modules linked to the original, and the files they read. The
+// terms reviews' compliance cases load the compliance checks, which load the mail connector, the executor and the
+// playbooks.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-provisioning-mutant-"));
-	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	for (const p of ["core", "db", "control", "runner", "console", "connectors", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", "runner", "console", "executor", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	for (const d of ["spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	for (const d of ["spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 

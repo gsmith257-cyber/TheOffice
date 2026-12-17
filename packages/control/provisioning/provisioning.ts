@@ -6,6 +6,7 @@
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 // A call into another module that opens its own transaction (infra.submit, treasury's release) runs outside ours.
+import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { above } from "../../core/accountability/followups.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
@@ -19,6 +20,7 @@ import type { Category } from "../../core/treasury/policy.ts";
 import { type CompanyRoles, LATEST_DECISION, orgOf } from "../accountability/accountability.ts";
 import type { Infra } from "../infra/infra.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
+import { termsAllow } from "../research/terms.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { monthDay, monthlyCents, treasury, within } from "../treasury/treasury.ts";
 
@@ -123,9 +125,38 @@ export function provisioning(cfg: Config) {
 			if (!role) return refuse("unknown_role");
 			roles.set(title, role);
 		}
+		// G-40 option (a): the move into Incubate checked the onboarding packet the venture's idea's latest pitch carried for
+		// each new vendor (packages/control/research/incubate.ts). A plan's owner exception matches a pitched step by its
+		// vendor's name or by the provider its draft manifest names, and is equal to a pitched step it matches in everything
+		// but the plan's own id and needs.
+		const pitched: ProvisioningStep[] = Object.values((business && (await pool.query("select p.packets from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0]?.packets) ?? {});
+		const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));
+		const provider = (x: ProvisioningStep): unknown => (x.packet as { manifest?: { provider?: unknown } } | undefined)?.manifest?.provider;
+		const pitchedFor = (s: ProvisioningStep, x: ProvisioningStep) => x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s));
+		// The plan stored under this business and label, if any, and whether it is this same plan. A retry of a stored plan
+		// skips these checks, which it passed when stored: a terms case reopened since then must not refuse the retry that
+		// opens what a crash left unopened.
+		const storedAs = async (c: pg.Pool | pg.ClientBase): Promise<{ id: ProvisioningPlanId; same: boolean } | undefined> =>
+			(await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];
+		const exceptions = business && !(await storedAs(pool))?.same ? body.steps.filter((s) => s.kind === "owner_exception") : [];
+		// A pitched step is carried once: a second copy would open a second owner exception for one account.
+		const carriedOnce = new Set<ProvisioningStep>();
+		for (const s of exceptions) {
+			const matches = pitched.filter((x) => pitchedFor(s, x));
+			if (!matches.length) continue;
+			const same = matches.filter((x) => isDeepStrictEqual(carried(x), carried(s)));
+			if (!same.length) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });
+			const once = same.find((x) => !carriedOnce.has(x));
+			if (!once) return refuse("pitched_step_repeated", { problems: [{ step: s.id, code: "pitched_step_repeated" }] });
+			carriedOnce.add(once);
+		}
+		// Every owner exception of a venture's plan cites a terms review that allows its packet, by the move into Incubate's
+		// own check, so a step that renames its vendor away from the pitch still needs one.
+		for (const s of exceptions)
+			if (!(await termsAllow(pool, entity, s.packet!.terms_case))) return refuse("packet_terms_not_allowed", { problems: [{ step: s.id, code: "packet_terms_not_allowed" }] });
 		const t = totals(body, cfg.limits);
 		const id = await tx(async (c): Promise<ProvisioningPlanId | null> => {
-			const stored = (await c.query("select id, body = $4::jsonb as same from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3", [entity, business, body.id, JSON.stringify(body)])).rows[0];
+			const stored = await storedAs(c);
 			if (stored) return stored.same ? stored.id : null;
 			const id = newId("provisioning_plan") as ProvisioningPlanId;
 			await c.query("insert into provisioning_plan (id, business, entity, label, body, accepted_at) values ($1, $2, $3, $4, $5, $6)", [id, business, entity, body.id, JSON.stringify(body), r.at]);

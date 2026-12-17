@@ -25,7 +25,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | Table | Inserted by | Updated by |
 |---|---|---|
 | `entity` | `control`, on the owner's command | nobody |
-| `business` | `control`, when the CEO signs a funded pitch | `control`, only `state`, through the business lifecycle |
+| `business` | `control`, when the CEO moves a funded pitch into Incubate | `control`, only `state`, through the business lifecycle |
 | `environment` | `control`, when a business is incubated | nobody |
 | `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
 | `role` | `control` | nobody. A role is a stable identity. |
@@ -110,7 +110,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
 | `metric` | `control`, until PR-15b's metric registry fills it | nobody |
 | `metric_reading` | `control` | nobody. A correction is a later reading. |
-| `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason` and `owner_minutes_override`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) and when the CEO overrides its owner-time estimate |
+| `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason`, `owner_minutes_override` and `business`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages), when the CEO overrides its owner-time estimate, and when it moves into Incubate and names the venture it opened |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
 | `followup_action` | `control`, when the follow-up's holder or the role above records a typed action | nobody |
@@ -134,6 +134,11 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `owner_capital_limit` | `control`, only `entity`, `field`, `value`, `set_by`, `title`, `set_at`, `reason` and `document`, when the owner's signed change or the CEO's change of a G-18 limit passes its checks. A trigger refuses a setter that is not the owner or the CEO as itself, and an owner's row that is not the document the owner signed, set at its `signed_at`, later than the field's last owner row and at most five minutes past the clock. The database cannot check the signature, so `control` reads an owner's row only while it verifies, and holds a field whose latest owner row does not for the owner to sign again. | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `owner_capital_proposal` | `control`, only `entity`, `business`, `forecast`, `commitment_cents`, `loss_cents`, `venture_committed_cents`, `portfolio_committed_cents`, `concentration`, `downside_limit_cents`, `downside_source`, `concentration_limit_bps`, `concentration_source`, `purpose`, `stop_condition`, `proposed_by` and `proposed_at`, when the CEO's proposal of more owner cash passes G-18. A trigger checks the option, the committed capital, `proposed_at` at most five minutes past the clock, and that each limit it records is the one in force with its source: the owner's latest value, else the CEO's, else the default, which must equal the field's `owner_capital_default` row. | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `owner_capital_default` | the migration runner, from `ventures.owner_capital` in `spec/policy/operating.launch.json`, on every run | the migration runner |
+| `pitch` | `control`, when the Research lead files a pitch for an idea in Pitch | nobody |
+| `funding_challenge` | `control`, when the independent reviewer challenges a pitch (G-28) | nobody |
+| `funding_decision` | `control`, when the CEO signs a pitch fund, defer, retest or decline, with the capital memo's forecast and, for a material decision, its challenger | nobody |
+| `readiness_review` | `control`, when Compliance or the Controller reviews a physical pitch's readiness plan (G-59) | nobody |
+| `recovery_inventory` | `control`, in the transaction that moves a funded idea into Incubate, from each partner's checked manifest | nobody |
 
 ## Untrusted input
 
@@ -179,7 +184,7 @@ Every provider account is created by the owner. This rule closes the path where 
 - The account's login and recovery email is an owner-held address outside every agent's mailbox scope.
 - The owner enrolls MFA with a passkey or hardware key, and keeps recovery codes in an owner-controlled password manager with offline recovery.
 - Agents get API tokens or OAuth app grants, scoped to one business, and nothing else.
-- The account directory records, for each account: provider, business, the owner login, the machine identity, the recovery email, the renewal date, the vault reference and `owner_recoverable_verified_at`. An account without that date cannot back a live connector.
+- The account directory records, for each account: provider, business, the owner login, the machine identity, the recovery email, the renewal date, the vault reference and `owner_recoverable_verified_at`. An account without that date cannot back a live connector. Open: no per-account directory table exists yet. A connector's manifest carries the entry per provider, and the `launched` guard counts a venture's pending partner as verified once the venture has a live connector at that provider, which G-24 allows only with the date ([funding and incubation](10-research-and-ventures.md#funding-and-incubation)).
 - If a later milestone automates vendor signup, the signup ends by moving the login and recovery email to an owner address and enrolling owner MFA. Until both are verified, the account is flagged not owner-recoverable.
 
 ## Microsoft 365 isolation

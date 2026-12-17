@@ -3,7 +3,8 @@
 Build plan PR-15: the import of R-01 memos, idea stage moves, experiment registration with its forecast and loss cap,
 and the capital review memo, from [research and ventures](../../../docs/spec/10-research-and-ventures.md). Build plan
 PR-15c: the [research team](#the-research-team)'s records and the Simulate stage. Migrations `0026_research.sql` and
-`0034_research_team.sql` hold the rows.
+`0034_research_team.sql` hold the rows, and `0041_incubate.sql` the [pitch, the funding decision and the move into
+Incubate](#funding-and-incubation).
 
 | File | Holds |
 |---|---|
@@ -14,6 +15,8 @@ PR-15c: the [research team](#the-research-team)'s records and the Simulate stage
 | `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18), and `capitalOption`, which reads a venture's option in its latest filed memo from the forecast archive for G-18's limits |
 | `team-fixture.ts` | the team and its hires for database tests, and a helper that takes an idea through Simulate |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
+| `incubate.ts` | on Postgres: the pitch, its challenge, the funding decision, the readiness reviews and `incubate` (G-40) |
+| `terms.ts` | `termsAllow`: whether an onboarding packet's terms review allows it, for `incubate` and provisioning's `accept` |
 
 ```sh
 pnpm --filter @theoffice/control-research test       # tsc, the power port against the script, the memo format, the ranking
@@ -164,3 +167,30 @@ by subject. Then, keeping the order, it marks an
 option whose commitment, added to the unmarked options above it, exceeds free cash (`exceeds_free_cash`), and a new
 venture past `loop.wip.live_pilots` (`live_pilot_limit`). `fileCapitalMemo` appends the computed memo as `capital.memo`
 and archives each option's cases as a forecast.
+
+## Funding and incubation
+
+`incubate.ts` takes an idea from Pitch into Incubate, as
+[funding and incubation](../../../docs/spec/10-research-and-ventures.md#funding-and-incubation) says. The Research lead
+files the pitch (`filePitch`): the venture's name, `stack_budget_cents`, the offer's kind, the providers its bill of
+materials names as `partners`, the launch's other `owner_minutes`, each new vendor's onboarding packet as `packets`, and a
+physical pitch's readiness plan with its six parts. The independent reviewer
+challenges it (`challengePitch`), Compliance and the Controller review a physical pitch's plan (`reviewReadiness`), the
+CEO decides it (`decideFunding`) and moves it (`incubate`). `filePitch`, `challengePitch` and `decideFunding` parse raw
+input and refuse an unknown field (`unknown_field`); `reviewReadiness` and `incubate` take typed arguments. Each refuses
+an idea not in Pitch (`wrong_stage`), and works on the idea's latest pitch, so a new pitch needs its own challenge, reviews and
+decision. Every row is inserted once, and no role may update or delete one.
+
+| Rule | Enforced by |
+|---|---|
+| The CEO decides, citing the memo (G-40) | `decideFunding`: only the CEO (`not_permitted`), on a pitch (`no_pitch`), against the entity's latest `capital.memo` (`stale_memo`), which must hold an option for the idea (`not_in_memo`). The option's commitment is the tranche, and the decision names the option's `capital` forecast, so every decision has its forecast without archiving another |
+| The stack fits the tranche | `decideFunding` refuses a fund whose pitch's `stack_budget_cents` exceeds the tranche (`stack_over_tranche`) |
+| A material fund has its challenge (G-28) | `fundingIsMaterial` in core: a tranche above `challenge.funding_share_of_limit_basis_bps` of the limit basis from the last treasury review. `decideFunding` then refuses without a named challenger whose challenge is on this pitch (`challenge_missing`, which also covers a challenger of another title, who cannot have filed one), and a challenge by the pitch's filer (`challenger_is_proposer`) or by the CEO (`challenger_is_approver`), from core's `challengeRefusal`. `challengePitch` refuses evidence delivered after the conclusion, the proposer's route where two exist, and a second challenge by the same reviewer. The database refuses a material decision with no challenger, one whose challenger filed no challenge on its pitch, and a material one that is not a fund |
+| A decline archives the idea | `decideFunding` archives it with the reason, in the same transaction. Fund, defer and retest leave it in Pitch |
+| Into Incubate only when funded | `incubate` refuses with no decision on the latest pitch (`no_funding_decision`), and when the latest is not a fund (`not_funded`, naming it) |
+| One live pilot | `incubate` counts incubating ventures that are not research ventures against `loop.wip.live_pilots` (`stage_full`) |
+| Physical goods need both reviews (G-59) | `incubate` refuses unless the latest review by each of Compliance and the Controller approved the plan (`readiness_unapproved`, naming the title). `reviewReadiness` refuses a pitch that is not physical (`not_physical`) |
+| The recovery inventory | `incubate` refuses a pitch with no partner (`no_recovery_inventory`). Its caller passes `manifestOf`, which returns the manifest a partner's connector ships, or nothing for a vendor the company has never used. A partner with a connector needs a manifest that passes the core schema for it (`partner_manifest_invalid`) with `owner_recoverable_verified_at` (`partner_unrecoverable`), dated no later than the move (`recovery_after_move`). Each partner becomes a `recovery_inventory` row |
+| A new vendor's onboarding packet (option (a)) | The pitch's `packets` hold, by partner, the owner exception step of a provisioning plan (PR-12g's `ProvisioningStep`, parsed by `parsePlan` at filing). `incubate` refuses a partner with no connector and no owner exception packet (`partner_no_packet`), a packet missing a part of 18's that PR-12g's check does not cover (`incomplete_packet`, naming `<partner>.plan`, `quoted_on`, `why_new`, `manifest` or `verify`), any problem PR-12g's `check` finds in the packets, such as `incomplete_packet`, `owner_minutes_over_cap` (the cap less the pitch's `owner_minutes`) or `over_stack_budget` (against `stack_budget_cents`, at the treasury's forecast horizon), a terms case that is not a decided case of the entity whose latest decision is not `block`, lists its `data_classes` as names that are not blank (an empty list when the vendor receives none), and allows `automated_access`, `agent_use` and `commercial_use`, spec 18's four facts (`termsAllow` in `terms.ts`; `packet_terms_not_allowed`), a draft manifest that fails the core schema or names another provider (`partner_manifest_invalid`), and one that claims a recovery date (`draft_claims_recovery`). The partner's row is pending, with a null `verified_at`, and the venture's `launched` move waits for it ([ventures](../ventures/README.md#guards-and-their-records)). Every owner exception of the venture's provisioning plan that names the vendor or the draft manifest's provider must be equal, apart from its id and needs, to a pitched step it matches, or [provisioning](../provisioning/README.md)'s `accept` refuses it (`pitch_packet_mismatch`), and the plan carries each pitched step once (`pitched_step_repeated`). `accept` also refuses a venture plan's owner exception whose terms case fails this terms check, `termsAllow` (`packet_terms_not_allowed`). Open: the per-account directory ([security](../../../docs/spec/07-security.md)) |
+| The tranche ceiling | `incubate` refuses a tranche above the pilot envelope (`tranche_over_pilot`), the CEO's limit for a tranche, and sets the tranche as the venture's `tranche` ceiling through the treasury's `within` |
+| One creation path | `incubate` opens the venture with `openVenture` in [ventures](../ventures/README.md), through the lifecycle's funded row, refusing under a hold. The database refuses a business `control` inserts without that transition and an idea in Incubate that names it, and an idea in Incubate or Scale that names no business |

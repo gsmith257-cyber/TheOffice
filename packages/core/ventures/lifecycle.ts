@@ -35,7 +35,7 @@ export type VentureEvent = (typeof VENTURE_EVENTS)[number];
 // A role title that may sign a move. `control` is the automatic trigger, which no role decides.
 export type Title = "ceo" | "director" | "gm" | "controller" | "compliance" | "control";
 // What control checks from records before a move; each guard's refusal is its own reason.
-export type Guard = "first_paid_order" | "launch_tested" | "wind_down_approved" | "watch_evaluation" | "in_band" | "recovery" | "exit_met" | "closed_commercially" | "closed_financially";
+export type Guard = "first_paid_order" | "launch_tested" | "wind_down_approved" | "watch_evaluation" | "in_band" | "recovery" | "exit_met" | "closed_commercially" | "closed_financially" | "partners_recoverable";
 
 // Who signs a move, as pairs: the decider (`by`) holds the first title, and the verifier (`verifiedBy`) the second, or
 // there is no verifier when it is null.
@@ -56,8 +56,8 @@ const VERIFIED: Signers = [["gm", "director"]];
 const WIND_DOWN = ["wind_down_approved"] as const;
 
 const ROWS: readonly VentureRow[] = [
-		row("none", "funded", "incubating", alone("ceo"), [], "the CEO signs a funded pitch; Incubate creates the business"),
-		row("incubating", "launched", "operating", VERIFIED, ["first_paid_order", "launch_tested"], "a paid order, and checkout, fulfillment, support and refund each tested"),
+		row("none", "funded", "incubating", alone("ceo"), [], "the CEO moves a funded pitch into Incubate, which creates the business"),
+		row("incubating", "launched", "operating", VERIFIED, ["partners_recoverable", "first_paid_order", "launch_tested"], "every partner in the recovery inventory verified owner-recoverable, a paid order, and checkout, fulfillment, support and refund each tested"),
 		row("incubating", "pilot_failed", "winding_down", alone("ceo"), WIND_DOWN, "an approved venture.wind_down, after its challenge"),
 		row("operating", "watch_triggered", "watch", alone("control"), ["watch_evaluation"], "control's evaluation returned watch"),
 		row("watch", "recovered", "operating", alone("director"), ["in_band"], "the next sufficiently sampled window is back inside the band"),
@@ -85,23 +85,25 @@ export type MoveRefusal =
 	| "out_of_band"
 	| "no_recovery"
 	| "exit_not_met"
+	| "partner_unrecoverable"
 	| CloseProblem;
 export type CloseProblem = "live_checkout" | "live_campaign" | "live_subscription" | "notice_missing" | "dispute_window_open" | "holdback_open" | "refund_open" | "suspense_open" | "live_connector";
 
-export const rowOf = (from: VentureState, event: VentureEvent): VentureRow | undefined => ROWS.find((r) => r.from === from && r.event === event);
+export const rowOf = (from: VentureState | "none", event: VentureEvent): VentureRow | undefined => ROWS.find((r) => r.from === from && r.event === event);
 
 // The checks in order: the move exists, its decider and verifier sign as a pair of the row's, no hold stops it, and
 // each guard passed. A guard control did not compute refuses the move, so a guard added to a row cannot pass
 // unchecked. `by` and `verifiedBy` are the titles of the roles that signed, with the CEO standing as director while the
-// venture is in the CEO pool (docs/spec/04-authority.md).
+// venture is in the CEO pool (docs/spec/04-authority.md). From `none`, the funded row opens a venture: research's move
+// into Incubate decides it before the business exists.
 export type Signed = { by: readonly Title[]; verifiedBy?: readonly Title[] };
 export function decide(
-	from: VentureState,
+	from: VentureState | "none",
 	event: VentureEvent,
 	x: Signed & { held: boolean; guards: Partial<Record<Guard, MoveRefusal | null>> },
 ): { ok: true; to: VentureState } | { ok: false; reason: MoveRefusal } {
 	const r = rowOf(from, event);
-	if (!r || r.from === "none") return { ok: false, reason: "no_transition" };
+	if (!r) return { ok: false, reason: "no_transition" };
 	if (!r.signers.some(([by, verifier]) => x.by.includes(by) && (verifier === null ? !x.verifiedBy : !!x.verifiedBy?.includes(verifier)))) return { ok: false, reason: "not_decider" };
 	// docs/spec/03-domain-model.md#holds: a venture under a business hold can still move to winding_down.
 	if (x.held && r.to !== "winding_down") return { ok: false, reason: "held" };
