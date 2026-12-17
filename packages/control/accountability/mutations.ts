@@ -124,15 +124,17 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-accountability-mutant-"));
-	// audit: the console's harness reads transcripts through packages/audit since PR-09c.
-	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	// audit: the console's harness reads transcripts through packages/audit since PR-09c. executor: the m365-mail
+	// connector, which the provisioning suite loads, imports packages/executor/connector.ts.
+	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
 	// Every package the copy holds, so a package added above gets its node_modules too.
 	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
-	for (const d of ["spec", "docs/spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	// playbooks: the provisioning suite reads playbooks/fixtures.json.
+	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 
