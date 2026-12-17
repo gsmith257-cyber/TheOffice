@@ -1,6 +1,29 @@
-# Rehearsal clock
+# Nightly rehearsal
 
-The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) runs a synthetic venture's whole life on a compressed clock. `clock.ts` is that clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows.
+The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) runs a synthetic venture's whole life on a compressed clock, build plan PR-17. [The runbook](../docs/runbooks/rehearsal.md) says how to run a night, read its report, rerun a red one and what the deploy gate means.
+
+## Files
+
+| File | Does |
+|---|---|
+| `run.ts` | the driver: starts the mains as child processes, jumps the clock only when nothing is in flight, and walks the steps. The night's script table and the mains' wrappers land when PR-17's lanes are combined; until then it exits 2. |
+| `clock.ts` | the offset clock every process and Postgres share, below |
+| `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
+| `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
+| `job.ts` | runs one task of the audit job against the night's database, file store and clock |
+| `fetch.ts` | `fakeFetch`, the night's network: sends each provider host's requests to its in-process fake through the real transports, logs each request, and fails a host with no fake as a network error |
+| `customers.ts` | the four synthetic customers and their script by virtual day |
+| `policy.ts`, `policy.json` | the rehearsal's operating policy: the launch policy with a 7-day dispute window. `node rehearsal/policy.ts --write` regenerates the JSON. |
+| `drills/` | the stop, restore, tamper, unexplained-effect, write-once and canary drills, each a pure `judge` over its evidence plus the steps that gather it |
+| `report.ts` | writes `report.json` and `report.md`, every string redacted first |
+| `gate.ts` | the deploy gate: passes only for a green night on `main` that tested the commit being deployed |
+| `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
+| `checks/` | PR-12e's hourly synthetic checks and the fixture site the night serves, with [their own README](checks/README.md) |
+| `test/stub-main.ts` | a stand-in process for the driver's tests |
+
+## The clock
+
+`clock.ts` is the night's clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows.
 
 ## How it works
 
@@ -49,4 +72,4 @@ Limits:
 
 ## Tests
 
-`node --test rehearsal/clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree.
+`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `node rehearsal/plants.ts` plants 18 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.

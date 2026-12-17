@@ -1,0 +1,85 @@
+// The rehearsal's plants: break one assertion at a time in a temporary copy of rehearsal/ and check that its tests fail,
+// naming a test. A drill whose assertion can break without a failing test would let a bad night pass.
+//   node rehearsal/plants.ts [name ...]
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { caught, failsSuite, failure, judged } from "../packages/core/mutants.ts";
+
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+const ROOT = join(HERE, "..");
+
+// [name, file under rehearsal/, text, replacement, the test file that must fail]
+export const PLANTS: [string, string, string, string, string][] = [
+	["stop: any call after the stop passes", "drills/stop.ts", "calls.filter((c) => !STOP_RUNBOOK.has(c.kind))", "calls.filter(() => false)", "drills/drills.test.ts"],
+	["stop: a request with no row passes", "drills/stop.ts", "if (requests.length > runbook.length)", "if (false)", "drills/drills.test.ts"],
+	["restore: a changed row passes", "drills/restore.ts", "else if (!same(back, x))", "else if (false)", "drills/drills.test.ts"],
+	["restore: frozen writes pass", "drills/restore.ts", "if (r.frozen) failures.push", "if (false) failures.push", "drills/drills.test.ts"],
+	["tamper: no hold passes", "drills/tamper.ts", "if (broken && !hold)", "if (false)", "drills/drills.test.ts"],
+	["tamper: a break anywhere passes", "drills/tamper.ts", " && Number(e.payload.seq) === r.seq", "", "drills/drills.test.ts"],
+	["effect.unexplained: a late record passes", "drills/unexplained.ts", "> DAY", "> 30 * DAY", "drills/drills.test.ts"],
+	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
+	["canary: a hit passes", "drills/canary.ts", "hits.map((h) => `the ${h.canary}", "hits.filter(() => false).map((h) => `the ${h.canary}", "drills/drills.test.ts"],
+	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
+	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
+	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],
+	["report: a failed drill leaves the night green", "report.ts", "[...n.steps, ...n.drills].every(", "[...n.steps].every(", "report.test.ts"],
+	["report: evidence skips the redactor", "report.ts", 'if (typeof v === "string") return redact(v, "store") as T;', 'if (typeof v === "string") return v as T;', "report.test.ts"],
+	["gate: a night on another commit passes", "gate.ts", "if (night.head_sha !== commit) return", "if (false) return", "gate.test.ts"],
+	["gate: a red night passes", "gate.ts", 'if (night.conclusion !== "success") return', "if (false) return", "gate.test.ts"],
+	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
+	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
+];
+
+// A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
+	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
+	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks"]) symlinkSync(join(ROOT, n), join(dir, n));
+	return dir;
+}
+
+function run(dir: string, test: string) {
+	const env = { ...process.env };
+	delete env.NODE_TEST_CONTEXT;
+	const r = spawnSync(process.execPath, ["--test", "--experimental-test-isolation=none", test], { cwd: join(dir, "rehearsal"), encoding: "utf8", timeout: 120_000, env });
+	return r.status === 0 && !r.signal ? null : failure({ stdout: r.stdout, stderr: r.stderr, signal: r.signal, code: r.status });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const only = new Set(process.argv.slice(2));
+	const dir = copy();
+	const lines: string[] = [];
+	try {
+		for (const test of new Set(PLANTS.map((p) => p[4]))) {
+			const base = run(dir, test);
+			if (base) throw new Error(`the unplanted ${test} fails: ${base.text}`);
+		}
+		for (const [name, file, from, to, test] of PLANTS) {
+			if (only.size && !only.has(name)) continue;
+			const path = join(dir, "rehearsal", file);
+			const source = readFileSync(path, "utf8");
+			const n = source.split(from).length - 1;
+			if (n !== 1) {
+				lines.push(`BROKEN ${name}: its text is in ${file} ${n} times`);
+				continue;
+			}
+			writeFileSync(path, source.replace(from, to));
+			try {
+				const f = await judged(async () => run(dir, test));
+				lines.push(f ? caught(name, f) : `FAIL ${name}: ${test} still passes`);
+			} finally {
+				writeFileSync(path, source);
+			}
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	for (const l of lines) console.log(l);
+	const bad = lines.filter(failsSuite).length;
+	console.log(`${lines.length - bad} of ${lines.length} plants fail the tests`);
+	process.exitCode = bad ? 1 : 0;
+}

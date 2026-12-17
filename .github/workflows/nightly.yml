@@ -1,0 +1,158 @@
+name: nightly
+
+# The nightly rehearsal (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal) and the database-backed
+# mutation suites that ci.yml does not run. docs/runbooks/rehearsal.md says how to read a night and rerun a red one.
+# No secret and no write permission: the night runs on fakes, and `rehearsal/gate.ts` reads these runs with the
+# deploy job's own token.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "rehearsal/**"
+      - ".github/workflows/nightly.yml"
+
+permissions:
+  contents: read
+  actions: read
+
+# A newer run waits for the running one. A night is never cancelled part way, because its report is the gate's evidence.
+concurrency:
+  group: nightly-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 22.23.5
+
+jobs:
+  rehearsal:
+    name: Rehearsal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Allow the simulation sandbox's unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      # The brain worker's wheels are for CPython 3.13 (packages/brain/requirements.txt).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install the brain worker's Python dependencies, Faiss among them
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+      - name: Build the rehearsal's Postgres image and print its libfaketime's sha256
+        run: |
+          docker build --progress=plain -t office-rehearsal-pg rehearsal/postgres
+          docker run --rm --entrypoint sha256sum office-rehearsal-pg /usr/local/lib/faketime/libfaketime.so.1
+      # Idle, so the driver runs initdb, pg_ctl and pg_basebackup in it with `docker exec`. The night's folder is mounted at
+      # the same path inside, so the offset file and the cluster's folder have one name on both sides.
+      - name: Start the image idle on the host network
+        run: |
+          mkdir -p "$RUNNER_TEMP/night"
+          docker run -d --name office-rehearsal-pg --network host -v "$RUNNER_TEMP/night:$RUNNER_TEMP/night" --entrypoint sleep office-rehearsal-pg infinity
+          docker exec office-rehearsal-pg install -d -o postgres -g postgres "$RUNNER_TEMP/night/pg"
+      - name: Run the night
+        env:
+          REHEARSAL_PG_EXEC: docker exec -u postgres office-rehearsal-pg
+          REHEARSAL_PG_DIR: ${{ runner.temp }}/night/pg
+          REHEARSAL_PG_PORT: "55432"
+          REHEARSAL_FAKETIME: /usr/local/lib/faketime/libfaketime.so.1
+          OFFICE_CLOCK_FILE: ${{ runner.temp }}/night/offset
+          REHEARSAL_OUT: ${{ github.workspace }}/rehearsal-out
+          BRAIN_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          PYTHONDONTWRITEBYTECODE: "1"
+          COMMIT: ${{ github.sha }}
+        run: pnpm --filter @theoffice/rehearsal rehearse
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: rehearsal-out-${{ github.run_id }}-${{ github.run_attempt }}
+          path: rehearsal-out/
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Write the night's table to the job summary
+        if: always()
+        run: |
+          if [ -f rehearsal-out/report.md ]; then
+            cat rehearsal-out/report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The night wrote no report. Read the Run the night step's log and the rehearsal-out artifact, if there is one." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
+  # from minutes to hours, so they run here and not on every pull request. The caps are estimates with room to spare.
+  suites:
+    name: Mutations ${{ matrix.suite }}
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: packages/executor/mutations.ts
+            minutes: 90
+          - suite: packages/control/accountability/mutations.ts
+            minutes: 90
+          - suite: packages/control/delivery/mutations.ts
+            minutes: 60
+          - suite: packages/control/improvement/mutations.ts
+            minutes: 60
+          - suite: packages/control/infra/mutations.ts
+            minutes: 60
+          - suite: packages/control/ledger/mutations.ts
+            minutes: 90
+          - suite: packages/control/library/mutations.ts
+            minutes: 90
+          - suite: packages/control/provisioning/mutations.ts
+            minutes: 120
+          - suite: packages/control/research/mutations.ts
+            minutes: 300
+          - suite: packages/control/staffing/mutations.ts
+            minutes: 120
+          - suite: packages/control/treasury/mutations.ts
+            minutes: 60
+          - suite: packages/core/infra/mutations.ts
+            minutes: 30
+          - suite: packages/core/tasks/mutations.ts
+            minutes: 30
+    services:
+      postgres:
+        image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+        env:
+          POSTGRES_DB: office
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d office"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/office
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - name: Allow the simulation sandbox's unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - run: pnpm db:migrate
+      - run: node ${{ matrix.suite }}

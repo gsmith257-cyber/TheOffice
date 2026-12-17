@@ -1,0 +1,20 @@
+# The rehearsal's Postgres: the pinned image of .github/workflows/ci.yml with libfaketime 0.9.10 built from source
+# without its sleep wrappers (rehearsal/README.md says why the packaged library breaks lock_timeout and
+# statement_timeout), and WAL archived for the restore drill. Untested until CI builds it: builders have no Docker.
+FROM postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657 AS build
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+# Debian's orig tarball, the same bytes as Ubuntu's (sha256 from its .dsc, checked 17 December 2026).
+RUN curl -fsSLo faketime.tar.gz https://deb.debian.org/debian/pool/main/f/faketime/faketime_0.9.10.orig.tar.gz \
+	&& echo "729ad33b9c750a50d9c68e97b90499680a74afd1568d859c574c0fe56fe7947f  faketime.tar.gz" | sha256sum -c - \
+	&& tar -xzf faketime.tar.gz \
+	&& make -C "$(ls -d /src/*/src)" FAKETIME_COMPILE_CFLAGS=-UFAKE_SLEEP \
+	&& cp "$(ls -d /src/*/src)/libfaketime.so.1" /src/libfaketime.so.1 \
+	&& sha256sum /src/libfaketime.so.1
+
+FROM postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+COPY --from=build /src/libfaketime.so.1 /usr/local/lib/faketime/libfaketime.so.1
+# Every cluster initdb makes in this image archives its WAL. The driver passes the same settings on the command line.
+RUN mkdir -p /var/lib/postgresql/archive && chown postgres:postgres /var/lib/postgresql/archive \
+	&& printf "%s\n" "wal_level = replica" "archive_mode = on" "archive_command = 'test ! -f /var/lib/postgresql/archive/%f && cp %p /var/lib/postgresql/archive/%f'" \
+		>> /usr/share/postgresql/postgresql.conf.sample
