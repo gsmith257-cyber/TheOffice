@@ -163,6 +163,7 @@ test("a commit message's trailers carry the write, so the replay can rebuild its
 	assert.deepEqual(errors(messageOf({ ...w, business: bizB })), ["Business is malformed"], "the business is the path's");
 	const notARow = ["Type, Act, From, To and Actor are not one row of the lifecycle"];
 	assert.deepEqual(errors(messageOf({ ...w, actor: newId("role") })), notARow, "expire is control's act, with no actor");
+	for (const actor of [null, newId("role")]) assert.deepEqual(errors(messageOf({ ...w, actor, act: "contest", to: "contested" })), [], "a contest is a verifier's or the sweep's");
 	assert.deepEqual(errors(messageOf({ ...w, from: "proposed" })), notARow);
 	assert.deepEqual(errors(messageOf({ ...w, type: "claim.proposed" })), notARow);
 });

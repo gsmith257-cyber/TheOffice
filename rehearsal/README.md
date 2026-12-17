@@ -1,0 +1,52 @@
+# Rehearsal clock
+
+The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) runs a synthetic venture's whole life on a compressed clock. `clock.ts` is that clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows.
+
+## How it works
+
+The offset lives in one file, in libfaketime's relative form, such as `+86400s`.
+
+- Postgres runs with the file preloaded through libfaketime, so `now()`, `clock_timestamp()`, triggers and the commit timestamps in WAL all read virtual time.
+- Each Node process calls `offsetClock(file)`. `nowMs()` reads the file on every call, so every process agrees with Postgres and with each other.
+- The driver calls `advanceTo(t)` to jump. It writes the larger offset with a rename, then wakes this process's sleepers and `every` timers due by `t`, earliest first. Other processes watch the file's folder and wake their own.
+- `loopClock(c)` and `executorClock(c)` adapt the clock to the loop's and the executor's clock types.
+
+Start Postgres with these variables. Do not restart it to jump.
+
+```sh
+LD_PRELOAD=/usr/local/lib/faketime/libfaketime.so.1
+FAKETIME_TIMESTAMP_FILE=/path/to/offset
+FAKETIME_NO_CACHE=1
+DONT_FAKE_MONOTONIC=1
+```
+
+## libfaketime must be built without its sleep wrappers
+
+Use libfaketime 0.9.10, built from Debian's `faketime_0.9.10.orig.tar.gz` (sha256 `729ad33b9c750a50d9c68e97b90499680a74afd1568d859c574c0fe56fe7947f`) with `make -C src FAKETIME_COMPILE_CFLAGS=-UFAKE_SLEEP`.
+
+Do not use the packaged library from Ubuntu or Debian. It wraps `epoll_wait` and turns faking off for the length of the call. Postgres's `SIGALRM` handler runs during that call, reads real time, and re-arms the next alarm about one offset away. So `lock_timeout` and `statement_timeout` never fire while a backend waits on a lock. On 17 December 2026 both timeouts fired at 5.01 s under the source build and with no preload, but not under the package.
+
+The CI image builds the library in a stage `FROM` the pinned `postgres:16.15` image of `.github/workflows/ci.yml`, checks the tarball's sha256, and copies `libfaketime.so.1` into the final image.
+
+## Measured limits
+
+Measured on 17 December 2026 on Postgres 16 in the builder container.
+
+| Check | Result |
+|---|---|
+| Open session after a jump | `now()` and `clock_timestamp()` follow within 10 ms. No restart, same backend. `now()` stays at its transaction's start, as usual. |
+| Jumps of 1 and 30 days | Checkpoints, autovacuum and WAL archiving go on with no error. Migrations apply. |
+| `append_event` across jumps | `seq`, `prev_hash` and `hash` stay valid per chain, and `at` follows virtual time. |
+| A trigger reading `now()` | Sees virtual time. |
+| `pg_basebackup` and recovery | A base backup at virtual time, then recovery with a virtual `recovery_target_time`, stops at the target and promotes. |
+| Cost | A faked time call takes about 1.8 µs. 1,000 `append_event` calls take 331 ms. A jump and the next read take 14 ms. |
+
+Limits:
+
+- Jump only when no statement is running. A `lock_timeout` or `statement_timeout` armed before a jump fires at the backend's next alarm after it: at 1.03 s instead of 5 s in the test.
+- Restore under the same offset file. `restore_events()` refuses an event stamped after `clock_timestamp()`, and events stamped in virtual time are in the real future.
+- Real timers in other processes keep their real delays until the folder watch wakes them. A process without `offsetClock` sleeps in real time.
+
+## Tests
+
+`node --test rehearsal/clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree.

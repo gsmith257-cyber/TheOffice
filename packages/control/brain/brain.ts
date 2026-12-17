@@ -6,6 +6,7 @@
 // Reads check the caller's scopes here: a search passes the worker only the scopes the caller may read, and every
 // result's file is read again at the head and checked again, with core's isCurrentClaim for current retrieval.
 import { createHash } from "node:crypto";
+import { posix } from "node:path";
 import type pg from "pg";
 import { CLAIM_STATUSES, type Claim, type ClaimStatus } from "../../core/authority/citation.ts";
 import { type BusinessId, type LegalEntityId, type MemoryClaimId, newId, parseId, type RoleId, ulid } from "../../core/ids.ts";
@@ -165,8 +166,8 @@ export function writeOf(message: string): { ok: true; value: Write } | { ok: fal
 		to: field("To", isStatus),
 	} as Write;
 	if (errors.length) return { ok: false, errors };
-	const row = w.act === "propose" ? { type: "claim.proposed", from: [null], to: "proposed", actor: true } : { type: "claim.transitioned", from: ACTS[w.act].from, to: ACTS[w.act].to, actor: ACTS[w.act].by === "verifier" };
-	const fits = w.type === row.type && (row.from as readonly (ClaimStatus | null)[]).includes(w.from) && w.to === row.to && (w.actor !== null) === row.actor;
+	const row = w.act === "propose" ? { type: "claim.proposed", from: [null], to: "proposed", by: ["verifier"] } : { type: "claim.transitioned", ...ACTS[w.act] };
+	const fits = w.type === row.type && (row.from as readonly (ClaimStatus | null)[]).includes(w.from) && w.to === row.to && (row.by as readonly string[]).includes(w.actor === null ? "control" : "verifier");
 	return fits ? { ok: true, value: w } : { ok: false, errors: ["Type, Act, From, To and Actor are not one row of the lifecycle"] };
 }
 
@@ -185,6 +186,16 @@ const refuse = (reason: Refusal, errors?: string[]): never => {
 	throw new Refused(reason, errors);
 };
 const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+// The claim paths a body's Markdown links name, relative to the claim's directory. A link that leaves the brain or names
+// no claim path, such as a web address, is not the brain's to check.
+export function linksOf(path: string, body: string): string[] {
+	const out = new Set<string>();
+	for (const [, target = ""] of body.matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)) {
+		const p = posix.normalize(posix.join(parentOf(path), target));
+		if (!p.startsWith("../") && parseClaimPath(p)) out.add(p);
+	}
+	return [...out];
+}
 const readmePath = (d: string) => (d ? `${d}/README.md` : "README.md");
 const isClaimFile = (p: string) => parseClaimPath(p) !== null;
 
@@ -230,6 +241,7 @@ export function brain(cfg: Config) {
 		return role && r && isTitle(r.name) ? { role, title: r.name, business: r.business } : null;
 	}
 	const readerOf = async (role: RoleId): Promise<Reader> => (await roleOf(role)) ?? refuse("unknown_role");
+	const citing = async (claim: MemoryClaimId): Promise<string[]> => (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim])).rows.map((r) => r.decision as string);
 	// The business of a claim's author, for the grants that hold per claim (claim.ts). An unknown author has none. The
 	// query runs for a missing claim too, so refusing a missing claim takes the steps refusing a hidden one does.
 	const authorOf = async (c: ClaimFile | undefined): Promise<Author> => ({ business: (await roleOf(c?.author))?.business ?? null });
@@ -307,6 +319,16 @@ export function brain(cfg: Config) {
 		}
 	}
 	const append = (w: Write, commit: string) => appendEvent(w.event, w.type, w.business, payloadOf(w, commit), w.actor);
+	// Counts each claim that current retrieval returned, on the UTC day of `at`, for the weekly re-verification sample
+	// (cycles.ts). Historical reads are reviews, not retrievals, and are not counted.
+	async function retrieved(claims: readonly MemoryClaimId[], at: Instant): Promise<void> {
+		if (!claims.length) return;
+		await pool.query(
+			`insert into claim_retrieval (entity, claim, day, retrievals) select $1, c, $2::date, 1 from unnest($3::text[]) c
+			on conflict (entity, claim, day) do update set retrievals = claim_retrieval.retrievals + 1`,
+			[entity, dayOf(at), claims],
+		);
+	}
 	// A malformed commit's alert id is a function of the entity and the commit, so it is appended once however many
 	// replays find the commit.
 	const alertId = (commit: string) => {
@@ -383,8 +405,9 @@ export function brain(cfg: Config) {
 		if (!found || !scope || (reader && !shows(reader, scope, found.claim, author))) return refuse("unknown_claim");
 		const { path, claim } = found;
 		const rule = ACTS[m.act];
-		if (rule.by === "verifier" && !(reader && mayVerify(reader, scope, author))) refuse("not_verifier");
-		if (!(rule.from as readonly ClaimStatus[]).includes(claim.status) || (rule.by === "control" && (reader !== null || isCurrent(claim, m.at)))) refuse("wrong_state");
+		const by: readonly string[] = rule.by;
+		if (reader && by.includes("verifier") && !mayVerify(reader, scope, author)) refuse("not_verifier");
+		if (!(rule.from as readonly ClaimStatus[]).includes(claim.status) || !by.includes(reader ? "verifier" : "control") || (m.act === "expire" && isCurrent(claim, m.at))) refuse("wrong_state");
 		if (reader?.role === claim.author) refuse("author_verifies");
 		const next: ClaimFile = { ...claim, status: rule.to };
 		if (m.act === "verify" || m.act === "revalidate") {
@@ -453,6 +476,36 @@ export function brain(cfg: Config) {
 				}
 				return out;
 			}),
+		// The monthly sweep (09, review windows). A current claim that a current claim of its scope supersedes is
+		// contradicted: control moves it to contested, one commit each, and lists the decisions that cite it. A link from a
+		// current claim's body to a claim path of the brain that holds no current claim is stale. Whether two claims' texts
+		// contradict stays a reviewer's judgment (15, rules that stay judgment), which contests through `transition`.
+		sweep: (at: Instant) =>
+			serial(async () => {
+				const { byId } = await claimIndex(await snapshot());
+				const current = [...byId.values()].filter((x) => isCurrent(x.claim, at));
+				const contested: { claim: MemoryClaimId; path: string; by: MemoryClaimId; commit: string; cited_by: string[] }[] = [];
+				for (const newer of current) {
+					const older = newer.claim.supersedes ? byId.get(newer.claim.supersedes) : undefined;
+					if (!older || older.claim.scope !== newer.claim.scope || !isCurrent(older.claim, at)) continue;
+					// A claim another instance moved first comes back refused, and the next sweep looks again.
+					const r = await retried(() => transitionIn({ role: null, claim: older.claim.id, act: "contest", at }));
+					if (r.ok) contested.push({ claim: older.claim.id, path: older.path, by: newer.claim.id, commit: r.value.commit, cited_by: await citing(older.claim.id) });
+				}
+				// Links are read after the contests, so a link to a claim this sweep contested is stale too.
+				const now = (await claimIndex(await snapshot())).byPath;
+				const stale = [...now.values()]
+					.filter((x) => isCurrent(x.claim, at))
+					.flatMap((x) =>
+						linksOf(x.path, x.claim.body)
+							.filter((link) => {
+								const target = now.get(link);
+								return !target || !isCurrent(target.claim, at);
+							})
+							.map((link) => ({ claim: x.claim.id, path: x.path, link })),
+					);
+				return { contested, stale };
+			}),
 		// Returns the event ids it appended and the malformed commits it raised an alert for.
 		replay: () => serial(replayIn),
 		// A library item's card, which control renders from the item's database rows (build plan PR-13a). The scan runs on
@@ -505,8 +558,8 @@ export function brain(cfg: Config) {
 				if (!found || !shows(reader, where.scope, found.claim, author)) return refuse(perClaim ? "forbidden_scope" : "unknown_claim");
 				const { claim } = found;
 				if (c.mode !== "historical" && !isCurrent(claim, c.at)) refuse("not_current");
-				const cited = (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim.id])).rows.map((r) => r.decision as string);
-				return { path: c.path, claim, cited_by: cited };
+				if (c.mode !== "historical") await retrieved([claim.id], c.at);
+				return { path: c.path, claim, cited_by: await citing(claim.id) };
 			}),
 		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`. The
 		// worker returns a proposed claim only from a scope the caller verifies, or one the caller wrote, so a hidden
@@ -542,8 +595,9 @@ export function brain(cfg: Config) {
 					if (!shows(reader, scope, claim)) return [];
 					seen.add(h.path);
 					return [{ claim: claim.id, path: h.path, title: claim.title, description: claim.description, status: claim.status, passage: h.passage, score: h.score }];
-				});
-				return { hits: hits.slice(0, c.limit), refused };
+				}).slice(0, c.limit);
+				if (current) await retrieved(hits.map((h) => h.claim), c.at);
+				return { hits, refused };
 			}),
 		// authority's ClaimSource (G-29): the claims with these ids, at the head.
 		claims: async (ids: readonly MemoryClaimId[]): Promise<Map<MemoryClaimId, Claim>> => {

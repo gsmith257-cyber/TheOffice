@@ -206,17 +206,18 @@ export function parseClaim(text: string): Parsed {
 // change the text. A file with any is refused.
 export const scan = (text: string): string[] => RULES.filter((r) => redact(text, "store", [r]) !== text).map((r) => r.name);
 
-// The lifecycle (03, memory claim lifecycle). "verifier" acts need a designated verifier of the scope who is not the
-// claim's author; "control" acts are control's own jobs.
+// The lifecycle (03, memory claim lifecycle), with who may make each move. A "verifier" is a designated verifier of the
+// scope who is not the claim's author; "control" is control's own job: the daily expire, and the monthly sweep's contest
+// of a claim that a current claim of its scope supersedes (cycles.ts).
 export const ACTS = {
-	verify: { from: ["proposed"], to: "verified", by: "verifier" },
-	reject: { from: ["proposed"], to: "rejected", by: "verifier" },
-	contest: { from: ["verified"], to: "contested", by: "verifier" },
-	expire: { from: ["verified"], to: "expired", by: "control" },
-	revalidate: { from: ["contested", "expired"], to: "verified", by: "verifier" },
-	supersede: { from: ["contested", "expired"], to: "superseded", by: "verifier" },
-	withdraw: { from: ["verified", "contested", "expired"], to: "withdrawn", by: "verifier" },
-} as const satisfies Record<string, { from: readonly ClaimStatus[]; to: ClaimStatus; by: "verifier" | "control" }>;
+	verify: { from: ["proposed"], to: "verified", by: ["verifier"] },
+	reject: { from: ["proposed"], to: "rejected", by: ["verifier"] },
+	contest: { from: ["verified"], to: "contested", by: ["verifier", "control"] },
+	expire: { from: ["verified"], to: "expired", by: ["control"] },
+	revalidate: { from: ["contested", "expired"], to: "verified", by: ["verifier"] },
+	supersede: { from: ["contested", "expired"], to: "superseded", by: ["verifier"] },
+	withdraw: { from: ["verified", "contested", "expired"], to: "withdrawn", by: ["verifier"] },
+} as const satisfies Record<string, { from: readonly ClaimStatus[]; to: ClaimStatus; by: readonly ("verifier" | "control")[] }>;
 export type Act = keyof typeof ACTS;
 export const isAct = (v: unknown): v is Act => typeof v === "string" && Object.hasOwn(ACTS, v);
 
