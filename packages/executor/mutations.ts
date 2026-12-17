@@ -1,0 +1,105 @@
+// Plant one PR-17 executor defect at a time in a copy of the repository, and check that the test named for it fails.
+// `--check` only checks that each target text appears once. Arguments, if any, run only the mutations whose names
+// contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/executor/mutations.ts [--check] [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged } from "../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../..", import.meta.url));
+const SUITES = {
+	vault: ["packages/executor/vault.unit.test.ts"],
+};
+type Suite = keyof typeof SUITES;
+// The file is a path from the repository's root. `catches` is the name of the test that must fail.
+type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
+const m = (name: string, file: string, from: string, to: string, suite: Suite, catches: string): Mutation => ({ name, file, from, to, suite, catches });
+const VAULT = "packages/executor/vault.ts";
+
+const all: Mutation[] = [
+	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
+	m("Key Vault accepts another environment's credential", VAULT, "return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);", "return { ref, environment: environment as Environment, secret: body.value };", "vault", "Key Vault refuses another environment's credential and an untagged secret"),
+	m("the file vault reads another scope's secret", VAULT, "x?.connector === connector && x.ref === ref", "x?.ref === ref", "vault", "the file vault returns a scope's secret with its environment tag"),
+];
+
+// The repository without its git data, with each node_modules folder linked to the original's.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "executor-mutant-"));
+	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
+	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
+	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
+	return dir;
+}
+
+// What failed, or null when every suite passes. The runs are capped in time, since a kill is not a catch.
+async function suites(dir: string, names: readonly Suite[]): Promise<Failure | null> {
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", "--test-timeout=120000", ...names.flatMap((n) => SUITES[n])], { cwd: dir, env: process.env, maxBuffer: 1 << 26, timeout: 15 * 60_000 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+function planted(x: Mutation): string {
+	const source = readFileSync(join(repo, x.file), "utf8");
+	const count = source.split(x.from).length - 1;
+	if (count !== 1) throw new Error(`the target text appears ${count} times in ${x.file}, not once`);
+	return source.replace(x.from, () => x.to);
+}
+
+async function mutant(x: Mutation): Promise<string> {
+	let source: string;
+	try {
+		source = planted(x);
+	} catch (e) {
+		return `FAIL ${x.name}: ${(e as Error).message}`;
+	}
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, x.file), source);
+		const failed = await judged(() => suites(dir, [x.suite]));
+		if (!failed) return `FAIL ${x.name}: the tests still pass`;
+		if (!failed.broken && !failed.text.split("; ").includes(x.catches)) return `FAIL ${x.name}: "${x.catches}" passed, and only ${failed.text} failed`;
+		return caught(x.name, failed);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const args = process.argv.slice(2);
+const check = args.includes("--check");
+const names = args.filter((a) => a !== "--check");
+const mutations = names.length ? all.filter((x) => names.some((n) => x.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+if (check) {
+	const bad = mutations.flatMap((x) => {
+		try {
+			planted(x);
+			return [];
+		} catch (e) {
+			return [`FAIL ${x.name}: ${(e as Error).message}`];
+		}
+	});
+	console.log(bad.length ? bad.join("\n") : `all ${mutations.length} targets appear once`);
+	process.exit(bad.length ? 1 : 0);
+}
+const baseline = copy();
+const broken = await suites(baseline, [...new Set(mutations.map((x) => x.suite))]).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken.text}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const x of mutations) console.log((lines[lines.length] = await mutant(x)));
+const survived = lines.filter(failsSuite).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

@@ -28,7 +28,8 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
-import { type Credential, credentialProblem } from "./credential.ts";
+import { credentialProblem } from "./credential.ts";
+import type { Vault } from "./vault.ts";
 
 export type Config = {
 	pool: pg.Pool;
@@ -38,9 +39,8 @@ export type Config = {
 	controlKey: KeyObject;
 	// One adapter per provider, from signed connector bundles.
 	adapters: ReadonlyMap<string, Adapter>;
-	// The business's vault scope, or the treasury vault scope for a `treasury/` reference. A secret stays in this
-	// process's memory.
-	vault: (connector: ConnectorId, ref: string) => Promise<Credential>;
+	// The connector's vault scope (vault.ts). A secret stays in this process's memory.
+	vault: Vault;
 	transport: Transport;
 	clock: Clock;
 	// The pause between lookups while a lost request may still land, and how many unanswered lookups after the
