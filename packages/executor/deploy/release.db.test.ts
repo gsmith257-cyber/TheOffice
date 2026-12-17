@@ -1327,7 +1327,36 @@ test("SF1: a rerun whose write is refused and did nothing settles a lost run's r
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-const previewRows =async (business: string, revision: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and business = $1 and payload ->> 'preview' = $2", [business, revision])).rows[0].count);
+// Whether another run of the preview `revision` is held, with that preview's rows stamped `secs` before the database's
+// clock truncated to the second, as append_event stamps event.at. The stamp and the check share one transaction, so
+// both read one now().
+async function rerunHeldAt(business: string, revision: string, secs: number): Promise<boolean> {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query("update event set at = date_trunc('second', now()) - make_interval(secs => $3) where business = $1 and type = 'provider.called' and payload ->> 'preview' = $2", [business, revision, secs]);
+		return (await c.query("select app_in_flight($1, $2, null, $3, 'another-run') as busy", [business, APP, revision])).rows[0].busy;
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+}
+
+test("SF1: a row stamped a whole landing bound ago may hold a write sent less than the bound ago, so it still holds a rerun", async () => {
+	const v = await venture();
+	const c3 = await goodCommit(v, "c3", false);
+	const rev = revisionOf(APP, c3.commit);
+	const arm = armOf(v);
+	const lost = deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (c.key === `${rev}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
+	// Stamped LANDING_S whole seconds ago, the row's write went out up to a second after its stamp, so less than the bound
+	// ago: it may still land. Stamped a second earlier, it cannot.
+	assert.equal(await rerunHeldAt(v.business, rev, LANDING_S), true);
+	assert.equal(await rerunHeldAt(v.business, rev, LANDING_S + 1), false);
+});
+
+const previewRows = async (business: string, revision: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and business = $1 and payload ->> 'preview' = $2", [business, revision])).rows[0].count);
 
 test("SF2: a preview of a commit whose revision exists with another image is refused by name, with no row and no write, and the rollback goes", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
