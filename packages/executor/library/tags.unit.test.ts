@@ -200,7 +200,8 @@ test("a library tree or file is read only at a commit id and with the library to
 	// request.
 	const file = (path: string): Request => ({ ...raw("GET", `/api/v4/projects/${enc("library/site-starter")}/repository/files/${enc(path)}/raw`), query: { ref: "a".repeat(40) } });
 	check(file("src/index.html"), null, cfg, "platform/gitlab-library-token");
-	for (const path of ["../../x", "/etc/passwd", "src/./a", "src//a", "src/", "src\\a", "%2e%2e/x", "a\0b"]) assert.throws(() => check(file(path), null, cfg, "platform/gitlab-library-token"), /a library file's path/, JSON.stringify(path));
+	// "%41" is sent as "%2541": decoded once it still holds "%", decoded twice it would read "A".
+	for (const path of ["../../x", "/etc/passwd", "src/./a", "src//a", "src/", "src\\a", "%2e%2e/x", "%41", "a\0b"]) assert.throws(() => check(file(path), null, cfg, "platform/gitlab-library-token"), /a library file's path/, JSON.stringify(path));
 	assert.throws(() => check({ ...file("x"), path: `/api/v4/projects/${enc("library/site-starter")}/repository/files/%E0%A4%A/raw` }, null, cfg, "platform/gitlab-library-token"), /a library file's path/);
 	assert.deepEqual(gl.received, []);
 });
