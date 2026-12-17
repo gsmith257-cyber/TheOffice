@@ -4,7 +4,8 @@
 
 | File | Does |
 |---|---|
-| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge\|close`, one scheduled run each, under one advisory lock. It prints a JSON line per outcome. |
+| `job.ts` | the entry: `node packages/audit/job.ts segments\|verify\|reconcile\|purge\|close`, one scheduled run each, and `restore`, run once by hand after a point-in-time restore, all under one advisory lock. It prints a JSON line per outcome. Production's store is `azureStore`; with `OFFICE_ENV=development` it is `fileStore` under `AUDIT_STORE_DIR`, and `OFFICE_CLOCK_FILE` puts the job on the rehearsal's clock. |
+| `restore.ts` | after a point-in-time restore: freeze writes, rebuild each chain's lost events from the segments past its head through `restore_events()`, verify each chain against its segments, and only then clear the freeze, whose trigger verifies the log again. A chain that does not verify leaves writes frozen. |
 | `close.ts` | the monthly close archive: the ledger's export of each closed period, until a close package producer replaces it at `closeArchive` |
 | `trail.ts` | segments, verification and the general chain's purge |
 | `verify.ts` | `spec/audit/chain.ts`'s `verify`, read in pages from the database and the store |
