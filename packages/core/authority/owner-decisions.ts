@@ -4,7 +4,7 @@ import type { Parsed } from "../parse.ts";
 import type { OwnerKeys } from "./owner-key.ts";
 import { verifyDocument } from "./signed.ts";
 
-export const OWNER_DECISION_IDS = ["O-1", "O-2", "O-3", "O-4", "O-5", "O-6", "O-7", "O-8", "O-9", "O-10", "O-11", "O-12", "O-13", "O-14", "O-15", "O-16", "O-17", "O-18", "O-19", "O-20", "O-21"] as const;
+export const OWNER_DECISION_IDS = ["O-1", "O-2", "O-3", "O-4", "O-5", "O-6", "O-7", "O-8", "O-9", "O-10", "O-11", "O-12", "O-13", "O-14", "O-15", "O-16", "O-17", "O-18", "O-19", "O-20", "O-21", "O-22"] as const;
 export type OwnerDecisionId = (typeof OWNER_DECISION_IDS)[number];
 
 declare const dateBrand: unique symbol;
