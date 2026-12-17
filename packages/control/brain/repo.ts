@@ -3,7 +3,7 @@
 // half-written: a crash before the ref moves leaves only unreachable objects, and a crash after it leaves a commit whose
 // event the replay appends.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -111,6 +111,31 @@ export function repo(dir: string) {
 				if (now === commit) return commit;
 				if (now !== parent || /cannot lock ref/.test(moved.err)) return null;
 				throw new Error(`git update-ref exited ${moved.code}: ${moved.err.slice(0, 300)}`);
+			} finally {
+				rmSync(tmp, { recursive: true, force: true });
+			}
+		},
+		// A git bundle of the branch with every object it reaches, and the commit it holds as the branch's tip.
+		async bundle(): Promise<{ commit: string; body: Buffer }> {
+			const tmp = mkdtempSync(join(tmpdir(), "brain-bundle-"));
+			const file = join(tmp, "brain.bundle");
+			try {
+				await git(["bundle", "create", "--quiet", file, BRANCH]);
+				const tip = (await git(["bundle", "list-heads", file, BRANCH])).out.trim().split(" ")[0] ?? "";
+				return { commit: tip, body: readFileSync(file) };
+			} finally {
+				rmSync(tmp, { recursive: true, force: true });
+			}
+		},
+		// A new bare repository here whose branch is the bundle's: the brain half of the restore drill (07, backups).
+		async unbundle(body: Buffer): Promise<string | null> {
+			const tmp = mkdtempSync(join(tmpdir(), "brain-bundle-"));
+			const file = join(tmp, "brain.bundle");
+			try {
+				writeFileSync(file, body);
+				await this.init();
+				await git(["fetch", "--quiet", file, `${BRANCH}:${BRANCH}`]);
+				return this.head();
 			} finally {
 				rmSync(tmp, { recursive: true, force: true });
 			}
