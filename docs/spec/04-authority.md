@@ -9,7 +9,7 @@ Roles are data, not code. A role is a stable identity with delegations. Each job
 | Role | Instances | Active at launch | Notes |
 |---|---|---|---|
 | Owner | 1 human | yes | Charter, capital, accounts, policy, emergency stop, every human-only act |
-| CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. |
+| CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. Sets [G-18](10-research-and-ventures.md#additional-owner-capital)'s downside and concentration limits, and the owner's value overrides the CEO's, by the owner's decision of 12 December 2026, [O-22](01-charter.md#owner-decisions): "set one for G-18 and allow it to be configured by me and the CEO, mine overrides CEO." Those limits are not the policy the owner alone changes. |
 | Director | 0 | no | The owner activates the role, on the CEO's recommendation, when three ventures run or when GM reviews miss their deadlines two weeks in a row. |
 | Research lead | 1 | yes | Runs the pipeline and the research team: creatives, market researchers, pattern analysts, quant analysts and simulation analysts. See [the research team](10-research-and-ventures.md#the-research-team). |
 | GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |

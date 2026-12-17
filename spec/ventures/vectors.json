@@ -13,7 +13,9 @@
 		"owner_capital": {
 			"min_customers": 5,
 			"min_days": 60,
-			"min_orders": 30
+			"min_orders": 30,
+			"downside_limit_cents": 50000,
+			"concentration_limit_bps": 6000
 		}
 	},
 	"scenarios": [

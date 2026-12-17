@@ -10,7 +10,7 @@ import { type CapabilityPayload, signCapability, verifyCapability } from "./capa
 import { type Challenge, challengeRefusal, requiresChallenge } from "./challenge.ts";
 import { isCurrentClaim } from "./citation.ts";
 import type { Digest } from "./digest.ts";
-import { type IsoDay, OWNER_DECISION_IDS, type OwnerDecisions, startRefusals, undefinedOwnerDecisionIds, verifyOwnerDecisions } from "./owner-decisions.ts";
+import { type IsoDay, OWNER_DECISION_IDS, type OwnerDecisions, parseOwnerDecisions, startRefusals, undefinedOwnerDecisionIds, verifyOwnerDecisions } from "./owner-decisions.ts";
 import { signDocument } from "./signed.ts";
 
 const at = (s: string) => s as Instant;
@@ -83,7 +83,7 @@ test("G-31: starting production with O-7 unset exits with owner_decision_missing
 	const signed = verifyOwnerDecisions(text, { key: keys.publicKey, passkeys: [] });
 	assert.ok(signed.ok);
 	assert.deepEqual(startRefusals(signed.value.decisions, day("2026-12-01")), ["owner_decision_missing:O-7"]);
-	assert.deepEqual(startRefusals(allDecided("2026-12-01"), day("2026-12-01")).length, 21, "every decision past its review date");
+	assert.deepEqual(startRefusals(allDecided("2026-12-01"), day("2026-12-01")).length, 22, "every decision past its review date");
 	assert.deepEqual(startRefusals(allDecided(), day("2026-12-01")), []);
 	assert.equal(verifyOwnerDecisions(text, { key: other.publicKey, passkeys: [] }).ok, false, "signed by someone else");
 	assert.equal(verifyOwnerDecisions(text.replace("O-8", "O-9"), { key: keys.publicKey, passkeys: [] }).ok, false);
@@ -101,5 +101,12 @@ test("G-31: the docs cite only owner decision ids the record defines", () => {
 	const root = new URL("../../../", import.meta.url).pathname;
 	const bad = [...markdown(join(root, "docs")), ...markdown(join(root, "roles")), join(root, "AGENTS.md")].flatMap((f) => undefinedOwnerDecisionIds(readFileSync(f, "utf8")).map((id) => `${f}: ${id}`));
 	assert.deepEqual(bad, []);
-	assert.deepEqual(undefinedOwnerDecisionIds("under O-12 and O-22, not CO-2"), ["O-22"]);
+	assert.deepEqual(undefinedOwnerDecisionIds("under O-12, O-22 and O-23, not CO-2"), ["O-23"]);
+});
+
+test("G-31: a record of O-1 to O-21 alone refuses production start for O-22, G-18's owner-capital limits", () => {
+	const upToO21 = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`O-${i + 1}`, { answer: "decided", decided_on: day("2026-11-30"), review_on: day("2027-11-30") }]));
+	const parsed = parseOwnerDecisions(upToO21);
+	assert.ok(parsed.ok);
+	assert.deepEqual(startRefusals(parsed.value, day("2026-12-17")), ["owner_decision_missing:O-22"]);
 });

@@ -2,19 +2,23 @@
 // owner-capital predicate. Every guard reads a record, never an agent's claim. Each move commits with its
 // venture_transition row and its venture.transitioned event in one transaction (G-70), and migration 0033's trigger
 // refuses a state change without them.
+import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
 import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import { readMetric, readMetrics, type Reading, type Scope, syncRegistry as syncMetrics } from "../../core/metrics/registry.ts";
-import { type CapitalFacts, type CapitalRefusal, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
+import { type CapitalFacts, type CapitalRefusal, type Comparison, type Limit, LIMIT_FIELDS, type LimitField, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
 import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
 import { decide, type Guard, type MoveRefusal, rowOf, type Signed, type Title, type VentureEvent, type VentureState } from "../../core/ventures/lifecycle.ts";
 import { cutWindows, evaluateVentureTriggers, inBand, parseFeed, type VenturePolicy, type Verdict, type Window } from "../../core/ventures/triggers.ts";
+import { capitalOption } from "../research/capital.ts";
 import { archive } from "../research/research.ts";
+import { ownerKeys } from "../authority/authority.ts";
+import { limitsInForce } from "./limits.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 
-export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" };
+export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current" };
 class Refused extends Error {
 	readonly refusal: Refusal;
 	constructor(reason: Refusal["reason"]) {
@@ -47,8 +51,11 @@ const iso = (d: Date | string) => new Date(d).toISOString();
 const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
 const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";
 
-export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources> }) {
+// ownerKey: the owner's public key, which G-18's limits in force are verified under. ownerCapital needs it.
+// now: control's clock, which dates a G-18 proposal; the system clock unless given.
+export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources>; ownerKey?: KeyObject; now?: () => Instant }) {
 	const { pool, policy } = cfg;
+	const now = cfg.now ?? (() => new Date().toISOString() as Instant);
 	const sources: VentureSources = { ...RECORDS, ...cfg.sources };
 
 	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T | Refusal> {
@@ -276,25 +283,71 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 		});
 	}
 
-	// G-18: whether the CEO may propose more owner cash for this venture, from its records.
-	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; use: CapitalFacts["use"]; at: string }): Promise<{ ok: true } | { ok: false; reasons: CapitalRefusal[] } | Refusal> {
+	// G-18: the CEO proposes more owner cash for this venture. The conditions come from its records, the loss and the ask
+	// from its latest capital memo option, the committed capital from the tranche ceilings, and the limits in force from
+	// their settings. A proposal that passes is recorded, with what it was compared with, and its event. A limit whose
+	// owner's latest row no longer verifies refuses as owner_resign_required, naming its field: the database still
+	// counts that row, so no proposal passes until the owner signs again. The proposal is dated by control's clock, not
+	// the caller's, since its time decides the 60-day condition.
+	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"] }): Promise<
+		{ ok: true; proposal: number; comparison: Comparison; limits: Record<LimitField, Limit> } | { ok: false; reasons: CapitalRefusal[] } | { ok: false; reason: "owner_resign_required"; fields: LimitField[] } | Refusal
+	> {
 		return tx(async (c) => {
-			await venture(c, x.entity, x.business);
+			await c.query("select lock_chain_heads()");
+			const at = now();
+			// More owner cash is a tranche release, which only an operating venture takes (docs/spec/03-domain-model.md).
+			if ((await venture(c, x.entity, x.business)) !== "operating") throw new Refused("not_current");
+			if (!(await c.query("select from role where id = $1 and name = 'ceo' and business is null", [x.by])).rowCount) throw new Refused("not_permitted");
 			const scope = { entity: x.entity, business: x.business };
-			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, x.at])).rows[0].at;
-			return mayProposeOwnerCapital(
+			const first = (await c.query("select min(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded' and occurred_at <= $2", [x.business, at])).rows[0].at;
+			const option = await capitalOption(c, x.entity, x.business);
+			const committed = (
+				await c.query(
+					`select coalesce(sum(c.limit_cents) filter (where c.business = $2), 0) as venture, coalesce(sum(c.limit_cents), 0) as portfolio
+					from ceiling c join business b on b.id = c.business where b.entity = $1 and not b.research and b.state <> 'financially_closed' and c.kind = 'tranche'`,
+					[x.entity, x.business],
+				)
+			).rows[0];
+			if (!cfg.ownerKey) throw new Error("ventures: ownerCapital reads the owner's limits, so it needs cfg.ownerKey");
+			const limits = await limitsInForce(c, x.entity, policy.owner_capital, await ownerKeys(c, cfg.ownerKey, x.entity));
+			const { downside_limit_cents: d, concentration_limit_bps: k } = limits;
+			if (d.source === "owner_resign_required" || k.source === "owner_resign_required")
+				return { ok: false as const, reason: "owner_resign_required" as const, fields: LIMIT_FIELDS.filter((f) => limits[f].source === "owner_resign_required") };
+			const decision = mayProposeOwnerCapital(
 				{
 					paying_customers: await sources.payingCustomers(c, x.business),
 					first_order_at: first ? iso(first) : null,
-					orders: (await readMetric(c, "venture.orders", scope, "-infinity", x.at)).value,
-					contribution_cents: (await readMetric(c, "venture.contribution", scope, "-infinity", x.at)).value,
+					orders: (await readMetric(c, "venture.orders", scope, "-infinity", at)).value,
+					contribution_cents: (await readMetric(c, "venture.contribution", scope, "-infinity", at)).value,
 					open_suspense: await openSuspense(c, x.entity),
 					open_issues: await count(c, "select count(*) as n from compliance_case where business = $1 and state <> 'decided'", [x.business]),
 					use: x.use,
+					option,
+					committed: { venture_cents: Number(committed.venture), portfolio_cents: Number(committed.portfolio) },
 				},
 				policy.owner_capital,
-				x.at,
+				{ downside_limit_cents: d.value, concentration_limit_bps: k.value },
+				at,
 			);
+			if (!decision.ok || !option || !x.use) return decision as { ok: false; reasons: CapitalRefusal[] };
+			const proposal = Number(
+				(
+					await c.query(
+						`insert into owner_capital_proposal (entity, business, forecast, commitment_cents, loss_cents, venture_committed_cents, portfolio_committed_cents, concentration,
+							downside_limit_cents, downside_source, concentration_limit_bps, concentration_source, purpose, stop_condition, proposed_by, proposed_at)
+						values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16) returning id`,
+						[x.entity, x.business, option.forecast, option.commitment_cents, decision.comparison.loss_cents, committed.venture, committed.portfolio, decision.comparison.concentration, d.value, d.source, k.value, k.source, x.use.purpose, x.use.stop_condition, x.by, at],
+					)
+				).rows[0].id,
+			);
+			await c.query("select append_event($1, 'owner_capital.proposed', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5)", [
+				newId("event"),
+				x.entity,
+				x.business,
+				{ proposal, forecast: option.forecast, commitment_cents: option.commitment_cents, ...decision.comparison, downside_limit_cents: d.value, concentration_limit_bps: k.value },
+				x.by,
+			]);
+			return { ok: true as const, proposal, comparison: decision.comparison, limits: { downside_limit_cents: d, concentration_limit_bps: k } };
 		});
 	}
 

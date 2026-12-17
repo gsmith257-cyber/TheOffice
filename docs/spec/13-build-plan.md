@@ -455,7 +455,7 @@ Nothing records a pending contact yet, so production sends no customer message, 
 
 ## PR-18: First live pilot
 
-- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-21 recorded.
+- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-22 recorded.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
 - [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `accounting`, `general`, `insights-activity-logs` and transcript `runs` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).

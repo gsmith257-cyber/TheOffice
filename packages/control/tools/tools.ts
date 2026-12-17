@@ -9,7 +9,11 @@ const schema = (properties: Record<string, unknown>, required: string[]): Schema
 
 export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema }> = {
 	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
-	submit: { description: "Create a typed internal record in control.", inputSchema: schema({ record: { type: "object" } }, ["record"]) },
+	submit: {
+		description:
+			"Create a typed internal record in control. Built so far: kind owner_capital.limit, the CEO's change of a G-18 owner-capital limit, with field downside_limit_cents or concentration_limit_bps, value (whole cents, or basis points up to 10000; null clears your value) and reason. The owner's value overrides yours.",
+		inputSchema: schema({ record: { type: "object" } }, ["record"]),
+	},
 	decide: {
 		description:
 			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action.",

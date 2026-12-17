@@ -94,6 +94,8 @@ if (ven.window?.min_days > ven.window?.max_days) errors.push("ventures.window.mi
 bps("ventures.refund_rate_max_bps", ven.refund_rate_max_bps);
 if (!Number.isSafeInteger(ven.contribution_target_cents)) errors.push("ventures.contribution_target_cents must be an integer");
 for (const k of ["min_customers", "min_days", "min_orders"]) positive(`ventures.owner_capital.${k}`, ven.owner_capital?.[k]);
+nat("ventures.owner_capital.downside_limit_cents", ven.owner_capital?.downside_limit_cents);
+bps("ventures.owner_capital.concentration_limit_bps", ven.owner_capital?.concentration_limit_bps);
 const order = ["P0", "P1", "P2", "P3"].map((pr) => acc.unclaimed_minutes?.[pr]);
 if (order.some((v, i) => i > 0 && v < order[i - 1])) errors.push("accountability.unclaimed_minutes must not shrink from P0 to P3");
 
