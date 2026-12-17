@@ -32,11 +32,15 @@ office:license:
 # impeccable's detector on the UI files the change touches, from the engine baked into the image. Findings are the
 # job's artifact, which QA files as tickets by severity; exit 2 means findings, any other failure fails the job. git
 # lists the names NUL-separated and unquoted, and each reaches the detector whole as ./<name>, so a name with a quote,
-# a backslash, a tab, a newline or edge spaces stays one name and a name that starts with a dash is no option.
+# a backslash, a tab, a newline or edge spaces stays one name and a name that starts with a dash is no option. xargs
+# splits a long list into several runs: each writes its own file, and node merges their arrays into one detect.json.
+# Without the diff base in the clone, detect.json says the job skipped detection and why.
 office:detect:
   script:
-    - git diff -z --name-only "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-$CI_COMMIT_BEFORE_SHA}" HEAD -- '*.html' '*.css' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' > ui-files.bin || true
-    - if [ -s ui-files.bin ]; then xargs -0 sh -c 'for f do set -- "$@" "./$f"; shift; done; /opt/skills/impeccable/scripts/impeccable detect --json "$@" || test $? -eq 2' office-detect < ui-files.bin > detect.json; fi
+    - base="${CI_MERGE_REQUEST_DIFF_BASE_SHA:-$CI_COMMIT_BEFORE_SHA}"
+    - if ! git cat-file -e "$base^{commit}" 2>/dev/null; then node -e 'console.log(JSON.stringify({ skipped:"no_diff_base", base:process.argv[1] }))' "$base" > detect.json; exit 0; fi
+    - git diff -z --name-only "$base" HEAD -- '*.html' '*.css' '*.jsx' '*.tsx' '*.vue' '*.svelte' '*.astro' > ui-files.bin
+    - if [ -s ui-files.bin ]; then xargs -0 sh -c 'out=$(mktemp detect-part.XXXXXX); for f do set -- "$@" "./$f"; shift; done; /opt/skills/impeccable/scripts/impeccable detect --json "$@" > "$out" || test $? -eq 2' office-detect < ui-files.bin; node -e 'const fs = require("node:fs"); console.log(JSON.stringify(process.argv.slice(1).flatMap((f) => JSON.parse(fs.readFileSync(f, "utf8")))))' detect-part.* > detect.json; fi
   artifacts:
     paths: [detect.json]
     when: always

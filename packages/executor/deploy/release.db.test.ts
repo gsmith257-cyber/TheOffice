@@ -1006,7 +1006,7 @@ test("nit 5: two overlapping hourly runs file a check's ticket once and a rollba
 	const { v, fix, badSite, r2 } = await broken(await fixed());
 	const { entity, business } = v;
 	// r2's home page loses its heading as well: page_loads fails first and rolls r2 back, and checkout files its ticket.
-	v.apps.sites.set("registry.office.internal/qha:bad", { ...badSite, "index.html": badSite["index.html"]!.replace(/<h1>/g, "<h2>") });
+	v.apps.sites.set("registry.office.internal/qha:bad", { ...badSite, "index.html": v.site["index.html"]!.replace(/<h1>/g, "<h2>") });
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	await v.age(20 * 60_000);
 	const results = await v.live();

@@ -5,7 +5,7 @@
 //   node --test packages/executor/deploy/ci.unit.test.ts
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -237,15 +237,17 @@ test("the runner job definition runs one CI job, holds only its runner token, an
 });
 
 // The office:detect job's own script, run by sh in a real repository whose last commit changes `files`, with a stand-in
-// detector that writes down its arguments NUL-separated and exits 2. The detector's arguments and the job's detect.json.
-function detect(files: readonly string[]): { args: string[]; out: string } {
+// detector that adds its arguments NUL-separated to a file, prints one finding naming how many files it got, and exits
+// 2. The diff base is the commit before, or `base`. Every run's arguments in turn, and the job's detect.json.
+function detect(files: readonly string[], base?: string): { args: string[]; out: string } {
 	const job = /\noffice:detect:\n {2}script:\n((?: {4}- .*\n)+)/.exec(TEMPLATE);
 	assert.ok(job, "the template has the office:detect job");
 	const dir = mkdtempSync(join(tmpdir(), "office-detect-"));
 	try {
 		const repo = join(dir, "repo");
 		const detector = join(dir, "detector");
-		writeFileSync(detector, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done > ${JSON.stringify(join(dir, "args.bin"))}\necho '[]'\nexit 2\n`, { mode: 0o755 });
+		const argsFile = join(dir, "args.bin");
+		writeFileSync(detector, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done >> ${JSON.stringify(argsFile)}\necho "[{\\"files\\":$(($# - 2))}]"\nexit 2\n`, { mode: 0o755 });
 		// No global or system git config: a signing or quoting setting there must not change the run.
 		const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
 		const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...a], { cwd: repo, encoding: "utf8", env });
@@ -254,7 +256,7 @@ function detect(files: readonly string[]): { args: string[]; out: string } {
 		writeFileSync(join(repo, "index.html"), "<p>a</p>\n");
 		git("add", "-A");
 		git("commit", "-q", "-m", "base");
-		const base = git("rev-parse", "HEAD").trim();
+		const before = git("rev-parse", "HEAD").trim();
 		for (const f of files) {
 			mkdirSync(dirname(join(repo, f)), { recursive: true });
 			writeFileSync(join(repo, f), "changed\n");
@@ -265,9 +267,9 @@ function detect(files: readonly string[]): { args: string[]; out: string } {
 			.split("\n")
 			.filter(Boolean)
 			.map((l) => l.slice("    - ".length).replaceAll("/opt/skills/impeccable/scripts/impeccable", detector));
-		const run = spawnSync("sh", ["-ec", script.join("\n")], { cwd: repo, encoding: "utf8", env: { ...env, CI_MERGE_REQUEST_DIFF_BASE_SHA: base } });
+		const run = spawnSync("sh", ["-ec", script.join("\n")], { cwd: repo, encoding: "utf8", env: { ...env, CI_MERGE_REQUEST_DIFF_BASE_SHA: base ?? before } });
 		assert.equal(run.status, 0, run.stderr);
-		return { args: readFileSync(join(dir, "args.bin"), "utf8").split("\0").slice(0, -1), out: readFileSync(join(repo, "detect.json"), "utf8") };
+		return { args: existsSync(argsFile) ? readFileSync(argsFile, "utf8").split("\0").slice(0, -1) : [], out: readFileSync(join(repo, "detect.json"), "utf8") };
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -278,5 +280,22 @@ test("the detect job passes each changed UI file to the detector whole, as a pat
 	const { args, out } = detect([...ui, "app.ts"]);
 	assert.deepEqual(args.slice(0, 2), ["detect", "--json"]);
 	assert.deepEqual(args.slice(2).sort(), ui.map((f) => `./${f}`).sort(), "app.ts is not a UI file, and no name reads as an option");
-	assert.equal(out, "[]\n", "exit 2 means findings, and the job goes on");
+	assert.deepEqual(JSON.parse(out), [{ files: ui.length }], "exit 2 means findings, and the job goes on");
+});
+
+test("nit 2: more UI files than one detector run takes give one detect.json holding every run's findings", () => {
+	const ui = Array.from({ length: 2500 }, (_, i) => `pages/${"a-long-page-name-".repeat(4)}${i}.html`);
+	const { args, out } = detect(ui);
+	const runs = JSON.parse(out) as { files: number }[];
+	assert.ok(runs.length > 1, "xargs split the list into several runs");
+	assert.equal(runs.reduce((n, r) => n + r.files, 0), ui.length, "each run's findings are in the one document");
+	assert.equal(args.filter((a) => a.startsWith("./")).length, ui.length);
+});
+
+test("nit 9: without the diff base in the clone, detect.json says the job skipped detection and why", () => {
+	for (const base of ["0".repeat(40), ""]) {
+		const { args, out } = detect(["about.html"], base);
+		assert.deepEqual(args, [], "the detector does not run");
+		assert.deepEqual(JSON.parse(out), { skipped: "no_diff_base", base });
+	}
 });
