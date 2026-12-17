@@ -114,6 +114,12 @@ const VERSION = `select v.item, v.version, v.status, v.title, v.description, v.o
 	v.fits, v.provenance, v.submitted_at, v.approved_at, v.withdrawn_reason, v.states_policy, v.policy_reviewer, v.dependencies, v.nearest,
 	i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item`;
 
+// G-83 for one update task's result: migration 0039's library_update_problem, which the acceptance's trigger runs too,
+// so judgeRun records the refusal instead of failing on the trigger. Null for a task of another type.
+export async function updateProblem(q: Q, type: string, task: string): Promise<string | null> {
+	return type === UPDATE_TASK ? ((await q.query("select library_update_problem($1) as p", [task])).rows[0]?.p ?? null) : null;
+}
+
 // G-81 for one accepted result: acceptResult on the record of the run judged, with the versions of the item its
 // decision names, then the logged search the record cites, as migration 0042's library_search_problem checks it. A
 // result is a report of the task type's output kind, `result`, so a progress note is none. The run judged is the run

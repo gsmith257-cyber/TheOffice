@@ -11,7 +11,7 @@ import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Le
 import { type Priority, type Registry, type TaskType, taskClass } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { reuseProblem } from "../library/library.ts";
+import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
@@ -425,6 +425,10 @@ export function taskControl(cfg: {
 		// G-81: a result that passes its schema and is of a kind the library holds needs its search record, before any
 		// reviewer is asked.
 		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task, result: t.output.kind }) : null;
+		// G-83: an update task's result is met only once the venture records the new version, as the database's own check
+		// decides, before the task type's check.
+		const update = output !== undefined && !validate(t.output.schema, output).length ? await updateProblem(pool, r.name, r.task) : null;
+		const held = reuse ?? update;
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
 			let verdict: Verdict;
@@ -432,8 +436,8 @@ export function taskControl(cfg: {
 				verdict =
 					output === undefined
 						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
-						: reuse
-							? { via: "library", accepted: false, reason: reuse }
+						: held
+							? { via: "library", accepted: false, reason: held }
 							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);

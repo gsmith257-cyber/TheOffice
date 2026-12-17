@@ -284,6 +284,8 @@ async function updateRun(w: World, task: string, body: { item: string; version: 
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.update', $3, $4)", [run, task, JSON.stringify(body), sha256(JSON.stringify(body))]);
 	return run;
 }
+// judgeRun's verdict on a run, or the error it threw.
+const verdictOf = (w: World, run: string) => w.tc.judgeRun(run).then((v) => (v.ok ? v.verdict : v), (e: Error) => ({ threw: e.message }));
 
 test("G-83: an update task is accepted only once the venture's newest instance is at its version or a newer one, never on the GM's word (PROBE-6)", async () => {
 	const w = await world(s, types.dir);
@@ -295,9 +297,10 @@ test("G-83: an update task is accepted only once the venture's newest instance i
 	okOf(await w.lib.approve({ role: w.role("independent-reviewer"), item, version: "1.1.0", at: AT }));
 	okOf(await w.lib.withdraw({ role: w.role("compliance"), item, version: "1.0.0", reason: "it misstates the retention period", at: AT }));
 	const task = (await w.lib.updates(AT)).opened[0]!.task;
-	// The GM reports the move without recording it: refused, and checkout stays held with the task still open.
-	await assert.rejects(w.tc.judgeRun(await updateRun(w, task, { item, version: "1.1.0" })), /\(G-83\): not_moved$/);
-	assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where task = $1", [task])).rows[0].n, 0);
+	// The GM reports the move without recording it: judgeRun asks the database's own check before the task type's, and
+	// records the result rejected as `library`, so checkout stays held with the task still open.
+	assert.deepEqual(await verdictOf(w, await updateRun(w, task, { item, version: "1.1.0" })), { via: "library", accepted: false, reason: "not_moved" });
+	assert.deepEqual((await s.admin.query("select via, accepted, reason from task_acceptance where task = $1", [task])).rows, [{ via: "library", accepted: false, reason: "not_moved" }]);
 	assert.deepEqual(await withdrawnOf(w.biz.biz_b), [`${item}@1.0.0`]);
 	assert.equal((await w.lib.due()).length, 1);
 	// Once the venture records 1.1.0, the same report is accepted, and nothing is due or held.
@@ -1378,6 +1381,8 @@ test("G-83: the urgent task for a withdrawn version with no approved successor i
 	const opened = (await w.lib.updates(AT)).opened;
 	assert.deepEqual(opened.map((u) => [u.to, u.due_days]), [[null, 0]]);
 	assert.equal((await s.control.query("select library_update_problem($1) as p", [opened[0]!.task])).rows[0].p, "no_successor");
+	// judgeRun gives the database's answer, before the task type's own check.
+	assert.deepEqual(await verdictOf(w, await updateRun(w, opened[0]!.task, { item, version: "1.0.0" })), { via: "library", accepted: false, reason: "no_successor" });
 });
 
 test("item cards: the scan covers a code version's dependencies, which runners and the console read from its row (p36)", async () => {

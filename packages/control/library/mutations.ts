@@ -122,6 +122,9 @@ const all: Mutation[] = [
 	{ name: "join d: the database's late check counts any report kind", file: DB42, from: "where run = j and kind <> 'library.search' and kind = coalesce(k, kind) and recorded_at", to: "where run = j and kind <> 'library.search' and recorded_at" },
 	{ name: "join d: the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
 	{ name: "join d: the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
+	// Join e: judgeRun asks the database's update check before the task type's.
+	{ name: "join e: judgeRun skips the update check", file: TASKS, from: "const held = reuse ?? update;", to: "const held = reuse;" },
+	{ name: "join e: the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
