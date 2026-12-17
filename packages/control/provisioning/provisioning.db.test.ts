@@ -56,7 +56,7 @@ const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => 
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "controller", "independent_reviewer", "platform_lead", "qa"];
 // What a terms review that allows an onboarding packet found (docs/spec/18-venture-infrastructure.md).
-const ALLOWS = { automated_access: true, agent_use: true };
+const ALLOWS = { data_classes: ["business_internal"], automated_access: true, agent_use: true, commercial_use: true };
 const ARM = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg-digest/providers/";
 const rid = (path: string): ResourceId => ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseResourceId(ARM + path, "id"));
 const RESOURCES: Record<string, string> = {

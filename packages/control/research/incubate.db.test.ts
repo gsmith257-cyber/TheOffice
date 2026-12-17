@@ -346,8 +346,10 @@ test("G-40 Result: a funded idea moves into Incubate and opens its venture throu
 	assert.deepEqual(await move(x, idea), refusal("wrong_stage", "incubate"));
 });
 
+// What a terms review that allows an onboarding packet found: 18's four facts.
+const ALLOWS = { data_classes: ["customer_contact"], automated_access: true, agent_use: true, commercial_use: true };
 // Compliance's terms review of a new vendor: a case on the entity's research business, referred to counsel, whose
-// decision the owner records with what it found on automated access and agent use.
+// decision the owner records with what it found.
 async function termsReview(x: Crew, found: object | null): Promise<string> {
 	const research = (await s.admin.query("select id from business where entity = $1 and research", [x.w.entity])).rows[0].id;
 	const cx = { ...x.t.compliance, tz: "UTC" };
@@ -362,7 +364,7 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	const x = await pitched();
 	const { idea } = x;
 	const m = await memo(x, { [idea]: 4_000 });
-	const allowed = await termsReview(x, { automated_access: true, agent_use: true });
+	const allowed = await termsReview(x, ALLOWS);
 	// Each pitch is filed and funded, and the move refuses it by name. A re-filed pitch needs its packets again.
 	const refused = async (change: object, reason: string, field: string) => {
 		ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], ...change }), T1));
@@ -377,11 +379,11 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	// The packets' owner minutes with the pitch's fit the launch cap, and their commitments the stack's share.
 	await refused({ owner_minutes: 46, packets: { [NEW]: packetOf(allowed) } }, "owner_minutes_over_cap", "packets");
 	await refused({ packets: { [NEW]: packetOf(allowed, { monthly_cents: 1_001 }) } }, "over_stack_budget", "packets");
-	// The terms review is a decided case of this entity that allows automated access and agent use.
+	// The terms review is a decided case of this entity that records 18's four facts, each allowing: the data classes,
+	// automated access, agent use and commercial use.
 	await refused({ packets: { [NEW]: packetOf(await termsReview(x, null)) } }, "packet_terms_not_allowed", NEW);
-	await refused({ packets: { [NEW]: packetOf(await termsReview(x, { automated_access: true, agent_use: false })) } }, "packet_terms_not_allowed", NEW);
-	await refused({ packets: { [NEW]: packetOf(await termsReview(x, { automated_access: false, agent_use: true })) } }, "packet_terms_not_allowed", NEW);
-	await refused({ packets: { [NEW]: packetOf(await termsReview(x, { outcome: "block", automated_access: true, agent_use: true })) } }, "packet_terms_not_allowed", NEW);
+	for (const found of [{ agent_use: false }, { automated_access: false }, { commercial_use: false }, { data_classes: undefined }, { data_classes: "customer_contact" }, { data_classes: [42] }, { outcome: "block" }])
+		await refused({ packets: { [NEW]: packetOf(await termsReview(x, { ...ALLOWS, ...found })) } }, "packet_terms_not_allowed", NEW);
 	// The draft manifest passes the core schema for this partner, and only the owner's command dates its recovery.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: manifest("sendgrid") }) } }, "partner_manifest_invalid", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);
