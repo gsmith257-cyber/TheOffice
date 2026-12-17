@@ -1310,7 +1310,24 @@ test("SF1: a preview run whose answer was lost holds the app; a rerun goes once 
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
 
-const previewRows = async (business: string, revision: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and business = $1 and payload ->> 'preview' = $2", [business, revision])).rows[0].count);
+test("SF1: a rerun whose write is refused and did nothing settles a lost run's rows older than the landing bound, so the rollback goes", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const rev = revisionOf(APP, c3.commit);
+	const arm = armOf(v);
+	const lost = deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (c.key === `${rev}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
+	await agePreview(v.business, rev, LANDING_S + 3);
+	// The rerun's label write is refused 400 and its label is absent: its release.write_failed settles its own rows, and
+	// the lost run's, which were past the bound when it was recorded.
+	await assert.rejects(refusing(v, [`${rev}:preview`]).preview({ business: v.business, app: APP, ...c3 }), /400/);
+	assert.deepEqual((await writeFailed(v.business)).map((p) => [p.preview, p.status]), [[rev, 400]]);
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});
+
+const previewRows =async (business: string, revision: string) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and business = $1 and payload ->> 'preview' = $2", [business, revision])).rows[0].count);
 
 test("SF2: a preview of a commit whose revision exists with another image is refused by name, with no row and no write, and the rollback goes", async () => {
 	const { v, fix, r2 } = await broken(await fixed());
