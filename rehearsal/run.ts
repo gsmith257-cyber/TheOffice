@@ -2,7 +2,8 @@
 // process mains as child processes on one Postgres and one offset clock, runs the audit job as a cron would, walks the
 // script and the drills in virtual time, and writes the night's report. It jumps the clock only when nothing is in
 // flight: every child is alive and Postgres has no statement running and no transaction open.
-//   node rehearsal/run.ts       (env: REHEARSAL_PG_EXEC, REHEARSAL_PG_DIR, REHEARSAL_PG_PORT, REHEARSAL_FAKETIME, COMMIT)
+//   node rehearsal/run.ts       (env: REHEARSAL_PG_EXEC, REHEARSAL_PG_DIR, REHEARSAL_PG_PORT, REHEARSAL_FAKETIME, COMMIT,
+//                                OFFICE_CLOCK_FILE, REHEARSAL_OUT, BRAIN_PYTHON; .github/workflows/nightly.yml sets each)
 import { type ChildProcess, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
