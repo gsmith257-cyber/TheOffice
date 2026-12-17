@@ -1,7 +1,8 @@
 // control's side of venture releases (build plan PR-12e, docs/spec/16-objectives-and-delivery.md#releases and
 // #qa-and-tickets): QA's release check on the preview revision, which deploy.release's checks read, and the hourly
-// synthetic checks. A failed check files a ticket through delivery's file (PR-12d's tickets), once per open problem: an
-// hour that finds the same check still failing records the run against the open ticket. A failed check within an hour
+// synthetic checks. A failed check files a ticket through delivery's fileIn (PR-12d's tickets), once per open problem,
+// under the venture's lock so overlapping runs file it once: an hour that finds the same check still failing records
+// the run against the open ticket. A failed check within an hour
 // after a release, or at the first run that checks it while it serves, makes the executor roll back to the release's
 // named rollback, only the venture's latest release and once a run, and the ticket is an S1. An S1 names
 // what it breaks: the check's own, or checkout when the check names none, since the site's journeys failed with it.
@@ -41,10 +42,27 @@ export type Sites = (at: string) => Promise<{ business: string; results: CheckRe
 // clock.
 type Horizon = { seq: string; now: Date };
 
-export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" | "fileIn">; checks: readonly CheckDef[]; rollback: Rollback }) {
+export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn">; checks: readonly CheckDef[]; rollback: Rollback }) {
 	const { pool } = cfg;
 	const event = (c: pg.ClientBase, type: string, entity: string, business: string, payload: Record<string, unknown>, role: string | null) =>
 		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, entity, business, payload, role]);
+	// The venture's synthetic tickets are read and filed in one transaction under its lock, which overlapping hourly runs
+	// take in turn (the loop's lock is per planned time), so the second reads the first's ticket and files none.
+	async function filing<T>(business: string, body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
+		const c = await pool.connect();
+		try {
+			await c.query("begin");
+			await c.query("select pg_advisory_xact_lock(hashtext('theoffice synthetic tickets'), hashtext($1))", [business]);
+			const v = await body(c);
+			await c.query("commit");
+			return v;
+		} catch (e) {
+			await c.query("rollback").catch(() => {});
+			throw e;
+		} finally {
+			c.release();
+		}
+	}
 
 	// QA's release check of a commit on its preview revision, recorded with its findings' tickets in one transaction. Only
 	// a QA worker of the venture records one, and only of a preview the executor made: the commit's latest CI read is
@@ -117,12 +135,12 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 		return r.rows[0] ? { release: r.rows[0].release, judge: r.rows[0].judge === true } : null;
 	}
 
-	// A synthetic check's ticket: an S1, which names what the check breaks or checkout, for a check at S1 or a failure
-	// that rolled a release back; otherwise the check's own severity.
-	async function fileCheck(x: { entity: string; business: string; check: string; at: string; rolled: string | null; evidence: Record<string, unknown> }): Promise<string> {
+	// A synthetic check's ticket, filed on filing's transaction: an S1, which names what the check breaks or checkout, for
+	// a check at S1 or a failure that rolled a release back; otherwise the check's own severity.
+	async function fileCheck(c: pg.PoolClient, x: { entity: string; business: string; check: string; at: string; rolled: string | null; evidence: Record<string, unknown> }): Promise<string> {
 		const def = cfg.checks.find((d) => d.name === x.check);
 		const s1 = x.rolled !== null || !def || def.severity === "S1";
-		const filed = await cfg.delivery.file({
+		const filed = await cfg.delivery.fileIn(c, {
 			entity: x.entity, business: x.business, by: null, kind: "bug", severity: s1 ? "S1" : def.severity,
 			breaks: s1 ? (def?.breaks.length ? [...def.breaks] : ["checkout"]) : [],
 			summary: `The ${x.check} check fails${x.rolled ? " after a release, rolled back" : ""}`.slice(0, 200),
@@ -134,24 +152,25 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 
 	// The S1 of each of the venture's rolled-back releases, filed once from its release.rolled_back event, so a run after
 	// a crash between a rollback and its filing still files it. Each rolled-back release's ticket, by release.
-	async function rollbackTickets(entity: string, business: string, at: string): Promise<{ tickets: Map<string, string>; filed: string[] }> {
-		const rows = (
-			await pool.query(
-				`select b.payload ->> 'action_request' as release, b.payload ->> 'check' as check, b.payload ->> 'from' as "from", b.payload ->> 'to' as "to",
-				(select t.id from ticket t where t.business = $1 and t.source = 'synthetic_check' and t.evidence ->> 'rolled_back' = b.payload ->> 'action_request' order by t.id limit 1) as ticket
-				from event b where b.business = $1 and b.type = 'release.rolled_back' order by b.seq`,
-				[business],
-			)
-		).rows;
-		const tickets = new Map<string, string>();
-		const filed: string[] = [];
-		for (const r of rows) {
-			const ticket = r.ticket ?? (await fileCheck({ entity, business, check: r.check, at, rolled: r.release, evidence: { check: r.check, from: r.from, to: r.to } }));
-			if (!r.ticket) filed.push(ticket);
-			tickets.set(r.release, ticket);
-		}
-		return { tickets, filed };
-	}
+	const rollbackTickets = (entity: string, business: string, at: string): Promise<{ tickets: Map<string, string>; filed: string[] }> =>
+		filing(business, async (c) => {
+			const rows = (
+				await c.query(
+					`select b.payload ->> 'action_request' as release, b.payload ->> 'check' as check, b.payload ->> 'from' as "from", b.payload ->> 'to' as "to",
+					(select t.id from ticket t where t.business = $1 and t.source = 'synthetic_check' and t.evidence ->> 'rolled_back' = b.payload ->> 'action_request' order by t.id limit 1) as ticket
+					from event b where b.business = $1 and b.type = 'release.rolled_back' order by b.seq`,
+					[business],
+				)
+			).rows;
+			const tickets = new Map<string, string>();
+			const filed: string[] = [];
+			for (const r of rows) {
+				const ticket = r.ticket ?? (await fileCheck(c, { entity, business, check: r.check, at, rolled: r.release, evidence: { check: r.check, from: r.from, to: r.to } }));
+				if (!r.ticket) filed.push(ticket);
+				tickets.set(r.release, ticket);
+			}
+			return { tickets, filed };
+		});
 
 	// A rollback whose switch went out and whose record was lost: its provider.called row, which names the failed check,
 	// has no release.rolled_back. The executor's rollback records it when the rollback revision serves, and sends it again
@@ -219,11 +238,12 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "file" |
 					ticket = after.tickets.get(rolled) ?? null;
 				} else {
 					// The check's open ticket, which an earlier run filed, even one that stopped before recording its rows.
-					ticket = (await pool.query("select id from ticket where business = $1 and source = 'synthetic_check' and found_by = $2 and state = any($3) order by filed_at desc, id desc limit 1", [site.business, `synthetic check ${r.check}`, OPEN])).rows[0]?.id ?? null;
-					if (!ticket) {
-						ticket = await fileCheck({ entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} });
-						out.tickets.push(ticket);
-					}
+					const kept = await filing(site.business, async (c) => {
+						const open = (await c.query("select id from ticket where business = $1 and source = 'synthetic_check' and found_by = $2 and state = any($3) order by filed_at desc, id desc limit 1", [site.business, `synthetic check ${r.check}`, OPEN])).rows[0]?.id;
+						return open ? { ticket: String(open), filed: false } : { ticket: await fileCheck(c, { entity: x.entity, business: site.business, check: r.check, at: x.at, rolled: null, evidence: r.evidence ?? {} }), filed: true };
+					});
+					ticket = kept.ticket;
+					if (kept.filed) out.tickets.push(ticket);
 				}
 			}
 			rows.push({ r, ticket, rolled });

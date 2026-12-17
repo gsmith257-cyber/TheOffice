@@ -18,7 +18,7 @@ import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } 
 import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { delivery } from "../../control/delivery/delivery.ts";
-import { type Finding, releases } from "../../control/delivery/release.ts";
+import { type Finding, releases, type Rollback } from "../../control/delivery/release.ts";
 import { loadTaskTypes, REPO } from "../../control/tasks/load.ts";
 import { taskControl } from "../../control/tasks/tasks.ts";
 import { close, type Scratch, scratch, vectors } from "../../control/treasury/fixture.ts";
@@ -476,7 +476,7 @@ test("S4: control dying between a rollback and its S1 still ends with one S1, fi
 	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
 	await v.age(20 * 60_000);
 	let dead = false;
-	const dying = { ...v.d, file: async (y: Parameters<typeof v.d.file>[0]) => (dead ? v.d.file(y) : ((dead = true), Promise.reject(new Error("control died after the rollback")))) };
+	const dying = { ...v.d, fileIn: async (...y: Parameters<typeof v.d.fileIn>) => (dead ? v.d.fileIn(...y) : ((dead = true), Promise.reject(new Error("control died after the rollback")))) };
 	const rel = releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) });
 	await assert.rejects(rel.hourly({ entity, at: v.now(), sites: async () => [{ business, results: await v.live() }] }), /control died/);
 	assert.equal(v.apps.live(APP), revisionOf(APP, x.fix), "the rollback went out before the crash");
@@ -664,7 +664,7 @@ test("N1: a run that stops after filing one check's ticket records no row, and t
 	const base = v.apps.sites.get("registry.office.internal/qha:base")!;
 	v.apps.sites.set("registry.office.internal/qha:base", { ...base, "index.html": base["index.html"]!.replace(/<h1>/g, "<h2>") });
 	let filed = 0;
-	const dying = { ...v.d, file: async (y: Parameters<typeof v.d.file>[0]) => (++filed === 2 ? Promise.reject(new Error("control died")) : v.d.file(y)) };
+	const dying = { ...v.d, fileIn: async (...y: Parameters<typeof v.d.fileIn>) => (++filed === 2 ? Promise.reject(new Error("control died")) : v.d.fileIn(...y)) };
 	const at = v.now();
 	await assert.rejects(releases({ pool: s.control, delivery: dying, checks: CHECKS, rollback: (r) => v.dep.rollback(r) }).hourly({ entity, at, sites: async () => [{ business, results: await v.live() }] }), /control died/);
 	assert.equal(await ranAt(business, at), 0);
@@ -995,4 +995,46 @@ test("B: a release whose record was lost after its switch is recorded when it is
 	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "already_claimed" }, "a recorded release is a replay");
 	await v.age(20 * 60_000);
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request], "the recorded release is judged");
+});
+
+// The sixth fix round: overlapping runs and the third verifier's test gaps (build plan PR-12e).
+
+// Two hourly runs that overlap, a late one and the next on-time one, which the loop's lock per planned time allows.
+// Each filing waits up to 300 ms for the other run's next filing, so without the venture's lock both runs read no
+// ticket before either files. The pool's lock_timeout bounds the wait on that lock.
+test("nit 5: two overlapping hourly runs file a check's ticket once and a rollback's S1 once", async () => {
+	const { v, fix, badSite, r2 } = await broken(await fixed());
+	const { entity, business } = v;
+	// r2's home page loses its heading as well: page_loads fails first and rolls r2 back, and checkout files its ticket.
+	v.apps.sites.set("registry.office.internal/qha:bad", { ...badSite, "index.html": badSite["index.html"]!.replace(/<h1>/g, "<h2>") });
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	await v.age(20 * 60_000);
+	const results = await v.live();
+	let other: (() => void) | null = null;
+	const meet = () =>
+		new Promise<void>((resolve) => {
+			if (other) return (other(), (other = null), resolve());
+			const t = setTimeout(() => ((other = null), resolve()), 300);
+			other = () => (clearTimeout(t), resolve());
+		});
+	const d = { ...v.d, fileIn: async (...y: Parameters<typeof v.d.fileIn>) => (await meet(), v.d.fileIn(...y)) };
+	// The executor's rollbacks go one at a time, so the second finds the first's recorded.
+	let turn: Promise<unknown> = Promise.resolve();
+	const rollback: Rollback = (r) => {
+		const next = turn.then(() => v.dep.rollback(r));
+		turn = next.catch(() => null);
+		return next;
+	};
+	const timed = new pg.Pool({ connectionString: (s.control as unknown as { options: { connectionString: string } }).options.connectionString, max: 4, options: "-c lock_timeout=5000" });
+	try {
+		const rel = releases({ pool: timed, delivery: d, checks: CHECKS, rollback });
+		const runs = await Promise.all([0, 1].map(() => rel.hourly({ entity, at: v.now(), sites: async () => [{ business, results }] })));
+		// The tickets these runs filed; fixed() closed the base's checkout ticket before.
+		const count = async (where: string, p: string) => Number((await s.admin.query(`select count(*) from ticket where business = $1 and source = 'synthetic_check' and state = 'new' and ${where}`, [business, p])).rows[0].count);
+		assert.deepEqual([await count("evidence ->> 'rolled_back' = $2", r2.request), await count("found_by = $2", "synthetic check checkout")], [1, 1]);
+		assert.equal(runs.flatMap((r) => r.tickets).length, 2, "each ticket is filed by one run");
+		assert.equal(v.apps.live(APP), revisionOf(APP, fix), "r2 is rolled back");
+	} finally {
+		await timed.end();
+	}
 });
