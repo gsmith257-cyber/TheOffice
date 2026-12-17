@@ -82,6 +82,10 @@ const all: Mutation[] = [
 	{ name: "control-item-case-any-business", file: CONTROL, from: "k.business is null or k.business = $5)", to: "k.business is null or k.business = $5 or true)" },
 	// G-81: for a person's acceptance, the search came before every result of the task, from any run.
 	{ name: "control-late-person-search-run-only", file: CONTROL, from: '${at.run === null ? "r.task = a.task" : "r.run = s.run"}', to: "r.run = s.run" },
+	// The rules only the database or a race shows: the urgency check, submit's item lock, and a dependency's case decided.
+	{ name: "db-update-urgency-unchecked", file: DB, from: "\tcheck (urgent = (due_at = opened_at))", to: "\tcheck (true)" },
+	{ name: "control-submit-no-item-lock", file: CONTROL, from: "\t\t\tawait lockItem(c, s);\n", to: "" },
+	{ name: "control-dependency-case-not-decided", file: CONTROL, from: "where k.id = $1 and k.state = 'decided' and", to: "where k.id = $1 and (k.state = 'decided' or $4::text is not null) and" },
 	{ name: "db-late-person-search-run-only", file: DB, from: "(case when p_run is null then task = p_task else run = s.run end) and kind <> 'library.search'", to: "run = s.run and kind <> 'library.search'" },
 ];
 

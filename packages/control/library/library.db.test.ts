@@ -526,6 +526,8 @@ test("G-82: a code item lists its dependencies, each under an allowed licence or
 	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms({ dependency: "other-lib", license: "LicenseRef-closed" }, ["allow"]) }])), refused);
 	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms({ dependency: "closed-lib", license: "LicenseRef-other" }, ["allow"]) }])), refused);
 	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms(subject, ["allow", "block"]) }])), refused);
+	// An allowing case reopened allows nothing either (p41).
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await termsCase(w, subject, ["allow"], "open") }])), refused);
 	okOf(await w.lib.submit(code("d", [{ ...closed, terms_case: await terms(subject, ["allow_with_conditions"]) }])));
 	okOf(await w.lib.submit(code("e", [])));
 	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
@@ -1209,4 +1211,49 @@ test("G-82 in the database: counsel's confirmation counts only for a Markdown fi
 	// The registry's templates sit in playbooks/templates/.
 	await draft("1.2.0", "playbooks/templates/climbing-terms.md");
 	assert.equal(await approve("1.2.0"), "taken");
+});
+
+test("G-83 in the database: an update task is urgent exactly when it is due the moment it opens, both ways, on a direct write (v3-01)", async () => {
+	const w = await world(s, types.dir);
+	const c = await codeTaken(w, "urgency-check");
+	const task = await w.task("compliance.memo", w.biz.biz_b, "compliance");
+	const write = (urgent: boolean, dueDays: number) =>
+		s.control.query("insert into library_update (business, item, from_version, to_version, task, due_at, urgent, blocks_checkout, opened_at) values ($1, $2, '1.0.0', null, $3, $4::timestamptz + make_interval(days => $5::int), $6, false, $4)", [w.biz.biz_b, c.item, task, AT, dueDays, urgent]).then(
+			() => "taken",
+			(e: { code?: string; constraint?: string }) => `${e.code} ${e.constraint}`,
+		);
+	assert.match(await write(true, 30), /^23514 library_update_check\d*$/);
+	assert.match(await write(false, 0), /^23514 library_update_check\d*$/);
+	assert.equal(await write(false, 30), "taken");
+});
+
+test("G-82: two first submissions of one item at once take turns on its lock, so one creates it and the other is answered version_not_newer (v3-05)", async () => {
+	const w = await world(s, types.dir);
+	const url = (s.control as unknown as { options: { connectionString: string } }).options.connectionString;
+	const timed = new pg.Pool({ connectionString: url, max: 4, options: "-c lock_timeout=10000" });
+	const hold = new pg.Client({ connectionString: s.url, options: "-c lock_timeout=10000" });
+	try {
+		const lib = library({ pool: timed, entity: w.entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library });
+		const waiting = async (n: number) => {
+			for (let i = 0; i < 200; i++) {
+				if ((await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0].n >= n) return;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.fail(`fewer than ${n} sessions waited on a lock`);
+		};
+		// The event chain held, the first submission stops at its event with the item's row written; the second starts.
+		await hold.connect();
+		await hold.query("begin");
+		await hold.query("select from chain_head for update");
+		const first = lib.submit(codeOf1(w, "twice-new")("1.0.0"));
+		await waiting(1);
+		const second = lib.submit(codeOf1(w, "twice-new")("1.0.0"));
+		await waiting(2);
+		await hold.query("commit");
+		assert.deepEqual([reason(await first), reason(await second)], ["ok", "version_not_newer"]);
+		assert.equal((await s.admin.query("select count(*)::int as n from library_item where entity = $1 and name = 'twice-new'", [w.entity])).rows[0].n, 1);
+	} finally {
+		await hold.end();
+		await timed.end();
+	}
 });
