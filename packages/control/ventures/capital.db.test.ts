@@ -174,6 +174,9 @@ test("G-18: the runtime CEO changes a limit with submit inside the tool call's t
 	assert.deepEqual(await ceo({ ...limit, value: 10_001 }), { ok: false, refused: "invalid_limit", message: "control refused the change: invalid_limit" });
 	// By name: a run's second change to a field is refused too, so `ok: false` alone would not show the keys are checked.
 	assert.equal(((await ceo({ ...limit, approved_by: "owner" })) as { refused: string }).refused, "bad_input");
+	// A record must carry `value`, null to clear: without the key it is the tool's bad_input, before setByCeo sees it.
+	const { value: _, ...valueless } = limit;
+	assert.deepEqual(await (await run(roles.ceo as string))(valueless), { ok: false, refused: "bad_input", message: "an owner_capital.limit holds kind, field, value (null clears it) and reason" });
 	assert.deepEqual(((await ceo({ kind: "objective", statement: "grow" })) as { refused: string }).refused, "not_built");
 	// N5: one change per field per run, so the run's report lists at most one setting per field.
 	assert.deepEqual(await ceo({ ...limit, value: null, reason: "changed again" }), { ok: false, refused: "changed_this_run", message: "control refused the change: changed_this_run" });
@@ -195,6 +198,8 @@ test("G-18: a CEO run of the registered ceo.capital_review task type sets a limi
 	const limit = { kind: "owner_capital.limit", field: "downside_limit_cents", value: 45_000, reason: "a second venture holds a tranche" };
 	const before = (await changes()).length;
 	assert.deepEqual(((await (await run(roles.ceo as string, w.entity, granted("ceo.review_manager")))(limit)) as { refused: string }).refused, "not_granted");
+	// Granted submit anyway, a ceo.review_manager run reaches setByCeo, which takes no CEO task type but the capital review.
+	assert.deepEqual(await (await run(roles.ceo as string, w.entity, TOOL_NAMES, "ceo.review_manager"))(limit), { ok: false, refused: "not_granted", message: "control refused the change: not_granted" });
 	assert.equal((await changes()).length, before);
 	const review = await run(roles.ceo as string, w.entity, granted("ceo.capital_review"));
 	ok(await review(limit));
