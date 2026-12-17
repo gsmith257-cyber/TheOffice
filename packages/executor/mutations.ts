@@ -14,17 +14,23 @@ const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const SUITES = {
 	vault: ["packages/executor/vault.unit.test.ts"],
+	arm: ["packages/executor/arm.unit.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
 type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
 const m = (name: string, file: string, from: string, to: string, suite: Suite, catches: string): Mutation => ({ name, file, from, to, suite, catches });
 const VAULT = "packages/executor/vault.ts";
+const ARM = "packages/executor/arm.ts";
+const IDENTITY = "packages/executor/identity.ts";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
 	m("Key Vault accepts another environment's credential", VAULT, "return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);", "return { ref, environment: environment as Environment, secret: body.value };", "vault", "Key Vault refuses another environment's credential and an untagged secret"),
 	m("the file vault reads another scope's secret", VAULT, "x?.connector === connector && x.ref === ref", "x?.ref === ref", "vault", "the file vault returns a scope's secret with its environment tag"),
+	m("an ARM error drops its code", ARM, 'throw new ArmError(res.status, typeof code === "string" ? code : "");', 'throw new ArmError(res.status, "");', "arm", "an ARM error answer throws its status and Resource Manager's code"),
+	m("an ARM token is never sent", ARM, "{ authorization: `Bearer ${r.credential}` }", "{}", "arm", "ARM receives the request with the identity's token, and its answer comes back"),
+	m("the identity's token is kept past its expiry", IDENTITY, "if (kept && o.now() < kept.until)", "if (kept)", "arm", "the managed identity's token is read with its header and client id, and kept until shortly before it expires"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

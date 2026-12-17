@@ -3,15 +3,10 @@
 // deallocating), which a start or a deallocate moves only after its boot or stop time; run commands on a running VM,
 // which finish after their run time, at most 25 of them kept; and Container Apps job executions, each handed to `onExecution`, the job's image.
 // Every request needs the identity's token, and each is kept in `received`.
+import { ArmError } from "../arm.ts";
 import { type Clock, type Request, type Transport } from "../connector.ts";
 
-export class ArmError extends Error {
-	readonly status: number;
-	constructor(status: number, code: string) {
-		super(`arm: ${status} ${code}`);
-		this.status = status;
-	}
-}
+export { ArmError };
 
 type Power = "deallocated" | "starting" | "running" | "deallocating";
 type Vm = { power: Power; until: number };
