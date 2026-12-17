@@ -12,7 +12,7 @@ import { type BusinessId, newId } from "../../core/ids.ts";
 import { direct } from "../../executor/infra/send.ts";
 import { librarySend, libraryTags } from "../../executor/library/tags.ts";
 import { checkImage, DESIGNER, type ImageDef, verifyEngine } from "./image.ts";
-import { allows, checkSandbox, openSandbox, type SandboxToken, sandboxFor } from "./sandbox.ts";
+import { allows, checkSandbox, openSandbox, type SandboxInput, type SandboxToken, sandboxFor } from "./sandbox.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
 const clock = () => NOW;
@@ -67,6 +67,25 @@ test("a designer sandbox gets a reused library item's files read-only at the com
 	assert.deepEqual(reasons([{ ...s.inputs[0]!, read_only: false }]), ["input"]);
 	assert.deepEqual(reasons([{ ...s.inputs[0]!, mount: "/work/quiet-kit" }]), ["input"]);
 	assert.deepEqual(reasons([{ ...s.inputs[0]!, project: projectPath(w.b), mount: `/inputs/${projectPath(w.b)}@v1.0.0` }]), ["input"]);
+});
+
+// An input names a library slug, a version's tag and a commit id, and only relative file paths, so nothing it mounts
+// or holds leaves /inputs/library/<slug>@v<version>.
+test("checkSandbox refuses a library input whose project, tag or commit is not the library's form, or whose file path leaves its tree", async () => {
+	const w = venturesOnGitLab();
+	await w.send(calls.createProject(w.a, w.gl.group.id));
+	const token = await w.mint(w.a);
+	const input = (x: Partial<SandboxInput> = {}): SandboxInput => {
+		const i = { project: "library/quiet-kit", tag: "v1.0.0", commit: "c".repeat(40), files: { "tokens.css": "x", "src/a.css": "y" }, ...x };
+		return { ...i, mount: `/inputs/${i.project}@${i.tag}`, read_only: true };
+	};
+	const reasons = (i: SandboxInput) => checkSandbox({ ...sandboxFor({ kind: "designer", business: w.a, token }), inputs: [i] }, token, clock).map((p) => p.reason);
+	assert.deepEqual(reasons(input()), []);
+	for (const project of ["library/../../etc", "library/quiet-kit%2F..%2F..", "library/Quiet-Kit", "library/"]) assert.deepEqual(reasons(input({ project })), ["input"], project);
+	for (const tag of ["v1.0.0/../../../etc", "main", "1.0.0", "v1.0"]) assert.deepEqual(reasons(input({ tag })), ["input"], tag);
+	for (const commit of ["main", "v1.0.0", "C".repeat(40)]) assert.deepEqual(reasons(input({ commit })), ["input"], commit);
+	for (const file of ["../../etc/passwd", "/etc/passwd", "", "src//a.css", "./a.css", "src/../a.css", "src/", "src\\a.css", "src%2F..%2Fa.css", "a\0.css"])
+		assert.deepEqual(reasons(input({ files: { "tokens.css": "x", [file]: "y" } })), ["input"], JSON.stringify(file));
 });
 
 test("checkSandbox refuses another venture's repository, any other credential, another host, a token outside its expiry and impeccable switched on", async () => {

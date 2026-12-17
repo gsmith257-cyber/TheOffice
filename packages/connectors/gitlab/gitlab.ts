@@ -213,14 +213,17 @@ export function gitlab(cfg: CheckConfig & { manifest?: Record<string, unknown> }
 export const LIBRARY_GROUP = "library";
 // The library group's own token, the only credential a library call may carry: check() refuses any other.
 export const LIBRARY_SECRET = "platform/gitlab-library-token";
-const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+export const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 // A tag or protected-tag route, with the tag it names, if any. A deeper path names a tag with a slash, which no tag has.
 const TAG_ROUTE = /^\/api\/v4\/projects\/[^/]+\/(repository\/tags|protected_tags)(?:\/(.*))?$/;
 export const libraryPath = (slug: string): string => `${LIBRARY_GROUP}/${slug}`;
 export const tagOf = (version: string): string => `v${version}`;
-// The library's own rules for a slug and a version (packages/core/library).
-const isLibraryProject = (p: string | null): boolean => p !== null && p.startsWith(`${LIBRARY_GROUP}/`) && SLUG.test(p.slice(LIBRARY_GROUP.length + 1));
-const isTag = (t: unknown): t is string => typeof t === "string" && t.startsWith("v") && SEMVER.test(t.slice(1));
+// The library's own rules for a slug and a version (packages/core/library), and a file's path in an item's tree:
+// relative, with no empty, "." or ".." segment, and no backslash, "%" or NUL. A sandbox input (packages/runner/sandbox)
+// is held to the same rules.
+export const isLibraryProject = (p: string | null): boolean => p !== null && p.startsWith(`${LIBRARY_GROUP}/`) && SLUG.test(p.slice(LIBRARY_GROUP.length + 1));
+export const isTag = (t: unknown): t is string => typeof t === "string" && t.startsWith("v") && SEMVER.test(t.slice(1));
+export const isFilePath = (p: string): boolean => !/[\\%\0]/.test(p) && p.split("/").every((s) => s !== "" && s !== "." && s !== "..");
 
 export const libraryCalls = {
 	tag: (slug: string, tag: string): Call => ({ operation: "library.tags.get", params: { project: libraryPath(slug), tag }, query: {}, body: null, key: null }),
@@ -234,11 +237,21 @@ export const libraryCalls = {
 
 // A library project's tree or one of its files, read only at a commit id, so a read names exactly the reviewed commit
 // and never a branch or a tag that could point elsewhere by then.
-const READ_ROUTE = /^\/api\/v4\/projects\/[^/]+\/repository\/(?:tree|files\/[^/]+\/raw)$/;
+const READ_ROUTE = /^\/api\/v4\/projects\/[^/]+\/repository\/(?:tree|files\/([^/]+)\/raw)$/;
+// A path segment decoded once. A malformed one reads as "%", which no file path holds.
+const decodedOnce = (s: string): string => {
+	try {
+		return decodeURIComponent(s);
+	} catch {
+		return "%";
+	}
+};
 function checkLibraryRead(r: Request, ref: string | null): void {
 	if (!isLibraryProject(projectOf(r)) || r.method !== "GET") throw new Disallowed(`${PROVIDER}: a library item's tree and files are only read, in the ${LIBRARY_GROUP} group`);
 	if (ref !== LIBRARY_SECRET) throw new Disallowed(`${PROVIDER}: a library call carries ${LIBRARY_SECRET}, not ${ref ?? "a credential its sender does not name"}`);
 	if (!COMMIT.test(r.query.ref ?? "")) throw new Disallowed(`${PROVIDER}: a library read names a commit id, not ${JSON.stringify(r.query.ref ?? null)}`);
+	const file = READ_ROUTE.exec(r.path)![1];
+	if (file !== undefined && !isFilePath(decodedOnce(file))) throw new Disallowed(`${PROVIDER}: a library file's path is relative and stays in its item's tree, not ${JSON.stringify(file)}`);
 }
 
 function checkLibrary(r: Request, route: string, tag: string | undefined, ref: string | null): void {

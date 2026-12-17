@@ -195,5 +195,12 @@ test("a library tree or file is read only at a commit id and with the library to
 	assert.throws(() => check(read("a".repeat(40)), null, cfg, "platform/gitlab-automation-token"), /carries platform\/gitlab-library-token/);
 	assert.throws(() => check({ ...raw("POST", `/api/v4/projects/${enc("library/site-starter")}/repository/files/a/raw`), query: { ref: "a".repeat(40) } }, null, cfg, "platform/gitlab-library-token"), /only read/);
 	await assert.rejects(send(libraryCalls.tree("site-starter", "main", 1)), /names a commit id/);
+	// A file's path, decoded once, is relative and stays in the item's tree, by the rule a sandbox input's files meet. The
+	// executor's route guard (G-57) refuses a dot segment before check() runs; check() holds the rule whatever built the
+	// request.
+	const file = (path: string): Request => ({ ...raw("GET", `/api/v4/projects/${enc("library/site-starter")}/repository/files/${enc(path)}/raw`), query: { ref: "a".repeat(40) } });
+	check(file("src/index.html"), null, cfg, "platform/gitlab-library-token");
+	for (const path of ["../../x", "/etc/passwd", "src/./a", "src//a", "src/", "src\\a", "%2e%2e/x", "a\0b"]) assert.throws(() => check(file(path), null, cfg, "platform/gitlab-library-token"), /a library file's path/, JSON.stringify(path));
+	assert.throws(() => check({ ...file("x"), path: `/api/v4/projects/${enc("library/site-starter")}/repository/files/%E0%A4%A/raw` }, null, cfg, "platform/gitlab-library-token"), /a library file's path/);
 	assert.deepEqual(gl.received, []);
 });

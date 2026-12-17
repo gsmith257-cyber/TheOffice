@@ -5,7 +5,7 @@
 // sandbox runs impeccable with live mode, telemetry and the update check off (docs/spec/16#design-work-uses-impeccable),
 // with the engine baked into the image (designer.image.json, image.ts). checkSandbox holds these rules on the
 // definition the runner starts, whatever built it.
-import { businessOf, HOST, LIBRARY_GROUP, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
+import { businessOf, COMMIT, HOST, isFilePath, isLibraryProject, isTag, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 
 export const SANDBOX_KINDS = ["developer", "designer", "qa"] as const;
@@ -79,7 +79,8 @@ export function checkSandbox(s: Sandbox, token: SandboxToken, now: () => number 
 	if (!sameSet(s.network, NETWORK)) no("network", `a sandbox reaches ${NETWORK.join(", ")} and nothing else`);
 	if (!sameSet(s.tools, TOOLS)) no("tools", "a sandbox has file and shell tools");
 	for (const i of s.inputs)
-		if (!i.project.startsWith(`${LIBRARY_GROUP}/`) || i.mount !== mountOf(i) || !i.read_only) no("input", `an input is a library item's files, mounted read-only at ${mountOf(i)}`);
+		if (!isLibraryProject(i.project) || !isTag(i.tag) || !COMMIT.test(i.commit) || !Object.keys(i.files).every(isFilePath) || i.mount !== mountOf(i) || !i.read_only)
+			no("input", `an input is a library item's files at a version's commit, each at a path inside its tree, mounted read-only at ${mountOf(i)}`);
 	return out;
 }
 
