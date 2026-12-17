@@ -1527,3 +1527,18 @@ test("N1: a preview write that an owner stop keeps from being sent commits no ro
 	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 });
+
+test("N1: an owner stop on deploy.release alone refuses a release's row and lets a preview's write go", async () => {
+	const { v, bad, r2 } = await broken(await fixed());
+	const stop = ok(await v.a.stop({ scope: { scope: "action_class", business: v.business, kind: "deploy.release" }, owner: v.role.owner, at: v.now() }));
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "owner_stop" });
+	assert.equal(await calledRows(r2.request), 0, "no row for a switch that is never sent");
+	assert.equal(v.switches(), sent);
+	// A preview's write is a write no request covers, which a stop on one action class does not reach.
+	const c3 = await goodCommit(v, "c3", false);
+	assert.deepEqual(await v.dep.preview({ business: v.business, app: APP, ...c3 }), { ok: true, revision: revisionOf(APP, c3.commit) });
+	// The refused row claimed nothing: once the stop is lifted, r2 goes.
+	ok(await v.a.releaseHold({ hold: stop, by: v.role.owner, at: v.now() }));
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
+});
