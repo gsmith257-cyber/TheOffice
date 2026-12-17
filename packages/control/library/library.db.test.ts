@@ -19,7 +19,7 @@ import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
 import type { Venture } from "../compliance/venture.ts";
 import { AT, operating, sha256, taskTypesDir, world, type World } from "./fixture.ts";
-import { legalInstances, library, withdrawnLegal } from "./library.ts";
+import { legalInstances, library, reuseProblem, withdrawnLegal } from "./library.ts";
 
 let s: Scratch;
 let types: ReturnType<typeof taskTypesDir>;
@@ -716,16 +716,46 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run2, t2])).rows[0].p, "search_after_result");
 });
 
-test("G-81: for a person's acceptance, a search counts only if it came before every result of the task, from any run (SEARCH-AFTER-RESULT-PERSON)", async () => {
+test("G-81: a person's acceptance takes the search of the task's newest run that recorded a result, made before that run's results, in control, the database and acceptByPerson alike (SEARCH-AFTER-RESULT-PERSON, PERSON-REDO)", async () => {
 	const w = await world(s, types.dir);
-	const t = await w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
-	// Run A records the result an hour ago; run B then searches and records the citation.
-	const a = await w.started(t, "compliance");
-	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [a, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
-	const b = await w.searched(t, "compliance", "legal", "terms of service");
-	await w.ran(t, "compliance", { query: "terms of service", search: b.search, considered: b.hits.map((h) => h.item), decision: { kind: "new", reason: "nothing fits" } }, b.run);
-	assert.equal((await s.control.query("select library_search_problem(null, $1) as p", [t])).rows[0].p, "search_after_result");
-	assert.equal(reason(await w.tc.acceptByPerson({ task: t, by: w.role("counsel"), accepted: true, reason: null })), "search_after_result");
+	const task = () => w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
+	const record = (x: { search: string; hits: { item: string }[] }) => ({ query: "terms of service", search: x.search, considered: x.hits.map((h) => h.item), decision: { kind: "new", reason: "nothing fits" } });
+	// The answer of each path: control's reuseProblem, 0039's library_search_problem, and acceptByPerson.
+	const answers = async (t: string) => [
+		(await reuseProblem(s.control, w.entity, { run: null, task: t })) ?? "ok",
+		(await s.control.query("select library_search_problem(null, $1) as p", [t])).rows[0].p ?? "ok",
+		reason(await w.tc.acceptByPerson({ task: t, by: w.role("counsel"), accepted: true, reason: null })),
+	];
+	const all = (code: string) => [code, code, code];
+	// A redo: run A searches and reports, then run B searches and reports. B's record citing B's search is accepted, and
+	// one citing A's older search is stale.
+	for (const [cite, code] of [["b", "ok"], ["a", "stale_search"]] as const) {
+		const t = await task();
+		const a = await w.searched(t, "compliance", "legal", "terms of service");
+		await w.ran(t, "compliance", record(a), a.run);
+		const b = await w.searched(t, "compliance", "legal", "terms of service");
+		await w.ran(t, "compliance", record(cite === "b" ? b : a), b.run);
+		assert.deepEqual(await answers(t), all(code), `B cites ${cite}'s search`);
+	}
+	// A redo that recorded a result with no search and no record: A's record is the newest, and its search is stale.
+	{
+		const t = await task();
+		const a = await w.searched(t, "compliance", "legal", "terms of service");
+		await w.ran(t, "compliance", record(a), a.run);
+		await w.ran(t, "compliance");
+		assert.deepEqual(await answers(t), all("stale_search"));
+	}
+	// Run A records the result an hour ago; run B, which records no result, then searches and records the citation.
+	{
+		const t = await task();
+		const a = await w.started(t, "compliance");
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [a, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+		const b = await w.searched(t, "compliance", "legal", "terms of service");
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [b.run, t, JSON.stringify(record(b)), sha256(JSON.stringify(record(b)))]);
+		assert.deepEqual(await answers(t), all("search_after_result"));
+	}
+	// A task with no run has no record.
+	assert.deepEqual(await answers(await task()), all("missing_search"));
 });
 
 test("G-81: a record citing its search id with a leading zero is refused as search_not_logged by control and the database alike (SEARCH-ID-ZERO)", async () => {

@@ -125,19 +125,24 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	const problem = acceptResult(true, record, items)[0]?.code;
 	if (problem || !record || !d) return problem ?? null;
 	// The log's id as 0039 reads it, its text: no leading zero.
-	// The search comes before the work: `late` when a report other than the record, a result, came first: of the search's
-	// run, or for a person's acceptance, which names no run, of any run of the task.
+	// The search comes before the work. The run judged is the run named, or for a person's acceptance, which names none,
+	// the task's newest run that recorded a result (a report other than the record), else the search's own. `late` when
+	// one of its results came before the search; a search of another run of the task is stale.
 	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search)
 		? (
 				await q.query(
-					`select s.*, a.task, exists (select from task_report r where ${at.run === null ? "r.task = a.task" : "r.run = s.run"} and r.kind <> 'library.search' and r.recorded_at < s.searched_at) as late from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2`,
-					[record.search, entity],
+					`select s.*, a.task, j.run as judged, exists (select from task_report r where r.run = j.run and r.kind <> 'library.search' and r.recorded_at < s.searched_at) as late
+					from library_search s left join agent_run a on a.id = s.run
+					cross join lateral (select coalesce($3::text, (select n.id from agent_run n where n.task = $4 and exists (select from task_report x where x.run = n.id and x.kind <> 'library.search') order by n.started_at desc, n.id desc limit 1), s.run) as run) j
+					where s.id = $1 and s.entity = $2`,
+					[record.search, entity, at.run, at.task],
 				)
 			).rows[0]
 		: undefined;
 	if (!s) return "search_not_logged";
 	if (s.run === null || (at.run !== null ? s.run !== at.run : s.task !== at.task)) return "search_other_run";
 	if (s.late) return "search_after_result";
+	if (s.run !== s.judged) return "stale_search";
 	if (s.kind !== (await q.query("select tt.reusable_kind from task t join task_type tt on tt.id = t.task_type where t.id = $1", [at.task])).rows[0]?.reusable_kind) return "search_other_kind";
 	if (s.query !== record.query) return "query_mismatch";
 	const hits = new Set((s.hits as { item: string }[]).map((h) => h.item));

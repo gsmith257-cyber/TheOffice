@@ -17,7 +17,7 @@ At submission, `submit` runs the search's ranking over the approved items of the
 
 A card is frontmatter whose every value is JSON. When the brain refuses a card, `submit`, `approve` and `withdraw` answer `card_refused` with the brain's reason after the row commits, and `cards` rewrites every card and lists the ones still refused.
 
-`reuseProblem` is G-81 for `control/tasks`: a result of a `reusable_kind` type is judged `library` without its `library.search` report. `withdrawnLegal` gives the launch gate its `library_withdrawn` blockers. Each change rewrites the item's `ITEM.md` in the brain when a brain is configured.
+`reuseProblem` is G-81 for `control/tasks`: a result of a `reusable_kind` type is judged `library` without its `library.search` report. For a person's acceptance, which names no run, it judges the task's newest run that recorded a result, so a redo cites its own search and an earlier run's is `stale_search`. `withdrawnLegal` gives the launch gate its `library_withdrawn` blockers. Each change rewrites the item's `ITEM.md` in the brain when a brain is configured.
 
 Migration 0039 holds the same rules for a direct write: the lifecycle moves, a fixed content, no self-approval, counsel for a legal approval (of a Markdown file in `playbooks/` whose path has no dot segment), versions in order, and an accepted reusable result with its record.
 

@@ -80,13 +80,15 @@ const all: Mutation[] = [
 	{ name: "control-item-case-any-license", file: CONTROL, from: "and o.payload ->> 'license' = $3 and", to: "and ($4::text is null or o.payload ->> 'license' = $3) and" },
 	{ name: "control-item-case-about-dependency", file: CONTROL, from: "o.payload ->> 'dependency' is not distinct from $4", to: "($4::text is null or o.payload ->> 'dependency' = $4)" },
 	{ name: "control-item-case-any-business", file: CONTROL, from: "k.business is null or k.business = $5)", to: "k.business is null or k.business = $5 or true)" },
-	// G-81: for a person's acceptance, the search came before every result of the task, from any run.
-	{ name: "control-late-person-search-run-only", file: CONTROL, from: '${at.run === null ? "r.task = a.task" : "r.run = s.run"}', to: "r.run = s.run" },
+	// G-81: for a person's acceptance, the search is of the task's newest run that recorded a result, before its results.
+	{ name: "control-person-judges-search-run", file: CONTROL, from: "coalesce($3::text, (select n.id", to: "coalesce($3::text, s.run, (select n.id" },
+	{ name: "control-person-stale-search-accepted", file: CONTROL, from: `if (s.run !== s.judged) return "stale_search";`, to: "" },
 	// The rules only the database or a race shows: the urgency check, submit's item lock, and a dependency's case decided.
 	{ name: "db-update-urgency-unchecked", file: DB, from: "\tcheck (urgent = (due_at = opened_at))", to: "\tcheck (true)" },
 	{ name: "control-submit-no-item-lock", file: CONTROL, from: "\t\t\tawait lockItem(c, s);\n", to: "" },
 	{ name: "control-dependency-case-not-decided", file: CONTROL, from: "where k.id = $1 and k.state = 'decided' and", to: "where k.id = $1 and (k.state = 'decided' or $4::text is not null) and" },
-	{ name: "db-late-person-search-run-only", file: DB, from: "(case when p_run is null then task = p_task else run = s.run end) and kind <> 'library.search'", to: "run = s.run and kind <> 'library.search'" },
+	{ name: "db-person-judges-search-run", file: DB, from: "j := coalesce(p_run, (select a.id", to: "j := coalesce(p_run, s.run, (select a.id" },
+	{ name: "db-person-stale-search-accepted", file: DB, from: "if s.run <> j then return 'stale_search'; end if;", to: "" },
 	// G-82: a dependency's case, like the item's own, is the company's or the item's own business's.
 	{ name: "control-dependency-case-any-business", file: CONTROL, from: "and (k.business is null or k.business = $5)", to: "and ($4::text is not null or k.business is null or k.business = $5)" },
 ];
