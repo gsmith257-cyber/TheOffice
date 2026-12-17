@@ -89,6 +89,12 @@ test("a broken run is run once more, and a rerun that names a failing test catch
 	assert.equal(failsSuite(line), false);
 });
 
+test("a broken run whose rerun passes is judged by the rerun: the plant's tests pass", async () => {
+	const line = await lineFor({ "a.test.ts": flaky.replace("assert.equal(1, 2)", "assert.equal(1, 1)") });
+	assert.equal(line, "the tests passed");
+	assert.equal(runs, 2);
+});
+
 test("a plant broken on its rerun too stays broken and fails the suite", async () => {
 	const line = await lineFor({ "a.test.ts": `${header}throw new Error("every run");\ntest("the planted rule", () => assert.equal(1, 2));\n` });
 	assert.match(line, /^BROKEN plant: a\.test\.ts did not load, on the rerun too/);
