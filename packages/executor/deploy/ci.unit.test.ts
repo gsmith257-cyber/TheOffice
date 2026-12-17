@@ -238,8 +238,9 @@ test("the runner job definition runs one CI job, holds only its runner token, an
 
 // The office:detect job's own script, run by sh in a real repository whose last commit changes `files`, with a stand-in
 // detector that adds its arguments NUL-separated to a file, prints one finding naming how many files it got, and exits
-// 2. The diff base is the commit before, or `base`. Every run's arguments in turn, and the job's detect.json.
-function detect(files: readonly string[], base?: string): { args: string[]; out: string } {
+// 2. The diff base is the commit before, or `base`. Every run's arguments in turn, the job's detect.json, and the folder
+// each run wrote its findings into, which the job made with `mktemp -d` under the test's own TMPDIR.
+function detect(files: readonly string[], base?: string): { args: string[]; out: string; parts: string[]; dir: string } {
 	const job = /\noffice:detect:\n {2}script:\n((?: {4}- .*\n)+)/.exec(TEMPLATE);
 	assert.ok(job, "the template has the office:detect job");
 	const dir = mkdtempSync(join(tmpdir(), "office-detect-"));
@@ -247,9 +248,11 @@ function detect(files: readonly string[], base?: string): { args: string[]; out:
 		const repo = join(dir, "repo");
 		const detector = join(dir, "detector");
 		const argsFile = join(dir, "args.bin");
-		writeFileSync(detector, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done >> ${JSON.stringify(argsFile)}\necho "[{\\"files\\":$(($# - 2))}]"\nexit 2\n`, { mode: 0o755 });
-		// No global or system git config: a signing or quoting setting there must not change the run.
-		const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
+		const partsFile = join(dir, "parts.txt");
+		writeFileSync(detector, `#!/bin/sh\nfor a in "$@"; do printf '%s\\0' "$a"; done >> ${JSON.stringify(argsFile)}\nprintf '%s\\n' "$PARTS" >> ${JSON.stringify(partsFile)}\necho "[{\\"files\\":$(($# - 2))}]"\nexit 2\n`, { mode: 0o755 });
+		// No global or system git config: a signing or quoting setting there must not change the run. The job's temporary
+		// folders go in the test's folder, which the test removes.
+		const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1", TMPDIR: dir };
 		const git = (...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "init.defaultBranch=main", ...a], { cwd: repo, encoding: "utf8", env });
 		mkdirSync(join(repo, "pages"), { recursive: true });
 		git("init", "-q");
@@ -269,7 +272,8 @@ function detect(files: readonly string[], base?: string): { args: string[]; out:
 			.map((l) => l.slice("    - ".length).replaceAll("/opt/skills/impeccable/scripts/impeccable", detector));
 		const run = spawnSync("sh", ["-ec", script.join("\n")], { cwd: repo, encoding: "utf8", env: { ...env, CI_MERGE_REQUEST_DIFF_BASE_SHA: base ?? before } });
 		assert.equal(run.status, 0, run.stderr);
-		return { args: existsSync(argsFile) ? readFileSync(argsFile, "utf8").split("\0").slice(0, -1) : [], out: readFileSync(join(repo, "detect.json"), "utf8") };
+		const parts = existsSync(partsFile) ? [...new Set(readFileSync(partsFile, "utf8").split("\n").filter(Boolean))] : [];
+		return { args: existsSync(argsFile) ? readFileSync(argsFile, "utf8").split("\0").slice(0, -1) : [], out: readFileSync(join(repo, "detect.json"), "utf8"), parts, dir };
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -301,6 +305,13 @@ test("a change with no UI file gives a detect.json with no findings, and the det
 test("the merge reads only the detector's own runs, not a file of the clone that shares their name", () => {
 	const { out } = detect(["detect-part.txt", "detect-part.abcdef", "about.html"]);
 	assert.deepEqual(JSON.parse(out), [{ files: 1 }]);
+});
+
+test("N3: the job's mktemp -d folder is made under the test's own folder, so a run leaves none in the system temp folder", () => {
+	const { parts, dir } = detect(["about.html"]);
+	assert.equal(parts.length, 1, "one detector run, into one folder");
+	assert.ok(parts[0]!.startsWith(`${dir}/`), `${parts[0]} is under the test's folder`);
+	assert.equal(existsSync(parts[0]!), false, "and is gone with it");
 });
 
 test("nit 9: without the diff base in the clone, detect.json says the job skipped detection and why", () => {
