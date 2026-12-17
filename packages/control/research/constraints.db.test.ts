@@ -249,16 +249,19 @@ test("G-84 Unit: research usage is as of the oldest route report once every rout
 	const report = (route: string, used: number, resetsIn: number, ago: number) =>
 		s.admin.query("update plan_account set used_bps = $2, week_resets_at = $3, reported_at = $4 where id = $1", [route, used, hoursAfter(T0, resetsIn), hoursAfter(T0, -ago)]);
 	const usage = async () => (await read(w.entity, T0)).usage as { value: readonly object[]; as_of: string | null };
-	// Only b has reported: a reads not recorded, and the figure has no date.
-	await report(b, 3_000, 2 * DAY, 1);
+	const fold = (x: Constraints) => JSON.parse(render(x, true).split("\n").find((l) => l.startsWith('{"usage"'))!).usage.value;
+	// No route has reported: folded, nothing is left to name as the least, and no reset is known.
+	assert.deepEqual(fold(await read(w.entity, T0)), { routes: 2, not_reported: 2, least_left_before_switch_bps: null, earliest_week_resets_at: null });
+	// Only a has reported: b, which sorts after it, reads not recorded, and the figure has no date.
+	await report(a, 1_000, 5 * DAY, 5);
 	const one = await usage();
 	assert.equal(one.as_of, null);
 	assert.deepEqual(one.value, [
-		{ route: a, not_recorded: "no usage report from its tool yet: the runner records the next one" },
-		{ route: b, used_bps: 3_000, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 3_000, week_resets_at: hoursAfter(T0, 2 * DAY) },
+		{ route: a, used_bps: 1_000, left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 1_000, week_resets_at: hoursAfter(T0, 5 * DAY) },
+		{ route: b, not_recorded: "no usage report from its tool yet: the runner records the next one" },
 	]);
-	// Both have reported: the figure is as of the older report, five hours ago, not b's an hour ago.
-	await report(a, 1_000, 5 * DAY, 5);
+	// Both have reported: the figure is as of the older report, a's five hours ago, not b's an hour ago.
+	await report(b, 3_000, 2 * DAY, 1);
 	const both = await read(w.entity, T0);
 	assert.equal((both.usage as { as_of: string | null }).as_of, hoursAfter(T0, -5));
 	// Folded, the totals keep b's smaller room before the switch and b's reset, the earlier.
@@ -387,6 +390,23 @@ test("G-84 Unit: a stored evidence pack or model record with no launch cost is r
 	// While the deficit lasts, even a launch that costs nothing is refused.
 	const free = await screened(t, { first_test_cents: 0, stack_cents: 0 });
 	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: free, to: "model" }), refusal("over_budget", "launch_cost"));
+	// An override is the most the CEO allows, so one of 0 covers the launch that costs nothing, and no launch that costs more.
+	ok(await overrideBudget(s.control, t.ceo, { idea: free, record: await packOf(free), up_to_cents: 0, reason: "it costs nothing" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: free, to: "model" }));
+	ok(await overrideBudget(s.control, t.ceo, { idea: k, record: await packOf(k), up_to_cents: 0, reason: "two cents short" }, T0));
+	assert.deepEqual(await moveIdea(s.control, t.lead, operating, { idea: k, to: "model" }), refusal("over_budget", "launch_cost"));
+});
+
+test("G-84 Unit: an overdrawn ceiling holds no room, and its overdraft frees none of another ceiling's", async () => {
+	const w = await world(s);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	// A settlement above its reservation leaves one tranche 3,000 over its limit; another still has 2,000 of room.
+	await ceiling(await venture(w, "incubating"), "tranche", 10_000, 13_000);
+	await ceiling(await venture(w, "incubating"), "tranche", 5_000, 3_000);
+	const x = await read(w.entity, T0);
+	assert.deepEqual(value(x.open_tranches), { ceilings: 2, room_cents: 2_000 });
+	assert.equal(value(x.fundable_cents), env.research! + env.pilot! - 2_000);
 });
 
 test("G-84 Unit: the research skills are the research lead and the roles that report to it", () => {
@@ -533,6 +553,31 @@ test("G-84 Unit: one override bounds the loss caps its idea holds in Test, not e
 	ok(await register());
 	assert.deepEqual(await register(), refusal("over_budget", "launch_cost"));
 	assert.equal(Number((await s.admin.query("select count(*) from experiment where idea = $1", [i])).rows[0].count), 2);
+});
+
+test("G-84 Unit: an override counts only its own idea's loss caps in Test, not another idea's", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	// A live pilot's tranche leaves 28,000 fundable: the digest's test with no stack, once.
+	await ceiling(await venture(w, "incubating"), "tranche", env.research! + env.pilot! - 28_000);
+	const modeled = async () => {
+		const i = await screened(t, { first_test_cents: 1_000, stack_cents: 0 });
+		ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+		return i;
+	};
+	const [a, b] = [await modeled(), await modeled()];
+	assert.equal(await simulated(s, t, a, T0, { stack_cents: 0, afford: false }), true);
+	ok(await fileModelRecord(s.control, t.quant, digestModel(b, (m) => (m.launch_cost.stack_cents = 0)), T0));
+	ok(await overrideBudget(s.control, t.ceo, { idea: b, record: await modelOf(b), up_to_cents: 28_000, reason: "b's test alone" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: b, to: "simulate" }));
+	assert.equal(await simulate(s, t, b, await modelOf(b), T0), true);
+	const register = (i: IdeaId) => registerExperiment(s.control, t.lead, operating, { experiment: newId("experiment"), idea: i }, T0);
+	ok(await register(a));
+	// a's 28,000 loss cap in Test leaves nothing fundable, and b's override covers b's test without it.
+	assert.equal(value((await read(w.entity, T0)).fundable_cents), 0);
+	ok(await register(b));
 });
 
 test("G-84 Unit: a loss cap counts against the override at its limit or what it spent, if more, so spending or lowering it frees nothing", async () => {
