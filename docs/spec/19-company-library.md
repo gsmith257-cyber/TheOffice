@@ -68,7 +68,7 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 - When a new version is approved, every instance on an older version gets an update task for its venture's GM. It is due in `library.legal_update_days` for a legal item, 7 at launch, and in `library.update_days` otherwise, 30 at launch.
 - An instance of a withdrawn version is due at once. For a legal document, `control` also holds checkout and campaigns for the offer until the instance moves. That is `updatesFor` in the model.
 - An update task is met only when the venture's newest instance of the item is at the task's version or a newer one. The GM's report alone moves nothing, and the database refuses to accept the task until the instance moves.
-- Each instance has at most one open update task of each urgency. When a newer version is approved, `control` cancels the open task to the older one, with the reason `superseded`, and opens one to the newest. A withdrawal's urgent task opens beside a routine one.
+- Each instance has at most one open update task of each urgency. When a newer version is approved, `control` cancels the open task to the older one, with the reason `superseded`, and opens one to the newest. A withdrawal's urgent task opens beside a routine one. A task that ended, whether cancelled, failed, superseded or accepted, no longer counts, so the next update job opens a new one while the update is still due. The job takes the instance's lock before it reads the open tasks, so two jobs at once open one task.
 - Changing a document that customers already agreed to, such as the terms of service, opens a compliance case. The case decides what notice they get.
 
 ## Legal documents

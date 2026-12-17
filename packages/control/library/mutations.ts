@@ -68,6 +68,10 @@ const all: Mutation[] = [
 	{ name: "gate-no-template-mismatch", file: GATE, from: "f.sha256 !== templateSha(t.text)) failures.push", to: "f.sha256 !== templateSha(t.text) && false) failures.push" },
 	{ name: "check-any-secret", file: GITLAB, from: "if (ref !== LIBRARY_SECRET) throw", to: "if (false) throw", suite: "tags" },
 	{ name: "check-any-protection", file: GITLAB, from: "if (b.create_access_level !== 0) throw", to: "if (false) throw", suite: "tags" },
+	// G-83: one open update task per instance, target and urgency, under the instance's lock; an ended task no longer counts.
+	{ name: "control-update-no-instance-lock", file: CONTROL, from: "await c.query(\"select pg_advisory_xact_lock(hashtext($1))\", [`library-update:${u.business}:${u.item}`]);", to: "" },
+	{ name: "control-update-counts-ended-tasks", file: CONTROL, from: " and u.urgent = $5 and t.state in ('open', 'claimed', 'waiting')", to: " and u.urgent = $5" },
+	{ name: "control-update-null-target-never-same", file: CONTROL, from: "coalesce(u.to_version, '') = coalesce($4, '')", to: "u.to_version = $4" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

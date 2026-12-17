@@ -155,12 +155,13 @@ begin
 end $$;
 create trigger library_instance_approved before insert on library_instance for each row execute function library_instance_approved();
 
--- G-83: the update task a new or withdrawn version opens, once per instance, target and urgency: a venture with a
--- routine update open whose version is then withdrawn gets a second, urgent one, whatever the item's kind. Urgent is
--- due at once, a withdrawn version's task; `blocks_checkout` is data, true for a withdrawn legal version. `to_version`
--- is null for a withdrawn version with no approved successor yet. A newer target supersedes the open task of the same
--- business, item and urgency, whichever version it was opened from: control cancels that task and names the new one in
--- `superseded_by`.
+-- G-83: the update task a new or withdrawn version opens, one open task per instance, target and urgency: a venture
+-- with a routine update open whose version is then withdrawn gets a second, urgent one, whatever the item's kind.
+-- Urgent is due at once, a withdrawn version's task; `blocks_checkout` is data, true for a withdrawn legal version.
+-- `to_version` is null for a withdrawn version with no approved successor yet. A newer target supersedes the open task
+-- of the same business, item and urgency, whichever version it was opened from: control cancels that task and names
+-- the new one in `superseded_by`. Once a task ends, an update still due opens again, so no unique index holds the key:
+-- control's update job takes the instance's advisory lock and counts only a row whose task is still open.
 create table library_update (
 	business text not null references business,
 	item text not null references library_item,
@@ -176,7 +177,7 @@ create table library_update (
 	foreign key (item, to_version) references library_version,
 	check (urgent = (due_at = opened_at))
 );
-create unique index library_update_once on library_update (business, item, from_version, coalesce(to_version, ''), urgent);
+create index library_update_instance on library_update (business, item);
 
 -- G-83: an update task is met only when the venture's newest instance of the item is at the task's `to` version or a
 -- newer one, never on the GM's report alone. The reason it is not met, or null.

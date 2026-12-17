@@ -386,6 +386,78 @@ test("G-83: the next routine task supersedes an open routine one opened from an 
 	assert.equal((await s.admin.query("select superseded_by from library_update where task = $1", [first])).rows[0].superseded_by, next[0]!.task);
 });
 
+test("G-83: an urgent task that ended no longer counts, so the next run opens another while the withdrawn version is in use (URGENT-ENDED)", async () => {
+	const w = await world(s, types.dir);
+	const c = await codeTaken(w, "ended");
+	okOf(await w.lib.withdraw({ role: w.role("platform-lead"), item: c.item, version: "1.0.0", reason: "a dependency's license fails", at: AT }));
+	const first = (await w.lib.updates(AT)).opened.map((u) => u.task);
+	assert.equal(first.length, 1);
+	await s.control.query("update task set state = 'cancelled' where id = $1", [first[0]]);
+	assert.deepEqual((await w.lib.updates(AT)).opened.map((u) => [u.from, u.to, u.due_days]), [["1.0.0", null, 0]]);
+	assert.deepEqual(await c.tasks(), [
+		["cancelled", "P1", "1.0.0", null, 0, false],
+		["open", "P1", "1.0.0", null, 0, false],
+	]);
+	assert.deepEqual((await w.lib.updates(AT)).opened, [], "the open task counts, so a third run opens nothing");
+});
+
+test("G-83: a withdrawn target retargets the urgent task: the next run opens it to no successor and supersedes the one to the withdrawn version (URGENT-RETARGET)", async () => {
+	const w = await world(s, types.dir);
+	const c = await codeTaken(w, "retarget");
+	const lead = w.role("platform-lead");
+	okOf(await w.lib.withdraw({ role: lead, item: c.item, version: "1.0.0", reason: "a dependency's license fails", at: AT }));
+	const none = (await w.lib.updates(AT)).opened[0]!.task;
+	await c.approve("1.1.0");
+	const to110 = (await w.lib.updates(AT)).opened[0]!.task;
+	okOf(await w.lib.withdraw({ role: lead, item: c.item, version: "1.1.0", reason: "it misstates a fact", at: AT }));
+	const again = (await w.lib.updates(AT)).opened;
+	assert.deepEqual(again.map((u) => [u.from, u.to, u.due_days]), [["1.0.0", null, 0]]);
+	assert.deepEqual((await c.tasks()).map((t) => t.join()).sort(), ["cancelled,P1,1.0.0,,0,false", "cancelled,P1,1.0.0,1.1.0,0,false", "open,P1,1.0.0,,0,false"]);
+	const superseded = (await s.admin.query("select task, superseded_by from library_update where task = any($1) order by task = $2", [[none, to110], none])).rows.map((r) => [r.task, r.superseded_by]);
+	assert.deepEqual(superseded, [[to110, again[0]!.task], [none, to110]]);
+});
+
+test("G-83: two update jobs at once for one instance open exactly one task of each urgency, under the instance's lock (URGENT-RACE)", async () => {
+	const w = await world(s, types.dir);
+	const c = await codeTaken(w, "race-update");
+	const url = (s.control as unknown as { options: { connectionString: string } }).options.connectionString;
+	const timed = new pg.Pool({ connectionString: url, max: 4, options: "-c lock_timeout=10000" });
+	const hold = new pg.Client({ connectionString: s.url, options: "-c lock_timeout=10000" });
+	try {
+		const lib = library({ pool: timed, entity: w.entity, allowed: operating.provisioning.open_source_allowed, policy: operating.library, open: w.tc.open });
+		await hold.connect();
+		const waiting = async (n: number) => {
+			for (let i = 0; i < 200; i++) {
+				if ((await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0].n >= n) return;
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			assert.fail(`fewer than ${n} sessions waited on a lock`);
+		};
+		// The event chain held, the first job stops inside its transaction, on the instance's lock; the second waits on that lock.
+		const race = async () => {
+			await hold.query("begin");
+			await hold.query("select from chain_head for update");
+			const one = lib.updates(AT);
+			await waiting(1);
+			const two = lib.updates(AT);
+			await waiting(2);
+			await hold.query("commit");
+			return [...(await one).opened, ...(await two).opened].map((u) => u.due_days);
+		};
+		await c.approve("1.1.0");
+		assert.deepEqual(await race(), [30]);
+		okOf(await w.lib.withdraw({ role: w.role("platform-lead"), item: c.item, version: "1.0.0", reason: "a dependency's license fails", at: AT }));
+		assert.deepEqual(await race(), [0]);
+		assert.deepEqual(await c.tasks(), [
+			["open", "P1", "1.0.0", "1.1.0", 0, false],
+			["open", "P2", "1.0.0", "1.1.0", 30, false],
+		]);
+	} finally {
+		await hold.end();
+		await timed.end();
+	}
+});
+
 test("G-82: a draft older than the item's newest approved version is never approved, in control or the database (PROBE-1)", async () => {
 	const w = await world(s, types.dir);
 	const code = codeOf1(w, "starter");

@@ -392,8 +392,10 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				const due = new Date(Date.parse(at) + u.due_days * DAY_MS).toISOString();
 				const urgent = u.due_days === 0;
 				const r = await tx(pool, async (c) => {
+					// The instance's lock: one job at a time reads and opens its tasks. A task that ended, cancelled, failed,
+					// superseded or accepted, no longer counts, so an update still due opens again.
 					await c.query("select pg_advisory_xact_lock(hashtext($1))", [`library-update:${u.business}:${u.item}`]);
-					if ((await c.query("select from library_update where business = $1 and item = $2 and from_version = $3 and coalesce(to_version, '') = coalesce($4, '') and urgent = $5", [u.business, u.item, u.from, u.to, urgent])).rowCount) return null;
+					if ((await c.query("select from library_update u join task t on t.id = u.task where u.business = $1 and u.item = $2 and u.from_version = $3 and coalesce(u.to_version, '') = coalesce($4, '') and u.urgent = $5 and t.state in ('open', 'claimed', 'waiting')", [u.business, u.item, u.from, u.to, urgent])).rowCount) return null;
 					const input = { business: u.business, item: u.item, from: u.from, ...(u.to ? { to: u.to } : {}), blocks_checkout: u.blocks_checkout };
 					const t = await open({ type: UPDATE_TASK, entity, business: u.business, owner: gm, creator: null, input, deadline: due, priority: urgent ? "P1" : "P2" }, c);
 					if (!t.ok) return t;
