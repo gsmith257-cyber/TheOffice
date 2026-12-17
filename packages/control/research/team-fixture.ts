@@ -109,8 +109,8 @@ export const digestModel = (idea: IdeaId, change: (m: any) => void = () => {}) =
 	return m;
 };
 
-// G-84: the CEO's override of the launch cost of the idea's current record, at Screen or Model, for tests about other
-// rules whose worlds hold no cash.
+// G-84: the CEO's override of the launch cost of the idea's current record, at Screen, Model or Simulate, for tests
+// about other rules whose worlds hold no cash.
 export async function afford(s: Scratch, t: Team, idea: IdeaId, at: Instant): Promise<void> {
 	const record = await costRecord(s.control, (await s.admin.query("select id, stage, card_key from idea where id = $1", [idea])).rows[0]);
 	ok(await overrideBudget(s.control, t.ceo, { idea, record: record!, up_to_cents: 100_000_000, reason: "a fixture world with no cash" }, at));

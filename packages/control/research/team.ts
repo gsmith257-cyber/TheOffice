@@ -352,17 +352,17 @@ export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: 
 }
 
 // G-84: the CEO argues for an idea whose launch cost is over what the constraints allow, with a reason and the most it
-// allows, while the idea is in Screen or Model. The override names the record the cost came from, which must be the
-// idea's current one (`costRecord`), and counts only for that record; the latest for it counts.
+// allows, while the idea is in Screen, Model or Simulate. The override names the record the cost came from, which must
+// be the idea's current one (`costRecord`), and counts only for that record; the latest for it counts.
 export async function overrideBudget(pool: pg.Pool, ctx: Ctx, r: { idea: IdeaId; record: string; up_to_cents: number; reason: string }, _at: Instant): Promise<Result<IdeaId>> {
 	if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0) return { ok: false, reason: "invalid_field", field: "up_to_cents" };
 	if (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };
 	return tx(pool, async (c) => {
 		await actingAs(c, ctx, ["ceo"]);
 		const idea = await lockIdea(c, ctx.entity, r.idea);
-		if (idea.stage !== "screen" && idea.stage !== "model") throw new Refusal("wrong_stage", idea.stage);
+		if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
 		const record = await costRecord(c, idea);
-		if (!record) throw new Refusal(idea.stage === "model" ? "no_model_record" : "no_evidence_pack", idea.id);
+		if (!record) throw new Refusal(idea.stage === "screen" ? "no_evidence_pack" : "no_model_record", idea.id);
 		if (r.record !== record) throw new Refusal("invalid_field", "record");
 		await append(c, ctx, "idea.budget_overridden", null, { idea: idea.id, stage: idea.stage, record, up_to_cents: r.up_to_cents, reason: r.reason });
 		return idea.id;

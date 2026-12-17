@@ -95,8 +95,9 @@ export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise
 }
 
 // G-84: a launch cost above what the constraints allow is refused `over_budget`, unless the CEO's latest override for
-// the record the cost came from (`costRecord`) covers it. A record belongs to one stage, so an override argued at
-// Screen never covers Model. A treasury with no figure allows nothing.
+// the record the cost came from (`costRecord`) covers it with the loss-cap room the idea's experiments in Test already
+// hold, so one override is not spent again on each registration. An evidence pack belongs to Screen, so an override
+// argued at Screen never covers Model. A treasury with no figure allows nothing.
 export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: number, record: string): Promise<void> {
 	const entity = (await c.query("select entity from idea where id = $1", [idea])).rows[0].entity as LegalEntityId;
 	const f = await fundable(c, entity);
@@ -106,7 +107,15 @@ export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: nu
 		"select (payload ->> 'up_to_cents')::bigint as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 and payload ->> 'record' = $3 order by seq desc limit 1",
 		[entity, idea, record],
 	);
-	if (o.rows[0] && costCents <= Number(o.rows[0].up_to)) return;
+	if (!o.rows[0]) throw new Refusal("over_budget", "launch_cost");
+	const held = (
+		await c.query(
+			`select coalesce(sum(greatest(0, x.limit_cents - x.used_cents)), 0)::bigint as room from ceiling x join experiment e on e.id = x.experiment join idea i on i.id = e.idea
+			where e.idea = $1 and x.kind = 'experiment_loss' and i.stage = 'test'`,
+			[idea],
+		)
+	).rows[0].room;
+	if (costCents + Number(held) <= Number(o.rows[0].up_to)) return;
 	throw new Refusal("over_budget", "launch_cost");
 }
 

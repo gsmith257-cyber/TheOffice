@@ -150,10 +150,11 @@ async function latestPack(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: string; 
 	return (await c.query("select p.id, p.pack from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [idea])).rows[0];
 }
 
-// G-84: the record an idea's launch cost comes from in Screen or Model, which a CEO's override names: a card idea's
-// latest evidence pack, a memo idea's own memo (the idea, since a memo never changes), the latest model record.
+// G-84: the record an idea's launch cost comes from in Screen, Model or Simulate, which a CEO's override names: at
+// Screen a card idea's latest evidence pack or a memo idea's own memo (the idea, since a memo never changes), and
+// after it the latest model record, whose test a registration takes.
 export async function costRecord(c: Db | pg.Pool, idea: Pick<IdeaRow, "id" | "stage" | "card_key">): Promise<string | null> {
-	if (idea.stage === "model") return (await latestModel(c, idea.id))?.id ?? null;
+	if (idea.stage === "model" || idea.stage === "simulate") return (await latestModel(c, idea.id))?.id ?? null;
 	return idea.card_key === null ? idea.id : ((await latestPack(c, idea.id))?.id ?? null);
 }
 

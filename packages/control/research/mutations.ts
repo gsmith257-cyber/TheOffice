@@ -332,12 +332,12 @@ const all: Mutation[] = [
 	{
 		name: "G-84 P16 the override accepted from another role",
 		file: T,
-		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
-		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead", "worker"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead", "worker"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
 	},
-	{ name: "G-84 P17 any override covers any cost", file: CN, from: "if (o.rows[0] && costCents <= Number(o.rows[0].up_to)) return;", to: "if (o.rows[0]) return;" },
+	{ name: "G-84 P17 any override covers any cost", file: CN, from: "if (costCents + Number(held) <= Number(o.rows[0].up_to)) return;", to: "return;" },
 	{ name: "G-84 P18 the first override counts, not the latest", file: CN, from: "payload ->> 'record' = $3 order by seq desc limit 1", to: "payload ->> 'record' = $3 order by seq limit 1" },
-	{ name: "G-84 P19 the override allowed past Model", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model") throw', to: 'if (idea.stage === "archived") throw' },
+	{ name: "G-84 P19 the override allowed past Simulate", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw', to: 'if (idea.stage === "archived") throw' },
 	{
 		name: "G-84 P20 the section dropped at the cap",
 		file: K,
@@ -403,8 +403,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 V14 the Research lead may override",
 		file: T,
-		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
-		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
 	},
 	{ name: "G-84 V15 the section given to the CEO's runs too", file: CN, from: 'RESEARCH_SKILLS: readonly string[] = ["research-lead",', to: 'RESEARCH_SKILLS: readonly string[] = ["ceo", "research-lead",' },
 	{ name: "G-84 V16 the section given to a non-research worker skill too", file: CN, from: 'RESEARCH_SKILLS: readonly string[] = ["research-lead",', to: 'RESEARCH_SKILLS: readonly string[] = ["developer", "procurement", "research-lead",' },
@@ -422,7 +422,12 @@ const all: Mutation[] = [
 	},
 	{ name: "G-84 V19 Screen compares the larger of test and stack, not their sum", file: R, from: "pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents", to: "Math.max(pack.launch_cost.first_test_cents, pack.launch_cost.stack_cents)" },
 	{ name: "G-84 V20 the section read outside a read-only repeatable-read snapshot", file: CN, from: 'await c.query("begin isolation level repeatable read read only");', to: 'await c.query("begin");' },
-	{ name: "G-84 V21 the override allowed in Source", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model") throw', to: 'if (idea.stage !== "source" && idea.stage !== "screen" && idea.stage !== "model") throw' },
+	{
+		name: "G-84 V21 the override allowed in Source",
+		file: T,
+		from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw',
+		to: 'if (idea.stage !== "source" && idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw',
+	},
 	{
 		name: "G-84 V22 a negative override accepted",
 		file: T,
@@ -434,9 +439,24 @@ const all: Mutation[] = [
 	{
 		name: "G-84 V24 an override without a reason accepted",
 		file: T,
-		from: '\tif (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
-		to: '\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model")',
+		from: '\tif (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+		to: '\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
 	},
+	// The re-verifier's (M) and fix round f2's (F2) plants.
+	{ name: "G-84 M6 a second registration in Test not re-checked", file: R, from: "\t\tawait withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n", to: '\t\tif (idea.stage === "simulate") await withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n' },
+	{
+		name: "G-84 F2 S1 an override covers each registration alone, not with the loss caps its idea holds in Test",
+		file: CN,
+		from: "if (costCents + Number(held) <= Number(o.rows[0].up_to)) return;",
+		to: "if (costCents <= Number(o.rows[0].up_to)) return;",
+	},
+	{
+		name: "G-84 F2 S1 the CEO may not argue in Simulate",
+		file: T,
+		from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw',
+		to: 'if (idea.stage !== "screen" && idea.stage !== "model") throw',
+	},
+	{ name: "G-84 F2 S1 an override in Simulate names the evidence pack", file: R, from: 'if (idea.stage === "model" || idea.stage === "simulate") return', to: 'if (idea.stage === "model") return' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,

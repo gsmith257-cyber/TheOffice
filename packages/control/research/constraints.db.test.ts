@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type BusinessId, type IdeaId, type LegalEntityId, newId } from "../../core/ids.ts";
+import { type BusinessId, type IdeaId, type LegalEntityId, type ModelRecordId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { compose, sections, tokens } from "../briefings/briefing.ts";
@@ -16,8 +16,8 @@ import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../t
 import { type Constraints, type ConstraintsPolicy, OPERATING, RESEARCH_SKILLS, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
 import { OPERABILITY } from "./memo.ts";
 import { moveIdea, registerExperiment } from "./research.ts";
-import { digestModel, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
-import { fileEvidencePack, fileIdeaCard, fileModelRecord, overrideBudget } from "./team.ts";
+import { digestModel, finish, holdbacks, ok, operating, PASSING, simulated, type Team, team } from "./team-fixture.ts";
+import { fileEvidencePack, fileIdeaCard, fileModelRecord, fileSimulationReport, overrideBudget, submitSimulation } from "./team.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const DAY = 24;
@@ -297,8 +297,6 @@ test("G-84 Unit: Model's exit refuses a model record whose test spend and stack 
 	assert.deepEqual(await overrideBudget(s.control, t.quant, { idea: i, record, up_to_cents: room + 1, reason: "mine" }, T0), refusal("not_permitted", t.quant.role));
 	ok(await overrideBudget(s.control, t.ceo, { idea: i, record, up_to_cents: room + 1, reason: "the stack is already paid for" }, T0));
 	ok(await into());
-	// Past Model, the CEO no longer overrides.
-	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record, up_to_cents: 1, reason: "late" }, T0), refusal("wrong_stage", "simulate"));
 	// A record at exactly the room leaves Model with no override. Its downside's max loss, the test spend plus the
 	// wind-down, is above the test spend: the check counts the test's spend ceiling.
 	const j = await screened(t, { first_test_cents: 1_000, stack_cents: 1_000 });
@@ -461,11 +459,72 @@ test("G-84 Unit: a registration into Test re-checks its spend ceiling, so two id
 	assert.equal(await simulated(s, t, c, T0, { stack_cents: 0 }), true);
 	const register = (i: IdeaId) => registerExperiment(s.control, t.lead, operating, { experiment: newId("experiment"), idea: i }, T0);
 	ok(await register(a));
-	// a's loss cap is now promised room, so b's test no longer fits, and b stays in Simulate.
+	// a's loss cap is now promised room, so a second test of a, now in Test, no longer fits either.
 	assert.equal(value((await read(w.entity, T0)).fundable_cents), room - 28_000);
+	assert.deepEqual(await register(a), refusal("over_budget", "launch_cost"));
+	// b's test does not fit, and b stays in Simulate.
 	assert.deepEqual(await register(b), refusal("over_budget", "launch_cost"));
 	assert.equal((await s.admin.query("select stage from idea where id = $1", [b])).rows[0].stage, "simulate");
 	ok(await register(c));
+});
+
+// Simulate an idea's latest model record with passing runs and file the report, as `simulated` does after the move.
+const simulate = async (t: Team, i: IdeaId) => {
+	const model = (await modelOf(i)) as ModelRecordId;
+	const base = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea: i, model, kind: "base" }, T0)).run;
+	const rerun = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea: i, model, kind: "rerun", of: base }, T0)).run;
+	for (const r of [base, rerun]) await finish(s, r, PASSING);
+	ok(await fileSimulationReport(s.control, t.sims, operating, { idea: i, model, base_run: base, rerun, sensitivity: [], most_sensitive: "cac_cents", notes: "base and rerun match" }, T0));
+};
+
+test("G-84 Unit: one override bounds the loss caps its idea holds in Test, not each registration alone", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const i = await screened(t, { first_test_cents: 1_000, stack_cents: 0 });
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+	ok(await fileModelRecord(s.control, t.quant, digestModel(i, (m) => (m.launch_cost.stack_cents = 0)), T0));
+	// A live pilot's tranche leaves 1,000 fundable, and the CEO argues at Model for two of the digest's 28,000 tests.
+	await ceiling(await venture(w, "incubating"), "tranche", env.research! + env.pilot! - 1_000);
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: await modelOf(i), up_to_cents: 56_000, reason: "two tests of the digest" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "simulate" }));
+	await simulate(t, i);
+	const register = () => registerExperiment(s.control, t.lead, operating, { experiment: newId("experiment"), idea: i }, T0);
+	ok(await register());
+	// The second test with the first's 28,000 loss cap holds 56,000 under the override; a third would hold 84,000.
+	ok(await register());
+	assert.deepEqual(await register(), refusal("over_budget", "launch_cost"));
+	assert.equal(Number((await s.admin.query("select count(*) from experiment where idea = $1", [i])).rows[0].count), 2);
+});
+
+test("G-84 Unit: the CEO argues in Simulate against the latest model record, and an override of an older record covers no registration", async () => {
+	const w = await world(s);
+	const t = await team(s, w);
+	await fund(w, 50_000, T0);
+	const env = await envelopes(w);
+	const i = await screened(t, { first_test_cents: 1_000, stack_cents: 0 });
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+	// The first record fits at Model's exit. In Simulate the CEO argues for it, then the lead sends the idea back to Model.
+	assert.equal(await simulated(s, t, i, T0, { stack_cents: 0, afford: false }), true);
+	const first = await modelOf(i);
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: first, up_to_cents: 100_000, reason: "argued in Simulate" }, T0));
+	ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+	// A newer record fits too, and reaches Simulate with no override.
+	assert.equal(await simulated(s, t, i, T0, { stack_cents: 0, afford: false, replaces: first }), true);
+	const second = await modelOf(i);
+	// A live pilot's tranche now leaves 1,000 fundable: the override of the older record covers no registration.
+	await ceiling(await venture(w, "incubating"), "tranche", env.research! + env.pilot! - 1_000);
+	const register = () => registerExperiment(s.control, t.lead, operating, { experiment: newId("experiment"), idea: i }, T0);
+	assert.deepEqual(await register(), refusal("over_budget", "launch_cost"));
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record: first, up_to_cents: 100_000, reason: "the older record" }, T0), refusal("invalid_field", "record"));
+	// An override in Simulate of the latest record does.
+	ok(await overrideBudget(s.control, t.ceo, { idea: i, record: second, up_to_cents: 28_000, reason: "argued in Simulate" }, T0));
+	ok(await register());
+	// In Test the CEO no longer overrides.
+	assert.deepEqual(await overrideBudget(s.control, t.ceo, { idea: i, record: second, up_to_cents: 56_000, reason: "late" }, T0), refusal("wrong_stage", "test"));
+	const argued = (await s.admin.query("select payload from event where entity = $1 and type = 'idea.budget_overridden' order by seq", [w.entity])).rows.map((r) => [r.payload.stage, r.payload.record]);
+	assert.deepEqual(argued, [["simulate", first], ["simulate", second]]);
 });
 
 test("G-84 briefing: a research run's briefing carries the constraints in its fixed part at any cap; a non-research briefing is unchanged", async () => {
