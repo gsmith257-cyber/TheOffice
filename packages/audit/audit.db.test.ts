@@ -287,17 +287,47 @@ test("G-71: the processor's and the mailbox's feeds are read, not gaps; a kind t
 		read("con_mail_g71", [effect("con_mail_g71", "m365-mail", "sent", "message:person-g71")]),
 	];
 	const r = await reconcile({ db: s.audit, entity: s.entity }, feeds, new Date(now.getTime() - 86_400_000), new Date(now.getTime() + 1_000));
-	assert.deepEqual(r.unexplained.map((e) => `${e.provider}:${e.ref}`).sort(), ["m365-mail:message:person-g71", "stripe:re_g71"]);
+	assert.deepEqual(r.unexplained.map((e) => `${e.provider}:${e.ref}`).sort(), ["m365-mail:message:person-g71", "stripe:ch_g71a", "stripe:ch_g71b", "stripe:re_g71"]);
 	assert.deepEqual(
 		r.gaps.map((g) => [g.connector, g.gap.replace(/:.*/, "")]),
 		[
 			["sendgrid", "Email Activity's message list takes at most 1000 messages a request and offers no next page, filters by a message's last event time rather than when it was sent, and lists no message's unique_args, so a window read can neither page a day's send log nor name a send by the key its receipt holds"],
-			["con_stripe_g71", "2 stripe charge effects not reconciled"],
 			["con_stripe_g71", "1 stripe payout effect not reconciled"],
 		],
 	);
 	const recorded = (await s.audit.query("select external_ref from event where type = 'effect.unexplained' and external_ref like '%g71%' order by 1")).rows.map((x) => x.external_ref);
-	assert.deepEqual(recorded, ["m365-mail:message:person-g71", "stripe:re_g71"], "no gapped kind is recorded unexplained");
+	assert.deepEqual(recorded, ["m365-mail:message:person-g71", "stripe:ch_g71a", "stripe:ch_g71b", "stripe:re_g71"], "no gapped kind is recorded unexplained");
+});
+
+test("G-71: a Stripe charge is explained only when its order names a hosted checkout its own connector opened", async () => {
+	const business = newId("business");
+	const [mine, other] = [newId("connector"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Shop')", [business, s.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'stripe', 'live'), ($2, $3, 'stripe', 'live')", [mine, other, business]);
+	const executor = new pg.Pool({ connectionString: s.url("office_executor"), max: 1 });
+	try {
+		// Each checkout's provider.called row, as the executor's call() writes it, with the call's key in plain.
+		for (const [connector, order] of [[mine, "ord_mine"], [other, "ord_other"]])
+			await executor.query("select append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2), $4)", [
+				newId("event"),
+				s.entity,
+				business,
+				{ connector, operation: "checkout", key: `checkout/${order}`, request_sha256: "0".repeat(64) },
+			]);
+	} finally {
+		await executor.end();
+	}
+	const at = new Date().toISOString();
+	const charge = (ref: string, order?: string) => ({ connector: mine, provider: "stripe", kind: "charge", ref, at, amount_cents: 4900, ...(order ? { order } : {}) });
+	const effects = [charge("ch_ordmine", "ord_mine"), charge("ch_orddash"), charge("ch_ordnone", "ord_none"), charge("ch_ordother", "ord_other")];
+	const feed: FeedSource = { connector: mine, read: async () => ({ connector: mine, effects }) };
+	const r = await reconcile({ db: s.audit, entity: s.entity }, [feed], new Date(Date.now() - 86_400_000), new Date(Date.now() + 1_000));
+	assert.equal(r.matched, 1, "the sale its own checkout opened is explained");
+	assert.deepEqual(
+		r.unexplained.map((e) => e.ref),
+		["ch_orddash", "ch_ordnone", "ch_ordother"],
+		"a charge with no order, one whose order no checkout opened, and one whose checkout another connector opened are unexplained",
+	);
 });
 
 test("an effect is explained only once the trail also holds a provider.called row for its capability", async () => {

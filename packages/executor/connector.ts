@@ -60,8 +60,9 @@ export interface Adapter {
 	readonly effects?: { window(since: string, until: string): Call; read(call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } };
 }
 
-// One effect the provider's own record lists, as the audit job matches it against the trail.
-export type FeedEffect = { kind: string; ref: string; at: string; amount_cents: number | null };
+// One effect the provider's own record lists, as the audit job matches it against the trail. `order` is the order a
+// processor's sale names, which ties it to the hosted checkout that opened it (G-71).
+export type FeedEffect = { kind: string; ref: string; at: string; amount_cents: number | null; order?: string };
 
 // One write of a runbook's plan. `restore` is the call that puts back what it changes, as the adapter read it before
 // the write, which the write's provider.called row records for the owner's resume before the write is sent. `left`: a

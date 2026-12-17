@@ -1,11 +1,13 @@
 // Provider reconciliation (docs/spec/17-audit-and-transcripts.md#reconciling-against-the-providers, G-71). Each live
 // connector's effects feed lists what the provider did. An effect is explained when the trail holds its whole story:
 // the executor's external transaction for that provider and reference, the action.executed or action.ambiguous that
-// names it, and a provider.called row for the same capability. Any other effect records `effect.unexplained` once.
+// names it, and a provider.called row for the same capability. A processor's sale is explained when its order names a
+// hosted checkout the same connector opened: that checkout's provider.called row keeps its key, `checkout/<order>`.
+// Any other effect records `effect.unexplained` once.
 import type pg from "pg";
 import { append } from "./trail.ts";
 
-export type Effect = { connector: string; provider: string; kind: string; ref: string; at: string; amount_cents: number | null };
+export type Effect = { connector: string; provider: string; kind: string; ref: string; at: string; amount_cents: number | null; order?: string };
 // A feed's read for a window, or why the connector cannot give one. A gap is reported, never recorded as unexplained.
 export type FeedRead = { connector: string; effects: Effect[] } | { connector: string; gap: string };
 export interface FeedSource {
@@ -25,8 +27,6 @@ export const gapFeed = (connector: string): FeedSource => ({ connector, read: as
 // The effect kinds a feed lists that the trail cannot explain yet, by provider and kind, with why. The job reports how
 // many the window lists as a gap, never as unexplained effects, until the trail holds their story.
 export const KIND_GAPS: Record<string, string> = {
-	"stripe charge":
-		"a sale ties to the hosted checkout that opened it only through the charge's metadata.order, and the checkout's provider.called row holds its request as a digest, not the order in plain, so the trail cannot tell a checkout's sale from a charge made in Stripe's dashboard",
 	"stripe payout": "Stripe pays out on its own schedule with no call of the executor's, and treasury's bank reconciliation, not the trail, matches each payout",
 };
 
@@ -59,9 +59,22 @@ export const storedFeed = (db: pg.Pool, connector: string, staleHours: number): 
 
 const key = (e: Pick<Effect, "provider" | "ref">) => `${e.provider}:${e.ref}`;
 
+// The effect kind of a sale, by provider, that its order ties to the hosted checkout which opened it.
+const CHECKOUT_SALES = new Set(["stripe charge"]);
+
 // The effects whose story the trail holds, keyed provider:ref.
 export async function explained(db: pg.Pool, effects: Effect[]): Promise<Set<string>> {
 	if (!effects.length) return new Set();
+	const sales = effects.filter((e) => CHECKOUT_SALES.has(`${e.provider} ${e.kind}`) && typeof e.order === "string");
+	const sold = await db.query(
+		`select w.provider || ':' || w.ref as k
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) w(connector, provider, ref, ord)
+		where exists (
+			select from event p
+			where p.type = 'provider.called' and p.payload ->> 'connector' = w.connector and p.payload ->> 'operation' = 'checkout'
+			and p.payload ->> 'key' = 'checkout/' || w.ord)`,
+		[sales.map((e) => e.connector), sales.map((e) => e.provider), sales.map((e) => e.ref), sales.map((e) => e.order)],
+	);
 	const r = await db.query(
 		`select t.provider || ':' || t.provider_ref as k
 		from external_transaction t
@@ -72,7 +85,7 @@ export async function explained(db: pg.Pool, effects: Effect[]): Promise<Set<str
 			where x.type in ('action.executed', 'action.ambiguous') and x.payload ->> 'transaction' = t.id)`,
 		[effects.map((e) => e.provider), effects.map((e) => e.ref)],
 	);
-	return new Set(r.rows.map((x) => x.k as string));
+	return new Set([...sold.rows, ...r.rows].map((x) => x.k as string));
 }
 
 export type Reconciled = { unexplained: Effect[]; gaps: { connector: string; gap: string }[]; matched: number };

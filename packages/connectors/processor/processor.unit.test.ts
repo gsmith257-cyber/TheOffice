@@ -98,15 +98,15 @@ test("G-71: the effects feed reads the window's balance transactions to the last
 	now = hour(8);
 	fake.pay(1000);
 	now = hour(9);
-	const sale = fake.pay(2000).charge;
+	const sale = fake.pay(2000, "US", "ord_sale").charge;
 	now = hour(10);
-	const dashboard = fake.pay(3000, "US", "").charge;
+	const dashboard = fake.pay(3000, "US", null).charge;
 	now = hour(11);
 	const refund = (await fake.send(requestFor(m, { operation: "refund", params: {}, query: {}, body: { charge: sale, amount: 500, metadata: { [KEY_FIELD]: "req_a" } }, key: "req_a" }, "k"))) as { id: string };
 	now = hour(12);
 	const payout = fake.payout().payout;
 	now = hour(14);
-	const later = fake.pay(4000).charge;
+	const later = fake.pay(4000, "US", "ord_later").charge;
 	const feed = new Stripe().effects;
 	const effects: unknown[] = [];
 	const calls: Call[] = [];
@@ -118,15 +118,17 @@ test("G-71: the effects feed reads the window's balance transactions to the last
 	}
 	const iso = (h: number) => new Date(hour(h)).toISOString();
 	assert.deepEqual(effects, [
-		{ kind: "charge", ref: sale, at: iso(9), amount_cents: 2000 },
+		{ kind: "charge", ref: sale, at: iso(9), amount_cents: 2000, order: "ord_sale" },
+		// A charge made in Stripe's dashboard carries no order.
 		{ kind: "charge", ref: dashboard, at: iso(10), amount_cents: 3000 },
 		{ kind: "refund", ref: refund.id, at: iso(11), amount_cents: 500 },
 		{ kind: "payout", ref: payout, at: iso(12), amount_cents: 6000 - fee(1000) - fee(2000) - fee(3000) - 500 },
 		// Stripe's list takes no upper bound the manifest allows, so the read runs to the newest; readEffects cuts at until.
-		{ kind: "charge", ref: later, at: iso(14), amount_cents: 4000 },
+		{ kind: "charge", ref: later, at: iso(14), amount_cents: 4000, order: "ord_later" },
 	]);
 	assert.equal(calls.length, 3, "five transactions at two a page, read to the last page");
-	assert.deepEqual(calls[0]?.query, { "created[gte]": String(hour(9) / 1000) }, "the read starts at the window's start");
+	assert.deepEqual(calls[0]?.query, { "created[gte]": String(hour(9) / 1000), "expand[]": "data.source" }, "the read starts at the window's start and expands each source");
+	assert.deepEqual(calls[2]?.query, { "created[gte]": String(hour(9) / 1000), "expand[]": "data.source", starting_after: fake.txns[4]?.id }, "every page expands its sources");
 	assert.throws(() => feed.read(calls[0] as Call, { error: { type: "api_error" } }), /did not answer with a list/, "an error answer is never read as an empty window");
 	assert.throws(() => feed.window("last tuesday", iso(13)), /is not a time/);
 });

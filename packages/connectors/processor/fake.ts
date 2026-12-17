@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport, urlOf } from "@theoffice/executor/connector.ts";
 import { signature } from "./webhook.ts";
 
-type Charge = { id: string; amount: number; refunded: number; country: string; order: string; created: number };
+type Charge = { id: string; amount: number; refunded: number; country: string; order: string | null; created: number };
 type Refund = { id: string; object: "refund"; amount: number; charge: string; currency: "usd"; status: "succeeded"; metadata: Record<string, string>; created: number };
 type Txn = { id: string; object: "balance_transaction"; type: string; amount: number; fee: number; net: number; source: string; payout: string | null; created?: number };
 
@@ -60,8 +60,9 @@ export class FakeStripe implements Transport {
 		return { header: `t=${t},v1=${signature(this.secret, t, body)}`, body };
 	}
 
-	// A customer pays at checkout: the charge, its balance transaction, and the charge.succeeded delivery.
-	pay(amount: number, country = "US", order = `ord_${this.n + 1}`) {
+	// A customer pays at checkout: the charge, its balance transaction, and the charge.succeeded delivery. The charge
+	// keeps the order the checkout put in its metadata. A charge made in Stripe's dashboard has none: pass null.
+	pay(amount: number, country = "US", order: string | null = `ord_${this.n + 1}`) {
 		const c: Charge = { id: this.id("ch"), amount, refunded: 0, country, order, created: this.seconds() };
 		this.charges.push(c);
 		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "charge", amount, fee: fee(amount), net: amount - fee(amount), source: c.id, payout: null, created: c.created });
@@ -69,7 +70,12 @@ export class FakeStripe implements Transport {
 	}
 
 	private chargeObject(c: Charge) {
-		return { id: c.id, object: "charge", amount: c.amount, amount_refunded: c.refunded, currency: "usd", paid: true, billing_details: { address: { country: c.country } }, metadata: { order: c.order } };
+		return { id: c.id, object: "charge", amount: c.amount, amount_refunded: c.refunded, currency: "usd", paid: true, billing_details: { address: { country: c.country } }, metadata: c.order === null ? {} : { order: c.order } };
+	}
+
+	private sourceObject(id: string): unknown {
+		const c = this.charges.find((x) => x.id === id);
+		return c ? this.chargeObject(c) : (this.refunds.find((x) => x.id === id) ?? this.payouts.get(id) ?? id);
 	}
 
 	refundedDelivery(charge: string) {
@@ -140,7 +146,10 @@ export class FakeStripe implements Transport {
 			// `created[gte]` lists those created at or after a time in seconds (docs.stripe.com/api/balance_transactions/list,
 			// read 17 December 2026). A transaction a test adds without a time counts as created at the epoch.
 			const paid = (q.payout ? this.txns.filter((t) => t.payout === q.payout) : this.txns).filter((t) => (t.created ?? 0) >= Number(q["created[gte]"] ?? 0));
-			return this.list(q.payout && this.reconciling.has(q.payout) ? paid.slice(0, 1) : paid, q);
+			const listed = q.payout && this.reconciling.has(q.payout) ? paid.slice(0, 1) : paid;
+			// `expand[]=data.source` puts each transaction's source object in place of its id (docs.stripe.com/api/expanding_objects,
+			// read 17 December 2026).
+			return this.list(q["expand[]"] === "data.source" ? listed.map((t) => ({ ...t, source: this.sourceObject(t.source) })) : listed, q);
 		}
 		const one = /^GET \/v1\/refunds\/([^/]+)$/.exec(route);
 		if (one) return this.refunds.find((x) => x.id === one[1]) ?? { error: { type: "invalid_request_error", code: "resource_missing" } };

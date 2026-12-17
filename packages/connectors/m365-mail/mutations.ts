@@ -34,8 +34,8 @@ const all: Mutation[] = [
 	{ name: "mail-feed-reads-past-the-window", file: MAIL, from: "sentDateTime lt ${filterTime(until)}", to: "sentDateTime lt ${filterTime(new Date(Date.parse(until) + 86_400_000).toISOString())}", suite: "mail" },
 	{ name: "stripe-feed-stops-after-page-one", file: STRIPE, from: "return { effects, next: nextPage(PARSED, call, answer) };", to: "return { effects, next: null };", suite: "processor" },
 	{ name: "stripe-feed-wrong-kind", file: STRIPE, from: `refund: "refund", payment_refund`, to: `refund: "charge", payment_refund`, suite: "processor" },
-	{ name: "stripe-feed-reads-before-the-window", file: STRIPE, from: `query: { "created[gte]": String(Math.floor(seconds(since))) }`, to: `query: { "created[gte]": "0" }`, suite: "processor" },
-	{ name: "stripe-feed-names-the-transaction", file: STRIPE, from: "PROVIDER_ID.test(t.source) ? t.source : String(t.id)", to: "PROVIDER_ID.test(t.source) ? String(t.id) : String(t.id)", suite: "processor" },
+	{ name: "stripe-feed-reads-before-the-window", file: STRIPE, from: `"created[gte]": String(Math.floor(seconds(since))), "expand[]"`, to: `"created[gte]": "0", "expand[]"`, suite: "processor" },
+	{ name: "stripe-feed-names-the-transaction", file: STRIPE, from: "PROVIDER_ID.test(source.id) ? source.id : String(t.id)", to: "PROVIDER_ID.test(source.id) ? String(t.id) : String(t.id)", suite: "processor" },
 	{ name: "stripe-feed-reads-an-error-as-empty", file: STRIPE, from: "throw new Error(`stripe: ${call.operation} did not answer with a list`);", to: "return { effects: [], next: null };", suite: "processor" },
 ];
 

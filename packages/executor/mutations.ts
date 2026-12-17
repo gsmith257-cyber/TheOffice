@@ -22,6 +22,9 @@ const SUITES = {
 	maindb: ["packages/executor/main.db.test.ts"],
 	entry: ["packages/executor/entry.db.test.ts"],
 	executordb: ["packages/executor/executor.db.test.ts"],
+	processor: ["packages/connectors/processor/processor.unit.test.ts"],
+	effectsdb: ["packages/connectors/processor/effects.db.test.ts"],
+	auditdb: ["packages/audit/audit.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -37,6 +40,10 @@ const MAIN = "packages/executor/main.ts";
 const ENTRY = "packages/executor/entry.ts";
 const EXECUTOR = "packages/executor/executor.ts";
 const TOOL_CALLS = "packages/db/migrations/0047_tool_calls.sql";
+const STRIPE = "packages/connectors/processor/stripe.ts";
+const AUDIT = "packages/audit/reconcile.ts";
+const EXPLAINED = "G-71: a Stripe charge is explained only when its order names a hosted checkout its own connector opened";
+const SALE_E2E = "G-71: a sale through the hosted checkout is explained, and a charge made at Stripe or naming an order no checkout opened is unexplained, within one window";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -61,6 +68,12 @@ const all: Mutation[] = [
 	m("a tool row with a business is accepted", TOOL_CALLS, "or not p_payload ? 'connector' and p_business is null", "or not p_payload ? 'connector'", "maindb", "G-70: a company tool's call records its provider.called row only for a tool and operation that tool_operation lists, with no connector and no business"),
 	m("direct sends without recording", SEND, "\t\tawait o.record?.(r, c);\n", "", "send", "each call is recorded before it is sent, with the digest of the request that leaves"),
 	m("the main's ARM sends are not recorded", MAIN, "armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });", "armSend = direct(COMPUTE, transport, { credential: armToken, stopped });", "maindb", "G-70: the executor with the company GitLab records each tool call's provider.called row before it sends it"),
+	m("reconcile explains a charge by its order alone, without the checkout row", AUDIT, "where exists (\n\t\t\tselect from event p\n\t\t\twhere p.type = 'provider.called' and p.payload ->> 'connector' = w.connector and p.payload ->> 'operation' = 'checkout'\n\t\t\tand p.payload ->> 'key' = 'checkout/' || w.ord)`", "where w.ord is not null`", "auditdb", EXPLAINED),
+	m("reconcile explains any charge", AUDIT, "return new Set([...sold.rows, ...r.rows].map((x) => x.k as string));", "return new Set([...sold.rows, ...r.rows].map((x) => x.k as string).concat(effects.filter((e) => e.kind === \"charge\").map(key)));", "auditdb", EXPLAINED),
+	m("another connector's checkout explains a sale", AUDIT, "p.payload ->> 'connector' = w.connector and ", "", "auditdb", EXPLAINED),
+	m("the Stripe feed drops the charge's order", STRIPE, ', ...(typeof order === "string" && ORDER.test(order) ? { order } : {}) }];', " }];", "processor", "G-71: the effects feed reads the window's balance transactions to the last page, as charges, refunds and payouts named by their source"),
+	m("the Stripe feed asks for no expanded source", STRIPE, ', "expand[]": "data.source" }, body: null', " }, body: null", "effectsdb", SALE_E2E),
+	m("the executor's effects read drops the order", EXECUTOR, "else if (t >= from && t < to) effects.push({ ...e, at: new Date(t).toISOString() });", "else if (t >= from && t < to) effects.push({ kind: e.kind, ref: e.ref, at: new Date(t).toISOString(), amount_cents: e.amount_cents });", "effectsdb", SALE_E2E),
 	m("an unknown host goes to some transport", ROUTE, "const t = Object.hasOwn(routes, r.host) ? routes[r.host] : undefined;", "const t = routes[r.host] ?? Object.values(routes)[0];", "route", "a host with no transport is refused before anything leaves"),
 ];
 

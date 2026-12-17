@@ -17,6 +17,8 @@ export const PARSED: Manifest = parsed.value;
 const REFUND_FIELDS = ["kind", "entity", "business", "charge", "amount_cents", "expires_at", "original_charge", "currency"].sort().join();
 export const CHARGE = /^(ch|py)_[A-Za-z0-9]{1,64}$/;
 export const PROVIDER_ID = /^[a-z]{2,4}_[A-Za-z0-9]{1,64}$/;
+// An order as the hosted checkout puts it in a charge's metadata.
+export const ORDER = /^[A-Za-z0-9_-]{1,64}$/;
 
 // The subscription statuses that still charge a customer and take a pause (Stripe's Subscription object reference and
 // its Pause payment collection page, read 5 December 2026). An incomplete subscription takes no update but metadata
@@ -124,14 +126,17 @@ export class Stripe implements Adapter {
 	// The effects feed (G-71): the balance transactions Stripe created from the window's start, which is the processor's
 	// own record of charges, refunds and payouts, page by page through nextPage until Stripe answers has_more false.
 	// Stripe takes `created` in whole seconds, so the read starts at the window's first second. The manifest's keys allow
-	// no upper bound (core's manifest parser admits only `created[gte]` of Stripe's bracketed keys), so the read runs to
+	// no upper bound (core's manifest parser admits only `created[gte]` and `expand[]` of Stripe's bracketed keys), so the read runs to
 	// the newest transaction, and the executor keeps only the effects inside [since, until). Each effect is named by its
 	// source, the object the trail names: a refund's re_ id, as the refund's receipt records it. Other transaction types,
-	// such as fees, transfers and adjustments, are not effects of this feed.
+	// such as fees, transfers and adjustments, are not effects of this feed. The read expands each source, so a charge
+	// carries the order its hosted checkout put in its metadata (Stripe copies a PaymentIntent's metadata to its charge,
+	// docs.stripe.com/metadata, read 17 December 2026), and the audit job ties the sale to that checkout's call. Only the
+	// order is read from the expanded object.
 	readonly effects = {
 		window: (since: string, until: string): Call => {
 			seconds(until);
-			return { operation: "balance_transactions", params: {}, query: { "created[gte]": String(Math.floor(seconds(since))) }, body: null, key: null };
+			return { operation: "balance_transactions", params: {}, query: { "created[gte]": String(Math.floor(seconds(since))), "expand[]": "data.source" }, body: null, key: null };
 		},
 		read: (call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } => {
 			if ((answer as Listed)?.object !== "list" || !Array.isArray((answer as Listed).data)) throw new Error(`stripe: ${call.operation} did not answer with a list`);
@@ -139,7 +144,9 @@ export class Stripe implements Adapter {
 				const kind = FEED_KINDS[String(t.type)];
 				if (!kind) return [];
 				const at = Number.isSafeInteger(t.created) ? new Date((t.created as number) * 1000).toISOString() : String(t.created);
-				return [{ kind, ref: typeof t.source === "string" && PROVIDER_ID.test(t.source) ? t.source : String(t.id), at, amount_cents: Number.isSafeInteger(t.amount) ? Math.abs(t.amount as number) : null }];
+				const source = (typeof t.source === "object" && t.source !== null ? t.source : { id: t.source }) as { id?: unknown; metadata?: { order?: unknown } };
+				const order = kind === "charge" ? source.metadata?.order : undefined;
+				return [{ kind, ref: typeof source.id === "string" && PROVIDER_ID.test(source.id) ? source.id : String(t.id), at, amount_cents: Number.isSafeInteger(t.amount) ? Math.abs(t.amount as number) : null, ...(typeof order === "string" && ORDER.test(order) ? { order } : {}) }];
 			});
 			return { effects, next: nextPage(PARSED, call, answer) };
 		},
