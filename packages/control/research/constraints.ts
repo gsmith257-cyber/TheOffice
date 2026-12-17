@@ -224,7 +224,7 @@ function folded(x: Constraints) {
 	const staffing = "value" in x.staffing ? { ...x.staffing, value: { routes: x.staffing.value.length, amount_bps: sum(x.staffing.value.map((r) => r.amount_bps)), unassigned_bps: sum(x.staffing.value.map((r) => r.unassigned_bps)) } } : x.staffing;
 	const resets = "value" in x.usage ? x.usage.value.flatMap((r) => (r.week_resets_at ? [r.week_resets_at] : [])).sort() : [];
 	const usage = "value" in x.usage ? { ...x.usage, value: { routes: x.usage.value.length, least_left_before_switch_bps: Math.min(...x.usage.value.map((r) => r.left_before_switch_bps)), earliest_week_resets_at: resets[0] ?? null } } : x.usage;
-	return { ...x, staffing, usage, per_route: "the per-route staffing and usage lists are folded to fit the share: query the research department's staffing allowances and plan usage by route for them" };
+	return { ...x, staffing, usage, per_route: "the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them" };
 }
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 

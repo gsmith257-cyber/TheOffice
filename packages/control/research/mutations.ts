@@ -457,6 +457,12 @@ const all: Mutation[] = [
 		to: 'if (idea.stage !== "screen" && idea.stage !== "model") throw',
 	},
 	{ name: "G-84 F2 S1 an override in Simulate names the evidence pack", file: R, from: 'if (idea.stage === "model" || idea.stage === "simulate") return', to: 'if (idea.stage === "model") return' },
+	{
+		name: "G-84 F2 S2 the folded section sends research to a query view that does not exist",
+		file: CN,
+		from: '"the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them"',
+		to: "\"the per-route staffing and usage lists are folded to fit the share: query the research department's staffing allowances and plan usage by route for them\"",
+	},
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,

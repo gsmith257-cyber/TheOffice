@@ -188,7 +188,7 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.ok(n <= (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000, `${n} tokens`);
 	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP), { ok: true, text });
 	// Fifteen routes no longer fit as lists. The section folds them into totals, keeps the money and stage figures, and
-	// names the query that lists them.
+	// says the lists are left out: no `query` view lists them, so the totals are what research has.
 	for (const k of "defghijklmno") {
 		const route = `research-${process.pid}-${k}`;
 		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, reported_at) values ($1, 'codex', $2, $3, $4, $5)", [
@@ -212,7 +212,8 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.deepEqual(line("staffing").value, { routes: 15, amount_bps: staffing.reduce((a, r) => a + r.amount_bps, 0), unassigned_bps: staffing.reduce((a, r) => a + r.unassigned_bps, 0) });
 	assert.deepEqual(line("usage").value, { routes: 15, least_left_before_switch_bps: OPERATING.plan_usage.switch_at_bps - 7_000, earliest_week_resets_at: hoursAfter(T0, 3 * DAY) });
 	assert.equal(usage.length, 15);
-	assert.match(line("per_route"), /query/);
+	assert.match(line("per_route"), /^the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them$/);
+	assert.doesNotMatch(folded.text, /query/);
 	assert.deepEqual(line("fundable_cents"), p.fundable_cents);
 	assert.deepEqual(line("stage_screen"), p.stages.screen);
 	assert.doesNotMatch(folded.text, new RegExp(`research-${process.pid}-o`));
