@@ -292,6 +292,17 @@ test("nit 2: more UI files than one detector run takes give one detect.json hold
 	assert.equal(args.filter((a) => a.startsWith("./")).length, ui.length);
 });
 
+test("a change with no UI file gives a detect.json with no findings, and the detector does not run", () => {
+	const { args, out } = detect(["app.ts"]);
+	assert.deepEqual(args, []);
+	assert.deepEqual(JSON.parse(out), []);
+});
+
+test("the merge reads only the detector's own runs, not a file of the clone that shares their name", () => {
+	const { out } = detect(["detect-part.txt", "detect-part.abcdef", "about.html"]);
+	assert.deepEqual(JSON.parse(out), [{ files: 1 }]);
+});
+
 test("nit 9: without the diff base in the clone, detect.json says the job skipped detection and why", () => {
 	for (const base of ["0".repeat(40), ""]) {
 		const { args, out } = detect(["about.html"], base);
