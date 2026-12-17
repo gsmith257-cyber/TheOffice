@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { caught, failsSuite, failure } from "../mutants.ts";
 
 const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -56,8 +57,7 @@ async function mutant([name, file, from, to]: Mutation): Promise<string> {
 		await run(process.execPath, ["--test", join(tmp, "packages/core/infra/infra.test.ts")], { cwd: tmp });
 		return `FAIL ${name}: the suite still passes`;
 	} catch (err) {
-		const out = String((err as { stdout?: string }).stdout ?? "");
-		return `ok   ${name}: ${(out.match(/^not ok \d+ - (.*)$/m)?.[1] ?? "the suite failed").slice(0, 100)}`;
+		return caught(name, failure(err));
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
@@ -66,6 +66,6 @@ async function mutant([name, file, from, to]: Mutation): Promise<string> {
 const results: string[] = [];
 for (const m of mutations) results.push(await mutant(m));
 for (const r of results) console.log(r);
-const failed = results.filter((r) => r.startsWith("FAIL")).length;
-console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+const failed = results.filter(failsSuite).length;
+console.log(failed ? `${failed} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught`);
 process.exitCode = failed ? 1 : 0;

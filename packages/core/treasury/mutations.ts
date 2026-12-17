@@ -4,6 +4,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure } from "../mutants.ts";
 
 const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -137,13 +138,12 @@ function copy(): string {
 	return tmp;
 }
 
-async function suite(tmp: string): Promise<string | null> {
+async function suite(tmp: string): Promise<Failure | null> {
 	try {
 		await run(process.execPath, ["--test", ...tests.map((t) => join(tmp, "packages/core/treasury", t))], { cwd: tmp });
 		return null;
 	} catch (err) {
-		const out = String((err as { stdout?: string }).stdout ?? "");
-		return out.match(/^not ok \d+ - (.*)$/m)?.[1] ?? "the suite failed";
+		return failure(err);
 	}
 }
 
@@ -155,7 +155,7 @@ async function mutant([name, file, from, to]: Mutation): Promise<string> {
 	try {
 		writeFileSync(join(tmp, "packages/core/treasury", file), source.replace(from, () => to));
 		const failed = await suite(tmp);
-		return failed ? `ok   ${name}: ${failed.slice(0, 100)}` : `FAIL ${name}: the suite still passes`;
+		return failed ? caught(name, failed) : `FAIL ${name}: the suite still passes`;
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
@@ -166,7 +166,7 @@ const baseline = copy();
 const broken = await suite(baseline);
 rmSync(baseline, { recursive: true, force: true });
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	console.log(`FAIL the unmutated copy fails: ${broken.text}`);
 	process.exit(1);
 }
 
@@ -181,7 +181,7 @@ await Promise.all(
 	}),
 );
 console.log(lines.join("\n"));
-const failed = lines.filter((l) => l.startsWith("FAIL")).length;
+const failed = lines.filter(failsSuite).length;
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
-console.log(failed ? `${failed} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught in ${seconds}s`);
+console.log(failed ? `${failed} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught in ${seconds}s`);
 process.exit(failed ? 1 : 0);
