@@ -4,7 +4,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"test": "tsc -p . && node --test \"*.test.ts\"",
+		"test": "tsc -p . && node --test \"*.test.ts\" \"drills/*.test.ts\"",
 		"rehearse": "node run.ts"
 	},
 	"dependencies": {
