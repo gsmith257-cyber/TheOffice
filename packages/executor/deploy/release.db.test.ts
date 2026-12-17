@@ -1038,3 +1038,60 @@ test("nit 5: two overlapping hourly runs file a check's ticket once and a rollba
 		await timed.end();
 	}
 });
+
+test("nit 7: a check failing again after its ticket closed opens a new ticket", async () => {
+	const { v, first } = await broken(await fixed());
+	assert.equal((await s.admin.query("select state from ticket where id = $1", [first])).rows[0].state, "closed");
+	// Hours after r1 was checked, the released site loses its price again: no rollback, and the closed ticket stays closed.
+	await v.age(2 * 60 * 60_000);
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace("Pay $49", "Pay") });
+	const run = await v.hourly();
+	assert.deepEqual([run.failed, run.rolled_back, run.tickets.length], [[`${v.business}/checkout`], [], 1]);
+	assert.notEqual(run.tickets[0], first);
+	assert.equal((await s.admin.query("select state from ticket where id = $1", [run.tickets[0]])).rows[0].state, "new");
+});
+
+test("nit 7: a rollback and the retry that settles it both reach their record, and the rollback is recorded once", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	// The first rollback's switch lands, and its record waits; the retry finds the rollback revision serving and records it.
+	const rec = deliveryRecord({ pool: executor, entity: v.entity });
+	let reached = () => {};
+	const atRecord = new Promise<void>((r) => (reached = r));
+	let open = () => {};
+	const gate = new Promise<void>((r) => (open = r));
+	const slow = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.rolled_back" ? (reached(), await gate, rec(r)) : rec(r)) });
+	const firstRollback = slow.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() });
+	await atRecord;
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	assert.deepEqual(await v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf(APP, fix) });
+	open();
+	assert.deepEqual(await firstRollback, { revision: revisionOf(APP, fix) });
+	const count = async (type: string) => Number((await s.admin.query("select count(*) from event where type = $1 and payload ->> 'action_request' = $2", [type, r2.request])).rows[0].count);
+	assert.deepEqual([await count("release.rolled_back"), await count("action.executed")], [1, 2], "the release's switch and one rollback");
+});
+
+test("nit 7: in a venture with two apps, the revision serving is the release's own app's, in control and in the database", async () => {
+	const { v } = await broken(await fixed());
+	const { business, role } = v;
+	// r1 serves qha-web. The venture's second app serves its first revision, which a release of that app names.
+	const API = "qha-api";
+	v.apps.addApp(API, "registry.office.internal/qha:base", "base");
+	const site = { ...v.site, "index.html": v.site["index.html"]!.replace("</body>", "<p>api</p></body>") };
+	const commit = await v.change(site);
+	const image = "registry.office.internal/qha:api";
+	v.apps.sites.set(image, site);
+	assert.equal((await v.dep.preview({ business, app: API, commit, image })).ok, true);
+	done(await v.rel.checkPreview({ entity: v.entity, business, commit, revision: revisionOf(API, commit), by: role.qa, passed: true, findings: [], at: v.now() }));
+	const sub = ok(await v.a.submit({ requester: role.dev, task: v.task, draft: v.draft({ app: API, commit, image, rollback: `${API}--base`, fixes: [] } as Parameters<typeof v.draft>[0]), at: v.now() }));
+	const action = (await s.admin.query("select action from action_request where id = $1", [sub.request])).rows[0].action;
+	assert.equal((await s.control.query("select release_refusal($1::jsonb, $2) as why", [action, sub.request])).rows[0].why, null);
+});
+
+test("nit 7: split traffic has no serving revision, so a release whose rollback takes only part of it is refused", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	v.apps.apps.get(APP)!.traffic = [{ revisionName: "qha-web--base", weight: 50 }, { revisionName: revisionOf(APP, fix), weight: 50 }];
+	const sent = v.switches();
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "bad_rollback_revision", detail: `${revisionOf(APP, fix)} is not the revision serving ${APP}, none (traffic is split)` });
+	assert.equal(v.switches(), sent);
+});
