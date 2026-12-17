@@ -66,6 +66,12 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "processor.backfill", scope: "entity", trigger: "daily", reads: "each live processor connector's last backfill, owner stops lifted since", produces: "processor.backfilled", output: { backfilled: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "07:00" }, owner: "control" },
 	{ name: "runners.dispatch", scope: "entity", trigger: "every minute", reads: "each venture's pending CI jobs on the internal GitLab, its runner job's executions", produces: "runners.dispatched", output: { started: "array", running: "boolean" }, period: { every: "minutes", minutes: 1 }, deadline: { minutes: 5 }, owner: "control", coalesce: true },
 	{ name: "synthetic.hourly", scope: "entity", trigger: "hourly", reads: "each operating venture's live site, its latest release of the last hour or not yet checked while serving", produces: "synthetic.checked", output: { failed: "array", rolled_back: "array", tickets: "array" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control" },
+	// PR-17's jobs, which control's main (main.ts) runs as cycles: G-83's library update tasks, G-42's evaluation of each
+	// operating venture after the day's processor backfill, and the brain's weekly reverification and nightly bundle.
+	{ name: "library.updates", scope: "entity", trigger: "daily", reads: "the library's versions, each venture's instances", produces: "library.update_opened", output: { opened: "array", skipped: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
+	{ name: "venture.evaluation", scope: "entity", trigger: "daily, after processor.backfill", reads: "each operating venture's windows and payment feed", produces: "venture.evaluated", output: { evaluated: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "09:00" }, owner: "control" },
+	{ name: "brain.reverify", scope: "entity", trigger: "weekly", reads: "a sample of the brain's verified claims", produces: "brain.reverified", output: { sampled: "array" }, period: { every: "week", day: "sun", at: "04:00" }, deadline: { minutes: 24 * 60 }, owner: "control" },
+	{ name: "brain.bundle", scope: "entity", trigger: "nightly", reads: "the brain's repository", produces: "brain.bundled", output: { blob: "string" }, period: { every: "day", at: "02:00" }, deadline: { at: "06:00" }, owner: "control" },
 ];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);
