@@ -100,7 +100,7 @@ const all: Mutation[] = [
 	{ name: "db-counsel-path-no-start-anchor", file: DB, from: "~ '^playbooks/", to: "~ 'playbooks/" },
 	{ name: "db-counsel-path-any-case", file: DB, from: "f ->> 'path' ~ '^playbooks/", to: "f ->> 'path' ~* '^playbooks/" },
 	// G-82: the template registry refuses a file 0039 would never take, by 0039's own path rule.
-	{ name: "compliance-template-any-file", file: COMPLIANCE, from: "for (const t of templates) if (!new RegExp(COUNSEL_PATH)", to: "for (const t of templates) if (false && !new RegExp(COUNSEL_PATH)", suite: "compliance" },
+	{ name: "compliance-template-any-file", file: COMPLIANCE, from: "for (const t of templates) if (!counselPath.test(", to: "for (const t of templates) if (false && !counselPath.test(", suite: "compliance" },
 	{ name: "compliance-counsel-path-drifts", file: COMPLIANCE, from: `"^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\\\.md$"`, to: `"^playbooks/([a-z0-9_-]+/)*[a-z0-9_-]+\\\\.md$"`, suite: "compliance" },
 ];
 

@@ -121,8 +121,7 @@ test("the registry refuses a template file that migration 0039 would never take 
 		({ "sources.json": JSON.stringify({ sources: [] }), "templates.json": JSON.stringify({ templates: [{ id: "terms", version: 2, file, variables: [], check: "service_terms", counsel: null }] }) })[path] ?? "The terms.";
 	assert.throws(() => loadLibrary(registry("templates/Terms_v2.md")), (e) => e instanceof TemplateError && e.message.includes("templates/Terms_v2.md"));
 	assert.equal(loadLibrary(registry("templates/terms-v2.md")).templates.get("terms")?.file, "templates/terms-v2.md");
-	// Every template in playbooks/ loads, and the rule's text is 0039's, character for character.
-	assert.equal(lib.templates.size, 7);
+	// playbooks/ itself loads at the top of this file; the rule's text is 0039's, character for character.
 	const sql = readFileSync(new URL("../../db/migrations/0039_library.sql", import.meta.url), "utf8");
 	assert.deepEqual([...sql.matchAll(/f ->> 'path' ~ '([^']*)'/g)].map((m) => m[1]), [COUNSEL_PATH]);
 });

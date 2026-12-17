@@ -344,7 +344,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		// read, the company's and those of each business whose scope the brain lets it read (09: the venture's own roles
 		// and the CEO), with deprecated versions too when the caller is adapting. Every search is logged with its caller,
 		// business, run, query and hits in order (G-81): a search record cites the log's id as `search`. A run named is the
-		// caller's own run. The log's time is the database's, as the run's reports' are, never the caller's.
+		// caller's own run. The log's time is the database's, which 0039 sets, as the run's reports' are, never the caller's.
 		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number; run?: string }) =>
 			run(async () => {
 				const reader = await roleOf(pool, x.role);
@@ -358,7 +358,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				const hits = await ranked(pool, { businesses, kind: x.kind, query: x.query, statuses: x.adapt ? ["approved", "deprecated"] : ["approved"], limit });
 				const logged = hits.map((h) => ({ item: h.item, version: h.version, status: h.status }));
 				const search = (
-					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, now()) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged)])
+					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits) values ($1, $2, $3, $4, $5, $6, $7, $8) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged)])
 				).rows[0].id as string;
 				return { search: String(search), hits: hits.map((h) => ({ ...h, score: Number(h.score) })) };
 			}),

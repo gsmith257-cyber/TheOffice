@@ -25,7 +25,8 @@ export const COUNSEL_PATH = "^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\.md$";
 export function loadLibrary(read: (path: string) => string = readPlaybookFile): Library {
 	const sources = (JSON.parse(read("sources.json")) as { sources: Source[] }).sources;
 	const templates = (JSON.parse(read("templates.json")) as { templates: Omit<Template, "text">[] }).templates;
-	for (const t of templates) if (!new RegExp(COUNSEL_PATH).test(`playbooks/${t.file}`)) throw new TemplateError(`template ${t.id}: playbooks/${t.file} is not a lower-case Markdown path in playbooks/, which migration 0039 takes for counsel's confirmation`);
+	const counselPath = new RegExp(COUNSEL_PATH);
+	for (const t of templates) if (!counselPath.test(`playbooks/${t.file}`)) throw new TemplateError(`template ${t.id}: playbooks/${t.file} is not a lower-case Markdown path in playbooks/, which migration 0039 takes for counsel's confirmation`);
 	return {
 		sources: new Map(sources.map((s) => [s.id, s])),
 		templates: new Map(templates.map((t) => [t.id, { ...t, text: read(t.file) }])),
