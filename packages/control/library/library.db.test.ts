@@ -18,7 +18,7 @@ import { launchBlockers, runLaunchGate } from "../compliance/gate.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
 import type { Venture } from "../compliance/venture.ts";
-import { AT, operating, sha256, taskTypesDir, world, type World } from "./fixture.ts";
+import { AT, operating, OUTPUT, sha256, taskTypesDir, world, type World } from "./fixture.ts";
 import { legalInstances, library, reuseProblem, withdrawnLegal } from "./library.ts";
 
 let s: Scratch;
@@ -822,6 +822,36 @@ test("G-81: a person's acceptance judges the run that recorded the task's newest
 			if (last === "bare") await w.ran(t, "compliance", undefined, bare);
 			assert.deepEqual(await answers(t), all(last === "good" ? "ok" : "stale_search"), `${last}'s result is the newest, ${low} has the lower id`);
 		}
+	// The same two runs with every report written in one transaction, at one instant: the runs' ids break the tie, and
+	// every path breaks it alike, in both id orders.
+	for (const low of ["good", "bare"] as const) {
+		const t = await task();
+		const ids = [newId("agent_run"), newId("agent_run")].sort();
+		const [good, bare] = low === "good" ? [ids[0]!, ids[1]!] : [ids[1]!, ids[0]!];
+		await s.admin.query("insert into agent_run (id, task, role, entity, started_at) select unnest($1::text[]), $2, $3, $4, now() - interval '1 hour'", [[good, bare], t, w.role("compliance"), w.entity]);
+		const x = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms of service", run: good }));
+		await s.admin.query("update agent_run set finished_at = now() where id = any($1)", [[good, bare]]);
+		const c = await s.admin.connect();
+		try {
+			await c.query("begin");
+			for (const [run, n, kind, body] of [[good, 1, OUTPUT, { summary: "ok" }], [good, 2, "library.search", record(x)], [bare, 1, OUTPUT, { summary: "ok" }]] as const)
+				await c.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, $2, $3, $4, $5, $6)", [run, n, t, kind, JSON.stringify(body), sha256(JSON.stringify(body))]);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+		const [control, db, person] = await answers(t);
+		assert.ok(control === db && db === person && ["ok", "stale_search"].includes(control!), `${low} has the lower id: ${control} ${db} ${person}`);
+	}
+	// A task whose only run searched and recorded, with no result: the search's own run is judged, and nothing it made
+	// came before its search.
+	{
+		const t = await task();
+		const a = await w.searched(t, "compliance", "legal", "terms of service");
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'library.search', $3, $4)", [a.run, t, JSON.stringify(record(a)), sha256(JSON.stringify(record(a)))]);
+		await finish(a.run);
+		assert.deepEqual(await answers(t), all("ok"));
+	}
 	// Run A records the result; run B, which records no result, then searches and records the citation. A's result is
 	// judged on the task's newest record, B's, and B's search came after it (the third verifier's attack).
 	{

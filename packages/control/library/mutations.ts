@@ -81,14 +81,14 @@ const all: Mutation[] = [
 	{ name: "control-item-case-any-license", file: CONTROL, from: "and o.payload ->> 'license' = $3 and", to: "and ($4::text is null or o.payload ->> 'license' = $3) and" },
 	{ name: "control-item-case-about-dependency", file: CONTROL, from: "o.payload ->> 'dependency' is not distinct from $4", to: "($4::text is null or o.payload ->> 'dependency' = $4)" },
 	{ name: "control-item-case-any-business", file: CONTROL, from: "k.business is null or k.business = $5)", to: "k.business is null or k.business = $5 or true)" },
-	// G-81: for a person's acceptance, the search is of the task's newest run that recorded a result, before its results.
-	{ name: "control-person-judges-search-run", file: CONTROL, from: "coalesce($3::text, (select n.id", to: "coalesce($3::text, s.run, (select n.id" },
+	// G-81: for a person's acceptance, the search is of the run that recorded the task's newest result, before its results.
+	{ name: "control-person-judges-search-run", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce(s.run, $3::text) as run) j" },
 	{ name: "control-person-stale-search-accepted", file: CONTROL, from: `if (s.run !== s.judged) return "stale_search";`, to: "" },
 	// The rules only the database or a race shows: the urgency check, submit's item lock, and a dependency's case decided.
 	{ name: "db-update-urgency-unchecked", file: DB, from: "\tcheck (urgent = (due_at = opened_at))", to: "\tcheck (true)" },
 	{ name: "control-submit-no-item-lock", file: CONTROL, from: "\t\t\tawait lockItem(c, s);\n", to: "" },
 	{ name: "control-dependency-case-not-decided", file: CONTROL, from: "where k.id = $1 and k.state = 'decided' and", to: "where k.id = $1 and (k.state = 'decided' or $4::text is not null) and" },
-	{ name: "db-person-judges-search-run", file: DB, from: "j := coalesce(p_run, (select a.id", to: "j := coalesce(p_run, s.run, (select a.id" },
+	{ name: "db-person-judges-search-run", file: DB, from: "j := coalesce(j, s.run);", to: "j := coalesce(s.run, j);" },
 	{ name: "db-person-stale-search-accepted", file: DB, from: "if s.run <> j then return 'stale_search'; end if;", to: "" },
 	// G-82: a dependency's case, like the item's own, is the company's or the item's own business's.
 	{ name: "control-dependency-case-any-business", file: CONTROL, from: "and (k.business is null or k.business = $5)", to: "and ($4::text is not null or k.business is null or k.business = $5)" },
@@ -102,6 +102,17 @@ const all: Mutation[] = [
 	// G-82: the template registry refuses a file 0039 would never take, by 0039's own path rule.
 	{ name: "compliance-template-any-file", file: COMPLIANCE, from: "for (const t of templates) if (!counselPath.test(", to: "for (const t of templates) if (false && !counselPath.test(", suite: "compliance" },
 	{ name: "compliance-counsel-path-drifts", file: COMPLIANCE, from: `"^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\\\.md$"`, to: `"^playbooks/([a-z0-9_-]+/)*[a-z0-9_-]+\\\\.md$"`, suite: "compliance" },
+	// f9: a person's acceptance reads the judged run's own record; with no result, the search's own run is judged; a
+	// tie between results is broken by run id alike in control and 0039; a report's time is the database's clock; and
+	// the loader's path rule is case-sensitive, as 0039's.
+	{ name: "f9-control-record-of-task", file: CONTROL, from: "order by r.run = j.run desc, ", to: "order by " },
+	{ name: "f9-db-record-of-task", file: DB, from: "order by run = j desc, recorded_at desc", to: "order by recorded_at desc" },
+	{ name: "f9-control-no-result-refused", file: CONTROL, from: "coalesce($3::text, s.run) as run) j", to: "coalesce($3::text, null) as run) j" },
+	{ name: "f9-db-no-result-refused", file: DB, from: "j := coalesce(j, s.run);", to: "j := coalesce(j, '');" },
+	{ name: "f9-control-result-tie-id-asc", file: CONTROL, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "f9-db-result-tie-id-asc", file: DB, from: "order by recorded_at desc, run desc, n desc limit 1", to: "order by recorded_at desc, run asc, n desc limit 1" },
+	{ name: "f9-db-report-clock-from-caller", file: DB, from: "\tnew.recorded_at := now();\n", to: "" },
+	{ name: "f9-compliance-path-any-case", file: COMPLIANCE, from: "new RegExp(COUNSEL_PATH)", to: `new RegExp(COUNSEL_PATH, "i")`, suite: "compliance" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
