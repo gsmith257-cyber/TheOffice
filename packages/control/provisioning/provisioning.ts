@@ -133,7 +133,10 @@ export function provisioning(cfg: Config) {
 		const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));
 		const provider = (x: ProvisioningStep): unknown => (x.packet as { manifest?: { provider?: unknown } } | undefined)?.manifest?.provider;
 		const pitchedFor = (s: ProvisioningStep, x: ProvisioningStep) => x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s));
-		const exceptions = business ? body.steps.filter((s) => s.kind === "owner_exception") : [];
+		// A retry of a stored plan skips these checks, which it passed when stored: a terms case reopened since then must not
+		// refuse the retry that opens what a crash left unopened.
+		const retry = (await pool.query("select from provisioning_plan where entity = $1 and business is not distinct from $2 and label = $3 and body = $4::jsonb", [entity, business, body.id, JSON.stringify(body)])).rowCount;
+		const exceptions = business && !retry ? body.steps.filter((s) => s.kind === "owner_exception") : [];
 		for (const s of exceptions) {
 			const matches = pitched.filter((x) => pitchedFor(s, x));
 			if (matches.length && !matches.some((x) => isDeepStrictEqual(carried(x), carried(s)))) return refuse("pitch_packet_mismatch", { problems: [{ step: s.id, code: "pitch_packet_mismatch" }] });

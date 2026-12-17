@@ -125,6 +125,8 @@ const all: Mutation[] = [
 	// The third verifier's findings and surviving plants, each caught by a behaviour test.
 	{ name: "f4: an owner exception must equal every pitched step it matches", file: CONTROL, from: "!matches.some((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "!matches.every((x) => isDeepStrictEqual(carried(x), carried(s)))" },
 	{ name: "f4: an owner exception matching two pitched steps passes unchecked", file: CONTROL, from: "if (matches.length && ", to: "if (matches.length === 1 && " },
+	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !retry ?", to: "const exceptions = business ?" },
+	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "and label = $3 and body = $4::jsonb\", [entity", to: "and label = $3 and $4::text is not null\", [entity" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

@@ -16,7 +16,7 @@ import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
-import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase } from "../compliance/cases.ts";
+import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { authority } from "../authority/authority.ts";
 import { infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
@@ -162,6 +162,7 @@ async function world(minTerm = 1) {
 	const compliance = newId("role") as RoleId;
 	await s.admin.query("insert into role values ($1, $2, 'compliance')", [compliance, research]);
 	const terms = (found: object | null = ALLOWS) => termsReview({ entity, research, policyVersion, compliance, owner: role.owner }, found);
+	const reopen = (id: string) => caseTx(s.control, (c) => reopenCase(c, { entity, policyVersion, role: compliance, tz: "UTC" }, id, "the vendor changed its terms", T1));
 	const plan = { ...structuredClone(example), business };
 	for (const id of ["mailbox", "data_account"]) (step(plan, id).packet as { terms_case: string }).terms_case = await terms();
 	// A change plan for a step, drafted by its role, at the step's price.
@@ -188,7 +189,7 @@ async function world(minTerm = 1) {
 	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
 	// this shared database it may be another fixture's Platform lead.
 	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
-	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf, terms };
+	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf, terms, reopen };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -1267,5 +1268,17 @@ test("G-40 option (a): with two pitched steps from one vendor, an owner exceptio
 	// The second product's title with the first product's provider is equal to neither pitched step.
 	assert.deepEqual(await w.accept(second("data-api")), refusedAt("data_account_b", "pitch_packet_mismatch"));
 	ok(await w.accept(second("data-api-b")));
+});
+
+test("Unit: a retry of an accepted venture plan returns it after its terms case reopens, and a changed plan under its label is checked again", async () => {
+	const w = await world();
+	const first = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await w.reopen((step(w.plan, "data_account").packet as { terms_case: string }).terms_case);
+	// A crash between storing the plan and opening its owner exceptions is retried with the same plan, which passed the
+	// G-40 checks when it was stored.
+	assert.deepEqual(ok(await w.p.accept({ by: w.role.gm, plan: structuredClone(w.plan), at: T1 })), first);
+	const changed = structuredClone(w.plan);
+	step(changed, "app").title = "another app";
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: changed, at: T1 }), refusedAt("data_account", "packet_terms_not_allowed"));
 });
 
