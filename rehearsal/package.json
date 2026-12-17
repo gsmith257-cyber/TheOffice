@@ -1,0 +1,16 @@
+{
+	"name": "@theoffice/rehearsal",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "tsc -p . && node --test \"*.test.ts\"",
+		"rehearse": "node run.ts"
+	},
+	"dependencies": {
+		"pg": "8.23.1"
+	},
+	"devDependencies": {
+		"@types/pg": "8.23.1"
+	}
+}
