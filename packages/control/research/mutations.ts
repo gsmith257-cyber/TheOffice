@@ -23,6 +23,8 @@ const T = "control/research/team.ts";
 const RT = "db/migrations/0034_research_team.sql";
 const I = "control/research/incubate.ts";
 const TERMS = "control/research/terms.ts";
+const CN = "control/research/constraints.ts";
+const K = "control/tasks/tasks.ts";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
 // The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
@@ -279,9 +281,14 @@ const all: Mutation[] = [
 	{ name: "Simulate a record with no simulation code enters Simulate", file: R, from: '\tif (m.record.shape !== "subscription") throw new Refusal("no_simulation_code", m.record.shape);\n', to: "" },
 	{ name: "G-40 an open operability line leaves Screen", file: R, from: 'if (answer !== "yes")', to: 'if (answer === "no")' },
 	{ name: "G-40 an excluded category leaves Screen", file: R, from: '\tif (pack.launch_constraints.excluded_category !== "none") throw new Refusal("excluded_category", pack.launch_constraints.excluded_category);\n', to: "" },
-	{ name: "G-40 the first evidence pack decides, not the latest", file: R, from: "order by e.seq desc limit 1\", [idea.id]", to: "order by e.seq asc limit 1\", [idea.id]" },
+	{ name: "G-40 the first evidence pack decides, not the latest", file: R, from: "order by e.seq desc limit 1\", [idea]", to: "order by e.seq asc limit 1\", [idea]" },
 	{ name: "G-40 the CEO's override is ignored", file: R, from: "\tif (override) return;\n", to: "" },
-	{ name: "G-40 the Research lead may override the owner's minutes", file: T, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
+	{
+		name: "G-40 the Research lead may override the owner's minutes",
+		file: T,
+		from: 'await actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
+		to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen") throw',
+	},
 	{ name: "G-40 Pitch needs no passing grade", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: graded }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
 	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = g.paid_orders >= x.registration.pass_at_least;", to: "const passed = g.paid_orders > 0;" },
 	{ name: "G-40 an experiment is graded twice", file: T, from: '\t\tif (x.graded_by) throw new Refusal("already_graded", g.experiment);\n', to: "" },
@@ -374,10 +381,201 @@ const all: Mutation[] = [
 	{ name: "f4: termsAllow refuses an allow with conditions", file: TERMS, from: 'd.outcome !== "block"', to: 'd.outcome === "allow"' },
 	{ name: "f4: the move judges only the first new vendor before the known partners", file: I, from: "for (const p of fresh) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));\n\t\tfor (const p of pitch.partners) if (!fresh.includes(p)) inventory.push(recoverable(p, manifestOf(p), at));", to: "for (const p of fresh.slice(0, 1)) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));\n\t\tfor (const p of pitch.partners) if (!fresh.includes(p)) inventory.push(recoverable(p, manifestOf(p), at));\n\t\tfor (const p of fresh.slice(1)) inventory.push(await pending(c, ctx.entity, p, pitch.packets[p]!));" },
 	{ name: "f4: a terms review must list a data class", file: TERMS, from: "Array.isArray(d.data_classes) && d.data_classes.every(", to: "Array.isArray(d.data_classes) && d.data_classes.length > 0 && d.data_classes.every(" },
+	// G-84: the research constraints, the builder's plants (P) and the verifier's (V).
+	{ name: "G-84 P1 the review figure from the first review, not the latest", file: CN, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq limit 1" },
+	{ name: "G-84 P2 a full stage shown as open", file: CN, from: "free: Math.max(0, limit - count) }, `idea stages", to: "free: limit }, `idea stages" },
+	{ name: "G-84 P3 the live-pilot stage shown as open", file: CN, from: "free: Math.max(0, pilots - incubating)", to: "free: pilots" },
+	{ name: "G-84 P4 a closed venture's tranche counted as promised", file: CN, from: "not b.research and b.state not in ('commercially_closed', 'financially_closed')", to: "not b.research" },
+	{ name: "G-84 P5 a loss cap of an idea that left Test counted as promised", file: CN, from: "and i.stage = 'test')", to: ")" },
+	{ name: "G-84 P6 the stale rule a day late", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: "> (REVIEW_STALE_DAYS + 1) * 86_400_000" },
+	{ name: "G-84 P7 owner minutes from Incubate only", file: CN, from: "i.stage in ('incubate', 'scale')", to: "i.stage = 'incubate'" },
+	{ name: "G-84 P8 retired workers count as assigned", file: CN, from: "w.department = 'research' and w.state <> 'retired'), 0)::int as assigned", to: "w.department = 'research'), 0)::int as assigned" },
+	{ name: "G-84 P9 the limit basis read as free cash now", file: CN, from: "fig(money.state.limitBasis, ", to: "fig(d!.freeCash, " },
+	{ name: "G-84 P10 the check compares the envelopes without the promised room", file: CN, from: 'const allowed = "value" in f ? f.value.fundable_cents : 0;', to: 'const allowed = "value" in f ? f.value.research_cents + f.value.pilot_cents : 0;' },
+	{
+		name: "G-84 P11 the check compares the limit basis",
+		file: CN,
+		from: 'const allowed = "value" in f ? f.value.fundable_cents : 0;',
+		to: 'const allowed = (await c.query("select limit_basis_cents from treasury where entity = $1", [entity])).rows[0].limit_basis_cents;',
+	},
+	{ name: "G-84 P12 Screen's launch cost leaves out the stack", file: R, from: "pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents", to: "pack.launch_cost.first_test_cents" },
+	{ name: "G-84 P13 Screen's exit not checked", file: R, from: "\tawait withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents, latest.id);\n", to: "" },
+	{ name: "G-84 P14 a model record's launch cost leaves out the stack", file: R, from: "m.record.test.spend_ceiling_cents + m.record.launch_cost.stack_cents", to: "m.record.test.spend_ceiling_cents" },
+	{ name: "G-84 P15 a model record's launch cost leaves out the test", file: R, from: "m.record.test.spend_ceiling_cents + m.record.launch_cost.stack_cents", to: "m.record.launch_cost.stack_cents" },
+	{
+		name: "G-84 P16 the override accepted from another role",
+		file: T,
+		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead", "worker"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+	},
+	{ name: "G-84 P17 any override covers any cost", file: CN, from: "if (costCents + held <= Number(o.rows[0].up_to)) return;", to: "return;" },
+	{ name: "G-84 P18 the first override counts, not the latest", file: CN, from: "payload ->> 'record' = $3 order by seq desc limit 1", to: "payload ->> 'record' = $3 order by seq limit 1" },
+	{ name: "G-84 P19 the override allowed past Simulate", file: T, from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw', to: 'if (idea.stage === "archived") throw' },
+	{
+		name: "G-84 P20 the section dropped at the cap",
+		file: K,
+		from: 'x.policy, research?.text ?? "", `## Task',
+		to: "x.policy, `## Task",
+		also: { from: "\t\t\tprompt: b.briefing.text,\n", to: "\t\t\tprompt: b.briefing.dropped.length || !research ? b.briefing.text : `${b.briefing.text}\\n\\n${research.text}`,\n" },
+	},
+	{ name: "G-84 P21 a research skill left out of the team", file: CN, from: '"pattern-analyst", "quant-analyst",', to: '"pattern-analyst",' },
+	{ name: "G-84 P22 every briefing carries the section", file: K, from: "RESEARCH_SKILLS.includes(t.skill) ? await", to: "true ? await" },
+	{
+		name: "G-84 P23 the section placed after the task",
+		file: K,
+		from: 'x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`]',
+		to: 'x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`, research?.text ?? ""]',
+	},
+	{
+		name: "G-84 P24 no treasury reads as nothing to fund but a figure",
+		file: CN,
+		from: "if (env.length !== 2) return { not_recorded: NO_TREASURY };",
+		to: 'if (env.length !== 2) return { value: { fundable_cents: 0, research_cents: 0, pilot_cents: 0, tranches: { ceilings: 0, room_cents: 0 }, test_loss_caps: { ceilings: 0, room_cents: 0 } }, source: "none", as_of: null };',
+	},
+	{ name: "G-84 P25 the share not enforced", file: CN, from: "return tokens(fold) <= share ? { ok: true, text: fold }", to: "return true ? { ok: true, text: fold }" },
+	{ name: "G-84 S2 a section over its share is refused, not folded", file: CN, from: "return tokens(fold) <= share ? { ok: true, text: fold }", to: "return false ? { ok: true, text: fold }" },
+	{ name: "G-84 S2 the folded usage keeps the most left, not the least", file: CN, from: "reported.length ? Math.min(...reported.map(", to: "reported.length ? Math.max(...reported.map(" },
+	{ name: "G-84 V1 the review figure from an older review", file: CN, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq desc limit 1 offset 1" },
+	{ name: "G-84 V2 free cash shown with the reserve left in", file: CN, from: 'fig(d.freeCash, "treasury state")', to: 'fig(d.freeCash + d.reserveTarget, "treasury state")' },
+	{ name: "G-84 V3 a commercially closed venture's tranche counted as promised", file: CN, from: "b.state not in ('commercially_closed', 'financially_closed')", to: "b.state not in ('financially_closed')" },
+	{
+		name: "G-84 V4 a retired worker's route counted in usage",
+		file: CN,
+		from: "union select route from worker where entity = $1 and department = 'research' and state <> 'retired' order by 1",
+		to: "union select route from worker where entity = $1 and department = 'research' order by 1",
+	},
+	{ name: "G-84 V5 usage read from the last report whatever its week", file: CN, from: "const used = usedBps(a, now);", to: "const used = a.reported ? a.reported.used_bps : 0;" },
+	{ name: "G-84 V6 Test's places counted from Model", file: CN, from: 'test: await stage("test")', to: 'test: await stage("model")' },
+	{ name: "G-84 V7 a full stage shown with one free place", file: CN, from: "free: Math.max(0, limit - count) }, `idea stages", to: "free: Math.max(1, limit - count) }, `idea stages" },
+	{ name: "G-84 V8 live pilots counting operating ventures", file: CN, from: "and not research and state = 'incubating'", to: "and not research and state in ('incubating', 'operating')" },
+	{ name: "G-84 V9 owner minutes from the oldest evidence pack", file: CN, from: "where p.idea = i.id order by e.seq desc limit 1)", to: "where p.idea = i.id order by e.seq limit 1)" },
+	{ name: "G-84 V10 the share doubled", file: CN, from: "export const SHARE_BPS = 2500;", to: "export const SHARE_BPS = 5000;" },
+	{ name: "G-84 V11 a cost equal to the fundable figure refused", file: CN, from: "if (costCents <= allowed) return;", to: "if (costCents < allowed) return;" },
+	{
+		name: "G-84 V12 an override for another idea counts",
+		file: CN,
+		from: "and payload ->> 'idea' = $2 and payload ->> 'record'",
+		to: "and $2::text <> '' and payload ->> 'record'",
+		equivalent: "an override names a record of its own idea (its evidence pack, its model record, or the memo idea itself), so the record filter already leaves out another idea's",
+	},
+	{
+		name: "G-84 V13 the largest override counts, so an older one outlives a newer, smaller one",
+		file: CN,
+		from: "\"select (payload ->> 'up_to_cents')::bigint as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 and payload ->> 'record' = $3 order by seq desc limit 1\"",
+		to: "\"select max((payload ->> 'up_to_cents')::bigint) as up_to from event where entity = $1 and type = 'idea.budget_overridden' and payload ->> 'idea' = $2 and payload ->> 'record' = $3\"",
+	},
+	{ name: "G-84 S3 an override for another record of the idea counts", file: CN, from: "and payload ->> 'record' = $3 order", to: "and $3::text <> '' order" },
+	{ name: "G-84 S4 a memo idea's test spend is not checked at Screen", file: R, from: "\t\treturn withinBudget(c, idea.id, idea.facts.test.spend_ceiling_cents, idea.id);\n", to: "\t\treturn;\n" },
+	{ name: "G-84 S5 a registration is not re-checked", file: R, from: "\t\tawait withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n", to: "" },
+	{ name: "G-84 N1 the share taken of the policy's cap, not the cap in force", file: CN, from: "const share = Math.floor((cap * SHARE_BPS) / 10_000);", to: "const share = Math.floor((policy.loop.briefing_max_tokens * SHARE_BPS) / 10_000);" },
+	{ name: "G-84 N2 a pack with no launch cost read without a named refusal", file: R, from: '\tif (!pack.launch_cost) throw new Refusal("no_launch_cost", latest.id);\n', to: "" },
+	{ name: "G-84 N2 a model record with no launch cost read without a named refusal", file: R, from: '\tif (!m.record.launch_cost) throw new Refusal("no_launch_cost", m.id);\n', to: "" },
+	{ name: "G-84 N3 a deficit shown as zero", file: CN, from: "value: { fundable_cents: research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents,", to: "value: { fundable_cents: Math.max(0, research_cents + pilot_cents - tranches.room_cents - test_loss_caps.room_cents)," },
+	{ name: "G-84 N4 the usage figure dated now, not by its reports", file: CN, from: "dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,", to: "at," },
+	{ name: "G-84 S3 an override names a record that is not the idea's current one", file: T, from: '\t\tif (r.record !== record) throw new Refusal("invalid_field", "record");\n', to: "" },
+	{
+		name: "G-84 V14 the Research lead may override",
+		file: T,
+		from: '\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+		to: '\t\tawait actingAs(c, ctx, ["ceo", "research_lead"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+	},
+	{ name: "G-84 V15 the section given to the CEO's runs too", file: CN, from: 'RESEARCH_SKILLS: readonly string[] = ["research-lead",', to: 'RESEARCH_SKILLS: readonly string[] = ["ceo", "research-lead",' },
+	{ name: "G-84 V16 the section given to a non-research worker skill too", file: CN, from: 'RESEARCH_SKILLS: readonly string[] = ["research-lead",', to: 'RESEARCH_SKILLS: readonly string[] = ["developer", "procurement", "research-lead",' },
+	{
+		name: "G-84 V17 the section placed in the droppable part",
+		file: K,
+		from: 'fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded),',
+		to: 'fixed: [t.playbook.text, x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded).map((q) => (research && q.name === "claims" ? { ...q, text: `${research.text}\\n\\n${q.text}` } : q)),',
+	},
+	{
+		name: "G-84 V18 Model compares the downside's max loss, not the test's spend ceiling",
+		file: R,
+		from: "m.record.test.spend_ceiling_cents + m.record.launch_cost.stack_cents",
+		to: "(m.record as any).downside.max_loss_cents + m.record.launch_cost.stack_cents",
+	},
+	{ name: "G-84 V19 Screen compares the larger of test and stack, not their sum", file: R, from: "pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents", to: "Math.max(pack.launch_cost.first_test_cents, pack.launch_cost.stack_cents)" },
+	{ name: "G-84 V20 the section read outside a read-only repeatable-read snapshot", file: CN, from: 'await c.query("begin isolation level repeatable read read only");', to: 'await c.query("begin");' },
+	{
+		name: "G-84 V21 the override allowed in Source",
+		file: T,
+		from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw',
+		to: 'if (idea.stage !== "source" && idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw',
+	},
+	{
+		name: "G-84 V22 a negative override accepted",
+		file: T,
+		from: "if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0)",
+		to: "if (!Number.isSafeInteger(r.up_to_cents))",
+	},
+	{ name: "G-84 V23 stale at exactly seven days", file: CN, from: "> REVIEW_STALE_DAYS * 86_400_000", to: ">= REVIEW_STALE_DAYS * 86_400_000" },
+	{
+		name: "G-84 V24 an override without a reason accepted",
+		file: T,
+		from: '\tif (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };\n\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+		to: '\treturn tx(pool, async (c) => {\n\t\tawait actingAs(c, ctx, ["ceo"]);\n\t\tconst idea = await lockIdea(c, ctx.entity, r.idea);\n\t\tif (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate")',
+	},
+	// The re-verifier's (M) and fix round f2's (F2) plants.
+	{ name: "G-84 M6 a second registration in Test not re-checked", file: R, from: "\t\tawait withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n", to: '\t\tif (idea.stage === "simulate") await withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);\n' },
+	{
+		name: "G-84 F2 S1 an override covers each registration alone, not with the loss caps its idea holds in Test",
+		file: CN,
+		from: "if (costCents + held <= Number(o.rows[0].up_to)) return;",
+		to: "if (costCents <= Number(o.rows[0].up_to)) return;",
+	},
+	{
+		name: "G-84 F2 S1 the CEO may not argue in Simulate",
+		file: T,
+		from: 'if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw',
+		to: 'if (idea.stage !== "screen" && idea.stage !== "model") throw',
+	},
+	{ name: "G-84 F2 S1 an override in Simulate names the evidence pack", file: R, from: 'if (idea.stage === "model" || idea.stage === "simulate") return', to: 'if (idea.stage === "model") return' },
+	{
+		name: "G-84 F2 S2 the folded section sends research to a query view that does not exist",
+		file: CN,
+		from: '"the per-route staffing and usage lists are left out to fit the share; these totals are what research has of them"',
+		to: "\"the per-route staffing and usage lists are folded to fit the share: query the research department's staffing allowances and plan usage by route for them\"",
+	},
+	{ name: "G-84 M11 the fold shows the latest reset, not the earliest", file: CN, from: "earliest_week_resets_at: resets[0] ?? null", to: "earliest_week_resets_at: resets[resets.length - 1] ?? null" },
+	{ name: "G-84 M12 the check clamps a deficit to zero", file: CN, from: 'const allowed = "value" in f ? f.value.fundable_cents : 0;', to: 'const allowed = "value" in f ? Math.max(0, f.value.fundable_cents) : 0;' },
+	{ name: "G-84 M14 usage dated by the newest report", file: CN, from: "iso(Math.min(...(dates as number[])))", to: "iso(Math.max(...(dates as number[])))" },
+	{ name: "G-84 M16 p3_after_week left out", file: CN, from: '\t\t\t"plan_usage.p3_after_week_bps": policy.plan_usage.p3_after_week_bps,\n', to: "" },
+	{
+		name: "G-84 M17 the stack rule narrowed to the forecast horizon",
+		file: CN,
+		from: "set-up plus each charge over the longer of forecast_horizon_months and its minimum term;",
+		to: "set-up plus each charge over forecast_horizon_months;",
+	},
+	{ name: "G-84 M19 a section exactly at its share folded", file: CN, from: "if (tokens(whole) <= share)", to: "if (tokens(whole) < share)" },
+	{
+		name: "G-84 F2 N3 a route that never reported shows nothing used",
+		file: CN,
+		from: 'if (!a.reported) return { route: a.id, not_recorded: "no usage report from its tool yet: the runner records the next one" };',
+		to: "if (!a.reported) return { route: a.id, used_bps: 0, left_before_switch_bps: policy.plan_usage.switch_at_bps, week_resets_at: null };",
+	},
+	{
+		name: "G-84 F2 N3 usage dated by the routes that reported, though another never did",
+		file: CN,
+		from: "dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null,",
+		to: "dates.some((d) => d !== null) ? iso(Math.min(...(dates.filter((d) => d !== null) as number[]))) : null,",
+	},
+	{ name: "G-84 F2 N3 the fold counts no route as unreported", file: CN, from: "not_reported: x.usage.value.length - reported.length,", to: "not_reported: 0," },
+	// Fix round f3's plants: the third re-verifier's S-A and its surviving plants.
+	{ name: "G-84 f3: S-A a loss cap's spending frees the override", file: CN, from: "sum(greatest(x.limit_cents, x.used_cents))", to: "sum(greatest(0, x.limit_cents - x.used_cents))" },
+	{ name: "G-84 f3: S-A a lowered loss cap counts at its new limit, not at what it spent", file: CN, from: "sum(greatest(x.limit_cents, x.used_cents))", to: "sum(x.limit_cents)" },
+	{ name: "G-84 f3: X1 an override counts every idea's loss caps in Test, not only its own idea's", file: CN, from: "and i.stage = 'test' and e.idea = $1\", [idea]", to: "and i.stage = 'test' and i.entity = (select entity from idea where id = $1)\", [idea]" },
+	{ name: "G-84 f3: X12 the fold's least left reads 0 when no route reported", file: CN, from: "Math.min(...reported.map((r) => r.left_before_switch_bps)) : null,", to: "Math.min(...reported.map((r) => r.left_before_switch_bps)) : 0," },
+	{ name: "G-84 f3: X15 an override of 0 refused", file: T, from: "|| r.up_to_cents < 0)", to: "|| r.up_to_cents <= 0)" },
+	{
+		name: "G-84 f3: X30 usage dated when only the first route has a report",
+		file: CN,
+		from: "dates.every((d) => d !== null) ? iso(Math.min(...(dates as number[]))) : null",
+		to: "dates[0] != null ? iso(Math.min(...(dates.filter((d) => d !== null) as number[]))) : null",
+	},
+	{ name: "G-84 f3: X34 an overdrawn ceiling's negative room offsets the others", file: CN, from: "sum(greatest(0, x.limit_cents - x.used_cents))", to: "sum(x.limit_cents - x.used_cents)" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and
-// playbook files they read.
+// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
+// playbook and role skill files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
 	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
@@ -387,7 +585,7 @@ function copy(): string {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	for (const d of ["spec", "task-types", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	for (const d of ["spec", "task-types", "playbooks", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 

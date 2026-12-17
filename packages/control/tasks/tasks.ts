@@ -4,18 +4,20 @@
 // commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
 import { randomInt } from "node:crypto";
 import type pg from "pg";
-import { newId } from "../../core/ids.ts";
+import { type LegalEntityId, newId } from "../../core/ids.ts";
 import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
 import { type Priority, type Registry, type TaskType, taskClass } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
+import { RESEARCH_SKILLS, researchSection } from "../research/constraints.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -344,7 +346,10 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (wrong) return wrong;
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
-		const b = compose({ fixed: [t.playbook.text, x.policy, `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
+		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
+		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap) : null;
+		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);
+		const b = compose({ fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
 		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);
 		return {
 			task,

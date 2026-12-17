@@ -15,6 +15,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 ## You receive
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, and verified claims from `departments/research/` and `roles/research/`.
+- The research constraints, in the Research constraints section of the briefing, which `control` builds from the records for every research run: the last treasury review and its age, free cash, the `research` and `pilot` envelopes, the fundable figure, free places at each stage, live pilots, owner minutes, staffing and usage by route, and the policy keys that bound a launch. A figure with no record reads "not recorded".
 - The idea card, the evidence pack with its claim ids, the pattern card if any, and the agent-operability lines.
 - When an idea comes back from Simulate: the simulation report that sent it back.
 - Through `query`: the claims behind the pack, past internal experiments and their results, the `research` and `pilot` envelopes, and the treasury policy in force.
@@ -50,6 +51,7 @@ You build the model record for an idea in the Model stage: bottom-up demand, pri
 
 ## Decision rules
 
+- The model record states its stack in `launch_cost`: set-up plus each charge over the longer of `forecast_horizon_months` and its minimum term, so an annual plan counts 12 months, and `control` refuses Model's exit with a record whose test spend ceiling plus stack is above the fundable figure in the research constraints as `over_budget`, unless the CEO overrides it for that record. A new record needs its own override. Size the test to the figure in this briefing, not to one you remember. See [gate G-84](../../docs/spec/15-gates.md#research-constraints) and [budget and resource constraints](../../docs/spec/10-research-and-ventures.md#budget-and-resource-constraints).
 - The model record includes the bill of materials: every account, resource, tool, license and subscription the offer needs, with its setup cost, monthly cost, minimum term, path and owner minutes. The model's fixed costs come from it, and an annual plan commits all its months at once. See [from bill of materials to a running stack](../../docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 - The Model stage estimates reachable demand bottom-up, models price, acquisition cost, fulfillment, refunds, payment fees, inference, support, fixed costs, cash timing and the downside, and varies the two assumptions most likely to change the decision. See [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).
 - The model record holds low, base and high values for each assumption. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).

@@ -414,6 +414,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('funding.decided', 'office_control', false, false),
 	('hold.placed', 'office_control', false, false),
 	('hold.released', 'office_control', false, false),
+	('idea.budget_overridden', 'office_control', false, false),
 	('idea.card_merged', 'office_control', false, false),
 	('idea.filed', 'office_control', false, false),
 	('idea.moved', 'office_control', false, false),

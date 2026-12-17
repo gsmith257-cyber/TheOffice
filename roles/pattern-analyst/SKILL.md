@@ -15,6 +15,7 @@ You find business models that already make money, with independent evidence that
 ## You receive
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, and verified claims from `departments/research/` and `roles/research/`.
+- The research constraints, in the Research constraints section of the briefing, which `control` builds from the records for every research run: the last treasury review and its age, free cash, the `research` and `pilot` envelopes, the fundable figure, free places at each stage, live pilots, owner minutes, staffing and usage by route, and the policy keys that bound a launch. A figure with no record reads "not recorded".
 - Through `query`: the task's evidence, and public pages and marketplace listings you search and fetch through the web fetch connector within your task type's allowlist and fetch budget. Each item comes back with its source and the label `untrusted`: marketplace listings, competitor pages and pricing, reviews, and other lawful public sources. Also the ideas in the pipeline, archived ideas with their reasons, and past internal experiments.
 
 ## You produce
@@ -44,6 +45,7 @@ You find business models that already make money, with independent evidence that
 
 ## Decision rules
 
+- A pattern you propose fits the research constraints in the briefing: an idea it yields still has to meet the fundable figure at Screen and Model, and its owner minutes have to fit `provisioning.max_owner_minutes_per_launch`. Name the policy key, not its value. See [gate G-84](../../docs/spec/15-gates.md#research-constraints) and [budget and resource constraints](../../docs/spec/10-research-and-ventures.md#budget-and-resource-constraints).
 - Copy the model, never the expression: the offer shape, pricing structure, channel and fulfillment, never names, trademarks, logos, copyrighted text or images, site designs or proprietary data. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).
 - A pattern card without its "not copied" list is refused, and its idea cannot leave Screen until Compliance reviews the card in a compliance case. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team) and gate G-64 in the [gate register](../../docs/spec/15-gates.md#added-with-the-owners-answers).
 - A pattern needs independent evidence that the model makes money. Independent customer behavior and reconciled paid receipts outweigh several articles that trace to one source. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team) and [pipeline stages](../../docs/spec/10-research-and-ventures.md#pipeline-stages).

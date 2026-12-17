@@ -8,7 +8,7 @@ import { type IdeaId, newId, type SimulationRunId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { moveIdea, registerExperiment } from "../../control/research/research.ts";
 import { fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, simulateRule, submitSimulation } from "../../control/research/team.ts";
-import { digestModel, holdbacks, ok, operating, review, type Team, team } from "../../control/research/team-fixture.ts";
+import { afford, digestModel, holdbacks, ok, operating, review, type Team, team } from "../../control/research/team-fixture.ts";
 import { close, hoursAfter, type Scratch, scratch, type World, world } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { inputsOf, runSubmitted } from "./run.ts";
@@ -63,10 +63,12 @@ test("Result: two creatives and a pattern analyst file ideas, duplicates merge, 
 	pack.operability.compliance_path = { answer: "yes", evidence: [CLAIM] };
 	ok(await fileEvidencePack(s.control, t.market, pack, T0));
 	await review(s, t, pattern.pattern_card, "allow", T0);
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
 	// Model and Simulate: the digest's record, a base run, its rerun on the recorded seed, and the four acquisition-cost
 	// and price sensitivity runs on that seed, each run by the runner in the sandbox.
 	const model = ok(await fileModelRecord(s.control, t.quant, digestModel(idea), T0));
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "simulate" }));
 	const base = await run(idea, model, { kind: "base" });
 	const rerun = await run(idea, model, { kind: "rerun", of: base });
@@ -157,8 +159,10 @@ async function simulating(): Promise<IdeaId> {
 	pack.idea = idea;
 	pack.operability.compliance_path = { answer: "yes", evidence: [CLAIM] };
 	ok(await fileEvidencePack(s.control, t.market, pack, T0));
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "model" }));
 	ok(await fileModelRecord(s.control, t.quant, digestModel(idea), T0));
+	await afford(s, t, idea, T0);
 	ok(await moveIdea(s.control, t.lead, operating, { idea, to: "simulate" }));
 	return idea;
 }

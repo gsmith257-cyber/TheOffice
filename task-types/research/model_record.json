@@ -73,9 +73,19 @@
 					"maxItems": 2,
 					"description": "the two assumptions most likely to change the decision",
 					"items": { "type": "string", "enum": ["price_cents", "variable_cost_cents", "cac_cents", "monthly_churn_bps", "first_month_refund_bps"], "x-data-class": "business_internal", "x-money": false }
+				},
+				"launch_cost": {
+					"type": "object",
+					"description": "the stack, set-up plus each charge over the longer of forecast_horizon_months and its minimum term; with the test's spend ceiling it is the launch cost control checks against the briefing's research constraints",
+					"properties": {
+						"stack_cents": { "type": "integer", "minimum": 0, "maximum": 100000000, "description": "set-up plus each charge over the longer of forecast_horizon_months and its minimum term, each item on its free or lowest tier", "x-data-class": "business_internal", "x-money": true },
+						"basis": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
+					},
+					"required": ["stack_cents", "basis"],
+					"additionalProperties": false
 				}
 			},
-			"required": ["idea", "shape", "simulation", "test", "downside", "sensitive"],
+			"required": ["idea", "shape", "simulation", "test", "downside", "sensitive", "launch_cost"],
 			"additionalProperties": false
 		}
 	},
