@@ -302,9 +302,14 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			}
 		}
 		// Every minute: each idle cycle's runs planned up to now whose deadline has not passed, in order. A coalescing
-		// cycle runs only its latest. A run whose deadline passed is the watchdog's to record missed.
+		// cycle runs only its latest. A run whose deadline passed is the watchdog's to record missed. A tick in the same
+		// minute as the last plans nothing: a jump of the rehearsal's clock fires a tick for each minute it skips, all at
+		// one instant, and planning is the tick's whole cost.
+		let minute = Number.NaN;
 		function tick(): void {
 			const t = Date.parse(clock.now());
+			if (Math.floor(t / 60_000) === minute) return;
+			minute = Math.floor(t / 60_000);
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
 				const all = plan(c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);

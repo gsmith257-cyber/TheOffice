@@ -64,7 +64,8 @@ test("G-31: starting control's process in production with O-7 unset exits 1 with
 	const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
 	const r = spawnSync(process.execPath, [MAIN], {
 		encoding: "utf8",
-		timeout: 60_000,
+		// Inside the test's 30 s: a start that does not refuse serves until this ends it.
+		timeout: 20_000,
 		env: {
 			PATH: process.env.PATH,
 			OFFICE_ENV: "production",
