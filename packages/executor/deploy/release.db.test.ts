@@ -25,6 +25,8 @@ import { close, type Scratch, scratch, vectors } from "../../control/treasury/fi
 import { openTreasury } from "../../control/treasury/treasury.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { CHECKS, runChecks, serveFiles, siteFiles } from "../../../rehearsal/checks/run.ts";
+import { NoResponse } from "../connector.ts";
+import { ArmError } from "../infra/fake.ts";
 import { ARM_TOKEN, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { direct } from "../infra/send.ts";
 import { installCi } from "./ci.ts";
@@ -1120,4 +1122,86 @@ test("D: a run judges the release live when it began, so an overlapping run's ro
 	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
 	const rolled = (await s.admin.query("select payload ->> 'action_request' as r from event where type = 'release.rolled_back' and business = $1", [v.business])).rows.map((x) => x.r);
 	assert.deepEqual(rolled, [r2.request]);
+});
+
+// A deployer whose writes with these keys the provider answers 400, doing nothing.
+const refusing = (v: Awaited<ReturnType<typeof venture>>, keys: readonly string[]) => {
+	const arm = armOf(v);
+	return deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (keys.includes(c.key ?? "") ? Promise.reject(new ArmError(400, "InvalidParameterValue")) : arm(c)) });
+};
+const writeFailed = async (business: string) => (await s.admin.query("select payload from event where type = 'release.write_failed' and business = $1 order by seq", [business])).rows.map((x) => x.payload);
+
+test("E: a preview write the provider refused and that did nothing is settled, so the app's next preview goes and the hourly run rolls back", async () => {
+	const { v, fix, r2 } = await broken(await fixed());
+	const { business } = v;
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	// c3's revision write and c4's label write are each refused, and a read-back shows each did nothing.
+	const c3 = await goodCommit(v, "c3", false);
+	const c4 = await goodCommit(v, "c4", false);
+	const deny = refusing(v, [`${revisionOf(APP, c3.commit)}:revision`, `${revisionOf(APP, c4.commit)}:preview`]);
+	await assert.rejects(deny.preview({ business, app: APP, ...c3 }), /400/);
+	await assert.rejects(deny.preview({ business, app: APP, ...c4 }), /400/);
+	assert.deepEqual((await writeFailed(business)).map((p) => [p.preview, p.status]), [[revisionOf(APP, c3.commit), 400], [revisionOf(APP, c4.commit), 400]]);
+	// The app is free: the hourly run rolls back the broken r2, and c3's preview goes when run again.
+	assert.deepEqual((await v.hourly()).rolled_back, [r2.request]);
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+	assert.deepEqual(await v.dep.preview({ business, app: APP, ...c3 }), { ok: true, revision: revisionOf(APP, c3.commit) });
+});
+
+test("E: a release switch the provider refused and that did not land is settled as failed, so the hourly run rolls back the live release", async () => {
+	const { v, r1, r2 } = await broken(await fixed());
+	await raw("update event set at = now() - interval '30 minutes' where type = 'release.deployed' and payload ->> 'action_request' = $1", [r1.request]);
+	await assert.rejects(refusing(v, [r2.cap.payload.idempotency_key]).release(r2.cap, r2.action), /400/);
+	assert.deepEqual((await writeFailed(v.business)).map((p) => [p.action_request, p.status]), [[r2.request, 400]]);
+	// Its request ends failed, with a refused receipt, and its capability stays spent.
+	ok(await v.a.claimed({ request: r2.request }));
+	assert.deepEqual(await v.a.finish({ request: r2.request, at: v.now() }), { ok: true, value: { state: "failed" } });
+	assert.deepEqual((await s.admin.query("select result ->> 'answer' as answer from receipt where action_request = $1", [r2.request])).rows, [{ answer: "refused" }]);
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: false, reason: "already_claimed" });
+	// r1, live inside the hour, fails its checks and is rolled back.
+	v.apps.sites.set("registry.office.internal/qha:fix", { ...v.site, "checkout.html": v.site["checkout.html"]!.replace('action="/checkout/session"', 'action="/checkout"') });
+	assert.deepEqual((await v.hourly()).rolled_back, [r1.request]);
+	assert.equal(v.apps.live(APP), "qha-web--base");
+});
+
+test("E: a preview write whose answer is lost stays in flight, so the app's rollback waits for the watchdog and sends nothing", async () => {
+	const { v, bad, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const arm = armOf(v);
+	const lost = deployerOf(v, v.w.glSend, undefined, { arm: async (c) => (c.key === `${revisionOf(APP, c3.commit)}:preview` ? Promise.reject(new NoResponse("timeout")) : arm(c)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), NoResponse);
+	assert.deepEqual(await writeFailed(v.business), []);
+	const sent = v.switches();
+	await assert.rejects(v.hourly(), /release_in_flight/);
+	assert.equal(v.switches(), sent);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+});
+
+test("E: a rollback refused release_in_flight while a preview of its app has a lost record sends nothing, and goes once the preview is run again", async () => {
+	const { v, fix, bad, r2 } = await broken(await fixed());
+	assert.equal((await v.dep.release(r2.cap, r2.action)).ok, true);
+	const c3 = await goodCommit(v, "c3", false);
+	const rec = deliveryRecord({ pool: executor, entity: v.entity });
+	const lost = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.previewed" ? Promise.reject(new Error("control died")) : rec(r)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), /control died/);
+	const sent = v.switches();
+	await assert.rejects(v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), /^Error: release_in_flight/);
+	assert.equal(v.switches(), sent);
+	assert.equal(v.apps.live(APP), revisionOf(APP, bad));
+	assert.equal((await v.dep.preview({ business: v.business, app: APP, ...c3 })).ok, true);
+	assert.deepEqual(await v.dep.rollback({ business: v.business, release: r2.request, check: "checkout", at: v.now() }), { revision: revisionOf(APP, fix) });
+	assert.equal(v.apps.live(APP), revisionOf(APP, fix));
+});
+
+test("E: a repeated preview of one revision whose record is lost keeps the app in flight until it is run again", async () => {
+	const { v, bad, r2 } = await broken(await fixed());
+	const c3 = await goodCommit(v, "c3", false);
+	assert.equal((await v.dep.preview({ business: v.business, app: APP, ...c3 })).ok, true);
+	const rec = deliveryRecord({ pool: executor, entity: v.entity });
+	const lost = deployerOf(v, v.w.glSend, undefined, { record: async (r) => (r.type === "release.previewed" ? Promise.reject(new Error("control died")) : rec(r)) });
+	await assert.rejects(lost.preview({ business: v.business, app: APP, ...c3 }), /control died/);
+	assert.deepEqual(await deployerOf(v, v.w.glSend, async () => null).release(r2.cap, r2.action), { ok: false, reason: "release_in_flight" });
+	assert.equal((await v.dep.preview({ business: v.business, app: APP, ...c3 })).ok, true);
+	assert.deepEqual(await v.dep.release(r2.cap, r2.action), { ok: true, revision: revisionOf(APP, bad) });
 });

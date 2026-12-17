@@ -14,9 +14,12 @@
 // A release's traffic switch, a rollback's and a preview's two writes are each recorded as provider.called before they
 // are sent, as executor.ts records every call, and the release's call claims its capability's nonce in that transaction,
 // so a replayed release sends nothing. The database serializes the writes to one app: a row is refused as
-// release_in_flight while another write to the app has a row and no outcome yet. A rollback is a later call of the
-// claimed release and claims nothing: a release already rolled back answers with the revision it went to and sends
-// nothing. A preview keeps the serving revision's traffic and replays as the same revision.
+// release_in_flight while another write to the app has a row and no outcome yet. A preview's or a release's write that
+// the provider refused with a 4xx answer, as executor.ts reads one, and that a read-back shows did nothing, has its
+// outcome, release.write_failed; a lost answer, or a read-back that shows the effect or cannot be read, stays in flight
+// for the watchdog. A rollback is a later call of the claimed release and claims nothing: a release already rolled back
+// answers with the revision it went to and sends nothing, and one whose switch did not land is sent again by the next
+// run. A preview keeps the serving revision's traffic and replays as the same revision.
 import { createHash, type KeyObject } from "node:crypto";
 import { verifyCapability, type SignedCapability } from "../../core/authority/capability.ts";
 import type { ActionOf } from "../../core/authority/action.ts";
@@ -24,7 +27,7 @@ import { digestOf } from "../../core/authority/digest.ts";
 import { type ReleaseRefusal, revisionOf } from "../../core/authority/release.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import type { Call } from "../connector.ts";
+import { type Call, errorStatus } from "../connector.ts";
 import { manifestOf, type Send } from "../infra/send.ts";
 import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 
@@ -34,7 +37,7 @@ export const PREVIEW_LABEL = "preview";
 type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
 export type AppRef = { subscription: string; group: string; app: string };
-export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "ci.read" | "fix.read"; business: BusinessId; payload: Record<string, unknown> };
+export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | ReleaseRefusal;
 // One write's provider.called row, for the app it writes: a release's switch, whose `claim` is its capability, a
@@ -75,16 +78,26 @@ export function deployer(cfg: {
 	// All of the app's traffic to one revision: a release's switch, or a rollback's.
 	const switchTo = (ref: AppRef, revision: string, key: string): Call => update(ref, { properties: { configuration: { ingress: { traffic: [{ revisionName: revision, weight: 100 }] } } } }, key);
 	const ref = (business: BusinessId, app: string): AppRef => ({ ...cfg.app(business), app });
-	const live = async (r: AppRef): Promise<string> => {
-		const got = (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number }[] } } } };
-		return got.properties?.configuration?.ingress?.traffic?.find((t) => t.weight === 100)?.revisionName ?? "";
+	// The app's ingress.traffic: each weighted revision, and each label on its revision's entry.
+	const trafficOf = async (r: AppRef): Promise<{ revisionName?: string; weight: number; label?: string }[]> => {
+		const got = (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] } } } };
+		return got.properties?.configuration?.ingress?.traffic ?? [];
 	};
+	const live = async (r: AppRef): Promise<string> => (await trafficOf(r)).find((t) => t.weight === 100)?.revisionName ?? "";
 	// The app's revisions, and the one that takes all of its traffic, or null while traffic is split, from each revision's
 	// trafficWeight (Revision in @azure/arm-appcontainers: "Traffic weight assigned to this revision", read 12 December 2026).
 	const revisionsOf = async (r: AppRef): Promise<{ names: string[]; serving: string | null }> => {
 		const got = (await cfg.arm({ operation: "revisions.list", params: { ...r }, query: {}, body: null, key: null })) as { value?: { name: string; properties?: { trafficWeight?: number } }[] };
 		const value = got.value ?? [];
 		return { names: value.map((x) => x.name), serving: value.find((x) => x.properties?.trafficWeight === 100)?.name ?? null };
+	};
+	// A write the provider refused, settled: a 4xx answer, which did nothing, as executor.ts reads one (G-16), and a
+	// read-back that shows no effect, so its row has its outcome and the app takes its next write. Any other error, or a
+	// read-back that shows the effect or cannot be read, leaves the row in flight.
+	const settleRefused = async (e: unknown, business: BusinessId, noEffect: () => Promise<boolean>, payload: Record<string, unknown>): Promise<void> => {
+		const status = errorStatus(e);
+		if (status === null || status < 400 || status >= 500 || !(await noEffect().catch(() => false))) return;
+		await cfg.record({ type: "release.write_failed", business, payload: { ...payload, status, at: iso() } });
 	};
 
 	// The commit's CI as GitLab reports it now, recorded for control's checks.
@@ -120,16 +133,26 @@ export function deployer(cfg: {
 		const revision = revisionOf(x.app, x.commit);
 		// Each write commits its provider.called row first and is refused while another write to the app is in flight. The
 		// preview is in flight from its first row, so the revision serving, read after it, is still serving when the
-		// traffic write keeps it at 100.
-		const write = async (call: Call): Promise<ClaimRefusal | null> => {
-			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), operation: call.operation, call_sha256: callDigest(call) });
-			if (!refused) await cfg.arm(call);
-			return refused;
+		// traffic write keeps it at 100. A refused write whose effect, the revision or its label, is absent is settled.
+		const write = async (call: Call, landed: () => Promise<boolean>): Promise<ClaimRefusal | null> => {
+			const call_sha256 = callDigest(call);
+			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), operation: call.operation, call_sha256 });
+			if (refused) return refused;
+			try {
+				await cfg.arm(call);
+			} catch (e) {
+				await settleRefused(e, x.business, async () => !(await landed()), { app: x.app, preview: revision, operation: call.operation, call_sha256 });
+				throw e;
+			}
+			return null;
 		};
-		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`));
+		const made = await write(update(r, { properties: { template: { revisionSuffix: x.commit.slice(0, 12), containers: [{ name: x.app, image: x.image }] } } }, `${revision}:revision`), async () => (await revisionsOf(r)).names.includes(revision));
 		if (made) return { ok: false, reason: made };
 		const current = await live(r);
-		const labelled = await write(update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: current, weight: 100 }, { revisionName: revision, weight: 0, label: PREVIEW_LABEL }] } } } }, `${revision}:preview`));
+		const labelled = await write(
+			update(r, { properties: { configuration: { ingress: { traffic: [{ revisionName: current, weight: 100 }, { revisionName: revision, weight: 0, label: PREVIEW_LABEL }] } } } }, `${revision}:preview`),
+			async () => (await trafficOf(r)).some((t) => t.label === PREVIEW_LABEL && t.revisionName === revision),
+		);
 		if (labelled) return { ok: false, reason: labelled };
 		await cfg.record({ type: "release.previewed", business: x.business, payload: { app: x.app, commit: x.commit, image: x.image, revision, at: iso() } });
 		return { ok: true, revision };
@@ -150,8 +173,9 @@ export function deployer(cfg: {
 		// revision serves is a replay, which its claim refuses.
 		if (serving !== a.revision && a.rollback !== serving) return { ok: false, reason: "bad_rollback_revision", detail: `${a.rollback} is not the revision serving ${a.app}, ${serving ?? "none (traffic is split)"}` };
 		const call = switchTo(r, a.revision, v.value.idempotency_key);
+		const call_sha256 = callDigest(call);
 		const claim = { capability: v.value.capability, nonce: v.value.nonce };
-		const unclaimed = await cfg.called({ business: a.business, app: a.app, request: v.value.request, operation: call.operation, call_sha256: callDigest(call), claim });
+		const unclaimed = await cfg.called({ business: a.business, app: a.app, request: v.value.request, operation: call.operation, call_sha256, claim });
 		const recorded = async (): Promise<Deployed> => {
 			await cfg.record({ type: "release.deployed", business: a.business, payload: { action_request: v.value.request, capability: v.value.capability, business: a.business, app: a.app, commit: a.commit, revision: a.revision, rollback: a.rollback, at: iso() } });
 			return { ok: true, revision: a.revision };
@@ -160,12 +184,15 @@ export function deployer(cfg: {
 		if (unclaimed === "already_claimed" && serving === a.revision && !(await cfg.deployedOf(v.value.request))) return recorded();
 		if (unclaimed) return { ok: false, reason: unclaimed };
 		// The claim keeps the switch at most once, so a call whose answer is lost is not sent again: when the release's
-		// revision serves after all, it is recorded; otherwise the error stands and the claim stays for the operator.
+		// revision serves after all, it is recorded; otherwise the error stands and the claim stays spent. A refused switch
+		// that a read-back shows did not land is settled as failed; any other stays in flight for the watchdog.
 		try {
 			await cfg.arm(call);
 		} catch (e) {
 			const after = await revisionsOf(r).catch(() => null);
-			if (after?.serving !== a.revision) throw e;
+			if (after?.serving === a.revision) return recorded();
+			await settleRefused(e, a.business, async () => after !== null, { action_request: v.value.request, capability: v.value.capability, app: a.app, revision: a.revision, operation: call.operation, call_sha256 });
+			throw e;
 		}
 		return recorded();
 	}

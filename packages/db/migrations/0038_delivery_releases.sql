@@ -104,21 +104,26 @@ create index fix_merge_ticket on fix_merge (ticket, release_commit);
 
 -- The database serializes the writes to one app (docs/spec/16-objectives-and-delivery.md#releases): a write is in
 -- flight from its provider.called row until its outcome. A deploy.release's switch row, which carries its capability,
--- waits for its release.deployed, and its rollback's row for its release.rolled_back; a preview's rows, which name the
--- preview's revision and app, wait for a release.previewed of that revision recorded after them, so running the same
--- preview again settles a preview that stopped. `p_request` and `p_preview` are the caller's own writes, which do not
--- count. Security definer, so the executor, which reads no other call's provider.called row, can run it.
+-- waits for its release.deployed, or its release.write_failed when the provider refused the switch and it did not land,
+-- and its rollback's row for its release.rolled_back; a preview's rows, which name the preview's revision and app, wait
+-- for a release.previewed of that revision, or a release.write_failed of a refused write of that preview, recorded after
+-- them, so running the same preview again settles a preview that stopped. A lost answer has no outcome until the
+-- watchdog's. `p_request` and `p_preview` are the caller's own writes, which do not count. Security definer, so the
+-- executor, which reads no other call's provider.called row, can run it.
 create function app_in_flight(p_business text, p_app text, p_request text, p_preview text) returns boolean language sql stable security definer set search_path = public, pg_temp as $$
 	select exists (
 		select from action_request q join event p on p.type = 'provider.called' and p.payload ->> 'action_request' = q.id
 		where q.action ->> 'kind' = 'deploy.release' and q.action ->> 'business' = p_business and q.action ->> 'app' = p_app and q.id is distinct from p_request
 			and not exists (select from event o where o.business = p_business and o.payload ->> 'action_request' = q.id
 				and o.type = case when p.payload ? 'capability' then 'release.deployed' else 'release.rolled_back' end)
+			and not (p.payload ? 'capability' and exists (select from event o where o.type = 'release.write_failed' and o.business = p_business and o.payload ->> 'action_request' = q.id))
 	) or exists (
 		select from event p where p.type = 'provider.called' and p.business = p_business and p.payload ? 'preview' and p.payload ->> 'app' = p_app
 			and p.payload ->> 'preview' is distinct from p_preview
 			and not exists (select from event o where o.type = 'release.previewed' and o.business = p_business and o.chain = p.chain and o.seq > p.seq
 				and o.payload ->> 'app' = p_app and o.payload ->> 'revision' = p.payload ->> 'preview')
+			and not exists (select from event o where o.type = 'release.write_failed' and o.business = p_business and o.chain = p.chain and o.seq > p.seq
+				and o.payload ->> 'app' = p_app and o.payload ->> 'preview' = p.payload ->> 'preview')
 	)
 $$;
 create index event_provider_called_request on event ((payload ->> 'action_request')) where type = 'provider.called';
