@@ -427,7 +427,7 @@ Nothing records a pending contact yet, so production sends no customer message, 
 
 - [ ] Depends on: PR-15, PR-12a, PR-12c.
 - [ ] Files: `packages/control/research/`, `task-types/research/`, `packages/runner/simulation/`.
-- [ ] Change: task types for the five research specialties with their output schemas, idea and pattern cards, model records, the Simulate stage, and a simulation runner that executes `simulate.ts`-style code in a sandbox with the CPU cap. These are gates G-64 to G-66.
+- [ ] Change: task types for the five research specialties with their output schemas, idea and pattern cards, model records, the Simulate stage, and a simulation runner that executes `simulate.ts`-style code in a sandbox with the CPU cap. These are gates G-64 to G-66 and G-84.
 - [ ] Result: two creatives and a pattern analyst file ideas, duplicates merge, and one idea reaches Pitch with its evidence pack, model and simulation report.
 - [ ] Unit: a pattern card without its "not copied" list is refused. An idea's author cannot advance it. A simulation rerun with its recorded seed reproduces its report. A simulation past the CPU cap is stopped and recorded as failed.
 - [ ] Live: none until PR-17.
