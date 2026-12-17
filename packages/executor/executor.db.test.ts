@@ -831,6 +831,32 @@ test("G-71: an effect whose time does not parse is kept by the window read, and 
 	}
 });
 
+test("G-71: a hosted checkout's provider.called row keeps its call's key in plain, where the audit role reads it", async () => {
+	const w = await world();
+	const ops = vendorManifest().operations as Record<string, object>;
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const fake = new FakeVendor(clock, reliable, vendorManifest({ operations: { ...ops, checkout: { ...ops.purchase, path: "/v1/checkout", checkout: true } } }));
+	Object.assign(fake, { writesWithoutCapability: ["checkout"] });
+	const sent: Request[] = [];
+	const { ex } = await w.start({ clock, fake, transport: { send: async (r) => (sent.push(r), { url: "https://pay.example.com/a" }) } });
+	const a = await ex.call(w.connector, { operation: "checkout", params: {}, query: {}, body: { amount_cents: 1200, currency: "usd" }, key: "checkout/order-a" });
+	assert.equal(a.ok, true);
+	assert.deepEqual(sent.map((r) => r.key), ["checkout/order-a"]);
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const auditor = new pg.Client({ connectionString: u.toString() });
+	await auditor.connect();
+	try {
+		const rows = (await auditor.query("select payload from event where type = 'provider.called' and payload ->> 'connector' = $1", [w.connector])).rows;
+		assert.deepEqual(
+			rows.map((r) => [r.payload.operation, r.payload.checkout, r.payload.key]),
+			[["checkout", true, "checkout/order-a"]],
+		);
+	} finally {
+		await auditor.end();
+	}
+});
+
 test("G-71: a window read that builds a call on an operation other than the manifest's effects_feed is refused and sends nothing", async () => {
 	const w = await world();
 	const { ex, fake, clock } = await w.start();

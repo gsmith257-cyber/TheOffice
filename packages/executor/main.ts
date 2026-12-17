@@ -57,6 +57,8 @@ export type ExecutorEnv = {
 	// The company GitLab VM's resource id and region. Without them the GitLab ports answer that nothing ran.
 	GITLAB_VM?: string;
 	GITLAB_LOCATION?: string;
+	// The mailbox the Microsoft 365 connector reads. The mail adapter lists an effects feed only when it has one.
+	M365_MAILBOX?: string;
 };
 
 export type ExecutorDeps = {
@@ -65,7 +67,7 @@ export type ExecutorDeps = {
 	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
 	transports?: Readonly<Record<string, Transport>>;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
-	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string }) => ReadonlyMap<string, Adapter>;
+	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailbox: string | null }) => ReadonlyMap<string, Adapter>;
 };
 
 // The executor's own secrets, in PROCESS_SCOPE.
@@ -154,13 +156,29 @@ const listen = (server: Server, port: number): Promise<number> =>
 const close = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
 const unavailable = async (): Promise<Page> => ({ status: 503, contentType: "text/plain; charset=utf-8", body: "unavailable" });
 
+// What one daily effects round answers for a connector: how many effects it recorded, or why it read none.
+export type EffectsRead = { connector: ConnectorId; ok: true; effects: number } | { connector: ConnectorId; ok: false; reason: string };
+
+// One round of the daily effects read (G-71), each connector in turn. A read that throws, such as the Graph transport's
+// error or a Stripe error answer, counts as that connector's failure, and the round goes on with the rest.
+export async function effectsRound(connectors: readonly ConnectorId[], read: (c: ConnectorId) => Promise<{ ok: true; effects: number } | { ok: false; reason: string }>): Promise<EffectsRead[]> {
+	const out: EffectsRead[] = [];
+	for (const connector of connectors) {
+		const r = await read(connector).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
+		out.push(r.ok ? { connector, ok: true, effects: r.effects } : { connector, ok: false, reason: r.reason });
+	}
+	return out;
+}
+
 // The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
 // passes its own. No footer or sender is on file yet, so a mail send is refused until control supplies them.
 function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
 	const body = approvedBody(base.pool);
 	return new Map<string, Adapter>([
 		["stripe", new Stripe()],
-		["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: base.unsubscribe }))],
+		// The mail adapter's construction point. Lane B's m365Mail takes the configured `mailbox` and lists its effects
+		// feed only with one; until the combine its Config has no such field, and the spread passes it through unread.
+		["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: base.unsubscribe, ...(base.mailbox === null ? {} : { mailbox: base.mailbox }) }))],
 		["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: base.unsubscribe, confirm: base.confirm })],
 		["gitlab", gitlab({ now })],
 	]);
@@ -192,7 +210,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		await pool.end();
 	};
 	try {
-		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm` });
+		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm`, mailbox: env.M365_MAILBOX ?? null });
 		const arm = armTransport({ fetchFn });
 		let gl: Transport | null = null;
 		const transport = routeByHost({
@@ -218,15 +236,16 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The daily effects read (G-71): each live connector whose adapter lists an effects feed, over the last day.
 		const effects = async (since: Instant, until: Instant) => {
-			const out: { connector: ConnectorId; ok: boolean; effects?: number }[] = [];
-			for (const c of await live()) {
-				if (!adapters.get(c.provider)?.effects) continue;
-				const r = await ex.readEffects(c.id, since, until).catch(() => ({ ok: false as const }));
-				out.push(r.ok ? { connector: c.id, ok: true, effects: r.effects } : { connector: c.id, ok: false });
-			}
-			return out;
+			const feeds = (await live()).filter((c) => adapters.get(c.provider)?.effects).map((c) => c.id);
+			return effectsRound(feeds, async (c) => {
+				const r = await ex.readEffects(c, since, until);
+				return r.ok ? r : { ok: false, reason: r.reason };
+			});
 		};
-		timers.push(clock.every(DAY_MS, () => void effects(iso(now() - DAY_MS), iso(now())).catch(failed)));
+		const daily = async () => {
+			for (const r of await effects(iso(now() - DAY_MS), iso(now()))) if (!r.ok) failed(new Error(`effects read of ${r.connector}: ${r.reason}`));
+		};
+		timers.push(clock.every(DAY_MS, () => void daily().catch(failed)));
 
 		// The processor.backfill cycle's port, through each processor connector's executor `call`.
 		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver: (connector) => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) }) });
@@ -318,6 +337,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		INTERNAL_PORT: Number(e.INTERNAL_PORT ?? 0),
 		PUBLIC_BASE: e.PUBLIC_BASE ?? "",
 		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
+		...(e.M365_MAILBOX ? { M365_MAILBOX: e.M365_MAILBOX } : {}),
 	};
 	try {
 		const x = await startExecutor(env, { clock });

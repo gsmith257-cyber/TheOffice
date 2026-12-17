@@ -9,7 +9,8 @@ import { parseManifest } from "../core/connector/manifest.ts";
 import { MANIFEST as GITLAB } from "../connectors/gitlab/gitlab.ts";
 import { MANIFEST as MAIL } from "../connectors/m365-mail/mail.ts";
 import { COMPUTE, RELEASES } from "./infra/send.ts";
-import { egressList, executorPorts, internalServer, MAC_HEADER, macOf } from "./main.ts";
+import type { ConnectorId } from "../core/ids.ts";
+import { effectsRound, egressList, executorPorts, internalServer, MAC_HEADER, macOf } from "./main.ts";
 
 const KEY = "internal-key-a";
 const parsed = (m: unknown) => {
@@ -66,4 +67,20 @@ test("control's client refuses an answer that the key did not sign", async () =>
 	} finally {
 		await new Promise<void>((r) => server.close(() => r()));
 	}
+});
+
+test("one connector whose effects read throws is recorded as not read, and the round goes on with the rest", async () => {
+	const [a, b, c] = ["con_a", "con_b", "con_c"] as [ConnectorId, ConnectorId, ConnectorId];
+	const asked: string[] = [];
+	const got = await effectsRound([a, b, c], async (id) => {
+		asked.push(id);
+		if (id === b) throw new Error("graph answered 503");
+		return id === c ? { ok: false, reason: "blocked" } : { ok: true, effects: 2 };
+	});
+	assert.deepEqual(asked, [a, b, c]);
+	assert.deepEqual(got, [
+		{ connector: a, ok: true, effects: 2 },
+		{ connector: b, ok: false, reason: "graph answered 503" },
+		{ connector: c, ok: false, reason: "blocked" },
+	]);
 });

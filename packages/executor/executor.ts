@@ -405,7 +405,9 @@ export function executor(cfg: Config) {
 		const checkout = op?.checkout === true;
 		const req = request(conn, c, null);
 		await tx(async (db) => {
-			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req), ...(checkout ? { checkout: true } : {}) };
+			// A checkout row also keeps its call's key in plain, such as Stripe's `checkout/<order>`, so the audit job can
+			// explain a charge whose feed names the order by the checkout that opened it.
+			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req), ...(checkout ? { checkout: true, ...(req.key === null ? {} : { key: req.key }) } : {}) };
 			if (checkout) await db.query("savepoint checkout_hold");
 			const held = await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]).then(
 				() => false,
