@@ -22,6 +22,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["effect.unexplained: a late record passes", "drills/unexplained.ts", "> DAY", "> 30 * DAY", "drills/drills.test.ts"],
 	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
 	["canary: a hit passes", "drills/canary.ts", "hits.map((h) => `the ${h.canary}", "hits.filter(() => false).map((h) => `the ${h.canary}", "drills/drills.test.ts"],
+	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
+	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
+	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
@@ -45,8 +48,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const dir = copy();
 	const lines: string[] = [];
 	try {
-		const base = run(dir, "drills/drills.test.ts");
-		if (base) throw new Error(`the unplanted tests fail: ${base.text}`);
+		for (const test of new Set(PLANTS.map((p) => p[4]))) {
+			const base = run(dir, test);
+			if (base) throw new Error(`the unplanted ${test} fails: ${base.text}`);
+		}
 		for (const [name, file, from, to, test] of PLANTS) {
 			if (only.size && !only.has(name)) continue;
 			const path = join(dir, "rehearsal", file);
