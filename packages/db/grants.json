@@ -82,6 +82,7 @@
 		"processor_posting": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"holdback": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"capability_operation": {"office_console": ["SELECT"], "office_audit": ["SELECT"]},
+		"tool_operation": {},
 		"fan_out_limit": {"office_control": ["SELECT"], "office_console": ["SELECT"]},
 		"staffing_allowance": {"office_control": ["SELECT", "INSERT", "UPDATE (pool, amount_bps, set_by, set_at)"], "office_console": ["SELECT"]},
 		"worker": {"office_control": ["SELECT", "INSERT", "UPDATE (state, allowance_bps, task_types, retired_at, retired_reason)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},

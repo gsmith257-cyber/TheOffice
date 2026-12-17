@@ -1,6 +1,8 @@
 // The executor process (build plan PR-17) against Postgres, with a file vault and fakes: it starts, answers Graph's
 // validation request on the public host, serves control's port with its key, and stops cleanly. A development
-// executor whose credential is tagged for another environment, or is a live-mode key, does not start (G-26).
+// executor whose credential is tagged for another environment, or is a live-mode key, does not start (G-26). Each call
+// to the company's own tools commits its provider.called row before it is sent, for the operations tool_operation
+// lists (G-70, migration 0047).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
@@ -11,8 +13,12 @@ import { after, before, test } from "../db/db-test.ts";
 import { type LegalEntityId, newId } from "../core/ids.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
+import pg from "pg";
+import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
-import { CONTROL_KEY, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
+import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
+import { toolCalled } from "./infra/record.ts";
+import { COMPUTE, direct } from "./infra/send.ts";
 import { type FileEntry, PROCESS_SCOPE } from "./vault.ts";
 
 const control = generateKeyPairSync("ed25519");
@@ -103,4 +109,84 @@ test("a live connector whose credential is tagged for another environment stops 
 	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters });
 	await x.stop();
 	assert.deepEqual(x.refused, [], "with its credentials tagged for development, the connector loads");
+});
+
+// The tool's provider.called row of the request that is leaving, read as the owner, or null when none committed.
+const toolRow = async (r: Request) =>
+	(await s.admin.query("select business, payload from event where type = 'provider.called' and payload ->> 'request_sha256' = $1", [requestDigest(r)])).rows[0] ?? null;
+
+test("G-70: a company tool's call records its provider.called row only for a tool and operation that tool_operation lists, with no connector and no business", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Tool fixture')", [business, ent]);
+	const pool = new pg.Pool({ connectionString: execUrl });
+	try {
+		const sent: { tool: unknown; operation: unknown }[] = [];
+		const azure: Transport = { send: async (r) => void sent.push((await toolRow(r))?.payload) };
+		const start = { operation: "vm.start", params: { subscription: "00000000-0000-4000-8000-00000000000a", group: "rg-office-tools", vm: "vm-gitlab" }, query: {}, body: null, key: null };
+		const send = (tool: string) => direct(COMPUTE, azure, { credential: () => "arm-token-a", stopped: () => false, record: toolCalled({ pool, entity: ent, tool }) });
+		await send("azure-compute")(start);
+		assert.deepEqual(sent.map((p) => [p.tool, p.operation]), [["azure-compute", "vm.start"]], "a listed tool's call is recorded, then sent");
+		await assert.rejects(send("azure-other")(start), (e: { code?: string }) => e.code === "22023", "a tool that tool_operation does not list is refused");
+		assert.equal(sent.length, 1, "and its call is not sent");
+		const append = (b: string | null, payload: object) =>
+			pool.query("select (append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)).chain", [newId("event"), ent, b, { request_sha256: "0".repeat(64), ...payload }]);
+		assert.equal((await append(null, { tool: "gitlab-releases", operation: "releases.list" })).rows[0].chain, "general");
+		const refused: [string | null, object, string][] = [
+			[business, { tool: "azure-compute", operation: "vm.start" }, "a tool row with a business"],
+			[null, { tool: "azure-compute", operation: "vm.resize" }, "an operation the tool's list does not name"],
+			[null, { tool: "azure-compute", operation: "VM.START" }, "another spelling of a listed operation"],
+			[null, { tool: "gitlab", operation: "runners.create" }, "a GitLab write, which needs its capability"],
+			[null, { tool: "azure-compute", operation: "vm.start", connector: newId("connector") }, "a tool row that also names an unknown connector"],
+			[null, { operation: "vm.start" }, "a row that names neither a tool nor a connector"],
+		];
+		for (const [b, payload, why] of refused) await assert.rejects(append(b, payload), (e: { code?: string }) => e.code === "22023", why);
+	} finally {
+		await pool.end();
+	}
+	// Every listed operation is one its manifest names, and none is a write only a capability may make.
+	const manifests: Record<string, string> = { "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json" };
+	const ops = async (provider: string) => Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations);
+	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
+	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
+});
+
+test("G-70: the executor with the company GitLab records each tool call's provider.called row before it sends it", async () => {
+	const ent = await entity();
+	const path = vaultFile();
+	const entries = JSON.parse((await import("node:fs")).readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector: PROCESS_SCOPE, ref: GITLAB_AUTOMATION, environment: "development", secret: "glpat-automation-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// Each fake reads, as the request arrives, the row its call committed.
+	const seen: { host: string; operation: unknown; tool: unknown; business: unknown }[] = [];
+	const fake = (answer: (r: Request) => unknown): Transport => ({
+		send: async (r) => {
+			const row = await toolRow(r);
+			seen.push({ host: r.host, operation: row?.payload.operation, tool: row?.payload.tool, business: row?.business });
+			return answer(r);
+		},
+	});
+	const transports = {
+		"management.azure.com": fake(() => ({ statuses: [{ code: "ProvisioningState/succeeded" }, { code: "PowerState/running" }] })),
+		"gitlab.office.internal": fake(() => ({ version: "17.6.0" })),
+		"gitlab.com": fake(() => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }]),
+	};
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(T0 / 1000 + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" }, { clock: clock(), fetchFn: identity, transports });
+	try {
+		assert.deepEqual([x.refused, x.failed], [[], []]);
+		assert.deepEqual(await executorPorts(x.internal, async () => "internal-key-a").versions(), []);
+	} finally {
+		await x.stop();
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+	assert.deepEqual(seen, [
+		{ host: "gitlab.com", operation: "releases.list", tool: "gitlab-releases", business: null },
+		{ host: "management.azure.com", operation: "vm.instance_view", tool: "azure-compute", business: null },
+		{ host: "gitlab.office.internal", operation: "version.get", tool: "gitlab", business: null },
+	]);
 });

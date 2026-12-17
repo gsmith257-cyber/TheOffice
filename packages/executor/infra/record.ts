@@ -8,8 +8,8 @@ import type { Backup, LastBackup } from "./power.ts";
 
 // The Send seam's record of one company-tool call (send.ts `record`, G-70): a provider.called row of the entity, with
 // no business, naming the tool's manifest provider and the digest of the request that leaves, committed before the
-// request is sent. It needs the database to accept a `tool` in place of a connector (the lead's migration for PR-17):
-// until then every such row is refused, and so no call is sent.
+// request is sent. The database accepts a `tool` in place of a connector only for an operation that tool_operation
+// lists (migration 0047), so any other tool call is refused here and never sent.
 export function toolCalled(cfg: { pool: pg.Pool; entity: LegalEntityId; tool: string }): (r: Request, c: Call) => Promise<void> {
 	return async (r, c) => {
 		await cfg.pool.query("select append_event($1, 'provider.called', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [

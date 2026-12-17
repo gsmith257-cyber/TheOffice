@@ -36,6 +36,7 @@ const RECONCILE = "packages/executor/infra/reconcile.ts";
 const MAIN = "packages/executor/main.ts";
 const ENTRY = "packages/executor/entry.ts";
 const EXECUTOR = "packages/executor/executor.ts";
+const TOOL_CALLS = "packages/db/migrations/0047_tool_calls.sql";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -56,6 +57,10 @@ const all: Mutation[] = [
 	m("the start skips recovery", ENTRY, "return { executor: ex, refused, recovered: await ex.recover(), failed: [] };", "return { executor: ex, refused, recovered: [], failed: [] };", "entry", "the entry's start runs recover() before any capability: a reply a crash left claimed is resolved and its draft deleted"),
 	m("one throwing effects read stops the daily round", MAIN, "const r = await read(connector).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));", "const r = await read(connector);", "main", "one connector whose effects read throws is recorded as not read, and the round goes on with the rest"),
 	m("a checkout row keeps only the digest of its key", EXECUTOR, "...(req.key === null ? {} : { key: req.key })", "", "executordb", "G-71: a hosted checkout's provider.called row keeps its call's key in plain, where the audit role reads it"),
+	m("the migration accepts any tool name", TOOL_CALLS, "and exists (select from public.tool_operation o where o.provider = p_payload ->> 'tool' and o.operation = p_payload ->> 'operation'))", "and p_payload ? 'tool')", "maindb", "G-70: a company tool's call records its provider.called row only for a tool and operation that tool_operation lists, with no connector and no business"),
+	m("a tool row with a business is accepted", TOOL_CALLS, "or not p_payload ? 'connector' and p_business is null", "or not p_payload ? 'connector'", "maindb", "G-70: a company tool's call records its provider.called row only for a tool and operation that tool_operation lists, with no connector and no business"),
+	m("direct sends without recording", SEND, "\t\tawait o.record?.(r, c);\n", "", "send", "each call is recorded before it is sent, with the digest of the request that leaves"),
+	m("the main's ARM sends are not recorded", MAIN, "armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });", "armSend = direct(COMPUTE, transport, { credential: armToken, stopped });", "maindb", "G-70: the executor with the company GitLab records each tool call's provider.called row before it sends it"),
 	m("an unknown host goes to some transport", ROUTE, "const t = Object.hasOwn(routes, r.host) ? routes[r.host] : undefined;", "const t = routes[r.host] ?? Object.values(routes)[0];", "route", "a host with no transport is refused before anything leaves"),
 ];
 
