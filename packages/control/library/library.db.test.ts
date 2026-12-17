@@ -37,12 +37,13 @@ after(async () => {
 
 const counsel = (sha: string) => ({ confirmed_by: "Fixture Counsel", confirmed_on: "2026-12-01", sha256: sha });
 // A terms case of the world's entity as the compliance module records it: its facts on case.opened, then each decision
-// on case.decided, decided once it has one unless `state` says otherwise.
-async function termsCase(w: World, facts: object, outcomes: string[], state = outcomes.length ? "decided" : "open") {
+// on case.decided, decided once it has one unless `state` says otherwise. It is biz_a's case unless `business` says
+// otherwise, null for the company's.
+async function termsCase(w: World, facts: object, outcomes: string[], state = outcomes.length ? "decided" : "open", business: BusinessId | null = w.biz.biz_a) {
 	const id = newId("compliance_case");
 	const policy = (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id;
-	const append = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), type, w.entity, w.biz.biz_a, policy, payload, w.role("compliance")]);
-	await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, $3)", [id, w.biz.biz_a, state]);
+	const append = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), type, w.entity, business, policy, payload, w.role("compliance")]);
+	await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, $3)", [id, business, state]);
 	await append("case.opened", { case: id, reason: "dependency_license", activity: "library", authorities: [], affected: null, review_on: "2027-06-01", ...facts });
 	for (const outcome of outcomes) await append("case.decided", { case: id, outcome, conditions: [], review_on: "2027-06-01", playbooks: [] });
 	return id;
@@ -62,10 +63,11 @@ function onPostgres() {
 	let n = 0;
 	const worlds = new Map<readonly Item[], Promise<{ w: World; ids: Map<string, string> }>>();
 	const scopeOf = (w: World, i: Item): BusinessId | null => (i.owner_role === "gm" ? w.biz.biz_a : null);
-	const caseOf = async (w: World, terms: string | undefined) => (terms ? termsCase(w, { reason: "library_license", license: terms }, ["allow"]) : null);
+	// The model's terms case as an allowing case about the item's own license, of the item's business.
+	const caseOf = async (w: World, i: Item) => (i.terms_case ? termsCase(w, { reason: "library_license", license: i.license }, ["allow"], "decided", scopeOf(w, i)) : null);
 	const submission = async (w: World, i: Item, slug: string) => ({
 		role: w.role(i.author), kind: i.kind, slug, business: scopeOf(w, i), version: i.version, title: `${i.id} ${i.version}`, description: `The fixture item ${i.id}.`,
-		owner_role: i.owner_role ? w.role(i.owner_role) : ("" as const), license: i.license, terms_case: await caseOf(w, i.terms_case), provenance: { task: null, from: [] }, at: AT,
+		owner_role: i.owner_role ? w.role(i.owner_role) : ("" as const), license: i.license, terms_case: await caseOf(w, i), provenance: { task: null, from: [] }, at: AT,
 		// A legal template's file sits in playbooks/, where the registry confirms it.
 		files: i.kind === "legal" ? i.files.map((f) => ({ ...f, path: `playbooks/${f.path}` })) : i.files,
 		...(i.kind === "code" ? { dependencies: [] } : {}),
@@ -1115,6 +1117,20 @@ test("G-82: an item's own license outside the list stands only on a terms case o
 	assert.deepEqual(await w.lib.submit(font("reopened", await termsCase(w, facts, ["allow"], "open"))), refused);
 	assert.deepEqual(await w.lib.submit(font("overturned", await termsCase(w, facts, ["allow", "block"]))), refused);
 	okOf(await w.lib.submit(font("allowed", await termsCase(w, facts, ["allow_with_conditions"]))));
+});
+
+test("G-82: an item's own license stands only on a case about that license, not a dependency's, of the company or the item's own business (ITEM-LICENSE-SUBJECT)", async () => {
+	const w = await world(s, types.dir);
+	const kit = (slug: string, terms_case: string) => ({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Server-side kit", description: "A kit under SSPL.", owner_role: w.role("gm@biz_a"), license: "SSPL-1.0", terms_case, files: [{ path: `${slug}.svg`, sha256: sha256(slug) }], provenance: { task: null, from: [] }, at: AT });
+	const allowing = (facts: object, business: BusinessId | null = w.biz.biz_a) => termsCase(w, { reason: "library_license", ...facts }, ["allow"], "decided", business);
+	const refused = { ok: false, reason: "license_not_allowed", errors: ["no terms case of the entity is decided to allow it"] };
+	// A case about another license, about a dependency under this license, and another business's case about it.
+	assert.deepEqual(await w.lib.submit(kit("other-license", await allowing({ license: "AGPL-3.0" }))), refused);
+	assert.deepEqual(await w.lib.submit(kit("dependency", await allowing({ dependency: "left-pad", license: "SSPL-1.0" }))), refused);
+	assert.deepEqual(await w.lib.submit(kit("other-business", await allowing({ license: "SSPL-1.0" }, w.biz.biz_b))), refused);
+	// Its own business's case about its license, and the company's.
+	okOf(await w.lib.submit(kit("own", await allowing({ license: "SSPL-1.0" }))));
+	okOf(await w.lib.submit(kit("company", await allowing({ license: "SSPL-1.0" }, null))));
 });
 
 test("search: an adapting search returns deprecated versions too, and a reusing one only approved versions (v16)", async () => {

@@ -170,14 +170,17 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		return (await q.query(`${VERSION} where v.item = $1 and v.version = $2 and i.entity = $3${lock ? " for update of v" : ""}`, [item, version, entity])).rows[0] ?? refuse("unknown_item");
 	}
 	// A licence outside the list, the item's own or a dependency's, stands on a terms case of the entity that is decided
-	// with an allowing newest outcome (19, what the library holds); a dependency's case's facts (its case.opened payload)
-	// also name that dependency and that licence (19, design and code).
-	async function allows(terms_case: string | null | undefined, dependency?: { name: string; license: string }): Promise<boolean> {
+	// with an allowing newest outcome (19, what the library holds), whose facts (its case.opened payload) name that
+	// licence. A dependency's case also names that dependency (19, design and code). The item's own case names no
+	// dependency, and is the company's or the item's own business's.
+	async function allows(terms_case: string | null | undefined, subject: { license: string } & ({ dependency: string } | { business: string | null })): Promise<boolean> {
+		const dependency = "dependency" in subject ? subject.dependency : null;
 		const r = await pool.query(
 			`select from compliance_case k join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id and o.entity = $2
-			where k.id = $1 and k.state = 'decided' and ($3::text is null or o.payload ->> 'dependency' = $3 and o.payload ->> 'license' = $4)
+			where k.id = $1 and k.state = 'decided' and o.payload ->> 'license' = $3 and o.payload ->> 'dependency' is not distinct from $4
+				and ($4::text is not null or k.business is null or k.business = $5)
 				and (select d.payload ->> 'outcome' from event d where d.type = 'case.decided' and d.payload ->> 'case' = k.id order by d.seq desc limit 1) in ('allow', 'allow_with_conditions')`,
-			[terms_case ?? null, entity, dependency?.name ?? null, dependency?.license ?? null],
+			[terms_case ?? null, entity, subject.license, dependency, "business" in subject ? subject.business : null],
 		);
 		return r.rowCount === 1;
 	}
@@ -234,14 +237,14 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (!Array.isArray(s.dependencies) || !s.dependencies.every((d) => typeof d === "object" && d !== null && field(d.name) && field(d.version) && field(d.license) && (d.terms_case === undefined || typeof d.terms_case === "string")))
 				refuse("invalid_item", ["a code item lists its dependencies, each with its name, version and licence"]);
 			const outside: string[] = [];
-			for (const d of s.dependencies!) if (!cfg.allowed.includes(d.license) && !(await allows(d.terms_case, d))) outside.push(`${d.name}@${d.version}: ${d.license}`);
+			for (const d of s.dependencies!) if (!cfg.allowed.includes(d.license) && !(await allows(d.terms_case, { license: d.license, dependency: d.name }))) outside.push(`${d.name}@${d.version}: ${d.license}`);
 			if (outside.length) refuse("dependency_license_not_allowed", outside);
 		}
 		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
 		const problems = checkItem(draft, cfg.allowed);
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
 		// A license outside the list stands only on a terms case decided to allow it.
-		if (s.license !== "company-owned" && !cfg.allowed.includes(s.license) && !(await allows(s.terms_case))) refuse("license_not_allowed", ["no terms case of the entity is decided to allow it"]);
+		if (s.license !== "company-owned" && !cfg.allowed.includes(s.license) && !(await allows(s.terms_case, { license: s.license, business: s.business }))) refuse("license_not_allowed", ["no terms case of the entity is decided to allow it"]);
 		// Every field the card shows, scanned as the brain will scan the card.
 		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance, s.dependencies ?? []].map((x) => JSON.stringify(x))].join("\n");
 		const found = scan(text);

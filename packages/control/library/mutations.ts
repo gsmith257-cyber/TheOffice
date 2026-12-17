@@ -75,6 +75,10 @@ const all: Mutation[] = [
 	// Search: a venture's private items only for the roles the brain lets read the venture's scope.
 	{ name: "control-search-company-roles-read-every-venture", file: CONTROL, from: ".filter((business) => mayRead(", to: ".filter((business) => reader.business === null || mayRead(" },
 	{ name: "control-search-own-business-only", file: CONTROL, from: ".filter((business) => mayRead(", to: ".filter((business) => business === reader.business && mayRead(" },
+	// G-82: an item's own license stands on a case about that license, not a dependency's, of the company or its business.
+	{ name: "control-item-case-any-license", file: CONTROL, from: "and o.payload ->> 'license' = $3 and", to: "and ($4::text is null or o.payload ->> 'license' = $3) and" },
+	{ name: "control-item-case-about-dependency", file: CONTROL, from: "o.payload ->> 'dependency' is not distinct from $4", to: "($4::text is null or o.payload ->> 'dependency' = $4)" },
+	{ name: "control-item-case-any-business", file: CONTROL, from: "k.business is null or k.business = $5)", to: "k.business is null or k.business = $5 or true)" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
