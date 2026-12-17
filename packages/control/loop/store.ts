@@ -3,7 +3,7 @@
 // treasury and audit holds through the authority port, and opens the Controller's P0 task through the task port.
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
+import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
@@ -72,6 +72,15 @@ export type DispatchPort = () => Promise<{ started: readonly object[]; running: 
 // check fails within the hour after it or at the first run that checks it, and files or keeps the failure's ticket. A
 // venture whose run fails fails the run once every other venture's checks have run.
 export type SyntheticPort = (at: Instant) => Promise<{ failed: readonly string[]; rolled_back: readonly string[]; tickets: readonly string[] }>;
+// The executor's cycle ports, as control's process reaches them over the executor's internal port (lane A's
+// executorPorts in packages/executor). effects: the executor's scheduled effects-feed read of each live connector over
+// [since, until), for the audit job's reconciliation.
+export type ExecutorPorts = {
+	backfill: ProcessorBackfill;
+	versions: GitLabPort;
+	dispatch: DispatchPort;
+	effects(since: Instant, until: Instant): Promise<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>;
+};
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
