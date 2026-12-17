@@ -383,7 +383,7 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	// The terms review is a decided case of this entity that records 18's four facts, each allowing: the data classes,
 	// automated access, agent use and commercial use.
 	await refused({ packets: { [NEW]: packetOf(await termsReview(x, null)) } }, "packet_terms_not_allowed", NEW);
-	for (const found of [{ agent_use: false }, { automated_access: false }, { commercial_use: false }, { data_classes: undefined }, { data_classes: "customer_contact" }, { data_classes: [42] }, { outcome: "block" }])
+	for (const found of [{ agent_use: false }, { automated_access: false }, { commercial_use: false }, { data_classes: undefined }, { data_classes: "customer_contact" }, { data_classes: [42] }, { data_classes: [""] }, { data_classes: [" "] }, { outcome: "block" }])
 		await refused({ packets: { [NEW]: packetOf(await termsReview(x, { ...ALLOWS, ...found })) } }, "packet_terms_not_allowed", NEW);
 	// Another entity's review allows nothing here. Nor does a review reopened after its allow, or decided again as block:
 	// the case's state and its latest decision count.
@@ -402,8 +402,10 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: recoverable(DRAFT) }) } }, "draft_claims_recovery", NEW);
 	assert.deepEqual(await stageOf(idea), { stage: "pitch", business: null });
-	// A complete packet: the venture opens, the partner with a connector keeps its date, and the new one is pending.
-	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], owner_minutes: 45, packets: { [NEW]: packetOf(allowed) } }), T1));
+	// A complete packet: the venture opens, the partner with a connector keeps its date, and the new one is pending. Its
+	// terms review shares no data class with the vendor, an empty list.
+	const shared = await termsReview(x, { ...ALLOWS, data_classes: [] });
+	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], owner_minutes: 45, packets: { [NEW]: packetOf(shared) } }), T1));
 	ok(await decide(x, idea, m));
 	const { business } = ok(await move(x, idea));
 	const inventory = (await s.admin.query("select provider, owner_login, verified_at from recovery_inventory where business = $1 order by provider", [business])).rows;

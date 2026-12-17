@@ -348,8 +348,8 @@ const all: Mutation[] = [
 	{ name: "f1: a terms review need not allow automated access", file: TERMS, from: " && d.automated_access === true", to: "" },
 	{ name: "f1: a blocked terms review allows", file: TERMS, from: 'd.outcome !== "block" && ', to: "" },
 	{ name: "f3: a terms review need not allow commercial use", file: TERMS, from: " && d.commercial_use === true", to: "" },
-	{ name: "f3: a terms review need not name its data classes", file: TERMS, from: ' && Array.isArray(d.data_classes) && d.data_classes.every((x: unknown) => typeof x === "string")', to: "" },
-	{ name: "f3: a terms review's data classes may be anything listed", file: TERMS, from: '.every((x: unknown) => typeof x === "string")', to: ".every(() => true)" },
+	{ name: "f3: a terms review need not name its data classes", file: TERMS, from: ' && Array.isArray(d.data_classes) && d.data_classes.every((x: unknown) => typeof x === "string" && x.trim() !== "")', to: "" },
+	{ name: "f3: a terms review's data classes may be anything listed", file: TERMS, from: '.every((x: unknown) => typeof x === "string" && x.trim() !== "")', to: ".every(() => true)" },
 	{ name: "f3: a terms review's data classes need not be a list", file: TERMS, from: "Array.isArray(d.data_classes) && d.data_classes.every(", to: "Boolean(d.data_classes) && [].every(" },
 	// The second verifier's surviving plants, each now caught by a behaviour test.
 	{ name: "f3: a terms case of another entity allows the packet", file: TERMS, from: "where k.id = $1 and b.entity = $2 and k.state = 'decided'", to: "where k.id = $1 and $2::text is not null and k.state = 'decided'" },
@@ -367,6 +367,9 @@ const all: Mutation[] = [
 	{ name: "f1: any connector state verifies a pending partner", file: "control/ventures/ventures.ts", from: "k.provider = i.provider and k.state = 'live')", to: "k.provider = i.provider)" },
 	{ name: "f1: the launched row drops the recovery guard", file: "core/ventures/lifecycle.ts", from: '["partners_recoverable", "first_paid_order", "launch_tested"]', to: '["first_paid_order", "launch_tested"]' },
 	{ name: "f2: a recovery date after the move passes", file: I, from: 'if (Date.parse(owner_recoverable_verified_at) > Date.parse(at)) throw refuse("recovery_after_move", provider);', to: "" },
+	// The third verifier's findings and surviving plants, each caught by a behaviour test.
+	{ name: "f4: a terms review's data class may be blank", file: TERMS, from: ' && x.trim() !== "")', to: ")" },
+	{ name: "f4: a terms review must list a data class", file: TERMS, from: "Array.isArray(d.data_classes) && d.data_classes.every(", to: "Array.isArray(d.data_classes) && d.data_classes.length > 0 && d.data_classes.every(" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and
