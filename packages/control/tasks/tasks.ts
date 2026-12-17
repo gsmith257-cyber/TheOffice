@@ -2,7 +2,7 @@
 // office_control. It opens tasks of registered types and adhoc tasks, builds the runner's request from a task's type,
 // judges each finished run's result, and moves the task type on the automation ladder per business. Each change
 // commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
-import { randomInt } from "node:crypto";
+import { type KeyObject, randomInt } from "node:crypto";
 import type pg from "pg";
 import { type LegalEntityId, newId } from "../../core/ids.ts";
 import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
@@ -132,8 +132,20 @@ export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: nu
 type Hit = { cap: keyof RoleCaps; role: string; day: string };
 
 // tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
-// loop's LoopConfig.tz. now: the clock, for tests.
-export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; briefingCap: number; review: Reviewer; tz: string; caps: RoleCaps; draw?: () => number; now?: () => number }) {
+// loop's LoopConfig.tz. now: the clock, for tests. ownerKey: the owner's public key, which a research run's
+// constraints read G-18's owner settings under; without it they say the limits are not recorded.
+export function taskControl(cfg: {
+	pool: pg.Pool;
+	registry: Registry;
+	policy: LadderPolicy;
+	briefingCap: number;
+	review: Reviewer;
+	tz: string;
+	caps: RoleCaps;
+	draw?: () => number;
+	now?: () => number;
+	ownerKey?: KeyObject;
+}) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const now = cfg.now ?? Date.now;
@@ -355,7 +367,7 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
-		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap) : null;
+		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
 		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);
 		const b = compose({ fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
 		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);

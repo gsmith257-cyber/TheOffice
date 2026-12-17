@@ -3,9 +3,11 @@
 // CEO argues for the idea.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/research/constraints.db.test.ts
 import assert from "node:assert/strict";
+import { generateKeyPairSync, type KeyObject } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { type BusinessId, type IdeaId, type LegalEntityId, newId } from "../../core/ids.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type IdeaId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { compose, sections, tokens } from "../briefings/briefing.ts";
@@ -13,6 +15,7 @@ import { projections } from "../briefings/load.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { fund, hoursAfter, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { type Constraints, type ConstraintsPolicy, OPERATING, RESEARCH_SKILLS, render, researchConstraints, researchSection, SHARE_BPS } from "./constraints.ts";
 import { OPERABILITY } from "./memo.ts";
 import { latestModel, moveIdea, registerExperiment } from "./research.ts";
@@ -26,6 +29,12 @@ const PACK = JSON.parse(readFileSync(new URL("../../../task-types/research/evide
 const LADDER = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.ladder;
 const refusal = (reason: string, field: string | null) => ({ ok: false, reason, field });
 const CAP = OPERATING.loop.briefing_max_tokens;
+// The owner's key pair: control reads G-18's owner settings under the public key.
+const owner = generateKeyPairSync("ed25519");
+const stranger = generateKeyPairSync("ed25519");
+// G-18's defaults (docs/spec/01-charter.md, O-22): a $500 downside and a 60% concentration limit.
+const DEFAULT_LIMITS = { downside_limit_cents: { value: 50_000, source: "default", at: null }, concentration_limit_bps: { value: 6_000, source: "default", at: null } };
+const LIMITS_SOURCE = "owner_capital_limit, G-18's limits in force: each field's owner's latest value, else the CEO's latest, else ventures.owner_capital's default";
 
 let s: Scratch;
 before(async () => {
@@ -38,7 +47,7 @@ after(async () => {
 const read = async (entity: string, at: Instant, policy: ConstraintsPolicy = OPERATING): Promise<Constraints> => {
 	const c = await s.control.connect();
 	try {
-		return await researchConstraints(c, entity as LegalEntityId, policy, at);
+		return await researchConstraints(c, entity as LegalEntityId, policy, at, owner.publicKey);
 	} finally {
 		c.release();
 	}
@@ -89,8 +98,10 @@ test("G-84 projection: an entity with no treasury, no review, no allowance and n
 	const entity = newId("legal_entity");
 	await s.admin.query("insert into entity values ($1, 'Bare LLC')", [entity]);
 	const bare = await read(entity, T0);
-	for (const k of ["review", "limit_basis_cents", "free_cash_cents", "reserve_cents", "research_envelope_cents", "pilot_envelope_cents", "fundable_cents", "staffing", "usage", "research_usage_share", "owner_capital_limits"] as const)
+	for (const k of ["review", "limit_basis_cents", "free_cash_cents", "reserve_cents", "research_envelope_cents", "pilot_envelope_cents", "fundable_cents", "staffing", "usage", "research_usage_share"] as const)
 		assert.ok("not_recorded" in bare[k], `${k} should be not recorded`);
+	// With no setting recorded, G-18's limits in force are the policy's defaults.
+	assert.deepEqual(bare.owner_capital_limits, { value: DEFAULT_LIMITS, source: LIMITS_SOURCE, as_of: null });
 	// An open treasury with no review yet: the envelopes are records, the review and its limit basis are not.
 	const w = await world(s);
 	const unreviewed = await read(w.entity, T0);
@@ -205,10 +216,10 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	console.log(`the research constraints section: ${n} tokens`);
 	assert.equal(value((await read(w.entity, T0)).usage).length, 3);
 	assert.ok(n <= (OPERATING.loop.briefing_max_tokens * SHARE_BPS) / 10_000, `${n} tokens`);
-	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP), { ok: true, text });
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP, owner.publicKey), { ok: true, text });
 	// A section exactly at its share, a quarter of the cap, is used whole; one token over it folds.
-	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, 4 * tokens(text)), { ok: true, text });
-	const over = await researchSection(s.control, w.entity as LegalEntityId, T0, 4 * tokens(text) - 1);
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, 4 * tokens(text), owner.publicKey), { ok: true, text });
+	const over = await researchSection(s.control, w.entity as LegalEntityId, T0, 4 * tokens(text) - 1, owner.publicKey);
 	assert.ok(over.ok && over.text !== text && over.text.includes('"per_route"'), JSON.stringify(over));
 	// Fifteen routes no longer fit as lists. The section folds them into totals, keeps the money and stage figures, and
 	// says the lists are left out: no `query` view lists them, so the totals are what research has.
@@ -228,7 +239,7 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	const [staffing, usage] = [value(p.staffing), value(p.usage)];
 	assert.equal(staffing.length, 15);
 	assert.ok(tokens(render(p)) > share, `${tokens(render(p))} tokens`);
-	const folded = await researchSection(s.control, w.entity as LegalEntityId, T0, CAP);
+	const folded = await researchSection(s.control, w.entity as LegalEntityId, T0, CAP, owner.publicKey);
 	assert.ok(folded.ok, JSON.stringify(folded));
 	assert.ok(tokens(folded.text) <= share);
 	const line = (key: string) => JSON.parse(folded.text.split("\n").find((l) => l.startsWith(`{"${key}"`))!)[key];
@@ -242,7 +253,7 @@ test("G-84 Unit: the section fits its share of the cap with launch-sized lists, 
 	assert.doesNotMatch(folded.text, new RegExp(`research-${process.pid}-o`));
 	// Over its share even folded, the section refuses the run rather than drop a figure: the share of the cap in force,
 	// here a fifth of the policy's.
-	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP / 5), { ok: false, tokens: tokens(folded.text), share: Math.floor((CAP / 5) * SHARE_BPS / 10_000) });
+	assert.deepEqual(await researchSection(s.control, w.entity as LegalEntityId, T0, CAP / 5, owner.publicKey), { ok: false, tokens: tokens(folded.text), share: Math.floor((CAP / 5) * SHARE_BPS / 10_000) });
 	// Fourteen routes never reported, so the usage figure has no date. A report from a past week counts nothing used.
 	assert.equal((p.usage as { as_of: string | null }).as_of, null);
 	await s.admin.query("update plan_account set reported_at = $2, week_resets_at = $3 where id = $1", [`research-${process.pid}-o`, hoursAfter(T0, -8 * DAY), hoursAfter(T0, -DAY)]);
@@ -453,7 +464,7 @@ test("G-84 Unit: the section reads one snapshot: a treasury review committed bet
 			return c;
 		},
 	} as unknown as Parameters<typeof researchSection>[0];
-	const r = await researchSection(pool, w.entity as LegalEntityId, hoursAfter(T0, 3 * DAY), CAP);
+	const r = await researchSection(pool, w.entity as LegalEntityId, hoursAfter(T0, 3 * DAY), CAP, owner.publicKey);
 	assert.ok(fired && r.ok);
 	const second = await latest();
 	assert.notEqual(second, first);
@@ -663,6 +674,7 @@ test("G-84 briefing: a research run's briefing carries the constraints in its fi
 		review: async () => ({ reviewer: t.ceo.role, accepted: true, reason: null }),
 		tz: "UTC",
 		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
+		ownerKey: owner.publicKey,
 	});
 	const tc = taskControl(config(OPERATING.loop.briefing_max_tokens));
 	await tc.sync();
@@ -683,6 +695,8 @@ test("G-84 briefing: a research run's briefing carries the constraints in its fi
 	assert.ok(full.prompt.indexOf("Policy summary.") < full.prompt.indexOf("## Research constraints"));
 	assert.ok(full.prompt.indexOf("## Research constraints") < full.prompt.indexOf(`## Task ${task}`));
 	assert.match(full.prompt, /## Work/);
+	// G-18's limits in force, read under the owner's key that control was given.
+	assert.ok(full.prompt.includes(JSON.stringify({ owner_capital_limits: { value: DEFAULT_LIMITS, source: LIMITS_SOURCE, as_of: null } })));
 	// The smallest cap that admits the briefing still carries the constraints, within their share of that cap: the share
 	// is of the cap in force. One token less refuses the run by name.
 	let [lo, hi] = [1, OPERATING.loop.briefing_max_tokens];
@@ -710,4 +724,48 @@ test("G-84 briefing: a research run's briefing carries the constraints in its fi
 	const expected = compose({ fixed: [type.playbook.text, "Policy summary.", `## Task ${ceoTask}\n\n${JSON.stringify(input)}`], sections: sections(loaded), cap: OPERATING.loop.briefing_max_tokens });
 	assert.ok(expected.ok);
 	assert.equal(plain.prompt, expected.briefing.text);
+});
+
+test("G-84 x G-18: the owner-capital limits are G-18's limits in force, each naming its setter; a CEO setting and an owner setting each move the briefing's figure, and the owner's wins", async () => {
+	const w = await world(s);
+	const entity = w.entity as LegalEntityId;
+	const roles = { owner: newId("role") as RoleId, ceo: newId("role") as RoleId };
+	for (const [title, id] of Object.entries(roles)) await s.admin.query("insert into role values ($1, null, $2)", [id, title]);
+	const limits = ownerCapitalLimits({ pool: s.control, entity, ownerKey: owner.publicKey });
+	const set = (r: { ok: boolean }) => assert.equal(r.ok, true, JSON.stringify(r));
+	// Each change dated by the clock: the database takes a setting at most five minutes ahead of it.
+	const at = () => new Date().toISOString();
+	const byCeo = (field: string, value: number) => limits.setByCeo({ role: roles.ceo, run: { id: newId("agent_run"), task_type: "ceo.capital_review" }, field, value, reason: "the CEO's figure", at: at() });
+	const ownerDoc = (field: string, value: number, key = owner.privateKey) => signDocument({ entity, field, owner: roles.owner, reason: "the owner's figure", signed_at: at(), value }, key);
+	// The figure research reads in its briefing.
+	const briefed = async (key: KeyObject | null = owner.publicKey) => {
+		const r = await researchSection(s.control, entity, T0, CAP, key);
+		assert.ok(r.ok, JSON.stringify(r));
+		return JSON.parse(r.text.split("\n").find((l) => l.startsWith('{"owner_capital_limits"'))!).owner_capital_limits;
+	};
+	const pair = (f: { value: Record<string, { value: number | null; source: string }> }) => Object.values(f.value).map((l) => [l.value, l.source]);
+
+	assert.deepEqual((await read(entity, T0)).owner_capital_limits, { value: DEFAULT_LIMITS, source: LIMITS_SOURCE, as_of: null });
+	assert.deepEqual(await briefed(), { value: DEFAULT_LIMITS, source: LIMITS_SOURCE, as_of: null });
+	// The CEO's setting moves the downside limit off the default, named the CEO's.
+	set(await byCeo("downside_limit_cents", 40_000));
+	assert.deepEqual(pair(await briefed()), [[40_000, "ceo"], [6_000, "default"]]);
+	// The owner's signed setting overrides it, and a later CEO setting of the same field does not move it back.
+	set(await limits.setByOwner(ownerDoc("downside_limit_cents", 30_000)));
+	assert.deepEqual(pair(await briefed()), [[30_000, "owner"], [6_000, "default"]]);
+	set(await byCeo("downside_limit_cents", 45_000));
+	set(await byCeo("concentration_limit_bps", 7_000));
+	const both = await briefed();
+	assert.deepEqual(pair(both), [[30_000, "owner"], [7_000, "ceo"]]);
+	// The figure is as of the latest setting in force.
+	assert.equal(both.as_of, both.value.concentration_limit_bps.at);
+	assert.deepEqual(both, { value: value((await read(entity, T0)).owner_capital_limits), source: LIMITS_SOURCE, as_of: both.as_of });
+	// An owner row the database took that no longer verifies holds its field for the owner to sign again, as G-18's
+	// proposal check does: no limit, not the CEO's value or the default.
+	const forged = ownerDoc("concentration_limit_bps", 9_000, stranger.privateKey);
+	const d = JSON.parse(forged);
+	await s.control.query("insert into owner_capital_limit (entity, field, value, set_by, title, set_at, reason, document) values ($1, $2, $3, $4, 'owner', $5, $6, $7)", [entity, d.field, d.value, d.owner, d.signed_at, d.reason, forged]);
+	assert.deepEqual(pair(await briefed()), [[30_000, "owner"], [null, "owner_resign_required"]]);
+	// Without the owner's key control cannot tell which owner rows verify, so the figure says what would record it.
+	assert.deepEqual(await briefed(null), { not_recorded: "G-18's limits in force: control reads the owner's settings under the owner's public key, and this control was given none" });
 });

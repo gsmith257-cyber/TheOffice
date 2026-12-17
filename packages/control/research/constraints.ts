@@ -3,15 +3,19 @@
 // figure. Each figure names its source record or policy key and its date, or says it is not recorded and what would
 // record it. The briefing carries it in its fixed part, and Screen's and Model's exits and each registration are
 // checked against the same fundable figure.
+import type { KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type pg from "pg";
 import type { IdeaId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
+import { LIMIT_FIELDS, type LimitField, type Limits } from "../../core/ventures/capital.ts";
 import { readAccounts } from "../../runner/ledger.ts";
 import { usedBps } from "../../runner/usage.ts";
+import { ownerKeys } from "../authority/authority.ts";
 import { tokens } from "../briefings/briefing.ts";
 import { stateOn } from "../treasury/treasury.ts";
+import { limitsInForce } from "../ventures/limits.ts";
 import { IN_STAGE, Refusal, type ResearchPolicy } from "./research.ts";
 
 // The skills of the research team, whose runs carry the section (docs/spec/10-research-and-ventures.md#the-research-team).
@@ -30,7 +34,7 @@ export type ConstraintsPolicy = ResearchPolicy & {
 	challenge: { funding_share_of_limit_basis_bps: number };
 	provisioning: { max_owner_minutes_per_launch: number; open_source_allowed: readonly string[] };
 	plan_usage: { switch_at_bps: number; p3_after_week_bps: number };
-	ventures: { owner_capital: Record<string, number> };
+	ventures: { owner_capital: Record<LimitField, number> };
 };
 // The operating policy: the launch file is the version in force, since a signed policy version holds only the treasury's
 // keys (G-08).
@@ -62,7 +66,7 @@ export type Constraints = {
 	staffing: Figure<readonly { route: string; amount_bps: number; assigned_bps: number; unassigned_bps: number }[]>;
 	usage: Figure<readonly Usage[]>;
 	research_usage_share: Figure<number>;
-	owner_capital_limits: Figure<{ downside_limit_cents: number; concentration_limit_bps: number }>;
+	owner_capital_limits: Figure<Limits>;
 	policy: Record<string, unknown>;
 };
 
@@ -119,9 +123,14 @@ export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: nu
 	throw new Refusal("over_budget", "launch_cost");
 }
 
-// The projection, read on c, which should be a read-only snapshot.
-export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityId, policy: ConstraintsPolicy, at: Instant): Promise<Constraints> {
+// The projection, read on c, which should be a read-only snapshot. ownerKey is the owner's public key, which G-18's
+// owner settings verify under; without it the owner-capital limits are not recorded.
+export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityId, policy: ConstraintsPolicy, at: Instant, ownerKey: KeyObject | null): Promise<Constraints> {
 	const now = Date.parse(at);
+	// G-18's limits in force, as its proposal check reads them: each field's owner's latest value, else the CEO's latest,
+	// else the default, and a field whose latest owner row no longer verifies holds none until the owner signs again.
+	const limits = ownerKey ? await limitsInForce(c, entity, policy.ventures.owner_capital, await ownerKeys(c, ownerKey, entity)) : null;
+	const limitsSetAt = limits ? LIMIT_FIELDS.flatMap((k) => limits[k].at ?? []).sort().at(-1) ?? null : null;
 	const opened = (await c.query("select limit_basis_cents from treasury where entity = $1", [entity])).rows[0];
 	const review = (await c.query("select id, payload ->> 'at' as at from event where entity = $1 and type = 'treasury.reviewed' order by seq desc limit 1", [entity])).rows[0];
 	const money = opened ? await stateOn(c, entity, at) : null;
@@ -199,7 +208,9 @@ export async function researchConstraints(c: pg.ClientBase, entity: LegalEntityI
 				)
 			: { not_recorded: "no research route: a research allowance or worker names one" },
 		research_usage_share: { not_recorded: `Research's inference_split_bps.research of each route is G-30's use-class reservation, which no build-plan entry builds yet` },
-		owner_capital_limits: { not_recorded: "ventures.owner_capital downside and concentration limits: G-18's effective limits, the owner's or the CEO's latest, else the default" },
+		owner_capital_limits: limits
+			? fig(limits, "owner_capital_limit, G-18's limits in force: each field's owner's latest value, else the CEO's latest, else ventures.owner_capital's default", limitsSetAt)
+			: { not_recorded: "G-18's limits in force: control reads the owner's settings under the owner's public key, and this control was given none" },
 		policy: {
 			excluded_categories: EXCLUDED,
 			"loop.owner_minutes_per_idea_per_month": policy.loop.owner_minutes_per_idea_per_month,
@@ -252,18 +263,19 @@ export function render(x: Constraints, fold = false): string {
 }
 
 // The section for a research run's briefing, read in one read-only snapshot, within its share of the cap in force: whole
-// if it fits, else folded, else refused.
+// if it fits, else folded, else refused. ownerKey is as researchConstraints takes it.
 export async function researchSection(
 	pool: pg.Pool,
 	entity: LegalEntityId,
 	at: Instant,
 	cap: number,
+	ownerKey: KeyObject | null,
 	policy: ConstraintsPolicy = OPERATING,
 ): Promise<{ ok: true; text: string } | { ok: false; tokens: number; share: number }> {
 	const c = await pool.connect();
 	try {
 		await c.query("begin isolation level repeatable read read only");
-		const x = await researchConstraints(c, entity, policy, at);
+		const x = await researchConstraints(c, entity, policy, at, ownerKey);
 		await c.query("commit");
 		const share = Math.floor((cap * SHARE_BPS) / 10_000);
 		const whole = render(x);

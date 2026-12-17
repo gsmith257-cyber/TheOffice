@@ -13,7 +13,7 @@ Incubate](#funding-and-incubation).
 | `research.ts` | on Postgres: `importMemo`, the stage table with `moveIdea`, and `registerExperiment` |
 | `team.ts` | on Postgres: the team's records, simulation runs, the Simulate rule, the CEO's override and the reviewer's grade |
 | `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18), and `capitalOption`, which reads a venture's option in its latest filed memo from the forecast archive for G-18's limits |
-| `constraints.ts` | the research constraints (G-84): `researchConstraints` from the records, `render` and `researchSection` for a research run's briefing, `fundable` and `withinBudget` for Screen, Model and registration |
+| `constraints.ts` | the research constraints (G-84): `researchConstraints` from the records, with G-18's owner-capital limits in force from `limitsInForce` under the owner's key, `render` and `researchSection` for a research run's briefing, `fundable` and `withinBudget` for Screen, Model and registration |
 | `team-fixture.ts` | the team and its hires for database tests, and a helper that takes an idea through Simulate |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
 | `incubate.ts` | on Postgres: the pitch, its challenge, the funding decision, the readiness reviews and `incubate` (G-40) |

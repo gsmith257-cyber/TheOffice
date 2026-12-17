@@ -572,6 +572,11 @@ const all: Mutation[] = [
 		to: "dates[0] != null ? iso(Math.min(...(dates.filter((d) => d !== null) as number[]))) : null",
 	},
 	{ name: "G-84 f3: X34 an overdrawn ceiling's negative room offsets the others", file: CN, from: "sum(greatest(0, x.limit_cents - x.used_cents))", to: "sum(x.limit_cents - x.used_cents)" },
+	// The combine's joins (batch 4): the constraints read G-18's limits in force (join a).
+	{ name: "join a: the constraints read another entity's limit settings", file: CN, from: "limitsInForce(c, entity, policy.ventures.owner_capital", to: "limitsInForce(c, 'none' as LegalEntityId, policy.ventures.owner_capital" },
+	{ name: "join a: the limits figure is dated by the earliest setting", file: CN, from: ".sort().at(-1) ?? null", to: ".sort().at(0) ?? null" },
+	{ name: "join a: an owner key does not change the figure", file: CN, from: "const limits = ownerKey ? await", to: "const limits = false ? await" },
+	{ name: "join a: a research run's briefing gets no owner key", file: K, from: "cfg.briefingCap, cfg.ownerKey ?? null)", to: "cfg.briefingCap, null)" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
