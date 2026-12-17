@@ -122,7 +122,14 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 				// The drafted body of a mail.send goes into PR-11's mail_body store, keyed by its SHA-256, and the request
 				// names the hash, so the approval covers exactly this body and the adapter sends exactly it.
 				let mail: { body: string; hash: string } | null = null;
-				if (draft.kind === "mail.send") {
+				const to = draft.to as { customer?: unknown } | undefined;
+				if (draft.kind === "mail.send" && i.body === undefined && draft.body_sha256 === undefined && typeof to?.customer === "string") {
+					// G-23: a customer whose latest contact is pending gets only its confirmation body, which recordContact
+					// stored, so a mail.send with no body names that body. Any other mail.send carries its drafted body.
+					const latest = (await cfg.pool.query("select state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 order by recorded_at desc, seq desc limit 1", [draft.business, to.customer])).rows[0];
+					if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");
+					draft = { ...draft, body_sha256: latest.confirmation_sha256 };
+				} else if (draft.kind === "mail.send") {
 					if (typeof i.body !== "string" || !i.body || i.body.length > MAX_BODY) return refuse("bad_input", "a mail.send carries its drafted body");
 					mail = { body: i.body, hash: sha256(i.body) };
 					if (draft.body_sha256 !== undefined && draft.body_sha256 !== mail.hash) return refuse("body_mismatch", "the draft names another body's hash");

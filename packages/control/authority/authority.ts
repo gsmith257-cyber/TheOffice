@@ -14,7 +14,7 @@ import { approvalState, type Decision, type DecisionOutcome, escalate, returnOrE
 import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type ReleaseFacts, type ReleaseRefusal, releaseGate, revisionOf } from "../../core/authority/release.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
-import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUESTERS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
@@ -48,6 +48,8 @@ export type Refusal =
 	| "unknown_customer"
 	| "data_flow"
 	| "contact_pending"
+	| "no_change"
+	| "not_requester"
 	| "no_sender"
 	| "launch_gate"
 	| "card_limit_above_envelopes"
@@ -152,8 +154,9 @@ export const withSession = (session: OwnerSession | undefined) => (session ? { s
 // decided, and `session` the owner's console session when the owner decided.
 export type DecisionMade<K extends ActionKind = ActionKind> = { request: ActionRequestId; action: ActionOf<K>; business: BusinessId | null; decision: DecisionId; state: string; approver: RoleId; title: RoleTitle; at: Instant; session?: OwnerSession };
 export type Apply<K extends ActionKind = ActionKind> = (c: pg.PoolClient, d: DecisionMade<K>) => Promise<{ ok: true; value: Readonly<Record<string, unknown>> } | { ok: false; reason: Refusal }>;
-// The kinds no decision may land on without its apply: deciding one where none is registered is refused.
-const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];
+// The kinds no decision may land on without its apply: deciding one where none is registered is refused. A contact
+// change's apply records the pending contact (packages/control/tools/contact.ts).
+const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
@@ -307,6 +310,8 @@ export function authority(cfg: Config) {
 				return resolveResume(pool, d);
 			case "mail.send":
 				return resolveMail(d);
+			case "customer.change_contact":
+				return resolveContactChange(d);
 			case "infra.change":
 				return resolveInfra(d, at, plan);
 			case "staffing.request":
@@ -466,6 +471,18 @@ export function authority(cfg: Config) {
 		return { ...d, recipients: [String(to?.address)], in_pattern: true, thread: null };
 	}
 
+	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which
+	// would change nothing. Its link goes to the latest confirmed contact, the old address. Read in contact.ts's order.
+	async function resolveContactChange(d: DraftOf<"customer.change_contact">): Promise<ActionOf<"customer.change_contact">> {
+		const latest = "select address from customer_contact where business = $1 and customer = $2";
+		const first = "order by recorded_at desc, seq desc limit 1";
+		const now = await one(pool, `${latest} ${first}`, [d.business, d.customer]);
+		const confirmed = await one(pool, `${latest} and state = 'confirmed' ${first}`, [d.business, d.customer]);
+		if (!now || !confirmed) return refuse("unknown_customer");
+		if (now.address === d.address) return refuse("no_change");
+		return { ...d, previous: String(confirmed.address), in_pattern: true };
+	}
+
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
 	// are the latest row already usable.
 	async function resolvePurchase(d: DraftOf<"purchase">, at: Instant): Promise<ActionOf<"purchase">> {
@@ -574,6 +591,7 @@ export function authority(cfg: Config) {
 			const who = await titleOf(pool, r.requester);
 			if (who.business !== null && d.business !== null && who.business !== d.business) return { ok: false, reason: "requester_in_other_business" };
 			requester = who.title;
+			if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };
 			action = await resolve(d, r.at, plan, staffing);
 			active = await activeTitles(pool);
 			// A refund routes by its amount on the same ladder. It reserves nothing: its sale's holdback already covers it.

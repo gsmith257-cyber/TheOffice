@@ -86,10 +86,17 @@ export const ACTION_KINDS = {
 	// QA passed it on a preview environment, no S1 or S2 ticket is open in the venture and it names its rollback
 	// (release.ts); the executor deploys it (packages/executor/deploy).
 	"deploy.release": kind({ permission: "infra", data: ["business_internal"], approval: { mode: "all", titles: ["gm"] } }),
+	// G-23: a customer's new contact, recorded pending until the customer confirms it through the old one
+	// (docs/spec/04-authority.md#data-flow-table). control writes customer_contact itself, so it has no capability.
+	"customer.change_contact": kind({ permission: "data", data: ["customer_personal"], effect: "internal" }),
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;
 export const isActionKind = (k: unknown): k is ActionKind => typeof k === "string" && Object.hasOwn(ACTION_KINDS, k);
+
+// The kinds only some titles may request. A message asking to change a contact opens a compliance case
+// (docs/spec/07-security.md#untrusted-input), so Compliance, which works the case, requests the change.
+export const REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] };
 
 // The titles a kind's decision may name. Null for a routed kind, whose approver routing picks.
 export function fixedApprovers(k: ActionKind): readonly RoleTitle[] | null {
