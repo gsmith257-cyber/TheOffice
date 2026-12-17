@@ -297,12 +297,12 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
-test("Unit: an open chain break alerts the owner, and an unexplained effect alerts the Controller and the owner and holds treasury", () => {
+test("Unit: an open chain break alerts the owner and holds the entity, and an unexplained effect alerts the Controller and the owner, holds treasury and opens the Controller's task", () => {
 	assert.deepEqual(fire("audit", {}), [], "no findings, no alert");
 	const a = fire("audit", { audit: { broken: [{ chain: "accounting", seq: 18, reason: "segment_mismatch", at: NOW }], unexplained: [{ ref: "processor:ch_a", connector: "processor", kind: "charge", at: NOW }] } });
 	assert.deepEqual(a.map((x) => [x.key, x.to.map((r) => r.title), x.acts]), [
-		["audit/broken/accounting/18/segment_mismatch", ["owner"], []],
-		["audit/unexplained/processor:ch_a", ["controller", "owner"], [{ act: "treasury_hold" }]],
+		["audit/broken/accounting/18/segment_mismatch", ["owner"], [{ act: "audit_hold" }]],
+		["audit/unexplained/processor:ch_a", ["controller", "owner"], [{ act: "treasury_hold" }, { act: "controller_task", effect: { ref: "processor:ch_a", connector: "processor", kind: "charge" } }]],
 	]);
 	assert.equal(pass({ ...empty, audit: { broken: [], unexplained: [] } }, L).length, pass(empty, L).length, "the check is one more call at the end of the pass");
 });
