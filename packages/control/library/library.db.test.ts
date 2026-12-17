@@ -703,6 +703,26 @@ test("G-81: a record cites only a search its run logged before it recorded its r
 	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run, t])).rows[0].p, "search_after_result");
 	const v = await w.tc.judgeRun(run);
 	assert.ok(v.ok && v.verdict.via === "library" && v.verdict.reason === "search_after_result", JSON.stringify(v));
+	// The log's time is the database's: a caller's `at` before the result changes nothing (SEARCH-AT).
+	const t2 = await w.task("compliance.legal_documents", w.biz.biz_b, "compliance");
+	const run2 = await w.started(t2, "compliance");
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [run2, t2, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+	const x2 = okOf(await w.lib.search({ role: w.role("compliance"), kind: "legal", query: "terms", run: run2, at: "2026-01-01T00:00:00.000Z" } as Parameters<typeof w.lib.search>[0]));
+	const body2 = { ...body, search: x2.search };
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 2, $2, 'library.search', $3, $4)", [run2, t2, JSON.stringify(body2), sha256(JSON.stringify(body2))]);
+	assert.equal((await s.control.query("select library_search_problem($1, $2) as p", [run2, t2])).rows[0].p, "search_after_result");
+});
+
+test("G-81: for a person's acceptance, a search counts only if it came before every result of the task, from any run (SEARCH-AFTER-RESULT-PERSON)", async () => {
+	const w = await world(s, types.dir);
+	const t = await w.task("compliance.counsel_terms", w.biz.biz_b, "compliance");
+	// Run A records the result an hour ago; run B then searches and records the citation.
+	const a = await w.started(t, "compliance");
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256, recorded_at) values ($1, 1, $2, 'fixture.result', $3, $4, now() - interval '1 hour')", [a, t, JSON.stringify({ summary: "ok" }), sha256(JSON.stringify({ summary: "ok" }))]);
+	const b = await w.searched(t, "compliance", "legal", "terms of service");
+	await w.ran(t, "compliance", { query: "terms of service", search: b.search, considered: b.hits.map((h) => h.item), decision: { kind: "new", reason: "nothing fits" } }, b.run);
+	assert.equal((await s.control.query("select library_search_problem(null, $1) as p", [t])).rows[0].p, "search_after_result");
+	assert.equal(reason(await w.tc.acceptByPerson({ task: t, by: w.role("counsel"), accepted: true, reason: null })), "search_after_result");
 });
 
 test("G-81: a record citing its search id with a leading zero is refused as search_not_logged by control and the database alike (SEARCH-ID-ZERO)", async () => {

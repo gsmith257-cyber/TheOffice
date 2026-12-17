@@ -125,11 +125,12 @@ export async function reuseProblem(q: Q, entity: string, at: { run: string | nul
 	const problem = acceptResult(true, record, items)[0]?.code;
 	if (problem || !record || !d) return problem ?? null;
 	// The log's id as 0039 reads it, its text: no leading zero.
-	// The search comes before the work: `late` when a report of its run other than the record, its result, came first.
+	// The search comes before the work: `late` when a report other than the record, a result, came first: of the search's
+	// run, or for a person's acceptance, which names no run, of any run of the task.
 	const s = record.search && /^[1-9]\d{0,17}$/.test(record.search)
 		? (
 				await q.query(
-					"select s.*, a.task, exists (select from task_report r where r.run = s.run and r.kind <> 'library.search' and r.recorded_at < s.searched_at) as late from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2",
+					`select s.*, a.task, exists (select from task_report r where ${at.run === null ? "r.task = a.task" : "r.run = s.run"} and r.kind <> 'library.search' and r.recorded_at < s.searched_at) as late from library_search s left join agent_run a on a.id = s.run where s.id = $1 and s.entity = $2`,
 					[record.search, entity],
 				)
 			).rows[0]
@@ -339,8 +340,8 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		// read, the company's and those of each business whose scope the brain lets it read (09: the venture's own roles
 		// and the CEO), with deprecated versions too when the caller is adapting. Every search is logged with its caller,
 		// business, run, query and hits in order (G-81): a search record cites the log's id as `search`. A run named is the
-		// caller's own run.
-		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number; run?: string; at?: Instant }) =>
+		// caller's own run. The log's time is the database's, as the run's reports' are, never the caller's.
+		search: (x: { role: RoleId; kind: Kind; query: string; adapt?: boolean; limit?: number; run?: string }) =>
 			run(async () => {
 				const reader = await roleOf(pool, x.role);
 				if (!KINDS.includes(x.kind)) refuse("unknown_kind");
@@ -353,7 +354,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 				const hits = await ranked(pool, { businesses, kind: x.kind, query: x.query, statuses: x.adapt ? ["approved", "deprecated"] : ["approved"], limit });
 				const logged = hits.map((h) => ({ item: h.item, version: h.version, status: h.status }));
 				const search = (
-					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, coalesce($9, now())) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged), x.at ?? null])
+					await pool.query("insert into library_search (entity, role, business, run, kind, query, adapt, hits, searched_at) values ($1, $2, $3, $4, $5, $6, $7, $8, now()) returning id", [entity, reader.id, reader.business, x.run ?? null, x.kind, x.query, !!x.adapt, JSON.stringify(logged)])
 				).rows[0].id as string;
 				return { search: String(search), hits: hits.map((h) => ({ ...h, score: Number(h.score) })) };
 			}),
