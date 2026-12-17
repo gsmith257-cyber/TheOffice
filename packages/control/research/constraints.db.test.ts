@@ -535,6 +535,54 @@ test("G-84 Unit: one override bounds the loss caps its idea holds in Test, not e
 	assert.equal(Number((await s.admin.query("select count(*) from experiment where idea = $1", [i])).rows[0].count), 2);
 });
 
+test("G-84 Unit: a loss cap counts against the override at its limit or what it spent, if more, so spending or lowering it frees nothing", async () => {
+	// An idea in Simulate with the digest's 28,000 test and no stack, 1,000 fundable, and the CEO's override at Model.
+	const overridden = async (up_to_cents: number) => {
+		const w = await world(s);
+		const t = await team(s, w);
+		await fund(w, 50_000, T0);
+		const env = await envelopes(w);
+		const i = await screened(t, { first_test_cents: 1_000, stack_cents: 0 });
+		ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "model" }));
+		ok(await fileModelRecord(s.control, t.quant, digestModel(i, (m) => (m.launch_cost.stack_cents = 0)), T0));
+		await ceiling(await venture(w, "incubating"), "tranche", env.research! + env.pilot! - 1_000);
+		ok(await overrideBudget(s.control, t.ceo, { idea: i, record: await modelOf(i), up_to_cents, reason: `argued ${up_to_cents}` }, T0));
+		ok(await moveIdea(s.control, t.lead, operating, { idea: i, to: "simulate" }));
+		assert.equal(await simulate(s, t, i, await modelOf(i), T0), true);
+		return (experiment: string = newId("experiment")) => registerExperiment(s.control, t.lead, operating, { experiment, idea: i }, T0);
+	};
+	// What a reservation against the first test's loss cap writes, and what a ceiling.set that lowers it writes
+	// (packages/control/treasury/treasury.ts).
+	const spend = async (experiment: string, cents: number) =>
+		assert.equal((await s.admin.query("update ceiling set used_cents = used_cents + $2 where experiment = $1 and kind = 'experiment_loss' and used_cents + $2 <= limit_cents", [experiment, cents])).rowCount, 1);
+	const lower = (experiment: string, cents: number) => s.admin.query("update ceiling set limit_cents = $2 where experiment = $1 and kind = 'experiment_loss'", [experiment, cents]);
+	const first = newId("experiment");
+	// Under 28,000, the first test spends its whole cap: the override still holds it, so no second test.
+	const one = await overridden(28_000);
+	ok(await one(first));
+	await spend(first, 28_000);
+	assert.deepEqual(await one(), refusal("over_budget", "launch_cost"));
+	// Under 56,000, with the first test spent, a second goes in and a third does not.
+	const two = await overridden(56_000);
+	const spent = newId("experiment");
+	ok(await two(spent));
+	await spend(spent, 28_000);
+	ok(await two());
+	assert.deepEqual(await two(), refusal("over_budget", "launch_cost"));
+	// A cap lowered to 10,000 below the 14,000 it spent still holds the 14,000: 41,999 does not cover a second test,
+	// and 42,000 does.
+	for (const [up_to, fits] of [[41_999, false], [42_000, true]] as const) {
+		const register = await overridden(up_to);
+		const lowered = newId("experiment");
+		ok(await register(lowered));
+		await spend(lowered, 14_000);
+		await lower(lowered, 10_000);
+		const second = await register();
+		if (fits) ok(second);
+		else assert.deepEqual(second, refusal("over_budget", "launch_cost"));
+	}
+});
+
 test("G-84 Unit: the CEO argues in Simulate against the latest model record, and an override of an older record covers no registration", async () => {
 	const w = await world(s);
 	const t = await team(s, w);

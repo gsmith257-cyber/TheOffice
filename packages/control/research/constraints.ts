@@ -70,12 +70,12 @@ const NO_TREASURY = "no treasury for the entity: control opens one when the enti
 const iso = (t: number) => new Date(t).toISOString();
 
 // The room still open on the entity's ceilings of a kind that match `open`: each one's limit less what it used.
-async function room(c: pg.ClientBase, entity: LegalEntityId, kind: string, open: string, args: unknown[] = []): Promise<Room> {
+async function room(c: pg.ClientBase, entity: LegalEntityId, kind: string, open: string): Promise<Room> {
 	const r = (
 		await c.query(
 			`select count(*)::int as n, coalesce(sum(greatest(0, x.limit_cents - x.used_cents)), 0)::bigint as room from ceiling x join business b on b.id = x.business
 			where b.entity = $1 and x.kind = $2 and ${open}`,
-			[entity, kind, ...args],
+			[entity, kind],
 		)
 	).rows[0];
 	return { ceilings: r.n, room_cents: Number(r.room) };
@@ -98,9 +98,10 @@ export async function fundable(c: pg.ClientBase, entity: LegalEntityId): Promise
 }
 
 // G-84: a launch cost above what the constraints allow is refused `over_budget`, unless the CEO's latest override for
-// the record the cost came from (`costRecord`) covers it with the loss-cap room the idea's experiments in Test already
-// hold, so one override is not spent again on each registration. An evidence pack belongs to Screen, so an override
-// argued at Screen never covers Model. A treasury with no figure allows nothing.
+// the record the cost came from (`costRecord`) covers it together with the loss caps the idea's experiments in Test
+// already hold, each at its limit or at what it has spent if more, so spending or lowering a cap frees nothing and one
+// override is not spent again on each registration. An evidence pack belongs to Screen, so an override argued at Screen
+// never covers Model. A treasury with no figure allows nothing.
 export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: number, record: string): Promise<void> {
 	const entity = (await c.query("select entity from idea where id = $1", [idea])).rows[0].entity as LegalEntityId;
 	const f = await fundable(c, entity);
@@ -111,7 +112,15 @@ export async function withinBudget(c: pg.ClientBase, idea: IdeaId, costCents: nu
 		[entity, idea, record],
 	);
 	if (!o.rows[0]) throw new Refusal("over_budget", "launch_cost");
-	const held = (await room(c, entity, "experiment_loss", "exists (select from experiment e join idea i on i.id = e.idea where e.id = x.experiment and i.stage = 'test' and e.idea = $3)", [idea])).room_cents;
+	const held = Number(
+		(
+			await c.query(
+				`select coalesce(sum(greatest(x.limit_cents, x.used_cents)), 0)::bigint as held from ceiling x join experiment e on e.id = x.experiment join idea i on i.id = e.idea
+				where x.kind = 'experiment_loss' and i.stage = 'test' and e.idea = $1`,
+				[idea],
+			)
+		).rows[0].held,
+	);
 	if (costCents + held <= Number(o.rows[0].up_to)) return;
 	throw new Refusal("over_budget", "launch_cost");
 }

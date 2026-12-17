@@ -486,6 +486,9 @@ const all: Mutation[] = [
 		to: "dates.some((d) => d !== null) ? iso(Math.min(...(dates.filter((d) => d !== null) as number[]))) : null,",
 	},
 	{ name: "G-84 F2 N3 the fold counts no route as unreported", file: CN, from: "not_reported: x.usage.value.length - reported.length,", to: "not_reported: 0," },
+	// Fix round f3's plants: the third re-verifier's S-A and its surviving plants.
+	{ name: "G-84 f3: S-A a loss cap's spending frees the override", file: CN, from: "sum(greatest(x.limit_cents, x.used_cents))", to: "sum(greatest(0, x.limit_cents - x.used_cents))" },
+	{ name: "G-84 f3: S-A a lowered loss cap counts at its new limit, not at what it spent", file: CN, from: "sum(greatest(x.limit_cents, x.used_cents))", to: "sum(x.limit_cents)" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
