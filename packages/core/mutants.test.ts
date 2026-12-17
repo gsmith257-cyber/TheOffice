@@ -1,26 +1,39 @@
 // What a mutation suite reads from a planted copy's failed `node --test` run, on real runs of small test files.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { promisify } from "node:util";
-import { caught, failsSuite, failure } from "./mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged } from "./mutants.ts";
 
 const run = promisify(execFile);
 // A nested run must not inherit this run's test-child context, or it reports to its parent instead of printing TAP.
 const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+let runs = 0;
+const kept: string[] = [];
+after(() => kept.forEach((file) => rmSync(join(file, ".."), { recursive: true, force: true })));
 
 // The line a suite prints for a plant whose copy runs these test files, as the suites run them.
 async function lineFor(files: Record<string, string>, args = ["--test", "--test-force-exit", "--test-concurrency=1"], timeout = 0): Promise<string> {
 	const dir = mkdtempSync(join(tmpdir(), "mutants-test-"));
+	runs = 0;
+	const tests = async (): Promise<Failure | null> => {
+		runs++;
+		try {
+			await run(process.execPath, [...args, ...Object.keys(files).filter((f) => f.endsWith(".test.ts"))], { cwd: dir, env, timeout, killSignal: "SIGKILL" });
+			return null;
+		} catch (err) {
+			return failure(err);
+		}
+	};
 	try {
 		for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
-		await run(process.execPath, [...args, ...Object.keys(files).filter((f) => f.endsWith(".test.ts"))], { cwd: dir, env, timeout, killSignal: "SIGKILL" });
-		return "the tests passed";
-	} catch (err) {
-		return caught("plant", failure(err));
+		const failed = await judged(tests);
+		const line = failed ? caught("plant", failed) : "the tests passed";
+		kept.push(...[...line.matchAll(/the whole output is in (\S+), /g)].map((m) => m[1]!));
+		return line;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
@@ -35,12 +48,8 @@ test("a plant is caught when a test fails, and the line names that test", async 
 });
 
 test("a plant whose copy does not load is broken, not caught, and the line keeps why", async () => {
-	const line = await lineFor({
-		"a.test.ts": `${header}test("a passes", () => {});\n`,
-		"b.test.ts": `${header}import { f } from "./m.ts";\ntest("uses f", () => assert.equal(f(), 1));\n`,
-		"m.ts": "export const f = () => { await 1; return 1; };\n",
-	});
-	assert.match(line, /^BROKEN plant: b\.test\.ts did not load: /);
+	const line = await lineFor({ "b.test.ts": `${header}import { f } from "./m.ts";\ntest("uses f", () => assert.equal(f(), 1));\n`, "m.ts": "export const f = () => { await 1; return 1; };\n" });
+	assert.match(line, /^BROKEN plant: b\.test\.ts did not load/);
 	assert.match(line, /await/);
 	assert.equal(failsSuite(line), true);
 });
@@ -50,6 +59,54 @@ test("a run stopped by a signal is broken, not caught: a kill is not a catch", a
 	const line = await lineFor(files, ["--test", "--experimental-test-isolation=none"], 1500);
 	assert.match(line, /^BROKEN plant: /);
 	assert.equal(failsSuite(line), true);
+});
+
+test("a run that fails and names no test is broken, not caught", async () => {
+	const files = { "a.test.ts": `${header}test("passes", () => {});\ntest("exits", () => { process.exit(1); });\n` };
+	const line = await lineFor(files, ["--test", "--experimental-test-isolation=none"]);
+	assert.match(line, /^BROKEN plant: the run exited 1 and named no test/);
+	assert.equal(failsSuite(line), true);
+});
+
+test("a run that cancels every test names each one, and catches the plant", async () => {
+	const line = await lineFor({ "a.test.ts": `${header}test("hangs", async () => { await new Promise(() => {}); });\ntest("never reached", () => {});\n` });
+	assert.match(line, /^ok {3}plant: fails hangs; never reached$/);
+});
+
+test("a test file that ran tests and then failed is broken, and the line says it named no failing test", async () => {
+	const line = await lineFor({ "a.test.ts": `${header}test("first", () => {});\nawait Promise.resolve();\nthrow new Error("planted");\n` });
+	assert.match(line, /^BROKEN plant: a\.test\.ts failed and named no failing test, after 1 other test ran/);
+	assert.doesNotMatch(line, /did not load/);
+});
+
+// The copy does not load on its first run only, as a run under load can fail without naming its test.
+const flaky = `${header}import { existsSync, writeFileSync } from "node:fs";\nif (!existsSync("ran")) {\n\twriteFileSync("ran", "");\n\tthrow new Error("the first run");\n}\ntest("the planted rule", () => assert.equal(1, 2));\n`;
+
+test("a broken run is run once more, and a rerun that names a failing test catches the plant", async () => {
+	const line = await lineFor({ "a.test.ts": flaky });
+	assert.match(line, /^ok {3}plant: fails the planted rule, caught on the rerun$/);
+	assert.equal(runs, 2);
+	assert.equal(failsSuite(line), false);
+});
+
+test("a plant broken on its rerun too stays broken and fails the suite", async () => {
+	const line = await lineFor({ "a.test.ts": `${header}throw new Error("every run");\ntest("the planted rule", () => assert.equal(1, 2));\n` });
+	assert.match(line, /^BROKEN plant: a\.test\.ts did not load, on the rerun too/);
+	assert.equal(runs, 2);
+	assert.equal(failsSuite(line), true);
+});
+
+test("a broken line names a file that keeps the run's whole output, not only its tail", async () => {
+	const line = await lineFor({ "a.test.ts": `${header}import "./m.ts";\ntest("a", () => {});\n`, "m.ts": `throw new Error("first line of a long error ${"x".repeat(4000)}");\n` });
+	const file = /the whole output is in (\S+), and it ends: /.exec(line)?.[1];
+	assert.ok(file, line.slice(0, 300));
+	try {
+		const whole = readFileSync(file, "utf8");
+		assert.match(whole, /first line of a long error/);
+		assert.ok(whole.length > 4000);
+	} finally {
+		rmSync(join(file, ".."), { recursive: true, force: true });
+	}
 });
 
 test("a suite fails on every FAIL and BROKEN line, and on no other", () => {

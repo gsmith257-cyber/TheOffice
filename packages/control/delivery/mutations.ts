@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure } from "../../core/mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -167,7 +167,7 @@ async function mutant(x: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, x.file), source);
-		const failed = await suites(dir, x.suites);
+		const failed = await judged(() => suites(dir, x.suites));
 		return failed ? caught(x.name, failed) : `FAIL ${x.name}: the tests still pass`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

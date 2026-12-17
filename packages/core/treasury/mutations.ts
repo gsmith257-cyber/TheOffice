@@ -4,7 +4,7 @@ import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure } from "../mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged } from "../mutants.ts";
 
 const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -154,7 +154,7 @@ async function mutant([name, file, from, to]: Mutation): Promise<string> {
 	const tmp = copy();
 	try {
 		writeFileSync(join(tmp, "packages/core/treasury", file), source.replace(from, () => to));
-		const failed = await suite(tmp);
+		const failed = await judged(() => suite(tmp));
 		return failed ? caught(name, failed) : `FAIL ${name}: the suite still passes`;
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });

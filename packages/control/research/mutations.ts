@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure } from "../../core/mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -622,7 +622,7 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages", m.file), source);
-		const failed = await suite(dir);
+		const failed = await judged(() => suite(dir));
 		if (failed) return caught(m.name, failed);
 		return m.equivalent ? `equiv ${m.name}: the suite passes, as expected: ${m.equivalent}` : `FAIL ${m.name}: the suite still passes`;
 	} finally {
