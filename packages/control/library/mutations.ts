@@ -87,6 +87,8 @@ const all: Mutation[] = [
 	{ name: "control-submit-no-item-lock", file: CONTROL, from: "\t\t\tawait lockItem(c, s);\n", to: "" },
 	{ name: "control-dependency-case-not-decided", file: CONTROL, from: "where k.id = $1 and k.state = 'decided' and", to: "where k.id = $1 and (k.state = 'decided' or $4::text is not null) and" },
 	{ name: "db-late-person-search-run-only", file: DB, from: "(case when p_run is null then task = p_task else run = s.run end) and kind <> 'library.search'", to: "run = s.run and kind <> 'library.search'" },
+	// G-82: a dependency's case, like the item's own, is the company's or the item's own business's.
+	{ name: "control-dependency-case-any-business", file: CONTROL, from: "and (k.business is null or k.business = $5)", to: "and ($4::text is not null or k.business is null or k.business = $5)" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

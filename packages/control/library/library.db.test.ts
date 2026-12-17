@@ -512,7 +512,8 @@ test("G-82: two approvals of one item at once take turns, so the older draft is 
 test("G-82: a code item lists its dependencies, each under an allowed licence or a terms case decided to allow that dependency and licence (S8)", async () => {
 	const w = await world(s, types.dir);
 	const code = (slug: string, dependencies: unknown) => ({ ...codeOf1(w, slug)("1.0.0"), dependencies }) as never;
-	const terms = (subject: { dependency: string; license: string }, outcomes: string[]) => termsCase(w, subject, outcomes);
+	// The company's cases, since the items are the company's.
+	const terms = (subject: { dependency: string; license: string }, outcomes: string[], state = outcomes.length ? "decided" : "open") => termsCase(w, subject, outcomes, state, null);
 	assert.deepEqual(await w.lib.submit(code("a", undefined)), { ok: false, reason: "invalid_item", errors: ["a code item lists its dependencies, each with its name, version and licence"] });
 	assert.deepEqual(await w.lib.submit({ ...legalOf(w, "deps")("1.0.0"), dependencies: [] } as never), { ok: false, reason: "invalid_item", errors: ["only a code item lists dependencies"] });
 	const closed = { name: "closed-lib", version: "2.1.0", license: "LicenseRef-closed" };
@@ -527,7 +528,7 @@ test("G-82: a code item lists its dependencies, each under an allowed licence or
 	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms({ dependency: "closed-lib", license: "LicenseRef-other" }, ["allow"]) }])), refused);
 	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms(subject, ["allow", "block"]) }])), refused);
 	// An allowing case reopened allows nothing either (p41).
-	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await termsCase(w, subject, ["allow"], "open") }])), refused);
+	assert.deepEqual(await w.lib.submit(code("c", [{ ...closed, terms_case: await terms(subject, ["allow"], "open") }])), refused);
 	okOf(await w.lib.submit(code("d", [{ ...closed, terms_case: await terms(subject, ["allow_with_conditions"]) }])));
 	okOf(await w.lib.submit(code("e", [])));
 	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
@@ -1154,6 +1155,23 @@ test("G-82: an item's own license stands only on a case about that license, not 
 	// Its own business's case about its license, and the company's.
 	okOf(await w.lib.submit(kit("own", await allowing({ license: "SSPL-1.0" }))));
 	okOf(await w.lib.submit(kit("company", await allowing({ license: "SSPL-1.0" }, null))));
+});
+
+test("G-82: a dependency's license stands only on a case of the company or the item's own business, as the item's own license does (DEP-CASE-BUSINESS)", async () => {
+	const w = await world(s, types.dir);
+	const closed = { name: "closed-lib", version: "2.1.0", license: "LicenseRef-closed" };
+	const code = (slug: string, business: BusinessId | null, terms_case: string) =>
+		({ ...codeOf1(w, slug)("1.0.0"), business, ...(business ? { owner_role: w.role("gm@biz_a") } : {}), dependencies: [{ ...closed, terms_case }] }) as never;
+	const allowing = (business: BusinessId | null) => termsCase(w, { dependency: "closed-lib", license: "LicenseRef-closed" }, ["allow"], "decided", business);
+	const refused = { ok: false, reason: "dependency_license_not_allowed", errors: ["closed-lib@2.1.0: LicenseRef-closed"] };
+	// Another business's case, for a venture's item and for a company item, and a venture's case for a company item.
+	assert.deepEqual(await w.lib.submit(code("b-for-a", w.biz.biz_a, await allowing(w.biz.biz_b))), refused);
+	assert.deepEqual(await w.lib.submit(code("b-for-company", null, await allowing(w.biz.biz_b))), refused);
+	assert.deepEqual(await w.lib.submit(code("a-for-company", null, await allowing(w.biz.biz_a))), refused);
+	// The company's case for either, and the item's own business's case.
+	okOf(await w.lib.submit(code("company-case-for-a", w.biz.biz_a, await allowing(null))));
+	okOf(await w.lib.submit(code("company-for-company", null, await allowing(null))));
+	okOf(await w.lib.submit(code("a-for-a", w.biz.biz_a, await allowing(w.biz.biz_a))));
 });
 
 test("search: an adapting search returns deprecated versions too, and a reusing one only approved versions (v16)", async () => {
