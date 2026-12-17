@@ -93,6 +93,11 @@ const all: Mutation[] = [
 	{ name: "control-dependency-case-any-business", file: CONTROL, from: "and (k.business is null or k.business = $5)", to: "and ($4::text is not null or k.business is null or k.business = $5)" },
 	// G-81 in the database: a search row's time is the database's clock, whatever a direct write names.
 	{ name: "db-search-clock-from-caller", file: DB, from: "\tnew.searched_at := now();\n", to: "" },
+	// G-83: a claimed task and one that waits still count; G-82: 0039's counsel path matches whole, in lower case.
+	{ name: "control-update-waiting-not-counted", file: CONTROL, from: "t.state in ('open', 'claimed', 'waiting')", to: "t.state in ('open', 'claimed')" },
+	{ name: "db-counsel-path-no-end-anchor", file: DB, from: "[a-z0-9-]+\\.md$'", to: "[a-z0-9-]+\\.md'" },
+	{ name: "db-counsel-path-no-start-anchor", file: DB, from: "~ '^playbooks/", to: "~ 'playbooks/" },
+	{ name: "db-counsel-path-any-case", file: DB, from: "f ->> 'path' ~ '^playbooks/", to: "f ->> 'path' ~* '^playbooks/" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

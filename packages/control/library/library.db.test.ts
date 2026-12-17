@@ -395,12 +395,18 @@ test("G-83: an urgent task that ended no longer counts, so the next run opens an
 	const first = (await w.lib.updates(AT)).opened.map((u) => u.task);
 	assert.equal(first.length, 1);
 	await s.control.query("update task set state = 'cancelled' where id = $1", [first[0]]);
-	assert.deepEqual((await w.lib.updates(AT)).opened.map((u) => [u.from, u.to, u.due_days]), [["1.0.0", null, 0]]);
+	const second = (await w.lib.updates(AT)).opened;
+	assert.deepEqual(second.map((u) => [u.from, u.to, u.due_days]), [["1.0.0", null, 0]]);
 	assert.deepEqual(await c.tasks(), [
 		["cancelled", "P1", "1.0.0", null, 0, false],
 		["open", "P1", "1.0.0", null, 0, false],
 	]);
 	assert.deepEqual((await w.lib.updates(AT)).opened, [], "the open task counts, so a third run opens nothing");
+	// A task its GM claimed, and one that then waits, still count (v4-01).
+	for (const state of ["claimed", "waiting"]) {
+		await s.control.query("update task set state = $2 where id = $1", [second[0]!.task, state]);
+		assert.deepEqual((await w.lib.updates(AT)).opened, [], `a ${state} task counts`);
+	}
 });
 
 test("G-83: a withdrawn target retargets the urgent task: the next run opens it to no successor and supersedes the one to the withdrawn version (URGENT-RETARGET)", async () => {
@@ -1272,6 +1278,11 @@ test("G-82 in the database: counsel's confirmation counts only for a Markdown fi
 	assert.equal(await approve("1.0.0"), "legal_unconfirmed");
 	await draft("1.1.0", "playbooks/templates/../../elsewhere/terms.md");
 	assert.equal(await approve("1.1.0"), "legal_unconfirmed");
+	// The whole path matches, from its start to its end, in lower case (v4-13, v4-15, v4-16).
+	for (const [version, path] of [["1.1.1", "playbooks/templates/terms.md/../../x.md"], ["1.1.2", "x/playbooks/terms.md"], ["1.1.3", "playbooks/Templates/terms.md"]] as const) {
+		await draft(version, path);
+		assert.equal(await approve(version), "legal_unconfirmed", path);
+	}
 	// The registry's templates sit in playbooks/templates/.
 	await draft("1.2.0", "playbooks/templates/climbing-terms.md");
 	assert.equal(await approve("1.2.0"), "taken");
