@@ -6,7 +6,9 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 
 | File | Does |
 |---|---|
-| `run.ts` | the driver: starts the mains as child processes, jumps the clock only when nothing is in flight, and walks the steps. The night's script table and the mains' wrappers land when PR-17's lanes are combined; until then it exits 2. |
+| `run.ts` | the driver and one night's wiring: the cluster, the entity, the keys made at run time, the mains in order, the audit job's crons, the script and the drills' live halves, then the report. It jumps the clock only when nothing is in flight, and lands on each cycle's planned time. |
+| `night.ts` | the night's composition: each script step's act and its evidence query on the event log, what a failure lacks (stage B1's cycle or port, a need outside `control`, or a defect), the wait that lets the clock jump, and the restore order |
+| `mains/` | the night's executor, `control` and runner: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `ipc.ts` answers the driver's commands. |
 | `clock.ts` | the offset clock every process and Postgres share, below |
 | `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
 | `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
@@ -72,4 +74,4 @@ Limits:
 
 ## Tests
 
-`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `node rehearsal/plants.ts` plants 18 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.
+`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `night.test.ts` checks that a step passes only on its event-log row, that the clock never jumps while `control` has a cycle in flight, and that the mains restart only after the reconciliation that follows a restore passes. `node rehearsal/plants.ts` plants 24 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.
