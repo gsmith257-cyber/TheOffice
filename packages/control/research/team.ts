@@ -16,7 +16,7 @@ import { MONTH_DAYS } from "../../runner/simulation/subscription.ts";
 import { openCase } from "../compliance/cases.ts";
 import { OPERABILITY, text } from "./memo.ts";
 import { expectedSales, MAX_SALES, ratesBps } from "./power.ts";
-import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type ModelTest, Refusal, type ResearchPolicy, type Result, researchBusiness, testDesign, tx } from "./research.ts";
+import { actingAs, append, costRecord, type Ctx, type Db, latestModel, lockIdea, type ModelTest, Refusal, type ResearchPolicy, type Result, researchBusiness, testDesign, tx } from "./research.ts";
 
 const output = (name: string): Schema => parseSchema(JSON.parse(readFileSync(new URL(`../../../task-types/research/${name}.json`, import.meta.url), "utf8")).output.schema);
 const field = (s: Schema, key: string): Schema => (s.type === "object" ? s.properties[key]! : assert(`${key} is not in an object schema`));
@@ -348,5 +348,23 @@ export async function gradeExperiment(pool: pg.Pool, ctx: Ctx, g: { experiment: 
 		await c.query("update experiment set graded_by = $2, observed = $3, passed = $4, graded_at = $5 where id = $1", [g.experiment, ctx.role, observed, passed, at]);
 		await append(c, ctx, "experiment.graded", null, { experiment: g.experiment, idea: x.idea, observed, passed });
 		return { passed };
+	});
+}
+
+// G-84: the CEO argues for an idea whose launch cost is over what the constraints allow, with a reason and the most it
+// allows, while the idea is in Screen, Model or Simulate. The override names the record the cost came from, which must
+// be the idea's current one (`costRecord`), and counts only for that record; the latest for it counts.
+export async function overrideBudget(pool: pg.Pool, ctx: Ctx, r: { idea: IdeaId; record: string; up_to_cents: number; reason: string }, _at: Instant): Promise<Result<IdeaId>> {
+	if (!Number.isSafeInteger(r.up_to_cents) || r.up_to_cents < 0) return { ok: false, reason: "invalid_field", field: "up_to_cents" };
+	if (!text(r.reason)) return { ok: false, reason: "invalid_field", field: "reason" };
+	return tx(pool, async (c) => {
+		await actingAs(c, ctx, ["ceo"]);
+		const idea = await lockIdea(c, ctx.entity, r.idea);
+		if (idea.stage !== "screen" && idea.stage !== "model" && idea.stage !== "simulate") throw new Refusal("wrong_stage", idea.stage);
+		const record = await costRecord(c, idea);
+		if (!record) throw new Refusal(idea.stage === "screen" ? "no_evidence_pack" : "no_model_record", idea.id);
+		if (r.record !== record) throw new Refusal("invalid_field", "record");
+		await append(c, ctx, "idea.budget_overridden", null, { idea: idea.id, stage: idea.stage, record, up_to_cents: r.up_to_cents, reason: r.reason });
+		return idea.id;
 	});
 }

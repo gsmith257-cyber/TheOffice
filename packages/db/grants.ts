@@ -31,6 +31,9 @@ const operating = JSON.parse(readFileSync(join(root, "spec/policy/operating.laun
 export const accountingTypes: string[] = operating.audit.accounting_event_types;
 // The fan-out caps the task trigger enforces (0027): grants.sql writes them into fan_out_limit on every run.
 const fanOut: { children_per_task: number; tree_depth: number } = operating.loop.fan_out;
+// G-18's default limits, which the proposal trigger holds a default to (0040): grants.sql writes them into
+// owner_capital_default on every run.
+const ownerCapital: Record<"downside_limit_cents" | "concentration_limit_bps", number> = operating.ventures.owner_capital;
 
 // Each table's columns, as the CREATE TABLE statements in the migrations declare them, one per line,
 // then each ALTER TABLE ... ADD COLUMN in migration order.
@@ -177,7 +180,9 @@ export function render(): string {
 	lines.push(types.map(([t, role]) => `\t('${t}', '${role}', ${accountingTypes.includes(t)}, ${m.action_request_types.includes(t)})`).join(",\n"));
 	lines.push("on conflict (type) do update set inserter = excluded.inserter, accounting = excluded.accounting, needs_action_request = excluded.needs_action_request;");
 	lines.push(`insert into fan_out_limit (id, children_per_task, tree_depth) values (true, ${fanOut.children_per_task}, ${fanOut.tree_depth})`);
-	lines.push("on conflict (id) do update set children_per_task = excluded.children_per_task, tree_depth = excluded.tree_depth;", "");
+	lines.push("on conflict (id) do update set children_per_task = excluded.children_per_task, tree_depth = excluded.tree_depth;");
+	lines.push(`insert into owner_capital_default (field, value) values ('downside_limit_cents', ${ownerCapital.downside_limit_cents}), ('concentration_limit_bps', ${ownerCapital.concentration_limit_bps})`);
+	lines.push("on conflict (field) do update set value = excluded.value;", "");
 	return lines.join("\n");
 }
 

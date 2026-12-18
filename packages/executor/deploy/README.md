@@ -1,0 +1,49 @@
+# Venture deploys and CI
+
+Build plan PR-12e. The executor's side of [releases](../../../docs/spec/16-objectives-and-delivery.md#releases) and of venture CI on the [internal GitLab](../../../docs/spec/18-venture-infrastructure.md#the-internal-gitlab). Gate G-60, and PR-12e's parts of G-77 and G-78.
+
+| File | Does |
+|---|---|
+| `deploy.ts` | `preview`, `release` and `rollback` on a venture's Container Apps app in multiple revision mode, through the `Send` seam and `containerapps.json` |
+| `record.ts` | the executor's records: a `ci_result` row and `ci.read` for each CI read, `release.previewed`, `release.deployed`, `release.rolled_back`, `release.write_failed`, and each traffic switch's `provider.called` row with the release's claim |
+| `ci.ts`, `ci/gitlab-ci.yml` | installs the CI template, sets the two license variables, and reads a commit's CI: green only on the template, byte for byte, with `office:test`, `office:license` and `office:detect` passed |
+| `license.ts` | the license job: every dependency's SPDX expression against `provisioning.open_source_allowed` under the shared rule in `packages/core/provisioning/license.ts`, unless a decided `license_exception` case excepts it |
+| `runner-job.ts` | `checkRunnerJob`: one manual execution, one replica, no retry, `run-single --max-builds 1`, only the runner token as a secret, no identity or registry credential, no role grant on runner jobs |
+| `fake.ts` | the fake Container Apps and the CI image the fake runner job runs |
+
+## Rules
+
+- A preview is a revision named `<app>--<first 12 digits of the commit>`, with weight 0 and the label `preview`. Only a commit with green CI gets one. It takes no capability, and a replay makes the same revision.
+- A release verifies its signed `deploy.release` capability against the action, rechecks through `control`, reads CI again, and needs its revision previewed. Its traffic switch's `provider.called` row claims the capability in the same transaction, with `executor.ts`'s claim statement, before the switch is sent. A replay answers `already_claimed` and sends nothing. Before the switch it refuses `bad_rollback_revision` when the rollback it names is not the revision taking all of the app's traffic.
+- Writes to one app go one at a time: a preview, release or rollback is refused `release_in_flight` while another write to the same app has a `provider.called` row and no outcome yet. A preview commits a `provider.called` row, naming the venture's Container Apps connector and the preview's run, before each of its two writes. A run's `release.previewed` or `release.write_failed` settles its own rows, and that preview's earlier rows of other runs only when they were older than `containerapps.json`'s `retry.max_landing_seconds` (300) at the outcome, by the database's clock, since their writes can no longer land. A run of a preview is refused `release_in_flight` while another run of it has a younger row with no outcome, so a rerun settles a stopped preview after five minutes. 0038's `app_in_flight` mirrors the bound, and `release.db.test.ts` checks that the two agree.
+- An owner stop that covers a write refuses its `provider.called` row as `owner_stop`, as `executor.ts`'s `recordCall` refuses a call's row (G-20), so a write `direct` never sends holds no app.
+- A preview reads the app's revisions before its first row, and is refused `revision_image_conflict`, with no row and no write, when a revision of its name exists with another image: the revision write would be a suffix conflict that changes nothing.
+- A preview's write or a release's switch that the provider answers with a 4xx error, and that a read-back shows did nothing (no revision of that name with the preview's image in `revisions.list`, the `preview` label not on it in the app's traffic, or the release's revision not serving), records `release.write_failed` with the request or the preview's revision and run, the status and `call_sha256`. That is its row's outcome, and a refused switch also gets a refused receipt and `action.executed` with `no_effect_confirmed`, so its request ends `failed`. The error is thrown again. A lost answer, any other status, or a read-back that shows the effect or fails leaves the row in flight for the watchdog (PR-17) and the operator. A rollback's failed switch is sent again by the next hourly run.
+- A rollback moves all traffic to the release's named rollback. It is a later call of the claimed release and claims nothing. It throws `not_live` and sends nothing unless the release's own revision takes all of the app's traffic. A release already rolled back answers with where it went and sends nothing. A rollback whose switch landed and whose record was lost is recorded when the rollback revision serves, and a release's lost record is recorded when it is sent again. Under the chain heads, `deliveryRecord` skips a second `release.deployed` or `release.rolled_back` of one request, so racing resends record it once. `office_executor` reads only the `release.deployed` and `release.rolled_back` events among the delivery events, through row-level security.
+- `readFix` reads a ticket's fix merge request through GitLab and records `fix.read` and a `fix_merge` row. The fix is in the release only when the merge request is merged with a `merged_at`, and a compare from the release commit to the merge commit lists no commits with `compare_timeout` false. A compare that timed out fixes nothing. `control` and the database refuse a release whose fix merge request was merged no later than its ticket's filing as `fix_predates_ticket`.
+- Findings of the detector in CI are an artifact and never fail the job. A long file list takes several detector runs, each into its own file in a `mktemp -d` folder outside the clone, and node merges their arrays into one `detect.json`, which is `[]` when no UI file changed. When the diff base is not in the clone, `detect.json` is `{"skipped":"no_diff_base","base":...}` and the detector does not run. QA's release check files them as tickets (`packages/control/delivery/release.ts`).
+- The template's commands download nothing at run time: the runner image carries pnpm and the impeccable engine at the pinned commit.
+
+Container Apps behavior is from Microsoft Learn, read 11 December 2026: revisions, traffic splitting and blue-green deployment.
+
+## Status
+
+Nothing calls this code in a running process yet. The deployer (`preview`, `release`, `rollback`, `readCi` and `readFix`), `installCi`, `setExceptions` and `exceptionsOf` are called only from tests. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) runs the executor as a deployed process, with its vault binding and HTTPS transports, and wires them then.
+
+## Live steps (operator)
+
+Builders hold no production credentials, so each of these runs on the operator's subscription. Each step from 3 on is blocked on PR-17's wiring: until then no running executor calls `installCi`, `preview`, `release` or `rollback`.
+
+1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
+2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line. Copy `packages/executor/deploy/license.ts` and the rule it imports, `packages/core/provisioning/license.ts`, under `/opt/office/` at their repository paths, which the template's license job runs.
+3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job. Check that Settings, CI/CD, Variables shows `no_one_allowed` as the minimum role for pipeline variables, which `installCi` sets first, and that a pipeline run with `OFFICE_LICENSES_ALLOWED` overridden is refused.
+4. Preview that commit and open the `preview` label's URL. QA records the release check with `releases.checkPreview`.
+5. Submit `deploy.release` with a rollback, have the GM approve it, and let the executor release it. Check that all traffic moved and that a second run of the same capability is refused `already_claimed`.
+6. Break the released revision's checkout, run the `synthetic.hourly` cycle, and check that traffic returns to the rollback and an S1 is open.
+
+## Test
+
+| Command | Does |
+|---|---|
+| `pnpm --filter @theoffice/executor test` | `tsc`, then `ci.unit.test.ts`: the license check, exceptions from decided cases, CI green only on the template, the runner job checks |
+| `DATABASE_URL=... pnpm --filter @theoffice/executor test:db` | `release.db.test.ts`: the Result, G-60's refusals through `control`, `release_refusal()` and a direct decision insert, the claim, the rollback and the findings tickets |

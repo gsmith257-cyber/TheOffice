@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
 import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
@@ -16,6 +17,7 @@ import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
+import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { authority } from "../authority/authority.ts";
 import { infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
@@ -23,7 +25,7 @@ import type { LineKey } from "../ledger/statement.ts";
 import { loop } from "../loop/store.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
 
@@ -54,6 +56,8 @@ const approve = (): DecisionOutcome => ({ outcome: "approved", expires_at: WEEK 
 const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${JSON.stringify(r)}`));
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "controller", "independent_reviewer", "platform_lead", "qa"];
+// What a terms review that allows an onboarding packet found (docs/spec/18-venture-infrastructure.md).
+const ALLOWS = { data_classes: ["business_internal"], automated_access: true, agent_use: true, commercial_use: true };
 const ARM = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg-digest/providers/";
 const rid = (path: string): ResourceId => ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseResourceId(ARM + path, "id"));
 const RESOURCES: Record<string, string> = {
@@ -83,15 +87,32 @@ const fakeAzure = (): Applier & { calls: string[] } => {
 	return { calls, apply: async (c) => (calls.push(`${c.change} ${c.resource}`), { receipt: `arm-op-${calls.length}`, outcome: "succeeded" }) };
 };
 
+// Compliance's terms review of a vendor: a case on the entity's research business, referred to counsel, whose decision
+// the owner records with what it found, answering the referral. With no findings the case stays referred, undecided.
+// Compliance's role is the research business's, so no company role holds the title a test below names for nobody.
+type Reviewers = { entity: LegalEntityId; research: BusinessId; policyVersion: string; compliance: RoleId; owner: RoleId };
+async function termsReview(x: Reviewers, found: object | null): Promise<string> {
+	const cx: CaseCtx = { entity: x.entity, policyVersion: x.policyVersion, role: x.compliance, tz: "UTC" };
+	const id = await caseTx(s.control, async (c) => (await openCase(c, cx, x.research, { reason: "vendor_terms", activity: "an account at a new vendor", authorities: [], affected: null, review_on: "2027-06-01" }, T0)).case);
+	await caseTx(s.control, (c) => referCase(c, cx, id, { to: "counsel", reason: "whether the terms allow the packet" }, T0));
+	if (!found) return id;
+	const human = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
+	await caseTx(s.control, (c) => decideCase(c, { ...cx, role: x.owner }, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
+	await s.admin.query("update owner_exception set cleared_at = $2 where act like $1", [`decide compliance case ${id} %`, T0]);
+	return id;
+}
+
 // One entity with a funded treasury, one venture with a GM and a procurement worker, a role for each title, owner-signed
-// spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra.
+// spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra. The
+// example plan's owner exceptions cite terms reviews that allow their packets.
 async function world(minTerm = 1) {
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
 	// The launch policy with a wider velocity cap: at $100 a day the example's reservations would spread over several days.
 	const policy = { ...(vectors.policy as object), velocity_cap: { window_hours: 24, max_cents: 1_000_000 } };
-	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, policy]);
+	const policyVersion = newId("policy_version");
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [policyVersion, entity, policy]);
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Digest')", [business, entity]);
 	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
 	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" ? business : null, t]);
@@ -120,7 +141,7 @@ async function world(minTerm = 1) {
 	await tasks.sync();
 	// The provider check the owner's accounts pass: the data provider's account is verified and enters the registry.
 	const verified: string[] = [];
-	const p = provisioning({
+	const cfg: Parameters<typeof provisioning>[0] = {
 		pool: s.control,
 		entity,
 		tz: "UTC",
@@ -136,8 +157,17 @@ async function world(minTerm = 1) {
 			}
 			return true;
 		},
-	});
+	};
+	const p = provisioning(cfg);
+	const research = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true)", [research, entity]);
+	const compliance = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'compliance')", [compliance, research]);
+	const terms = (found: object | null = ALLOWS) => termsReview({ entity, research, policyVersion, compliance, owner: role.owner }, found);
+	const caseCx: CaseCtx = { entity, policyVersion, role: compliance, tz: "UTC" };
+	const reopen = (id: string) => caseTx(s.control, (c) => reopenCase(c, caseCx, id, "the vendor changed its terms", T1));
 	const plan = { ...structuredClone(example), business };
+	for (const id of ["mailbox", "data_account"]) (step(plan, id).packet as { terms_case: string }).terms_case = await terms();
 	// A change plan for a step, drafted by its role, at the step's price.
 	const body = (step: string, change = "create"): ChangePlanBody => {
 		const st = example.steps.find((x: { id: string }) => x.id === step);
@@ -162,7 +192,7 @@ async function world(minTerm = 1) {
 	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
 	// this shared database it may be another fixture's Platform lead.
 	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
-	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf };
+	return { entity, business, role, worker, task, a, x, tasks, cfg, p, plan, body, verified, stateOf, ownerOf, terms, caseCx, reopen };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -1141,5 +1171,195 @@ test("Unit: a daily review between a started step's reservation and its advance 
 	const sub = (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
 	const row = (await s.admin.query("select notice_days, step, provisioning_plan from subscription where id = $1", [sub])).rows[0];
 	assert.deepEqual(row, { notice_days: 10, step: "data_plan", provisioning_plan: plan });
+});
+
+test("G-40 option (a): a venture's owner exception for a vendor its idea's latest pitch named carries the packet that pitch carried", async () => {
+	const w = await world();
+	// The data provider's packet names its draft manifest's provider, as a pitched packet does.
+	(step(w.plan, "data_account").packet as { manifest?: object }).manifest = { provider: "data-api" };
+	const { id: _, ...pitched } = step(w.plan, "data_account");
+	// The venture's idea moved into Incubate on its latest pitch, whose packet for the data provider is the plan's step.
+	// An earlier pitch carried another quote.
+	const incubated = async (business: BusinessId) => {
+		const idea = newId("idea");
+		await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, business]);
+		return (packet: object) =>
+			s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', 20000, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, ["data-api"], w.role.ceo, { "data-api": { ...pitched, packet } }, T0]);
+	};
+	const pitch = await incubated(w.business);
+	await pitch({ ...(pitched.packet as object), quote_cents: 1 });
+	await pitch(pitched.packet as object);
+	// A plan whose step for that vendor carries another packet is refused by name and stores nothing.
+	const other = structuredClone(w.plan);
+	(step(other, "data_account").packet as { terms_case: string }).terms_case = "case_other_terms";
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: other, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	// So is one that keeps the packet but changes the step's owner minutes and setup cost, which Incubate checked too.
+	const minutes = structuredClone(w.plan);
+	Object.assign(step(minutes, "data_account"), { owner_minutes: 30, setup_cents: 100 });
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: minutes, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	// A step that renames the vendor but keeps the provider is still the pitched partner's.
+	const renamed = structuredClone(w.plan);
+	(step(renamed, "data_account").packet as { vendor: string }).vendor = "Example Data API, Inc.";
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: renamed, at: T1 }), { ok: false, reason: "pitch_packet_mismatch", problems: [{ step: "data_account", code: "pitch_packet_mismatch" }] });
+	// One that renames both is another vendor's, and still cites a terms review that allows its packet: an undecided case,
+	// or another entity's, is refused by name.
+	const elsewhere = (terms_case: string) => {
+		const p = { ...structuredClone(w.plan), id: "digest-elsewhere" };
+		Object.assign(step(p, "data_account").packet as object, { vendor: "Another data API", manifest: { provider: "data-api-b" }, terms_case });
+		return w.p.accept({ by: w.role.gm, plan: p, at: T1 });
+	};
+	const refused = { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "data_account", code: "packet_terms_not_allowed" }] };
+	assert.deepEqual(await elsewhere("case_never_decided"), refused);
+	assert.deepEqual(await elsewhere(await w.terms(null)), refused);
+	assert.deepEqual(await elsewhere(await (await world()).terms()), refused);
+	assert.equal(await countOf(PLANS, w.entity), 0);
+	ok(await elsewhere(await w.terms()));
+	// Another venture's later pitch, with another quote for the vendor, does not govern this venture's plan, which carries
+	// its own latest pitch's step.
+	const another = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Another venture')", [another, w.entity]);
+	await (await incubated(another))({ ...(pitched.packet as object), quote_cents: 2 });
+	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+});
+
+test("G-40 option (a): every owner exception of a venture's plan cites a terms review that allows its packet, whether or not a pitch named it", async () => {
+	const w = await world();
+	// The venture came from no idea. The probe PP2: a step citing a case nobody decided.
+	const undecided = structuredClone(w.plan);
+	Object.assign(step(undecided, "data_account").packet as object, { vendor: "Example Data API, Inc.", terms_case: "case_never_decided" });
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: undecided, at: T1 }), { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "data_account", code: "packet_terms_not_allowed" }] });
+	// The mailbox's review allows it, so the first owner exception is not the only one checked.
+	const mailbox = structuredClone(w.plan);
+	(step(mailbox, "mailbox").packet as { terms_case: string }).terms_case = await w.terms(null);
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: mailbox, at: T1 }), { ok: false, reason: "packet_terms_not_allowed", problems: [{ step: "mailbox", code: "packet_terms_not_allowed" }] });
+	assert.equal(await countOf(PLANS, w.entity), 0);
+	ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+});
+
+type Step = Record<string, unknown> & { packet: Record<string, unknown> };
+// A world whose venture's idea moved into Incubate on a pitch carrying `packets` by partner: by default the data
+// provider's step, whose packet names its draft manifest's provider as a pitched packet does. `accept` sends the plan
+// with an edit.
+async function pitchedWorld(packets: (pitched: Step) => Record<string, Step> = (pitched) => ({ "data-api": pitched }), stackBudget = 20_000) {
+	const w = await world();
+	step(w.plan, "data_account").packet = { ...(step(w.plan, "data_account").packet as object), manifest: { provider: "data-api" } };
+	const { id: _, ...pitched } = step(w.plan, "data_account") as Step;
+	const idea = newId("idea");
+	await s.admin.query("insert into idea (id, entity, card_key, facts, stage, filed_by, filed_at, business) values ($1, $2, $3, '{}', 'incubate', $4, $5, $6)", [idea, w.entity, `card ${idea}`, w.role.ceo, T0, w.business]);
+	const packs = packets(pitched);
+	await s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Digest', $7, 'digital', $3, $4, 10, $5, $6)", [w.entity, idea, Object.keys(packs), w.role.ceo, packs, T0, stackBudget]);
+	const accept = (edit: (p: { steps: Record<string, unknown>[] }) => void) => {
+		const p = structuredClone(w.plan);
+		edit(p);
+		return w.p.accept({ by: w.role.gm, plan: p, at: T1 });
+	};
+	return { ...w, accept };
+}
+const refusedAt = (step: string, code: string) => ({ ok: false, reason: code, problems: [{ step, code }] });
+
+test("G-40 option (a): with two pitched steps from one vendor, an owner exception equal to a pitched step it matches is accepted, and one equal to neither is refused", async () => {
+	// The vendor's second product, at its own provider. A step for it matches both pitched steps by the vendor's name.
+	const title = "Account at the data provider's second product";
+	const w = await pitchedWorld((pitched) => ({ "data-api": pitched, "data-api-b": { ...pitched, title, packet: { ...pitched.packet, manifest: { provider: "data-api-b" } } } }));
+	const second = (provider: string) => (p: { steps: Record<string, unknown>[] }) => {
+		const b = structuredClone(step(p, "data_account")) as Step;
+		Object.assign(b, { id: "data_account_b", title });
+		b.packet.manifest = { provider };
+		p.steps.push(b);
+	};
+	// The second product's title with the first product's provider is equal to neither pitched step.
+	assert.deepEqual(await w.accept(second("data-api")), refusedAt("data_account_b", "pitch_packet_mismatch"));
+	ok(await w.accept(second("data-api-b")));
+});
+
+test("G-40 option (a): an owner exception that changes any field of the pitched step but its id and needs is refused, and one with other needs is accepted", async () => {
+	const w = await pitchedWorld();
+	const edits: [string, (d: Step) => void][] = [
+		["title", (d) => (d.title = "Another account")],
+		["creates", (d) => (d.creates = { kind: "account", name: "another account" })],
+		["teardown", (d) => (d.teardown = "leave the account open")],
+		["owner_role", (d) => (d.owner_role = "controller")],
+		// It keeps the vendor's name and names another provider.
+		["provider", (d) => (d.packet.manifest = { provider: "data-api-b" })],
+	];
+	for (const [field, edit] of edits) assert.deepEqual(await w.accept((p) => edit(step(p, "data_account") as Step)), refusedAt("data_account", "pitch_packet_mismatch"), field);
+	ok(await w.accept((p) => (step(p, "data_account").needs = ["repo"])));
+});
+
+test("G-40 option (a): a venture's plan carries each pitched step once", async () => {
+	const w = await pitchedWorld();
+	// The same step again under another id would open a second owner exception for one account.
+	assert.deepEqual(await w.accept((p) => p.steps.push({ ...structuredClone(step(p, "data_account")), id: "data_account_b" })), refusedAt("data_account_b", "pitched_step_repeated"));
+	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
+test("G-40 x G-74: a venture's plan commits no more than its idea's latest pitch set aside for the stack", async () => {
+	// The example plan commits $110.58 to the forecast horizon, within the $150 the plan itself declares.
+	const over = await pitchedWorld(undefined, 11_057);
+	assert.deepEqual(await over.accept(() => {}), { ok: false, reason: "over_pitch_stack_budget", problems: [{ step: null, code: "over_pitch_stack_budget" }] });
+	assert.equal(await countOf(PLANS, over.entity), 0);
+	const at = await pitchedWorld(undefined, 11_058);
+	assert.equal(ok(await at.accept(() => {})).committed_cents, 11_058);
+});
+
+test("Unit: a retry of an accepted venture plan returns it after its terms case reopens, and a changed plan under its label is checked again", async () => {
+	const w = await world();
+	const first = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await w.reopen((step(w.plan, "data_account").packet as { terms_case: string }).terms_case);
+	// A crash between storing the plan and opening its owner exceptions is retried with the same plan, which passed the
+	// G-40 checks when it was stored.
+	assert.deepEqual(ok(await w.p.accept({ by: w.role.gm, plan: structuredClone(w.plan), at: T1 })), first);
+	const changed = structuredClone(w.plan);
+	step(changed, "app").title = "another app";
+	assert.deepEqual(await w.p.accept({ by: w.role.gm, plan: changed, at: T1 }), refusedAt("data_account", "packet_terms_not_allowed"));
+});
+
+// accept reads the pitch, the stored plan and the terms reviews after it locks the chain heads. This holds that lock in
+// a session of `by`, makes `change` there, sends the world's plan `n` times at once on a pool whose sessions give up on
+// a lock after 10 s, and commits once every send waits for the lock.
+async function whileLocked(w: W, n: number, by: pg.Pool, change: (held: pg.PoolClient) => Promise<unknown>) {
+	const u = new URL(s.url);
+	u.username = "office_control";
+	const pool = new pg.Pool({ connectionString: u.toString(), max: 4 * n, options: "-c lock_timeout=10s" });
+	const held = await by.connect();
+	let open = true;
+	try {
+		await held.query("begin");
+		await held.query("select lock_chain_heads()");
+		await change(held);
+		const accepted = Promise.all(Array.from({ length: n }, () => provisioning({ ...w.cfg, pool }).accept({ by: w.role.gm, plan: structuredClone(w.plan), at: T1 })));
+		const waits = "select count(*)::int as n from pg_stat_activity where datname = current_database() and usename = 'office_control' and wait_event_type = 'Lock'";
+		for (const until = Date.now() + 10_000; (await s.admin.query(waits)).rows[0].n < n; await new Promise((r) => setTimeout(r, 20))) if (Date.now() > until) assert.fail("accept never waited for the chain heads");
+		await held.query("commit");
+		open = false;
+		return await accepted;
+	} finally {
+		if (open) await held.query("rollback");
+		held.release();
+		await close(pool);
+	}
+}
+
+test("G-40 option (a): a terms case reopened while accept waits for the chain heads' lock refuses the plan", async () => {
+	const w = await world();
+	const [accepted] = await whileLocked(w, 1, s.control, (held) => reopenCase(held, w.caseCx, (step(w.plan, "data_account").packet as { terms_case: string }).terms_case, "the vendor changed its terms", T1));
+	assert.deepEqual(accepted, refusedAt("data_account", "packet_terms_not_allowed"));
+	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
+test("G-40 x G-74: a pitch recorded while accept waits for the chain heads' lock sets the stack budget the plan is held to", async () => {
+	const w = await pitchedWorld();
+	// The example plan commits $110.58 and the venture's first pitch set aside $200. Its later pitch sets aside $110.57.
+	const later = "insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) select entity, idea, name, 11057, offer_kind, partners, filed_by, owner_minutes, packets, filed_at from pitch where idea = (select id from idea where business = $1)";
+	const [accepted] = await whileLocked(w, 1, s.admin, (held) => held.query(later, [w.business]));
+	assert.deepEqual(accepted, { ok: false, reason: "over_pitch_stack_budget", problems: [{ step: null, code: "over_pitch_stack_budget" }] });
+	assert.equal(await countOf(PLANS, w.entity), 0);
+});
+
+test("Unit: one plan sent twice while another session holds the chain heads' lock is stored once, and both sends return it", async () => {
+	const w = await world();
+	const [first, second] = await whileLocked(w, 2, s.control, async () => {});
+	assert.deepEqual(ok(second!), ok(first!));
+	assert.equal(await countOf(PLANS, w.entity), 1);
 });
 

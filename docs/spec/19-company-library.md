@@ -7,7 +7,7 @@ The company builds things once. When one venture makes something another could u
 - how a change reaches every venture that uses an item
 - what is kept when a venture closes
 
-`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 9 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
+`spec/library/library.ts` is the reference model for these rules. `node spec/library/check.ts` checks them on fixtures: valid items, 10 broken items, 12 reuse decisions and the update tasks a new or withdrawn version opens.
 
 ## What the library holds
 
@@ -15,11 +15,11 @@ The company builds things once. When one venture makes something another could u
 |---|---|---|---|
 | `legal` | terms of service, privacy notice, refund policy, AI disclosure text, the commercial email footer, automatic-renewal terms, shipping policy, service terms | the independent reviewer, with counsel's confirmation before launch-gate use. Compliance writes legal items, so it never approves them. | a template with named variables |
 | `brand` | the company brand, and one kit per venture: name, logo files, colors, type, voice, and its trademark case | the venture's GM. The CEO for the company brand. | a card, with files in object storage |
-| `design` | design systems with their `DESIGN.md`, page templates, components | a designer other than the author | a tag of a project in the internal GitLab's `library` group |
+| `design` | design systems with their `DESIGN.md`, page templates, components | a designer other than the author: an active worker whose skill is `designer` | a tag of a project in the internal GitLab's `library` group |
 | `code` | starter projects, modules, CI templates | the Platform lead, or the independent reviewer when the Platform lead wrote it | a tag of a project in the `library` group |
 | `infra` | change plan templates for a runner job, an app, a database, DNS, and the company GitLab | the Controller or the independent reviewer, the review board members other than the Platform lead | a JSON template |
 | `vendor` | onboarding packets and evaluations of vendors the company has used | the Controller. Procurement writes vendor items. | a card |
-| `support` | verified answers and message templates | the GM of the venture that wrote it, and Compliance when it states a policy | a card |
+| `support` | verified answers and message templates | the GM of the venture that wrote it. A version says whether it states a policy, and one that does is approved by Compliance first, then by the GM. | a card |
 
 Idea cards, pattern cards and model records already live in the brain's research directories. The library links to them and does not copy them.
 
@@ -36,36 +36,45 @@ The library is the `library/` directory of the [brain](09-memory.md#layout), one
 - provenance: the task that made it and the items it came from
 - the variables of a template, and what it fits: offer kinds, jurisdictions and business shapes
 - approvals: the reviewer, the case id, and counsel's confirmation for a legal item
-- each file with its SHA-256, or a GitLab project and tag
+- each file with its path and SHA-256, or a GitLab project and tag. A path is relative, with no empty, `.` or `..` segment and no backslash, `%` or NUL, the only path the executor reads for a sandbox. The library refuses any other as `file_path`.
 
 Binary files sit in object storage under `library/<id>/<version>/`. The brain's publisher writes items the way it writes claims: the author never approves its own item, and the redactor in gate G-25 scans every item for customer data and secrets.
+
+- Every frontmatter value is written as JSON, which YAML reads as the same value, so no value can add a key. A title or license with a control character is refused.
+- `control` scans every field the card shows, provenance included, before it stores a version.
+- A card the brain refuses comes back to the caller as `card_refused` with the brain's reason. The row stands, and rewriting the cards repairs it, so a row and its card never disagree without anyone hearing of it.
 
 | From | Trigger | To |
 |---|---|---|
 | none | submitted with `submit` | `draft` |
-| `draft` | a reviewer of its kind, never its author, approves it. A legal item also needs counsel's confirmation. | `approved` |
+| `draft` | a reviewer of its kind, never its author, approves it. A legal item also needs counsel's confirmation. A draft older than the item's newest approved version is never approved. | `approved` |
 | `approved` | a newer version is approved | `deprecated` |
 | `approved`, `deprecated` | it is found wrong: a law changed, a license fails, or it misstates a fact | `withdrawn` |
 
 ## Reuse before you create
 
-- Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision.
+- Every task type whose output is a kind the library holds is marked `reusable_kind`. Its result must carry a library search record: the query, the items considered, and one decision. The agent files it as a `library.search` report, before its result.
+- A record whose query holds no letter or decimal digit searched for nothing, and is no record.
 - The decision is one of three: reuse an approved item at a named version; adapt an approved or deprecated version into a new version; or create something new, with the reason no item fits.
 - `control` refuses the result without the record. It also refuses the result when the decision names an item the search did not consider, a draft, a withdrawn version, or, for a plain reuse, a deprecated one. That is `acceptResult` in the model.
-- Agents search with the brain's search over the library cards, filtered by kind and fit. An `approved` item is current, and a search for adapting also returns `deprecated` ones. Library cards are parsed as items, not claims, so the claim rules in [the brain](09-memory.md#search) do not apply to them.
-- When a task makes something another venture could use, its role submits it to the library as the task closes. The publisher shows the reviewer the three nearest existing items, and the reviewer decides whether it is a new item or a new version of one of them.
+- `control` logs every library search it serves: the caller, its business, its run, the query and the hits in order. The record cites that log, and `control` and the database refuse it unless the search is of the same run and of the task type's kind, the record's query is the logged one, everything it considered and the item it reuses or adapts are among the hits, and a "new" decision considered every approved hit. The search comes before the work: a record cites only a search its run logged before the run recorded its result. A result is a report of the task type's output kind, which `control` writes on the task type as `result_kind` when it loads the registry, so a progress note before the search is none. A person's acceptance names no run, so it judges the run that recorded the task's newest result, or the search's own run when no run recorded one, on that run's own newest record, or the task's newest when that run recorded none, and only that run's results count. A search of another run of the task is refused: one logged after that run's result as `search_after_result`, and an earlier one, such as the first try's search cited by a redo, as `stale_search`. The log's time and each report's time are the database's clock, never the caller's: the database sets both on every write.
+- Agents search the library through `control`, which ranks each version's slug, title, description and fit with Postgres full-text search, on the query's words in any script, filtered by kind and by the scopes the caller may read. A venture's private items reach only the roles that may read the venture's scope in [the brain](09-memory.md#layout): that venture's roles and the CEO. The cards in the brain are written from the same rows. An `approved` item is current, and a search for adapting also returns `deprecated` ones. Library cards are parsed as items, not claims, so the claim rules in [the brain](09-memory.md#search) do not apply to them.
+- When a task makes something another venture could use, its role submits it to the library as the task closes. The publisher shows the reviewer the three nearest existing items, and the reviewer decides whether it is a new item or a new version of one of them. At submission `control` runs the library search with the version's title and description, stores the three nearest other approved items on the version, and the item's card shows them. It ranks only what the item's own readers may read, so a company item's card never names a venture's private item.
 - The bill of materials in a model record names the library items it reuses, so a reused item costs no set-up time. See [venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 
 ## Versions and instances
 
-- A venture that uses an item records an instance: the item, the version, and the variables it filled. A launched offer's digest covers the versions of its legal documents, under gate G-49.
+- A venture that uses an item records an instance: the item, the version, and the variables it filled. A launched offer's digest covers the versions of its legal documents, under gate G-49: each legal instance's item, version and file SHA-256, so recording another version is another launch. A gate run fails with `library_template_mismatch` when a recorded version pins a template's file at a SHA-256 other than the text the gate renders.
 - When a new version is approved, every instance on an older version gets an update task for its venture's GM. It is due in `library.legal_update_days` for a legal item, 7 at launch, and in `library.update_days` otherwise, 30 at launch.
 - An instance of a withdrawn version is due at once. For a legal document, `control` also holds checkout and campaigns for the offer until the instance moves. That is `updatesFor` in the model.
+- An update task is met only when the venture's newest instance of the item is at the task's version or a newer one. The GM's report alone moves nothing, and the database refuses to accept the task until the instance moves. `control` asks the database's check before the task type's own, and rejects a result it fails.
+- Each instance has at most one open update task of each urgency. When a newer version is approved, `control` cancels the open task to the older one, with the reason `superseded`, and opens one to the newest. A withdrawal's urgent task opens beside a routine one. A task that ended, whether cancelled, failed, superseded or accepted, no longer counts, so the next update job opens a new one while the update is still due. The job takes the instance's lock before it reads the open tasks, so two jobs at once open one task.
 - Changing a document that customers already agreed to, such as the terms of service, opens a compliance case. The case decides what notice they get.
 
 ## Legal documents
 
 - Compliance writes each legal template once, against the playbook and launch-gate check it satisfies. Counsel confirms each template once, under O-6, instead of once for each venture.
+- A legal version is approved only when the template registry the launch gate reads, `playbooks/templates.json`, holds counsel's confirmation of one of its files, naming that file's SHA-256, and the file sits at that template's own path in `playbooks/`, the path the launch gate compares with the text it renders. The registry refuses a template whose file is not a lower-case Markdown path in `playbooks/` with no dot segment, the only path the database takes, so a template's name cannot drift from it. A name the reviewer gives is not a confirmation. The registry records none today, so no legal item can be approved yet, as the launch gate already holds.
 - A venture fills in the variables, such as the business name, the contact, the refund window and the renewal terms. It never rewrites the text.
 - An offer that needs different words opens a case. The case produces a new version or a new template, never a one-off edit.
 - When a law changes, the cases that cite it reopen, as the [monitoring rules](11-legal-compliance.md#monitoring) say. The template's owner then publishes a corrected version, and every venture on an older version gets its update task.
@@ -81,7 +90,10 @@ Binary files sit in object storage under `library/<id>/<version>/`. The brain's 
 ## Design and code
 
 - A design system, a component or a code module is published as a tag of a project in the internal GitLab's `library` group, and its card points at that tag. The executor refuses to move or delete a published tag.
-- A code item lists its dependencies' licenses. Each is in `provisioning.open_source_allowed`, or a compliance case allows it.
+- The tag is `v<version>`, made from one commit, and the card pins the SHA-256 of that commit's id. The executor protects the tag by its exact name with Allowed to create set to No one, so GitLab itself refuses a push that moves or deletes it, and a deletion through its API. The executor reaches the group with the group's own access token, `platform/gitlab-library-token`, which reaches no venture's project, as the ventures group's token reaches no library project. See [protected tags](https://github.com/gitlabhq/gitlabhq/blob/master/doc/user/project/protected_tags.md), read on 12 December 2026.
+- A code item lists its dependencies' licenses. Each is allowed by `provisioning.open_source_allowed` under [the one license rule](18-venture-infrastructure.md#policy), which venture CI applies too, or a compliance case allows it. An item's own license is read by that rule as well. A case's license is the whole expression as the dependency lists it, so a case about one side of `MIT AND GPL-3.0-only` allows nothing. A code version lists every dependency with its name, version and license, and the list may be empty. `control` refuses a license outside the list unless the dependency names a compliance case that allows it: a case whose newest decision is `allow` or `allow_with_conditions`, whose facts name that dependency and that license, and which is the company's or the item's own business's. An open case, a decided refusal, a case about another dependency or license, and another business's case allow nothing, so a company item never rests on one venture's case.
+- An item's own license outside the list stands on a case the same way. Its facts name that license and no dependency, and the case is the company's or the item's own business's. A case about another license, a case about a dependency, and another business's case allow nothing.
+- A venture's sandbox gets a design or code item as files, never as a library token, since the sandbox holds only its own repository's token. The executor reads the tag's commit, checks the commit id's SHA-256 against the card, and reads the tree and its files at that commit id with the library group's token. A commit the card does not pin is refused, and nothing is read or handed over. See [development](16-objectives-and-delivery.md#development).
 - A venture that reuses a component keeps the item's id in its provenance, so a fix to the item reaches it as an update task.
 
 ## Policy

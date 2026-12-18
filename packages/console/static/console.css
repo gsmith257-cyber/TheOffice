@@ -102,6 +102,7 @@ form.inline { display: inline; }
 .banner.done { background: var(--ok-tint); border-color: oklch(80% 0.06 155); }
 .banner.refused, .banner.stop { background: var(--stop-tint); border-color: oklch(82% 0.07 28); color: oklch(38% 0.14 28); }
 .banner ul { margin: 0.4rem 0 0; padding-left: 1.2rem; }
+.banner.resign { max-width: 65ch; }
 
 .stops { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
 .stops li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0.75rem; border: 1px solid oklch(82% 0.07 28); background: var(--stop-tint); border-radius: var(--radius); }
@@ -127,6 +128,7 @@ form.inline { display: inline; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.9rem 1.25rem; align-items: end; }
 .grid .wide { grid-column: 1 / -1; }
+.grid > p { margin: 0; }
 label { display: grid; gap: 0.3rem; font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
 input, select, textarea { font: inherit; font-size: 0.93rem; font-weight: 400; color: var(--ink); background: var(--panel); border: 1px solid oklch(80% 0.015 165); border-radius: var(--radius); padding: 0.45rem 0.6rem; width: 100%; caret-color: var(--accent); }
@@ -391,3 +393,19 @@ code.hash { font-size: 0.85rem; overflow-wrap: anywhere; }
 	table.audit-effects td[data-label]::before, table.audit-runs td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
 }
 pre.transcript { background: oklch(95.5% 0.01 165); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85rem; max-height: 70vh; overflow: auto; margin: 0; }
+
+/* G-18's limits on the weekly batch: what each limit bounds sits under its name, and the CEO's reasons wrap, since an
+   agent writes them. On a phone each row is a card of two columns, and each cell names its column. */
+table.limits .sub { display: block; font-weight: 400; }
+table.limits td.n { text-align: right; white-space: nowrap; }
+table.limits td.wide { overflow-wrap: anywhere; }
+table.limits .pill { white-space: nowrap; }
+.sign .says { font-size: 1.05rem; font-weight: 600; margin: 0.25rem 0 0.5rem; }
+@media (max-width: 760px) {
+	table.limits thead { display: none; }
+	table.limits tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.55rem 0; }
+	table.limits td { border: 0; padding: 0; min-width: 0; }
+	table.limits td.n { text-align: start; }
+	table.limits td.wide { grid-column: 1 / -1; }
+	table.limits td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+}

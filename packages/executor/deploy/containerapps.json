@@ -1,0 +1,29 @@
+{
+	"provider": "azure-containerapps",
+	"rail": "none",
+	"owner": "platform_lead",
+	"vendor": "Azure Resource Manager, the company subscription, under the executor's managed identity: each venture's Container Apps app in multiple revision mode",
+	"endpoints": ["management.azure.com"],
+	"sdk_version": "none: plain HTTPS against the Resource Manager REST API",
+	"environment": "production",
+	"operations": {
+		"app.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}", "query": { "api-version": "2024-03-01" } },
+		"app.update": { "effect": "write", "method": "PATCH", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}", "query": { "api-version": "2024-03-01" } },
+		"revisions.list": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourceGroups/{group}/providers/Microsoft.App/containerApps/{app}/revisions", "query": { "api-version": "2024-03-01" } }
+	},
+	"data_classes": ["business_internal"],
+	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["a custom role on each venture's Container Apps app: containerApps/read, containerApps/write and revisions/read"] },
+	"automated_access": { "allowed": true, "clause": "the company's own subscription, under the Azure Resource Manager REST API", "checked_on": "2026-12-11" },
+	"price": "no charge for the calls; an app scaled to zero is billed while its replicas run",
+	"rate_limits": "Resource Manager's per-subscription limits on reads and writes, answered 429 past them",
+	"retry": { "idempotency": true, "lookup": "app.get", "max_landing_seconds": 300, "key_lifetime_seconds": 86400 },
+	"approvals": ["app.update"],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "the apps' billed seconds come from the invoice, which the Platform lead's monthly review reads" },
+	"effects_feed": { "none": "the apps' updates come from the Activity Log, which the audit job reads (docs/spec/17-audit-and-transcripts.md)" },
+	"account": { "owner_login": "the owner's Azure account, which owns the subscription", "recovery_email": "the owner's Microsoft account recovery", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["the operator grants the executor's identity the role in auth.scopes on each venture's app, and no other identity a write role on it"],
+	"expiry": "a managed identity's token lives about an hour and the identity endpoint renews it",
+	"revocation": "remove the identity's role assignments",
+	"recovery": "the owner's subscription access"
+}

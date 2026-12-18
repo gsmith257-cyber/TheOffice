@@ -2,9 +2,10 @@
 // record. Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/ventures.db.test.ts
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type ActionRequestId, type BusinessId, newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import type { VenturePolicy } from "../../core/ventures/triggers.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
@@ -14,6 +15,8 @@ const policy: VenturePolicy = JSON.parse(readFileSync(new URL("../../../spec/pol
 const DAY_MS = 86_400_000;
 const NOW = Date.now();
 const ago = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
+// G-18 reads the owner's limits under the owner's key; no owner row is set here.
+const ownerKey = generateKeyPairSync("ed25519").publicKey;
 // Every record the repository does not keep yet, wired to say nothing is live and nothing is missing.
 const clean: VentureSources = { launchUntested: async () => 0, liveCheckouts: async () => 0, liveCampaigns: async () => 0, liveSubscriptions: async () => 0, customersWithoutNotice: async () => 0, payingCustomers: async () => 5 };
 
@@ -28,7 +31,7 @@ before(async () => {
 		roles[title] = newId("role") as RoleId;
 		await s.admin.query("insert into role values ($1, null, $2)", [roles[title], title]);
 	}
-	v = ventures({ pool: s.control, policy, sources: clean });
+	v = ventures({ pool: s.control, policy, sources: clean, ownerKey });
 });
 after(async () => {
 	await s.drop();
@@ -358,13 +361,13 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	assert.deepEqual(t, ["launched", "commercially_closed"].map((event) => ({ event, decided_by: manager, verified_by: dir })));
 });
 
-test("03: control inserts a business only in incubating, the lifecycle's first state", async () => {
+test("03: control inserts a business only in incubating, the lifecycle's first state, and only through the funded row", async () => {
 	for (const later of ["operating", "watch", "turnaround", "winding_down", "commercially_closed", "financially_closed"]) {
 		await assert.rejects(s.control.query("insert into business (id, entity, name, state) values ($1, $2, 'Late start', $3)", [newId("business"), w.entity, later]), { code: "23514" }, later);
 	}
-	const id = newId("business") as BusinessId;
-	await s.control.query("insert into business (id, entity, name) values ($1, $2, 'Fresh start')", [id, w.entity]);
-	assert.equal(await state(id), "incubating");
+	// Migration 0041: a business control inserts commits only with its funded transition and the idea that moved into
+	// Incubate naming it, which research's incubate writes through openVenture (packages/control/research/incubate.db.test.ts).
+	await assert.rejects(s.control.query("insert into business (id, entity, name) values ($1, $2, 'Fresh start')", [newId("business"), w.entity]), { code: "23514" });
 });
 
 test("Recovery: a watch venture's director authorizes a dated experiment with a ceiling and exit thresholds, and it exits only when they are met", async () => {
@@ -419,16 +422,18 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	const con = await connector(biz);
 	for (let i = 0; i < 30; i++) await sale(con, biz, ago(59 - i));
 	const use = { purpose: "a second acquisition channel", stop_condition: "stop at a $200 loss" };
-	const at59 = await v.ownerCapital({ entity: w.entity, business: biz, use, at: ago(0) });
+	// The proposal is dated by control's clock: today, and a day later.
+	const propose = (days: number, sources: Partial<VentureSources> = clean) =>
+		ventures({ pool: s.control, policy, sources, ownerKey, now: () => ago(days) as Instant }).ownerCapital({ entity: w.entity, business: biz, by: roles.ceo as RoleId, use });
+	const at59 = await propose(0);
 	assert.equal(at59.ok, false);
 	assert.ok((at59 as { reasons: string[] }).reasons.includes("too_soon"));
-	const at60 = await v.ownerCapital({ entity: w.entity, business: biz, use, at: ago(-1) });
+	const at60 = await propose(-1);
 	assert.ok(!(at60 as { reasons: string[] }).reasons.includes("too_soon"));
 	// Without a record of unrelated paying customers, the proposal is refused.
-	const bare = ventures({ pool: s.control, policy });
-	assert.ok(((await bare.ownerCapital({ entity: w.entity, business: biz, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("record_missing"));
+	assert.ok(((await propose(-1, {})) as { reasons: string[] }).reasons.includes("record_missing"));
 	// A compliance case not yet decided is an open issue, referred or not.
-	const issue = async () => ((await v.ownerCapital({ entity: w.entity, business: biz, use, at: ago(-1) })) as { reasons: string[] }).reasons.includes("open_issue");
+	const issue = async () => ((await propose(-1)) as { reasons: string[] }).reasons.includes("open_issue");
 	assert.equal(await issue(), false);
 	const kase = newId("compliance_case");
 	await s.admin.query("insert into compliance_case (id, business, state) values ($1, $2, 'referred')", [kase, biz]);

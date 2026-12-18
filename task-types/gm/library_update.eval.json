@@ -1,0 +1,64 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the venture moved to the newest approved version",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000001",
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"from": "1.0.0",
+				"to": "1.1.0",
+				"blocks_checkout": false
+			},
+			"output": {
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"version": "1.1.0"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a move to another version does not finish the update",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000001",
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"from": "1.0.0",
+				"to": "1.1.0",
+				"blocks_checkout": false
+			},
+			"output": {
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"version": "1.0.1"
+			},
+			"accepted": false
+		},
+		{
+			"name": "a withdrawn legal document with no successor waits for one",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000001",
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"from": "1.0.0",
+				"blocks_checkout": true
+			},
+			"output": {
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"version": "1.0.0"
+			},
+			"accepted": false
+		},
+		{
+			"name": "a move to a version approved since the task opened finishes it",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000001",
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"from": "1.0.0",
+				"to": "1.1.0",
+				"blocks_checkout": false
+			},
+			"output": {
+				"item": "lib_01JF6Q3M8V0000000000000001",
+				"version": "1.2.0"
+			},
+			"accepted": true
+		}
+	]
+}

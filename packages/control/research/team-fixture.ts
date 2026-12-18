@@ -7,8 +7,8 @@ import { type IdeaId, newId, type PolicyVersionId, type RoleId, type SimulationR
 import type { Instant } from "../../core/treasury/keys.ts";
 import { caseState, tx as caseTx, decideCase, type Outcome, referCase, reopenCase } from "../compliance/cases.ts";
 import type { Scratch, World } from "../treasury/fixture.ts";
-import { type Ctx, moveIdea, type ResearchPolicy } from "./research.ts";
-import { fileModelRecord, fileSimulationReport, type Holdbacks, submitSimulation } from "./team.ts";
+import { costRecord, type Ctx, moveIdea, type ResearchPolicy } from "./research.ts";
+import { fileModelRecord, fileSimulationReport, type Holdbacks, overrideBudget, submitSimulation } from "./team.ts";
 
 export const operating: ResearchPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 export const holdbacks: Holdbacks = JSON.parse(readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8")).holdbacks;
@@ -103,10 +103,18 @@ export const digestModel = (idea: IdeaId, change: (m: any) => void = () => {}) =
 		test: { hypothesis: "buyers pay $49 a month for at most $30 of acquisition each", metric: "paid_acquisition", good_cac_cents: 3000, bad_cac_cents: 9000, pass_at_least: 6, spend_ceiling_cents: 28000, window_days: 60, refund_policy: "full refund within 30 days" },
 		downside: { max_loss_cents: 28000, wind_down_cents: 2000, notes: "the low case loses the test spend" },
 		sensitive: ["cac_cents", "monthly_churn_bps"],
+		launch_cost: { stack_cents: 15000, basis: "the provisioning example's commitments to the forecast horizon" },
 	};
 	change(m);
 	return m;
 };
+
+// G-84: the CEO's override of the launch cost of the idea's current record, at Screen, Model or Simulate, for tests
+// about other rules whose worlds hold no cash.
+export async function afford(s: Scratch, t: Team, idea: IdeaId, at: Instant): Promise<void> {
+	const record = await costRecord(s.control, (await s.admin.query("select id, stage, card_key from idea where id = $1", [idea])).rows[0]);
+	ok(await overrideBudget(s.control, t.ceo, { idea, record: record!, up_to_cents: 100_000_000, reason: "a fixture world with no cash" }, at));
+}
 
 // A result that passes the launch Simulate rule against the digest's loss cap.
 export const PASSING = { mean_net: -20, p10_net: -150, p50_net: -10, p90_net: 90, p_break_even: 0.4, p_signal: 0.72, expected_loss: -97.5, mean_held: 40 };
@@ -121,23 +129,38 @@ export async function fail(s: Scratch, run: SimulationRunId, failure = "crashed"
 	await s.admin.query("update simulation_run set state = 'failed', failure = $2, finished_at = now() where id = $1", [run, failure]);
 }
 
-// Take an idea in Model through Simulate: a model record whose test has the fields given, a base run and its rerun with
-// the result given, and the report. Returns whether the report passed.
-export async function simulated(s: Scratch, t: Team, idea: IdeaId, at: Instant, x: { test?: object; result?: object; replaces?: string; lead?: Ctx } = {}): Promise<boolean> {
+// Take an idea in Model through Simulate: a model record whose test and stack have the values given, a base run and its
+// rerun with the result given, and the report. Returns whether the report passed. The CEO overrides the record's launch
+// cost unless `afford` is false.
+export async function simulated(
+	s: Scratch,
+	t: Team,
+	idea: IdeaId,
+	at: Instant,
+	x: { test?: object; stack_cents?: number; afford?: boolean; result?: object; replaces?: string; lead?: Ctx } = {},
+): Promise<boolean> {
 	const model = ok(
 		await fileModelRecord(
 			s.control,
 			t.quant,
 			digestModel(idea, (m) => {
 				Object.assign(m.test, x.test);
+				if (x.stack_cents !== undefined) m.launch_cost.stack_cents = x.stack_cents;
 				if (x.replaces) m.replaces = x.replaces;
 			}),
 			at,
 		),
 	);
+	if (x.afford !== false) await afford(s, t, idea, at);
 	ok(await moveIdea(s.control, x.lead ?? t.lead, operating, { idea, to: "simulate" }));
+	return simulate(s, t, idea, model, at, x.result);
+}
+
+// Simulate an idea's model record while the idea is in Simulate: a base run and its rerun with the result given, and the
+// report. Returns whether the report passed.
+export async function simulate(s: Scratch, t: Team, idea: IdeaId, model: string, at: Instant, result: object = PASSING): Promise<boolean> {
 	const base = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "base" }, at)).run;
 	const rerun = ok(await submitSimulation(s.control, t.sims, operating, holdbacks, { idea, model: model as never, kind: "rerun", of: base }, at)).run;
-	for (const r of [base, rerun]) await finish(s, r, x.result ?? PASSING);
+	for (const r of [base, rerun]) await finish(s, r, result);
 	return ok(await fileSimulationReport(s.control, t.sims, operating, { idea, model, base_run: base, rerun, sensitivity: [], most_sensitive: "cac_cents", notes: "base and rerun match" }, at)).passes;
 }

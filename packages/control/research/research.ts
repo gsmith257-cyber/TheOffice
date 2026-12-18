@@ -8,6 +8,7 @@ import type pg from "pg";
 import { type BusinessId, type ExperimentId, type ForecastId, type IdeaId, type LegalEntityId, type ModelRecordId, newId, parseId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { CeilingKey, EventKey, Instant } from "../../core/treasury/keys.ts";
 import { within } from "../treasury/treasury.ts";
+import { withinBudget } from "./constraints.ts";
 import { archiveReason, cut, designOf, digestOf, type Line, type Memo, type MemoReason, OPERABILITY, parseMemo, text } from "./memo.ts";
 import { type Design, hasPower, MAX_SALES, type Metric, ratesBps } from "./power.ts";
 
@@ -60,7 +61,9 @@ export type Reason =
 	| "unknown_experiment"
 	| "already_graded"
 	| "test_changed"
-	| "base_run_exists";
+	| "base_run_exists"
+	| "over_budget"
+	| "no_launch_cost";
 export type Result<T, R extends string = Reason> = { ok: true; value: T } | { ok: false; reason: R; field: string | null };
 
 export class Refusal<R extends string = Reason> extends Error {
@@ -100,10 +103,11 @@ export async function append(c: Db, ctx: Ctx, type: string, business: BusinessId
 	return r.rows[0].id;
 }
 
-// The acting role's title must be one of these. Roles carry no entity, so the title is the whole check.
-export async function actingAs(c: Db, ctx: Ctx, titles: readonly string[]): Promise<void> {
+// The acting role's title, refused unless it is one of these. Roles carry no entity, so the title is the whole check.
+export async function actingAs(c: Db, ctx: Ctx, titles: readonly string[]): Promise<string> {
 	const r = await c.query("select name from role where id = $1", [ctx.role]);
 	if (!titles.includes(r.rows[0]?.name)) throw new Refusal("not_permitted", ctx.role);
+	return r.rows[0].name;
 }
 
 // The Controller's archive: a forecast is written once, in the transaction that makes it.
@@ -115,16 +119,17 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 }
 
 // G-40: each stage's work-in-progress limit, and what it counts (docs/spec/14-operating-loop.md#scheduling-and-usage):
-// ideas in Screen and Model, and experiments registered for ideas in Test. Nothing records an experiment's result yet,
-// so an experiment counts until its idea leaves Test. A new idea or experiment enters a full stage only when another
-// leaves it.
-const IN_STAGE = {
+// ideas in Screen and Model, experiments registered for ideas in Test, and live pilots, the incubating ventures, which
+// the capital memo counts too. Nothing records an experiment's result yet, so an experiment counts until its idea
+// leaves Test. A new idea, experiment or venture enters a full stage only when another leaves it.
+export const IN_STAGE = {
 	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
 	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
 	test: "select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'",
+	live_pilots: "select count(*)::int as n from business where entity = $1 and state = 'incubating' and not research",
 } as const;
 type Limited = keyof typeof IN_STAGE;
-async function room(c: Db, entity: LegalEntityId, stage: Limited, policy: ResearchPolicy): Promise<void> {
+export async function room(c: Db, entity: LegalEntityId, stage: Limited, policy: ResearchPolicy): Promise<void> {
 	const r = await c.query(IN_STAGE[stage], [entity]);
 	if (r.rows[0].n >= policy.loop.wip[stage]) throw new Refusal("stage_full", stage);
 }
@@ -135,17 +140,38 @@ function screened(m: { owner_minutes_per_month: number }, policy: ResearchPolicy
 	if (m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month) throw new Refusal("owner_minutes_over_limit", "owner_minutes_per_month");
 }
 
-type Pack = { launch_constraints: { passes: boolean; excluded_category: string }; owner_minutes_per_month: number; operability: Record<Line, { answer: "yes" | "no" | "open" }> };
+type Pack = {
+	launch_constraints: { passes: boolean; excluded_category: string };
+	owner_minutes_per_month: number;
+	operability: Record<Line, { answer: "yes" | "no" | "open" }>;
+	launch_cost: { first_test_cents: number; stack_cents: number };
+};
+
+// An idea's latest evidence pack.
+async function latestPack(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: string; pack: Pack } | undefined> {
+	return (await c.query("select p.id, p.pack from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [idea])).rows[0];
+}
+
+// G-84: the record an idea's launch cost comes from in Screen, Model or Simulate, which a CEO's override names: at
+// Screen a card idea's latest evidence pack or a memo idea's own memo (the idea, since a memo never changes), and
+// after it the latest model record, whose test a registration takes.
+export async function costRecord(c: Db | pg.Pool, idea: Pick<IdeaRow, "id" | "stage" | "card_key">): Promise<string | null> {
+	if (idea.stage === "model" || idea.stage === "simulate") return (await latestModel(c, idea.id))?.id ?? null;
+	return idea.card_key === null ? idea.id : ((await latestPack(c, idea.id))?.id ?? null);
+}
 
 // Screen's exit. A memo idea with a "no" operability line or a failed launch-constraint check never reaches Screen: the
 // import archives it. A card idea needs its latest evidence pack to pass the launch constraints in no excluded
-// category, with every operability line yes. Its pattern cards are `move`'s check.
+// category, with every operability line yes, at a launch cost within the constraints (G-84). A memo states no stack, so
+// its test's spend ceiling is the lower bound checked. Its pattern cards are `move`'s check.
 async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
-	if (idea.card_key === null) return screened(idea.facts, policy, idea.owner_minutes_override);
-	const pack: Pack | undefined = (
-		await c.query("select p.pack from evidence_pack p join event e on e.type = 'evidence_pack.filed' and e.payload ->> 'evidence_pack' = p.id where p.idea = $1 order by e.seq desc limit 1", [idea.id])
-	).rows[0]?.pack;
-	if (!pack) throw new Refusal("no_evidence_pack", idea.id);
+	if (idea.card_key === null) {
+		screened(idea.facts, policy, idea.owner_minutes_override);
+		return withinBudget(c, idea.id, idea.facts.test.spend_ceiling_cents, idea.id);
+	}
+	const latest = await latestPack(c, idea.id);
+	if (!latest) throw new Refusal("no_evidence_pack", idea.id);
+	const { pack } = latest;
 	if (pack.launch_constraints.excluded_category !== "none") throw new Refusal("excluded_category", pack.launch_constraints.excluded_category);
 	if (!pack.launch_constraints.passes) throw new Refusal("launch_constraints_failed", "launch_constraints");
 	for (const line of OPERABILITY) {
@@ -153,6 +179,9 @@ async function leavesScreen(c: Db, policy: ResearchPolicy, idea: IdeaRow): Promi
 		if (answer !== "yes") throw new Refusal(answer === "no" ? "operability_no" : "operability_open", line);
 	}
 	screened(pack, policy, idea.owner_minutes_override);
+	// A pack filed before packs stated a launch cost has none to check: it needs a new pack.
+	if (!pack.launch_cost) throw new Refusal("no_launch_cost", latest.id);
+	await withinBudget(c, idea.id, pack.launch_cost.first_test_cents + pack.launch_cost.stack_cents, latest.id);
 }
 
 // G-64: each of the idea's pattern cards reviewed in a decided compliance case on the entity's research business that
@@ -186,17 +215,23 @@ export const testDesign = (t: ModelTest): Design => ({ metric: t.metric, spend_c
 
 // An idea's latest model record, the one no record replaces, and whether a simulation report on it passed the Simulate
 // rule (null: no report yet).
-export async function latestModel(c: Db | pg.Pool, idea: IdeaId): Promise<{ id: ModelRecordId; record: { shape: string; test: ModelTest }; passes: boolean | null } | null> {
+export async function latestModel(
+	c: Db | pg.Pool,
+	idea: IdeaId,
+): Promise<{ id: ModelRecordId; record: { shape: string; test: ModelTest; launch_cost: { stack_cents: number } }; passes: boolean | null } | null> {
 	const r = await c.query("select m.id, m.record, s.passes from model_record m left join simulation_report s on s.model = m.id where m.idea = $1 and not exists (select from model_record n where n.replaces = m.id)", [idea]);
 	return r.rows[0] ?? null;
 }
 
-// Into Simulate: a model record with simulation code that no report has read yet, so an idea sent back needs a new one.
+// Into Simulate: a model record with simulation code that no report has read yet, so an idea sent back needs a new one,
+// at a launch cost within the constraints: its test's spend ceiling and its stack (G-84).
 async function modeledForSimulate(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
 	const m = await latestModel(c, idea.id);
 	if (!m) throw new Refusal("no_model_record", idea.id);
 	if (m.record.shape !== "subscription") throw new Refusal("no_simulation_code", m.record.shape);
 	if (m.passes !== null) throw new Refusal("model_already_simulated", m.id);
+	if (!m.record.launch_cost) throw new Refusal("no_launch_cost", m.id);
+	await withinBudget(c, idea.id, m.record.test.spend_ceiling_cents + m.record.launch_cost.stack_cents, m.id);
 }
 // Out of Simulate: back to Model with the report, or into Test, by registration, only with a report that passed (G-66).
 async function reported(c: Db, _policy: ResearchPolicy, idea: IdeaRow): Promise<void> {
@@ -216,7 +251,7 @@ const none = async () => {};
 const LIVE: readonly Stage[] = ["source", "screen", "model", "simulate", "test", "pitch", "incubate", "scale"];
 // The research stage table (G-40, G-66): each move's sources, the stage limit it needs room in, and its guard. Test is
 // entered only by registering an experiment, which checks Test's room itself, since every registration adds an
-// experiment there. Into Incubate is the venture lifecycle's.
+// experiment there. Into Incubate is incubate.ts's, which opens the venture.
 type Guard = (c: Db, policy: ResearchPolicy, idea: IdeaRow) => Promise<void>;
 const MOVES: Record<"screen" | "model" | "simulate" | "test" | "pitch" | "archived", readonly { from: readonly Stage[]; wip: Limited | null; guard: Guard }[]> = {
 	screen: [{ from: ["source"], wip: "screen", guard: none }],
@@ -426,6 +461,8 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
 		await room(c, ctx.entity, "test", policy);
+		// G-84: the test's spend ceiling within what the constraints allow now, or the CEO's override of its model record.
+		await withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);
 		if (idea.stage === "simulate") await move(c, ctx, policy, idea, "test", null);
 		const business = await researchBusiness(c, ctx);
 		await c.query(

@@ -3,18 +3,30 @@
 // project, and a public project is readable by any token; a project runner gets only the jobs of the projects it is
 // assigned to. It keeps projects, tokens, runners, branches, merge requests, pipelines and jobs. `reachable` says
 // whether the VM answers at all: while it says no, every request is lost (NoResponse), as from a deallocated VM.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport } from "../../executor/connector.ts";
 import { GitLabError } from "./gitlab.ts";
 
 export { GitLabError };
 
 type Token = { id: number; name: string; value: string; group: number | null; project: number | null; scopes: string[]; access_level: number; expires_at: string | null; revoked: boolean };
-type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>> };
+// PR-12e: each project also keeps its commits by sha (a digest of the tree, here) and its CI variables, a pipeline
+// names its commit, and a pipeline has one job per top-level job of its .gitlab-ci.yml, each handed the commit's files
+// and the project's variables when a runner takes it. A commit's parent is the head of its branch when it was made, or
+// of main for a new branch, so a merge request's merge commit can be compared with a release's commit.
+type Project = { id: number; path: string; namespace: number; visibility: string; archived: boolean; branches: Map<string, Record<string, string>>; commits?: Map<string, Record<string, string>>; parents?: Map<string, string>; variables?: Map<string, string>; pipelineVariables?: string; restrictVariables?: boolean };
 type Runner = { id: number; token: string; projects: number[]; locked: boolean; description: string };
-type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string };
-type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[] };
-type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null };
+// A library project's git history (build plan PR-13a): its commits by id, each branch's head, its tags, and its tag
+// protections by exact name, each with its create_access_level.
+type Repo = { commits: Map<string, Record<string, string>>; heads: Map<string, string>; tags: Map<string, string>; protectedTags: Map<string, number> };
+type Job = { id: number; project: number; pipeline: number; status: "pending" | "running" | "success" | "failed"; runner: number | null; script: string; name?: string };
+type Pipeline = { id: number; project: number; ref: string; status: string; jobs: number[]; sha?: string };
+// A tree's commit id: the same files give the same sha, as a fast-forward merge keeps the source branch's commit.
+export const shaOf = (files: Readonly<Record<string, string>>): string => createHash("sha1").update(JSON.stringify(Object.entries(files).sort(([a], [b]) => (a < b ? -1 : 1)))).digest("hex");
+const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
+// The top-level job names of a .gitlab-ci.yml; a file with none is one job.
+const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
+type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string; merged_at?: string };
 
 export class FakeGitLab implements Transport {
 	readonly version: string;
@@ -27,12 +39,19 @@ export class FakeGitLab implements Transport {
 	readonly mergeRequests: MergeRequest[] = [];
 	readonly received: Request[] = [];
 	reachable: () => boolean = () => true;
+	// The clock a merge request's merged_at reads.
+	now: () => number = () => Date.now();
 	private next = 100;
+	// The library group, its projects' git histories, and, when given, its own group access token (Maintainer, api).
+	readonly library = { id: 8, path: "library" };
+	readonly repos = new Map<number, Repo>();
 
-	constructor(o: { automationToken: string; version?: string }) {
+	constructor(o: { automationToken: string; version?: string; libraryToken?: string }) {
 		this.version = o.version ?? "17.5.2";
 		this.tokens.push({ id: this.next++, name: "automation", value: o.automationToken, group: this.group.id, project: null, scopes: ["api", "create_runner"], access_level: 50, expires_at: null, revoked: false });
+		if (o.libraryToken) this.tokens.push({ id: this.next++, name: "library", value: o.libraryToken, group: this.library.id, project: null, scopes: ["api"], access_level: 40, expires_at: null, revoked: false });
 	}
+	private groupPath = (namespace: number) => (namespace === this.library.id ? this.library.path : this.group.path);
 
 	// The executor's transport: its automation token is the request's credential.
 	async send(r: Request): Promise<unknown> {
@@ -47,7 +66,7 @@ export class FakeGitLab implements Transport {
 	}
 	private project(ref: string): Project | undefined {
 		const decoded = decodeURIComponent(ref);
-		return /^\d+$/.test(decoded) ? this.projects.get(Number(decoded)) : [...this.projects.values()].find((p) => `${this.group.path}/${p.path}` === decoded);
+		return /^\d+$/.test(decoded) ? this.projects.get(Number(decoded)) : [...this.projects.values()].find((p) => `${this.groupPath(p.namespace)}/${p.path}` === decoded);
 	}
 	// What a token may do in a project: a member's role, or a Guest's read of a public project.
 	private role(t: Token, p: Project): number {
@@ -63,7 +82,8 @@ export class FakeGitLab implements Transport {
 		if (!ok) throw new GitLabError(403, `insufficient_scope ${scope}`);
 		return p;
 	}
-	private json = (p: Project) => ({ id: p.id, path: p.path, path_with_namespace: `${this.group.path}/${p.path}`, namespace: { id: p.namespace }, visibility: p.visibility, archived: p.archived });
+	// GitLab Self-Managed's default role for pipeline variables is maintainer.
+	private json = (p: Project) => ({ id: p.id, path: p.path, path_with_namespace: `${this.groupPath(p.namespace)}/${p.path}`, namespace: { id: p.namespace }, visibility: p.visibility, archived: p.archived, ci_pipeline_variables_minimum_override_role: p.pipelineVariables ?? "maintainer", restrict_user_defined_variables: p.restrictVariables ?? false });
 
 	// The REST API, for any client: the executor, a sandbox with its project access token, or a runner.
 	async api(credential: string, method: string, path: string, query: Readonly<Record<string, string>> = {}, body: Readonly<Record<string, unknown>> | null = null): Promise<unknown> {
@@ -78,6 +98,8 @@ export class FakeGitLab implements Transport {
 			if (t.group !== Number(b.namespace_id) || t.access_level < 40) throw new GitLabError(403, "forbidden");
 			if ([...this.projects.values()].some((p) => p.path === b.path)) throw new GitLabError(400, "path has already been taken");
 			const p: Project = { id: this.next++, path: String(b.path), namespace: t.group, visibility: b.visibility ?? "private", archived: false, branches: new Map([["main", { "README.md": "# project\n" }]]) };
+			p.commits = new Map([[shaOf(p.branches.get("main")!), p.branches.get("main")!]]);
+			p.variables = new Map();
 			this.projects.set(p.id, p);
 			return this.json(p);
 		}
@@ -101,6 +123,14 @@ export class FakeGitLab implements Transport {
 		if (method === "PUT" && rest === "") {
 			const p = this.visible(t, ref, "api", 40);
 			if (typeof b.visibility === "string") p.visibility = b.visibility;
+			// PR-12e: who may run a pipeline with variables. A Maintainer sets it, and once it is owner or no_one_allowed
+			// only an Owner changes it (doc/ci/variables, read 12 December 2026).
+			if (typeof b.ci_pipeline_variables_minimum_override_role === "string") {
+				if (["owner", "no_one_allowed"].includes(p.pipelineVariables ?? "maintainer") && this.role(t, p) < 50) throw new GitLabError(403, "403 Forbidden");
+				p.pipelineVariables = b.ci_pipeline_variables_minimum_override_role;
+			}
+			// The role takes effect only while restrict_user_defined_variables is on (doc/api/projects.md at 17.5).
+			if (typeof b.restrict_user_defined_variables === "boolean") p.restrictVariables = b.restrict_user_defined_variables;
 			return this.json(p);
 		}
 		if (method === "POST" && rest === "/archive") {
@@ -152,11 +182,208 @@ export class FakeGitLab implements Transport {
 			const mr: MergeRequest = { iid: this.mergeRequests.filter((x) => x.project === p.id).length + 1, project: p.id, source_branch: String(b.source_branch), target_branch: String(b.target_branch), title: String(b.title), state: "opened", pipeline: null };
 			// A merge request pipeline runs the source branch's .gitlab-ci.yml, one job per file here.
 			const ci = files[".gitlab-ci.yml"];
-			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci);
+			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci, shaOf(files));
 			this.mergeRequests.push(mr);
 			return { iid: mr.iid, project_id: p.id, state: mr.state, pipeline: mr.pipeline === null ? null : { id: mr.pipeline } };
 		}
+		const tags = /^\/(repository\/tags|protected_tags)(?:\/([^/]+))?$/.exec(rest);
+		if (tags) return this.tagApi(t, ref, method, tags[1]!, tags[2] === undefined ? null : decodeURIComponent(tags[2]), b, query);
+		const read = /^\/repository\/(?:tree|files\/([^/]+)\/raw)$/.exec(rest);
+		if (read && method === "GET" && this.repos.has(this.project(ref)?.id ?? -1)) return this.libraryRead(t, ref, read[1], query);
+		return this.delivery(t, method, ref, rest, query, b);
+	}
+
+	// A library project's tree and files at a commit (doc/api/repositories.md, doc/api/repository_files.md): the tree
+	// lists each file as a blob, 20 a page unless `per_page` says otherwise (at most 100), and a file is its raw content.
+	private libraryRead(t: Token, ref: string, file: string | undefined, query: Readonly<Record<string, string>>): unknown {
+		const p = this.visible(t, ref, "read_api", 20);
+		const files = this.repos.get(p.id)!.commits.get(String(query.ref));
+		if (!files) throw new GitLabError(404, "404 Tree Not Found");
+		if (file !== undefined) {
+			const body = files[decodeURIComponent(file)];
+			if (body === undefined) throw new GitLabError(404, "404 File Not Found");
+			return body;
+		}
+		const per = Math.min(Number(query.per_page ?? 20), 100), page = Number(query.page ?? 1);
+		return Object.keys(files).sort().slice((page - 1) * per, page * per).map((path) => ({ path, name: path.split("/").pop(), type: "blob" }));
+	}
+
+	// Tags and protected tags on a library project, as GitLab answers them (doc/api/tags.md, doc/api/protected_tags.md and
+	// doc/user/project/protected_tags.md): an existing name is never created again; a protected tag is deleted only by a
+	// Maintainer its create_access_level admits, so never under level 0; unprotecting one takes a Maintainer.
+	// The protected-tag list is paginated, 20 a page unless `per_page` says otherwise (at most 100), and one protection
+	// is read by its name.
+	private tagApi(t: Token, ref: string, method: string, route: string, name: string | null, b: Record<string, any>, query: Readonly<Record<string, string>>): unknown {
+		const p = this.visible(t, ref, method === "GET" ? "read_api" : "api", route === "protected_tags" ? 40 : method === "GET" ? 20 : 30);
+		const repo = this.repos.get(p.id);
+		if (!repo) throw new GitLabError(404, "404 Not Found");
+		const role = this.role(t, p);
+		const tagJson = (n: string) => ({ name: n, commit: { id: repo.tags.get(n) }, protected: repo.protectedTags.has(n) });
+		if (route === "repository/tags") {
+			if (method === "GET" && name !== null) {
+				if (!repo.tags.has(name)) throw new GitLabError(404, "404 Tag Not Found");
+				return tagJson(name);
+			}
+			if (method === "POST" && name === null) {
+				const tag = String(b.tag_name);
+				if (repo.tags.has(tag)) throw new GitLabError(400, `Tag ${tag} already exists`);
+				const level = repo.protectedTags.get(tag);
+				if (level !== undefined && (level === 0 || role < level)) throw new GitLabError(403, "You are not allowed to create this tag as it is protected.");
+				const commit = repo.commits.has(String(b.ref)) ? String(b.ref) : repo.heads.get(String(b.ref));
+				if (!commit) throw new GitLabError(400, "Target is invalid");
+				repo.tags.set(tag, commit);
+				return tagJson(tag);
+			}
+			if (method === "DELETE" && name !== null) {
+				if (!repo.tags.has(name)) throw new GitLabError(404, "404 Tag Not Found");
+				const level = repo.protectedTags.get(name);
+				if (level !== undefined && (level === 0 || role < Math.max(level, 40))) throw new GitLabError(403, "You are not allowed to delete this protected tag.");
+				repo.tags.delete(name);
+				return null;
+			}
+		} else {
+			const protection = (n: string) => ({ name: n, create_access_levels: [{ access_level: repo.protectedTags.get(n) }] });
+			if (method === "GET" && name === null) {
+				const per = Math.min(Number(query.per_page ?? 20), 100);
+				return [...repo.protectedTags.keys()].slice((Number(query.page ?? 1) - 1) * per, Number(query.page ?? 1) * per).map(protection);
+			}
+			if (method === "GET" && name !== null) {
+				if (!repo.protectedTags.has(name)) throw new GitLabError(404, "404 Not found");
+				return protection(name);
+			}
+			if (method === "POST" && name === null) {
+				const n = String(b.name);
+				if (repo.protectedTags.has(n)) throw new GitLabError(409, `Protected tag '${n}' already exists`);
+				repo.protectedTags.set(n, Number(b.create_access_level ?? 40));
+				return protection(n);
+			}
+			if (method === "DELETE" && name !== null) {
+				if (!repo.protectedTags.delete(name)) throw new GitLabError(404, "404 Not Found");
+				return null;
+			}
+		}
 		throw new GitLabError(404, "404 Not Found");
+	}
+
+	// A library project with its first commit on main, as the operator or a publishing sandbox makes it: the manifest lists
+	// no call that creates one.
+	libraryProject(slug: string, files: Record<string, string>): { id: number; commit: string } {
+		const p: Project = { id: this.next++, path: slug, namespace: this.library.id, visibility: "private", archived: false, branches: new Map() };
+		this.projects.set(p.id, p);
+		this.repos.set(p.id, { commits: new Map(), heads: new Map(), tags: new Map(), protectedTags: new Map() });
+		p.branches.set("main", { ...files });
+		return { id: p.id, commit: this.libraryCommit(p, "main", files) };
+	}
+	private libraryCommit(p: Project, branch: string, files: Record<string, string>): string {
+		const repo = this.repos.get(p.id)!;
+		const id = createHash("sha1").update(`${p.id}:${repo.commits.size}:${JSON.stringify(files)}`).digest("hex");
+		repo.commits.set(id, { ...files });
+		repo.heads.set(branch, id);
+		return id;
+	}
+
+	// `git push` of a tag, `<commit>:refs/tags/<tag>` or, with commit null, `--delete`. A protected tag is never moved
+	// by a push, and is deleted only through the UI or API.
+	pushTag(credential: string, path: string, tag: string, commit: string | null): void {
+		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
+		const t = this.token(credential);
+		const p = this.visible(t, path, "write_repository", 30);
+		const repo = this.repos.get(p.id);
+		if (!repo) throw new GitLabError(404, "404 Project Not Found");
+		const level = repo.protectedTags.get(tag);
+		if (level !== undefined && commit === null) throw new GitLabError(403, "You can only delete protected tags using the web interface.");
+		if (level !== undefined && repo.tags.has(tag)) throw new GitLabError(403, "You are not allowed to change existing tags on this project.");
+		if (level !== undefined && (level === 0 || this.role(t, p) < level)) throw new GitLabError(403, "You are not allowed to create this tag as it is protected.");
+		if (commit === null) repo.tags.delete(tag);
+		else if (repo.commits.has(commit)) repo.tags.set(tag, commit);
+		else throw new GitLabError(400, "unknown commit");
+	}
+
+	// PR-12e's routes: commits, a file at a commit, a pipeline's jobs, CI variables (Maintainer and above, as GitLab
+	// documents for project variables) and a fast-forward merge.
+	private delivery(t: Token, method: string, ref: string, rest: string, query: Readonly<Record<string, string>>, b: Record<string, any>): unknown {
+		if (method === "POST" && rest === "/repository/commits") {
+			const p = this.visible(t, ref, "api", 30);
+			const files = { ...(p.branches.get(String(b.branch)) ?? {}) };
+			for (const a of b.actions ?? []) files[String(a.file_path)] = String(a.content);
+			this.commit(p, String(b.branch), files);
+			return { id: shaOf(files) };
+		}
+		const commit = /^\/repository\/commits\/([0-9a-f]{40})$/.exec(rest);
+		if (method === "GET" && commit) {
+			const p = this.visible(t, ref, "read_api", 20);
+			if (!p.commits?.has(commit[1]!)) throw new GitLabError(404, "404 Commit Not Found");
+			const last = this.pipelines.filter((x) => x.project === p.id && x.sha === commit[1]).at(-1);
+			return { id: commit[1], last_pipeline: last ? { id: last.id, sha: last.sha, ref: last.ref, status: last.status } : null };
+		}
+		const file = /^\/repository\/files\/([^/]+)\/raw$/.exec(rest);
+		if (method === "GET" && file) {
+			const p = this.visible(t, ref, "read_api", 20);
+			const body = p.commits?.get(String(query.ref))?.[decodeURIComponent(file[1]!)];
+			if (body === undefined) throw new GitLabError(404, "404 File Not Found");
+			return body;
+		}
+		const jobs = /^\/pipelines\/(\d+)\/jobs$/.exec(rest);
+		if (method === "GET" && jobs) {
+			const p = this.visible(t, ref, "read_api", 20);
+			return this.jobs.filter((j) => j.project === p.id && j.pipeline === Number(jobs[1])).map((j) => ({ id: j.id, name: j.name, status: j.status }));
+		}
+		const variable = /^\/variables(?:\/([^/]+))?$/.exec(rest);
+		if (variable && (method === "POST" || method === "DELETE")) {
+			const p = this.visible(t, ref, "api", 40);
+			const key = method === "POST" ? String(b.key) : decodeURIComponent(variable[1]!);
+			if (method === "DELETE") {
+				if (!p.variables?.delete(key)) throw new GitLabError(404, "404 Variable Not Found");
+				return {};
+			}
+			if (p.variables?.has(key)) throw new GitLabError(400, `(${key}) has already been taken`);
+			p.variables?.set(key, String(b.value));
+			return { key, value: String(b.value) };
+		}
+		const merge = /^\/merge_requests\/(\d+)\/merge$/.exec(rest);
+		if (method === "PUT" && merge) {
+			const p = this.visible(t, ref, "api", 30);
+			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(merge[1]) && x.state === "opened");
+			if (!mr) throw new GitLabError(405, "405 Method Not Allowed");
+			// A fast-forward merge: the target branch takes the source branch's head, and GitLab creates no merge commit,
+			// so merge_commit_sha stays null and `sha` keeps the head that was merged.
+			mr.sha = shaOf(p.branches.get(mr.source_branch)!);
+			this.commit(p, mr.target_branch, { ...p.branches.get(mr.source_branch)! });
+			mr.state = "merged";
+			mr.merged_at = new Date(this.now()).toISOString();
+			return { iid: mr.iid, state: mr.state, sha: mr.sha, merge_commit_sha: null, squash_commit_sha: null, merged_at: mr.merged_at };
+		}
+		const one = /^\/merge_requests\/(\d+)$/.exec(rest);
+		if (method === "GET" && one) {
+			const p = this.visible(t, ref, "read_api", 20);
+			const mr = this.mergeRequests.find((x) => x.project === p.id && x.iid === Number(one[1]));
+			if (!mr) throw new GitLabError(404, "404 Not found");
+			const head = p.branches.get(mr.source_branch);
+			return { iid: mr.iid, state: mr.state, sha: mr.sha ?? (head ? shaOf(head) : null), merge_commit_sha: null, squash_commit_sha: null, merged_at: mr.merged_at ?? null };
+		}
+		if (method === "GET" && rest === "/repository/compare") {
+			const p = this.visible(t, ref, "read_api", 20);
+			if (!p.commits?.has(String(query.from)) || !p.commits.has(String(query.to))) throw new GitLabError(404, "404 Ref Not Found");
+			const from = this.ancestry(p, String(query.from));
+			return { commits: [...this.ancestry(p, String(query.to))].filter((c) => !from.has(c)).map((id) => ({ id })), compare_timeout: false, compare_same_ref: query.from === query.to };
+		}
+		throw new GitLabError(404, "404 Not Found");
+	}
+
+	private commit(p: Project, branch: string, files: Record<string, string>): void {
+		const sha = shaOf(files);
+		const head = p.branches.get(branch) ?? p.branches.get("main");
+		const parents = (p.parents ??= new Map());
+		if (head && shaOf(head) !== sha && !parents.has(sha) && !(p.commits?.has(sha) ?? false)) parents.set(sha, shaOf(head));
+		p.branches.set(branch, files);
+		(p.commits ??= new Map()).set(sha, { ...files });
+	}
+
+	// A commit and its ancestors.
+	private ancestry(p: Project, sha: string): Set<string> {
+		const seen = new Set<string>();
+		for (let c: string | undefined = sha; c !== undefined && !seen.has(c); c = p.parents?.get(c)) seen.add(c);
+		return seen;
 	}
 
 	private mint(b: Record<string, any>, group: number | null, project: number | null) {
@@ -165,11 +392,14 @@ export class FakeGitLab implements Transport {
 		return { id: x.id, name: x.name, token: x.value, scopes: x.scopes, access_level: x.access_level, expires_at: x.expires_at };
 	}
 
-	private pipeline(project: number, ref: string, script: string): number {
-		const p: Pipeline = { id: this.next++, project, ref, status: "pending", jobs: [] };
-		const j: Job = { id: this.next++, project, pipeline: p.id, status: "pending", runner: null, script };
-		p.jobs.push(j.id);
-		this.jobs.push(j);
+	private pipeline(project: number, ref: string, script: string, sha?: string): number {
+		const p: Pipeline = { id: this.next++, project, ref, status: "pending", jobs: [], ...(sha ? { sha } : {}) };
+		const names = jobNames(script);
+		for (const name of names.length ? names : [undefined]) {
+			const j: Job = { id: this.next++, project, pipeline: p.id, status: "pending", runner: null, script, ...(name ? { name } : {}) };
+			p.jobs.push(j.id);
+			this.jobs.push(j);
+		}
 		this.pipelines.push(p);
 		return p.id;
 	}
@@ -182,8 +412,11 @@ export class FakeGitLab implements Transport {
 		if (!j) return null;
 		j.status = "running";
 		j.runner = r.id;
-		this.pipelineOf(j).status = "running";
-		return { id: j.id, token: `job-${j.id}`, project_id: j.project, script: j.script };
+		const pipe = this.pipelineOf(j);
+		pipe.status = "running";
+		const p = this.projects.get(j.project)!;
+		const files = pipe.sha ? p.commits?.get(pipe.sha) : undefined;
+		return { id: j.id, token: `job-${j.id}`, project_id: j.project, script: j.script, name: j.name ?? null, files: files ?? {}, variables: Object.fromEntries(p.variables ?? []) };
 	}
 	private finishJob(id: number, runnerToken: string, state: string) {
 		const j = this.jobs.find((x) => x.id === id);
@@ -191,7 +424,9 @@ export class FakeGitLab implements Transport {
 		if (!j || !r || j.runner !== r.id) throw new GitLabError(403, "forbidden");
 		j.status = state === "success" ? "success" : "failed";
 		const p = this.pipelineOf(j);
-		p.status = p.jobs.every((k) => this.jobs.find((x) => x.id === k)?.status === "success") ? "success" : j.status === "failed" ? "failed" : "running";
+		// A pipeline runs until its last job ends, and fails if any job failed.
+		const states = p.jobs.map((k) => this.jobs.find((x) => x.id === k)?.status);
+		p.status = states.some((s) => s === "pending" || s === "running") ? "running" : states.every((s) => s === "success") ? "success" : "failed";
 		return {};
 	}
 	private pipelineOf(j: Job): Pipeline {
@@ -208,6 +443,7 @@ export class FakeGitLab implements Transport {
 	push(credential: string, path: string, branch: string, files: Record<string, string>): void {
 		if (!this.reachable()) throw new NoResponse("gitlab: the VM does not answer");
 		const p = this.visible(this.token(credential), path, "write_repository", 30);
-		p.branches.set(branch, { ...files });
+		this.commit(p, branch, { ...files });
+		if (this.repos.has(p.id)) this.libraryCommit(p, branch, files);
 	}
 }

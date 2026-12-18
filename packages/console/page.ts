@@ -6,6 +6,8 @@ import type { StartCheck } from "../control/authority/authority.ts";
 import type { Unapproved } from "../control/treasury/treasury.ts";
 import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
+import { type Limit, LIMIT_FIELDS, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
+import type { LimitChange } from "../control/ventures/limits.ts";
 import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
@@ -124,13 +126,56 @@ ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><t
 <p class="meta" data-load-ms="${ms}">Loaded in ${ms} ms.</p>`;
 }
 
-export function batchPage(items: BatchItem[], csrf: string): Html {
+// `limits` is G-18's panel, below the items, when the console serves the owner-capital limits.
+export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
 	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
 <p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
 <dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}`;
+<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
+}
+
+// G-18's owner-capital limits on the weekly batch: each limit in force and who set it, the owner's form to set or clear
+// an override, which the passkey then signs, and every change the CEO made, newest first.
+const LIMIT_NAME: Record<LimitField, string> = { downside_limit_cents: "Downside", concentration_limit_bps: "Concentration" };
+const LIMIT_BOUNDS: Record<LimitField, string> = {
+	downside_limit_cents: "the loss in the low case of the proposal's capital memo option",
+	concentration_limit_bps: "the venture's share of committed tranche capital after the proposal, when another venture holds some",
+};
+const SETTER: Record<Limit["source"], string> = { owner: "You", ceo: "CEO", default: "Policy default" };
+export const limitValue = (field: LimitField, v: number) => (field === "downside_limit_cents" ? money(v) : `${(v / 100).toFixed(2)}%`);
+// The owner's change in a sentence, shown above the document the passkey signs: 5500 basis points read as 55%.
+export function limitSentence(field: LimitField, v: number | null): string {
+	const name = LIMIT_NAME[field].toLowerCase();
+	if (v === null) return `Clear your ${name} limit, so the CEO's value, or the launch default, applies again.`;
+	return `Set the ${name} limit to ${field === "downside_limit_cents" ? money(v) : `${v / 100}%`}.`;
+}
+export function limitsPanel(limits: Limits, changes: readonly LimitChange[], csrf: string): Html {
+	const ceo = changes.filter((c) => c.by === "ceo").reverse();
+	// A limit whose latest change of yours no longer verifies is in force for nobody until you sign it again.
+	const resign = LIMIT_FIELDS.filter((f) => limits[f].source === "owner_resign_required").map((f) => LIMIT_NAME[f].toLowerCase());
+	const which = `${resign.join(" and ")} ${resign.length === 1 ? "limit" : "limits"}`;
+	const row = (field: LimitField) => {
+		const l = limits[field];
+		const [value, setter] = l.source === "owner_resign_required" ? ["None", h`<span class="pill warn">Sign again</span>`] : [limitValue(field, l.value), h`<span class="pill${l.source === "owner" ? " ok" : ""}">${SETTER[l.source]}</span>`];
+		return h`<tr data-limit="${field}"><td><strong>${LIMIT_NAME[field]}</strong><span class="sub">${LIMIT_BOUNDS[field]}</span></td><td class="n" data-label="In force">${value}</td><td data-label="Set by">${setter}</td><td class="when" data-label="Since">${l.at ? when(l.at) : "Launch policy"}</td></tr>`;
+	};
+	const change = (c: LimitChange) =>
+		h`<tr data-change="${String(c.id)}"><td class="when" data-label="When">${when(c.at)}</td><td data-label="Limit">${LIMIT_NAME[c.field]}</td><td class="n" data-label="Value">${c.value === null ? "Cleared" : limitValue(c.field, c.value)}</td><td class="wide" data-label="Reason">${c.reason}</td></tr>`;
+	return h`${resign.length ? h`<p class="banner refused resign" role="alert">The signature on your latest change to the ${which} no longer verifies: the passkey that signed it was removed, or the signature is not yours. The CEO can propose no more owner cash until you sign the ${which} again, with a value or a clear.</p>` : ""}
+<section class="panel" aria-labelledby="limits"><h2 id="limits">Owner-capital limits</h2>
+<p class="meta">The CEO may propose more owner cash only within these. Your value overrides the CEO's. Clearing yours lets the CEO's value, or the launch default, apply again.</p>
+<div class="table-wrap"><table class="limits"><thead><tr><th scope="col">Limit</th><th scope="col">In force</th><th scope="col">Set by</th><th scope="col">Since</th></tr></thead><tbody>${row("downside_limit_cents")}${row("concentration_limit_bps")}</tbody></table></div>
+<h3>Set or clear your value</h3>
+<form method="post" action="/batch/limits/draft" class="grid">${csrfField(csrf)}
+<label>Limit<select name="field"><option value="downside_limit_cents">Downside, dollars</option><option value="concentration_limit_bps">Concentration, percent</option></select></label>
+<label>New value<input name="value" inputmode="decimal" aria-describedby="limit-clear"></label>
+<p class="sub wide" id="limit-clear">Leave the new value empty to clear yours.</p>
+<label class="wide">Reason<input name="reason" required maxlength="${LIMIT_REASON_MAX}" placeholder="why this limit, for the record"></label>
+<div class="wide"><button class="primary">Review and sign</button></div></form></section>
+<section class="panel" aria-labelledby="ceo-limits"><h2 id="ceo-limits">Limit changes by the CEO ${ceo.length ? h`<span class="pill">${ceo.length}</span>` : ""}</h2>
+${ceo.length ? h`<div class="table-wrap"><table class="limits"><thead><tr><th scope="col">When</th><th scope="col">Limit</th><th scope="col">Value</th><th scope="col">Reason</th></tr></thead><tbody>${ceo.map(change)}</tbody></table></div>` : h`<p class="empty">The CEO has changed no limit. Each change the CEO makes lands here, newest first.</p>`}</section>`;
 }
 
 // The watchdog's checks (docs/spec/14-operating-loop.md#watchdog), named as the owner reads them.
@@ -183,10 +228,12 @@ ${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.busines
 
 // The body the owner signs, shown in full. The browser asks the owner's passkey for an assertion whose challenge is
 // the SHA-256 of exactly this text, and control verifies it against the owner's enrolled passkeys.
-export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer): Html {
+// `says` is the change in a sentence, above the document, for a document a person cannot read at a glance.
+export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer, says: string | null = null): Html {
+	const sentence = says ? h`<p class="says">${says}</p>` : "";
 	if (!signer.credentials.length)
-		return h`<section class="panel sign"><h2>Sign ${what}</h2><pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
-	return h`<section class="panel sign"><h2>Sign ${what}</h2><p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
+		return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
+	return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>
 <pre class="doc">${body}</pre>${signForm(action, body, csrf, signer, "Sign with passkey")}</section>`;
 }
 

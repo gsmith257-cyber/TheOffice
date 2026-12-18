@@ -2,20 +2,23 @@
 // office_control. It opens tasks of registered types and adhoc tasks, builds the runner's request from a task's type,
 // judges each finished run's result, and moves the task type on the automation ladder per business. Each change
 // commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
-import { randomInt } from "node:crypto";
+import { type KeyObject, randomInt } from "node:crypto";
 import type pg from "pg";
-import { newId } from "../../core/ids.ts";
+import { type LegalEntityId, newId } from "../../core/ids.ts";
 import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
 import { type Priority, type Registry, type TaskType, taskClass } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
+import { RESEARCH_SKILLS, researchSection } from "../research/constraints.ts";
 
 export type Scope = { task_type: string; entity: string; business: string | null };
 export type Refusal = { ok: false; reason: string; message: string };
@@ -106,7 +109,8 @@ const rejection = (s: Scope, ref: string, by: string, reason: string | null, usa
 function recorded(x: { via: string; accepted: boolean; reason: string | null; reviewer: string | null; draw_bps: number | null }): Verdict {
 	if (x.via === "reviewer") return { via: "reviewer", accepted: x.accepted, reason: x.reason, reviewer: x.reviewer!, draw: x.draw_bps };
 	if (x.via === "sample") return { via: "sample", accepted: true, reason: null, draw: x.draw_bps! };
-	return x.via === "schema" ? { via: "schema", accepted: false, reason: x.reason ?? "" } : { via: "check", accepted: x.accepted, reason: x.reason };
+	if (x.via === "schema" || x.via === "library") return { via: x.via, accepted: false, reason: x.reason ?? "" };
+	return { via: "check", accepted: x.accepted, reason: x.reason };
 }
 
 // The venture's director, as a scalar subquery for the business that `business` names, or null for a venture in the CEO
@@ -128,8 +132,20 @@ export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: nu
 type Hit = { cap: keyof RoleCaps; role: string; day: string };
 
 // tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
-// loop's LoopConfig.tz. now: the clock, for tests.
-export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: LadderPolicy; briefingCap: number; review: Reviewer; tz: string; caps: RoleCaps; draw?: () => number; now?: () => number }) {
+// loop's LoopConfig.tz. now: the clock, for tests. ownerKey: the owner's public key, which a research run's
+// constraints read G-18's owner settings under; without it they say the limits are not recorded.
+export function taskControl(cfg: {
+	pool: pg.Pool;
+	registry: Registry;
+	policy: LadderPolicy;
+	briefingCap: number;
+	review: Reviewer;
+	tz: string;
+	caps: RoleCaps;
+	draw?: () => number;
+	now?: () => number;
+	ownerKey?: KeyObject;
+}) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const now = cfg.now ?? Date.now;
@@ -139,7 +155,16 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
 	async function sync(): Promise<Map<string, string>> {
 		const names = [...registry.types.keys(), "adhoc"];
-		await pool.query("insert into task_type (id, name, automation_level) select id, name, 'per_business' from unnest($1::text[], $2::text[]) as x(id, name) on conflict (name) do nothing", [names.map(() => newId("task_type")), names]);
+		// A type whose output the library holds carries its kind, and every type its output's report kind, which the
+		// database's G-81 check reads as the type's result.
+		const kinds = names.map((n) => registry.types.get(n)?.reusable_kind ?? null);
+		const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);
+		await pool.query(
+			`insert into task_type (id, name, automation_level, reusable_kind, result_kind) select id, name, 'per_business', kind, result from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as x(id, name, kind, result)
+			on conflict (name) do update set reusable_kind = excluded.reusable_kind, result_kind = excluded.result_kind
+			where (task_type.reusable_kind, task_type.result_kind) is distinct from (excluded.reusable_kind, excluded.result_kind)`,
+			[names.map(() => newId("task_type")), names, kinds, results],
+		);
 		return new Map((await pool.query("select id, name from task_type where name = any($1)", [names])).rows.map((r) => [r.name, r.id]));
 	}
 
@@ -344,7 +369,10 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (wrong) return wrong;
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
-		const b = compose({ fixed: [t.playbook.text, x.policy, `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
+		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
+		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
+		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);
+		const b = compose({ fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
 		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);
 		return {
 			task,
@@ -394,11 +422,23 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (r.run_entity !== r.entity) return refuse("entity_mismatch", `run ${run} was recorded under ${r.run_entity}, and its task belongs to ${r.entity ?? "no entity"}`);
 		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
 		const output = (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
+		// G-81: a result that passes its schema and is of a kind the library holds needs its search record, before any
+		// reviewer is asked.
+		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task, result: t.output.kind }) : null;
+		// G-83: an update task's result is met only once the venture records the new version, as the database's own check
+		// decides, before the task type's check.
+		const update = output !== undefined && !validate(t.output.schema, output).length ? await updateProblem(pool, r.name, r.task) : null;
+		const held = reuse ?? update;
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
 			let verdict: Verdict;
 			try {
-				verdict = output === undefined ? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` } : await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
+				verdict =
+					output === undefined
+						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
+						: held
+							? { via: "library", accepted: false, reason: held }
+							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;
@@ -450,6 +490,9 @@ export function taskControl(cfg: { pool: pg.Pool; registry: Registry; policy: La
 		if (!by) return refuse("unknown_reviewer", `${x.by} is not a role id`);
 		if (x.by === r.owner_role) return refuse("self_review", `${x.by} owns task ${x.task} and may not accept it`);
 		if (by.name !== person || (by.business !== null && by.business !== r.business)) return refuse("wrong_person", `${r.name} is accepted by the ${person}`);
+		// G-81: a person accepts a result the library holds only with the task's search record.
+		const reuse = x.accepted && t?.reusable_kind ? await reuseProblem(pool, r.entity, { run: null, task: x.task, result: t.output.kind }) : null;
+		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
 			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });

@@ -49,7 +49,13 @@ const all: Mutation[] = [
 	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
 	{ name: "a cancellation leaves its review task open", file: CONTROL, from: 'decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]', to: 'decision === "cancel" ? [s.cancel_task] : [s.review_task]' },
 	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
-	{ name: "the review task goes to the role above", file: CONTROL, from: "business: s.business, owner: s.owner_role, creator: null,", to: "business: s.business, owner: (await c.query(\"select id from role where name = 'director'\")).rows[0].id, creator: null," },
+	// `open` is a plain arrow, so the plant makes it async for its await: without that, the copy fails to load.
+	{
+		name: "the review task goes to the role above",
+		file: CONTROL,
+		from: 'const open = (reason: "renewal" | "idle", on: string) =>\n\t\t\t\t\tcfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: s.owner_role, creator: null,',
+		to: 'const open = async (reason: "renewal" | "idle", on: string) =>\n\t\t\t\t\tcfg.tasks.open({ type: REVIEW_TASK_TYPE, entity, business: s.business, owner: (await c.query("select id from role where name = \'director\'")).rows[0].id, creator: null,',
+	},
 	// Unit: a subscription idle for idle_days_before_cancel opens a cancel task.
 	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.idle_since, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.idle_since, today) > limits.idle_days_before_cancel)" },
 	{ name: "a closed cancel task reopens the next day", file: CONTROL, from: "set cancel_closed_on = $2 from task t", to: "set cancel_closed_on = null from task t" },
@@ -85,8 +91,8 @@ const all: Mutation[] = [
 	{ name: "teardown never sees a purchase decided since its last run", file: CONTROL, from: "\t\tawait advance({ plan: r.plan, at: r.at });\n\t\tconst waiting", to: "\t\tconst waiting" },
 	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
 	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business))) return refuse("not_accountable");', to: "" },
-	{ name: "a retried accept stores a second plan", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored && !stored.same) return null;" },
-	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored) return stored.id;" },
+	{ name: "a retried accept stores a second plan", file: CONTROL, from: 'if (stored) return stored.same ? { ok: true, value: stored.id } : refuse("label_taken");', to: 'if (stored && !stored.same) return refuse("label_taken");' },
+	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: 'if (stored) return stored.same ? { ok: true, value: stored.id } : refuse("label_taken");', to: "if (stored) return { ok: true, value: stored.id };" },
 	{ name: "any role starts a step", file: CONTROL, from: 'if (by !== s.owner_role) return refuse("not_accountable");\n\t\treturn { ok: true, value: { p, s, def } };', to: "return { ok: true, value: { p, s, def } };" },
 	{ name: "a refused task open stops the review", file: CONTROL, from: 'if (!t.ok) return void refused.push({ subscription: s.id, task: "renewal", reason: t.reason });', to: "if (!t.ok) throw new Error(t.reason);" },
 	// Subscriptions bought outside a plan are registered by the daily review.
@@ -113,17 +119,57 @@ const all: Mutation[] = [
 	{ name: "a step's term starts on the day it registers", file: CONTROL, from: "renewsAfter(await firstDayOf(c, sub), step.min_term_months, today)", to: "addMonths(today, termMonths(step.min_term_months))" },
 	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
 	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
+	// G-40 option (a): a venture's owner exception carries the packet its idea's latest pitch carried for that vendor.
+	{ name: "f2: a venture's plan carries another packet than its pitch's", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (false) return refuse(" },
+	{ name: "f3: only the packet is held to the pitch, not the step", file: CONTROL, from: "matches.filter((x) => isDeepStrictEqual(carried(x), carried(s)))", to: "matches.filter((x) => isDeepStrictEqual(x.packet, JSON.parse(JSON.stringify(s.packet))))" },
+	{ name: "f3: a step is the pitched partner's only by its vendor's name", file: CONTROL, from: ' || (typeof provider(x) === "string" && provider(x) === provider(s))', to: "" },
+	{ name: "f3: a venture's owner exception may cite any terms case", file: CONTROL, from: "if (!(await termsAllow(c, entity, s.packet!.terms_case)))", to: "if (false)" },
+	{ name: "f3: only one owner exception of a venture's plan is checked for its terms", file: CONTROL, from: "for (const s of exceptions)\n\t\t\t\tif (!(await termsAllow", to: "for (const s of exceptions.slice(-1))\n\t\t\t\tif (!(await termsAllow" },
+	{ name: "f3: a venture's plan holds only its first owner exception to the pitch", file: CONTROL, from: "for (const s of exceptions) {\n\t\t\t\tconst matches", to: "for (const s of exceptions.slice(0, 1)) {\n\t\t\t\tconst matches" },
+	{ name: "f2: the plan is held to the idea's earliest pitch", file: CONTROL, from: "order by p.id desc limit 1\", [business]", to: "order by p.id limit 1\", [business]" },
+	{ name: "f3: the plan is held to any venture's latest pitch", file: CONTROL, from: "where i.business = $1 order by p.id desc limit 1\", [business]", to: "where $1::text is not null order by p.id desc limit 1\", [business]" },
+	// The third verifier's findings and surviving plants, each caught by a behaviour test.
+	{ name: "f4: an owner exception must equal every pitched step it matches", file: CONTROL, from: "if (!same.length) return refuse(", to: "if (same.length < matches.length) return refuse(" },
+	{ name: "f4: an owner exception matching two pitched steps passes unchecked", file: CONTROL, from: "if (!matches.length) continue;", to: "if (matches.length !== 1) continue;" },
+	{ name: "f4: a venture's plan may carry a pitched step twice", file: CONTROL, from: "const once = same.find((x) => !carriedOnce.has(x));", to: "const once = same[0];" },
+	{ name: "f4: the compare reads only the packet, owner minutes and setup cost", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep) => JSON.parse(JSON.stringify(rest));", to: "const carried = ({ packet, owner_minutes, setup_cents }: ProvisioningStep) => JSON.parse(JSON.stringify({ packet, owner_minutes, setup_cents }));" },
+	{ name: "f4: the compare skips the step's title, role, creates and teardown", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, needs: _n, title: _t, owner_role: _r, creates: _c, teardown: _d, ...rest }: ProvisioningStep)" },
+	{ name: "f4: the compare also holds the step's needs", file: CONTROL, from: "const carried = ({ id: _, needs: _n, ...rest }: ProvisioningStep)", to: "const carried = ({ id: _, ...rest }: ProvisioningStep)" },
+	{ name: "f4: a step matches a pitched step only by its provider", file: CONTROL, from: 'x.packet?.vendor === s.packet?.vendor || (typeof provider(x) === "string" && provider(x) === provider(s))', to: 'typeof provider(x) === "string" && provider(x) === provider(s)' },
+	{ name: "f4: a retry of a stored plan is checked again for its terms", file: CONTROL, from: "const exceptions = business && !stored?.same ?", to: "const exceptions = business ?" },
+	{ name: "f4: any plan stored under the label skips the G-40 checks", file: CONTROL, from: "const exceptions = business && !stored?.same ?", to: "const exceptions = business && !stored ?" },
+	// Combine D's N4: the terms reviews are read after the chain heads' lock. The plant reads them on the pool before the
+	// transaction and answers the checks inside it from those reads.
+	{
+		name: "N4: accept reads the terms reviews before it waits for the chain heads",
+		file: CONTROL,
+		from: "const accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {",
+		to: "const early = new Map<string, boolean>();\n\t\tfor (const s of body.steps) if (s.packet?.terms_case) early.set(s.packet.terms_case, await termsAllow(pool, entity, s.packet.terms_case));\n\t\tconst accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {\n\t\t\tconst termsAllow = async (_c: unknown, _e: unknown, k: string) => early.get(k) ?? false;",
+	},
+	// Combine D2: the pitch is read after the lock too. The plant reads it on the pool before the transaction.
+	{
+		name: "N4: accept reads the pitch before it waits for the chain heads",
+		file: CONTROL,
+		from: 'const accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {\n\t\t\tconst pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =\n\t\t\t\tbusiness ? (await c.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;',
+		to: 'const pitch: { packets: Record<string, ProvisioningStep>; stack_budget_cents: string } | undefined =\n\t\t\tbusiness ? (await pool.query("select p.packets, p.stack_budget_cents from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [business])).rows[0] : undefined;\n\t\tconst accepted = await tx(async (c): Promise<Outcome<ProvisioningPlanId>> => {',
+	},
+	// The combine's join b: a venture's plan commits no more than its latest pitch set aside for the stack.
+	{ name: "join b: a venture's plan may commit more than its pitch's stack budget", file: CONTROL, from: 'if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });', to: "" },
+	{ name: "join b: a plan committing exactly the pitch's stack budget is refused", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.committed_cents >= Number(pitch.stack_budget_cents)" },
+	{ name: "join b: the pitch's stack budget holds only the plan's monthly charges", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.monthly_cents > Number(pitch.stack_budget_cents)" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the files they read.
+// The packages the tests import, with each package's node_modules linked to the original, and the files they read. The
+// terms reviews' compliance cases load the compliance checks, which load the mail connector, the executor and the
+// playbooks.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-provisioning-mutant-"));
-	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	for (const p of ["core", "db", "control", "runner", "console", "connectors", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", "runner", "console", "executor", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	for (const d of ["spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	for (const d of ["spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 

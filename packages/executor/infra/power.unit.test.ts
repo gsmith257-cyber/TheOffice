@@ -166,8 +166,10 @@ test("CI work alone since the last backup is backed up before the stop", async (
 	let busy = false;
 	const w = world({ idleMinutes: 30, busy: () => busy });
 	await w.tool.use("sandbox-a", async () => undefined);
-	// Work every 20 minutes until the day's backup runs at an idle moment, which leaves nothing unsaved.
-	while (!w.recorded.length) {
+	// Work every 20 minutes until the day's backup runs at an idle moment, which leaves nothing unsaved. The loop is
+	// bounded in virtual time: the fakes answer on promises alone, so a test timeout never fires on an endless loop.
+	const by = w.clock.now() + 26 * H;
+	while (!w.recorded.length && w.clock.now() < by) {
 		w.clock.advance(20 * 60_000);
 		await w.tool.use("sandbox-a", async () => undefined);
 		await w.tool.tick();
@@ -278,7 +280,8 @@ test("a failed backup is retried an hour later, not the next day", async () => {
 	const w = world({ idleMinutes: 30 });
 	const lease = await w.tool.acquire("sandbox-a");
 	w.azure.failCommands = true;
-	while (!w.recorded.length) {
+	const by = w.clock.now() + 26 * H;
+	while (!w.recorded.length && w.clock.now() < by) {
 		w.clock.advance(10 * 60_000);
 		await w.tool.tick();
 	}
