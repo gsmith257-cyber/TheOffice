@@ -21,7 +21,8 @@ export type ResearchPolicy = {
 	research_team: { simulation: { runs: number; cpu_seconds_max: number; min_signal_chance_bps: number } };
 };
 
-const SOURCE = /^research\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
+// A memo's path: one file directly in research/. R-01's check in memos.unit.test.ts holds research/'s files to it.
+export const SOURCE = /^research\/[A-Za-z0-9][A-Za-z0-9._-]*\.md$/;
 
 export type Stage = "source" | "screen" | "model" | "simulate" | "test" | "pitch" | "incubate" | "scale" | "archived";
 export type Reason =

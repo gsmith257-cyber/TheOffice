@@ -587,7 +587,7 @@ const all: Mutation[] = [
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
-// playbook and role skill files they read.
+// playbook, role skill and research memo files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
 	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
@@ -597,7 +597,7 @@ function copy(): string {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	for (const d of ["spec", "task-types", "playbooks", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	for (const d of ["spec", "task-types", "playbooks", "roles", "research"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 
