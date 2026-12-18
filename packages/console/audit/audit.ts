@@ -16,7 +16,8 @@ export type ChainRow = {
 	verdict: { ok: boolean; seq: number | null; reason: string | null; at: string } | null;
 };
 export type RunRow = { run: string; role: string; finished_at: string | null; sha256: string | null };
-// hold: the entity's audit hold in force, which the watchdog places on a broken chain (G-69), or null.
+// hold: an audit hold in force on the entity, which the watchdog places on a broken chain (G-69), or on the
+// portfolio, or null.
 export type AuditView = { chains: ChainRow[]; open: AuditOpen; hold: { id: string } | null; runs: RunRow[] };
 
 // The owner's read of one transcript through control: refused unless the reader may read it and gave a reason.
@@ -39,7 +40,7 @@ export async function auditView(pool: pg.Pool, entity: LegalEntityId): Promise<A
 		latest(["audit.segment_written"]),
 		latest(["audit.verified", "audit.chain_broken"]),
 		auditOpen(pool, entity),
-		pool.query(`select id from hold where class = 'audit' and scope = 'entity' and scope_ref = $1 and released_at is null order by placed_at, id limit 1`, [entity]),
+		pool.query(`select id from hold where class = 'audit' and released_at is null and (scope = 'portfolio' or scope = 'entity' and scope_ref = $1) order by placed_at, id limit 1`, [entity]),
 		pool.query(`select id, role, finished_at, transcript_sha256 from agent_run where entity = $1 order by started_at desc limit 50`, [entity]),
 	]);
 	const head = new Map(heads.rows.map((r) => [String(r.chain), { seq: Number(r.seq), hash: String(r.hash) }]));
@@ -80,7 +81,7 @@ export function auditPage(v: AuditView, csrf: string): Html {
 	const broken = v.open.broken;
 	const effects = v.open.unexplained;
 	return h`<p class="meta">The audit job anchors each chain in write-once storage and checks it every day. A break or an effect the trail does not explain stays here until it is answered.</p>
-${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. ${v.hold ? "An audit hold pauses new commitments until you release it." : "No audit hold is in force, so new commitments are not paused."}</p>` : ""}
+${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. ${v.hold ? "An audit hold pauses new commitments until you release it." : "No audit hold is in force."}</p>` : ""}
 <div class="audit-chains">${v.chains.map(chainPanel)}</div>
 <section class="panel" aria-labelledby="unexplained"><h2 id="unexplained">Unexplained effects</h2>
 ${effects.length
