@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Instant } from "../packages/core/treasury/keys.ts";
-import { offsetClock } from "./clock.ts";
+import { offsetClock, parkedSleep } from "./clock.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
 import { blame, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, scriptSteps } from "./night.ts";
 import { advance, type Driver } from "./run.ts";
@@ -88,6 +88,48 @@ test("the clock never jumps while control has a cycle in flight, even when Postg
 	};
 	await advance(d, clock.nowMs() + HOUR, new Map());
 	assert.deepEqual(log, ["cycle done", "jump"]);
+});
+
+test("work parked on a virtual sleep lets the clock jump to that sleep, and work that runs holds the clock", async () => {
+	const file = join(mkdtempSync(join(tmpdir(), "night-")), "offset");
+	const clock = offsetClock(file);
+	const start = clock.nowMs();
+	const at = (t: number) => `+${Math.round((t - start) / 60_000)}m`;
+	const log: string[] = [];
+	// A cycle that waits on a VM as power.ts until() does: it sleeps 10 virtual minutes, twice, with Postgres idle.
+	let cycle: Promise<void> | null = (async () => {
+		for (let i = 0; i < 2; i++) await clock.sleep(600_000);
+		log.push(`cycle done at ${at(clock.nowMs())}`);
+		cycle = null;
+	})();
+	let busy = false;
+	const d: Driver = {
+		clock: { ...clock, advanceTo: async (t: Instant) => (log.push(`jump to ${at(Date.parse(t))}`), clock.advanceTo(t)) },
+		procs: [],
+		cron: [],
+		maxJump: HOUR,
+		quietMs: 20_000,
+		parkMs: 100,
+		idle: idleOf({ settled: async () => cycle, idle: async () => true }),
+		// As the night's: nothing is parked while Postgres runs a statement.
+		parked: async () => (busy ? null : parkedSleep(file)),
+	};
+	await advance(d, start + HOUR, new Map());
+	assert.deepEqual(log.splice(0), ["jump to +10m", "jump to +20m", "cycle done at +20m", "jump to +60m"]);
+	// Work that runs: a sleep waits, but Postgres is busy until the cycle ends, so the clock holds until then.
+	const sleeper = clock.sleep(5 * 60_000);
+	busy = true;
+	cycle = new Promise<void>((resolve) =>
+		setTimeout(() => {
+			busy = false;
+			log.push("busy cycle done");
+			cycle = null;
+			resolve();
+		}, 400),
+	);
+	await advance(d, start + 2 * HOUR, new Map());
+	await sleeper;
+	assert.deepEqual(log, ["busy cycle done", "jump to +120m"]);
 });
 
 test("after a restore the mains start only once the reconciliation that follows it passed", async () => {

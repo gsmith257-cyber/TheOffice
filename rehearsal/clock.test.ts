@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { Instant } from "../packages/core/treasury/keys.ts";
-import { executorClock, loopClock, offsetClock, readOffset } from "./clock.ts";
+import { executorClock, loopClock, offsetClock, parkedSleep, readOffset } from "./clock.ts";
 
 const HOUR = 3_600_000;
 const iso = (t: number) => new Date(t).toISOString() as Instant;
@@ -81,4 +81,26 @@ test("two processes reading one file agree, and a jump in one wakes the other's 
 	const offset = readOffset(file) * 1000;
 	assert.ok(offset >= 2 * HOUR);
 	assert.ok(seen.lo <= offset && offset <= seen.hi, `child saw ${JSON.stringify(seen)}, file holds ${offset}`);
+});
+
+test("each process publishes its earliest sleep beside the offset, but not its repeating timers", async () => {
+	const file = offsetFile();
+	const c = offsetClock(file);
+	const stop = c.every(HOUR, () => undefined);
+	assert.equal(parkedSleep(file), null, "a repeating timer is not work parked on the clock");
+	const t = c.nowMs();
+	const woke = c.sleep(2 * HOUR);
+	const later = c.sleep(5 * HOUR);
+	const due = parkedSleep(file);
+	assert.ok(due !== null && due >= t + 2 * HOUR && due < t + 2 * HOUR + 1000, `published ${due}`);
+	await c.advanceTo(iso(t + 3 * HOUR));
+	await woke;
+	const next = parkedSleep(file);
+	assert.ok(next !== null && next >= t + 5 * HOUR && next < t + 5 * HOUR + 1000, "the next sleep is published once the first wakes");
+	await c.advanceTo(iso(t + 6 * HOUR));
+	await later;
+	assert.equal(parkedSleep(file), null, "no sleep is parked once both woke");
+	stop();
+	writeFileSync(`${file}.sleep.999999999`, "1");
+	assert.equal(parkedSleep(file), null, "a file a process that has exited left is not read");
 });

@@ -21,7 +21,7 @@ import { authority } from "../packages/control/authority/authority.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { openTreasury } from "../packages/control/treasury/treasury.ts";
 import { migrate } from "../packages/db/migrate.ts";
-import { type OffsetClock, offsetClock } from "./clock.ts";
+import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
 import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
 import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
 import { pitr, judge as restoreJudge } from "./drills/restore.ts";
@@ -98,29 +98,50 @@ export type Cron = { name: string; every: number; first?: number; run: () => Pro
 
 // `stops`: instants, ascending, the clock lands on exactly on its way, such as each cycle's planned time, so a cycle
 // whose deadline is shorter than `maxJump` runs at its time.
-export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[] };
+// `parked`: the earliest sleep a main has parked on the clock, or null while none waits or Postgres runs a statement or
+// holds a transaction. `parkMs`: how long in wall time that answer must hold, with `idle` still unanswered, before the
+// work in flight counts as only waiting on the clock.
+export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[]; parked?: () => Promise<number | null>; parkMs?: number };
 
 const iso = (t: number) => new Date(t).toISOString() as Instant;
 
-// Wait until nothing is in flight: every child alive, and `idle` true three polls in a row.
-export async function quiet(d: Driver): Promise<void> {
+// Wait until nothing is in flight: every child alive, and `idle` true three polls in a row. Returns null then. Work in
+// flight that only waits on the clock, such as a cycle whose executor call polls a VM with clock.sleep, cannot finish
+// until the clock moves: when `idle` stays unanswered while `parked` names the same future sleep for `parkMs`, quiet
+// returns that sleep's due time, and the caller jumps no further than it. Work that runs never parks: it changes
+// the sleep or keeps Postgres busy.
+export async function quiet(d: Driver): Promise<number | null> {
 	const limit = Date.now() + (d.quietMs ?? 60_000);
+	let asking: Promise<boolean> | null = null;
+	let park = null as { due: number; since: number } | null;
 	for (let calm = 0; calm < 3; ) {
 		const dead = d.procs.find((p) => p.child.exitCode !== null || p.child.signalCode !== null);
 		if (dead) throw new Error(`${dead.name} exited (${dead.child.exitCode ?? dead.child.signalCode}) during the night`);
-		calm = (await d.idle()) ? calm + 1 : 0;
+		asking ??= d.idle();
+		const answer = await Promise.race([asking, new Promise<null>((r) => setTimeout(() => r(null), 20))]);
+		if (answer === null) {
+			const due = (await d.parked?.()) ?? null;
+			if (due === null || due <= d.clock.nowMs()) park = null;
+			else if (park?.due !== due) park = { due, since: Date.now() };
+			else if (Date.now() - park.since >= (d.parkMs ?? 1000)) return due;
+		} else {
+			asking = null;
+			park = null;
+			calm = answer ? calm + 1 : 0;
+			await new Promise((r) => setTimeout(r, 20));
+		}
 		if (Date.now() > limit) throw new Error(`still busy after ${d.quietMs ?? 60_000} ms of wall time`);
-		await new Promise((r) => setTimeout(r, 20));
 	}
+	return null;
 }
 
 // Move virtual time to `target`, never more than `maxJump` at once, stopping at each cron task's due time to run it,
-// and waiting for quiet before every jump.
+// and waiting for quiet before every jump, or jumping only as far as the sleep the work in flight waits on.
 export async function advance(d: Driver, target: number, due: Map<string, number>): Promise<void> {
 	while (d.clock.nowMs() < target) {
-		await quiet(d);
+		const parked = await quiet(d);
 		const stop = d.stops?.find((t) => t > d.clock.nowMs()) ?? Infinity;
-		const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop, ...d.cron.map((c) => due.get(c.name) ?? Infinity));
+		const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop, parked ?? Infinity, ...d.cron.map((c) => due.get(c.name) ?? Infinity));
 		await d.clock.advanceTo(iso(next));
 		for (const c of d.cron)
 			if ((due.get(c.name) ?? Infinity) <= d.clock.nowMs()) {
@@ -171,6 +192,8 @@ const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.laun
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
 const MAILBOX = "support@venture.example.com";
 const NIGHT_DAYS = 21;
+// The internal GitLab's VM, which the executor's GitLab path starts, stops and backs up on the fake Azure.
+const GITLAB_VM = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
 
 // One night, from a fresh cluster to the report. Returns the exit code: 0 for a green night.
 export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
@@ -256,6 +279,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
 				entry(connector.mail, "m365-mail/client-secret", secret()),
+				// The internal GitLab's automation token, which the executor's GitLab path reads (packages/executor/main.ts
+				// GITLAB_AUTOMATION); the fake GitLab in mains/executor.ts answers this one.
+				entry("executor", "platform/gitlab-automation-token", "gitlab-token-rehearsal"),
 			]),
 		);
 		const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
@@ -269,7 +295,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, GITLAB_VM, GITLAB_LOCATION: "eastus2" },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 		};
@@ -325,6 +351,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			procs,
 			maxJump: HOUR,
 			quietMs: 180_000,
+			// A sleep a main parked on the clock counts only while Postgres is idle (power.ts until() inside runners.dispatch).
+			parked: async () => ((await admin.query(IDLE_SQL)).rows[0].busy === 0 ? parkedSleep(clockFile) : null),
 			// Every planned time of each cycle control runs that is not a minute cadence, so each runs at its time.
 			stops: [...new Set(CYCLES.filter((c) => c.scope === "entity" && c.period.every !== "minutes").flatMap((c) => plan(c, TZ, night, night + (NIGHT_DAYS + 1) * DAY).map((p) => p.planned)))].sort((a, b) => a - b),
 			cron: [

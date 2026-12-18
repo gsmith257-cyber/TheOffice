@@ -43,6 +43,10 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
 	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
 	["agents: the script replaces the briefing", "agents/scripts.ts", "prompt: `${x.prompt}\\n\\nFAKE:", "prompt: `FAKE:", "venture.test.ts"],
+	// Stage B3b round 2: the driver's jump to a sleep a main parked on the clock (the GitLab VM stall).
+	["driver: work parked on the clock never lets the clock jump", "run.ts", "else if (Date.now() - park.since >= (d.parkMs ?? 1000)) return due;", "else if (false) return due;", "night.test.ts"],
+	["driver: the clock jumps whenever a cycle is in flight, though work runs", "run.ts", "const due = (await d.parked?.()) ?? null;", "const due = d.clock.nowMs() + 60_000;", "night.test.ts"],
+	["clock: a repeating timer counts as work parked on the clock", "clock.ts", "const due = timers.find((t) => t.period === null)?.due ?? null;", "const due = timers[0]?.due ?? null;", "clock.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

@@ -1,8 +1,8 @@
 // The nightly rehearsal's compressed clock (docs/spec/14-operating-loop.md#nightly-rehearsal). Virtual time is wall time
 // plus an offset in whole seconds that only grows. The offset lives in one file, in libfaketime's relative form `+<n>s`,
 // so Postgres under LD_PRELOAD and every Node process read the same time. README.md gives the setup and its limits.
-import { existsSync, readFileSync, renameSync, watch, writeFileSync, type FSWatcher } from "node:fs";
-import { basename, dirname } from "node:path";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Clock as LoopClock } from "../packages/control/loop/store.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import type { Clock as ExecutorClock } from "../packages/executor/connector.ts";
@@ -33,6 +33,38 @@ function writeOffset(file: string, seconds: number): void {
 	renameSync(tmp, file);
 }
 
+// Each process's earliest one-shot sleep, in virtual epoch milliseconds, in `<offset>.sleep.<pid>` beside the offset; no
+// file means none. A sleep is work parked on the clock, such as power.ts until() polling a VM; an `every` registration
+// is not. The driver reads these (parkedSleep) to jump to the earliest one when every run in flight only waits on it.
+const sleepFile = (file: string, pid: number) => `${file}.sleep.${pid}`;
+
+function alive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (e) {
+		return (e as NodeJS.ErrnoException).code === "EPERM";
+	}
+}
+
+// The earliest sleep any live process has parked on the clock whose offset is `file`, or null when none waits.
+export function parkedSleep(file: string): number | null {
+	const prefix = `${basename(file)}.sleep.`;
+	let earliest: number | null = null;
+	for (const name of readdirSync(dirname(file))) {
+		const pid = Number(name.slice(prefix.length));
+		if (!name.startsWith(prefix) || !Number.isSafeInteger(pid) || !alive(pid)) continue;
+		let due: number;
+		try {
+			due = Number(readFileSync(join(dirname(file), name), "utf8"));
+		} catch {
+			continue;
+		}
+		if (Number.isFinite(due) && (earliest === null || due < earliest)) earliest = due;
+	}
+	return earliest;
+}
+
 export function offsetClock(file: string): OffsetClock {
 	if (!existsSync(file)) writeOffset(file, 0);
 	const nowMs = () => Date.now() + readOffset(file) * 1000;
@@ -41,10 +73,26 @@ export function offsetClock(file: string): OffsetClock {
 	let alarm: NodeJS.Timeout | undefined;
 	let watcher: FSWatcher | undefined;
 	let firing = Promise.resolve();
+	let published: number | null = null;
+	let cleanup = false;
+	const mine = sleepFile(file, process.pid);
+
+	// The earliest one-shot sleep, written whole by a rename, and removed when none waits or the process exits.
+	function publish(): void {
+		const due = timers.find((t) => t.period === null)?.due ?? null;
+		if (due === published) return;
+		if (!cleanup) process.once("exit", () => rmSync(mine, { force: true }));
+		cleanup = true;
+		published = due;
+		if (due === null) return rmSync(mine, { force: true });
+		writeFileSync(`${mine}.tmp`, String(due));
+		renameSync(`${mine}.tmp`, mine);
+	}
 
 	// One real timer for the earliest due time, and, while any timer waits, a watch on the offset's folder, so a jump
 	// another process makes wakes this process's sleepers too.
 	function arm(): void {
+		publish();
 		clearTimeout(alarm);
 		alarm = undefined;
 		const next = timers[0];
