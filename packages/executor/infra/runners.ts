@@ -74,8 +74,13 @@ export type Runners = ReturnType<typeof runners>;
 // The provider of a venture's runner connector, the business's vault scope that holds its runner token.
 export const RUNNER_PROVIDER = "gitlab-runner";
 
+// A venture's runner job's name: `job-` and the ULID of its business id in lower case, 30 characters. A Container Apps
+// job's name takes lower-case letters, digits and hyphens, starts with a letter and is under 32 characters, so the id's
+// `biz_` prefix cannot stay. infra/gitlab/main.json names each venture's job by the same rule.
+export const runnerJob = (business: BusinessId): string => `job-${business.slice(business.indexOf("_") + 1).toLowerCase()}`;
+
 // The poll's ventures, from the database: each business of the entity with a live runner connector. Its project's id is
-// read once from the internal GitLab by the venture's path, and its runner job is `job-<business>` in the VM's resource
+// read once from the internal GitLab by the venture's path, and its runner job is runnerJob's name in the VM's resource
 // group (infra/gitlab).
 export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; vm: string; gitlab: Send }): () => Promise<Venture[]> {
 	const projects = new Map<BusinessId, number>();
@@ -86,7 +91,7 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 		for (const { business } of (await cfg.pool.query(sql, [cfg.entity, RUNNER_PROVIDER])).rows as { business: BusinessId }[]) {
 			const project = projects.get(business) ?? ((await cfg.gitlab(calls.project(business))) as { id: number }).id;
 			projects.set(business, project);
-			out.push({ business, project, job: `${group}/providers/Microsoft.App/jobs/job-${business}` });
+			out.push({ business, project, job: `${group}/providers/Microsoft.App/jobs/${runnerJob(business)}` });
 		}
 		return out;
 	};

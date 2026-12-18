@@ -10,13 +10,14 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
-import { type LegalEntityId, newId } from "../core/ids.ts";
+import { type BusinessId, type LegalEntityId, newId } from "../core/ids.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
 import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { withInboundWrites } from "./entry.ts";
 import { run as auditRun } from "../audit/job.ts";
+import { runnerJob } from "./infra/runners.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
@@ -227,11 +228,11 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 		delete process.env.AZURE_CLIENT_ID;
 		delete process.env.IDENTITY_ENDPOINT;
 	}
-	const of = (b: string) => sent.filter((l) => l.toLowerCase().includes(b.toLowerCase()));
+	const of = (b: string) => sent.filter((l) => l.toLowerCase().includes(b.toLowerCase()) || l.includes(`/jobs/${runnerJob(b as BusinessId)}/`));
 	assert.deepEqual(of(quiet), [], "a business whose runner connector is not live is not polled");
 	// Its project, read once by its path; its pending and running CI jobs; its runner job's executions, beside the VM.
 	const project = `GET /api/v4/projects/ventures%2F${polled.toLowerCase()}`;
-	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/job-${polled}/executions`].sort());
+	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/${runnerJob(polled as BusinessId)}/executions`].sort());
 });
 
 test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
