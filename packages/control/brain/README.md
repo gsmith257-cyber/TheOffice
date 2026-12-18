@@ -69,5 +69,6 @@ BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-
 - The watchdog's G-47 check over `brain_rebuild` (PR-15a), and each scope's p95, which the worker's rebuild does not report.
 - A task that assigns each sampled or contested claim's revalidation to its scope's verifier, and the notice to the GMs whose decisions cite a contested claim: both need a task type. The cycles' outputs list the claims and the citing decisions.
 - Task scratch with its 7-day deletion.
+- An orphan call claim: if `control` stops mid-call, nothing runs the undo, so the call's claim stays on the branch, visible to its author and verifiers, until the next `open` replays and takes it off. A reviewer who verifies it in the meantime loses that verification then, since the call never committed.
 - The bundle store's production adapter: `packages/audit/store.ts`'s Azure adapter has no `bundles` container on `infra/brain`'s account yet. Control's process writes bundles to the `BRAIN_BUNDLES` directory.
 - Department members other than the lead, and `roles/research/` workers: the role table holds a title and a business, not a department, so every worker with no business reads and proposes in every department, as 09 says for launch. Adding a department to roles is a domain-model change that no build plan entry makes yet, an owner question beside a role's entity.
