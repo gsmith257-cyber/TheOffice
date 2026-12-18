@@ -18,6 +18,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "the runner leaves its child running at stop", file: "packages/runner/main.ts", from: "\t\t\tawait inFlight.catch(() => []);\n", to: "", test: "packages/runner/main.db.test.ts" },
 	{ name: "the runner takes an answer control did not sign", file: "packages/runner/main.ts", from: "if (mac.length !== want.length || !timingSafeEqual(mac, want)) return", to: "if (mac.length < 0) return", test: "packages/runner/main.db.test.ts" },
 	{ name: "the runner starts a round for every tick a clock jump fires", file: "packages/runner/main.ts", from: "\t\tif (t - last < pollMs) return;\n", to: "", test: "packages/runner/main.db.test.ts" },
+	{ name: "PR-17: the runner reads its plan usage from the signed policy version", file: "packages/runner/main.ts", from: "{ ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps }", to: "{ ...(await pool.query(\"select document from policy_version where entity = $1 order by version desc limit 1\", [env.ENTITY])).rows[0]?.document.plan_usage, p0_reserved_bps: undefined as unknown as number }", test: "packages/runner/main.db.test.ts" },
 	{ name: "the runner claims a task a run already took", file: "packages/runner/main.ts", from: 'if ((await lock.query("select from agent_run where task = $1", [req.task])).rowCount) return null;', to: "", test: "packages/runner/main.db.test.ts" },
 ];
 

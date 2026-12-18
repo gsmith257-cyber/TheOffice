@@ -23,6 +23,7 @@ import { localStore } from "./transcript.ts";
 import type { PlanUsagePolicy } from "./usage.ts";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const OPERATING = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 export type RunnerEnv = { OFFICE_ENV: Environment; DATABASE_URL: string; ENTITY: LegalEntityId };
 export type Refusal = { ok: false; reason: string; message: string };
 // What a host configures beyond the contract. Without it the runner claims nothing, and says so when it starts.
@@ -47,9 +48,9 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	const setup = deps.setup;
 	const now = () => Date.parse(deps.clock.now());
 	const scratch = mkdtempSync(join(tmpdir(), "runner-"));
-	const policyDoc = (await pool.query("select document from policy_version where entity = $1 order by version desc limit 1", [env.ENTITY])).rows[0]?.document;
-	if (!policyDoc) throw new Error(`no policy version for ${env.ENTITY}`);
-	const policy: PlanUsagePolicy = { ...policyDoc.plan_usage, p0_reserved_bps: policyDoc.p0_reserved_bps };
+	// The plan usage settings are the owner's operating policy (G-30), as control reads them; a signed policy version
+	// holds only the treasury keys (spec 14, G-08).
+	const policy: PlanUsagePolicy = { ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps };
 	const d: Deps | null = setup
 		? {
 				...setup,

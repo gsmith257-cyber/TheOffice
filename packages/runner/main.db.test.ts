@@ -24,7 +24,7 @@ import { localStore } from "./transcript.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = join(here, "../..");
-const operating = JSON.parse(readFileSync(join(repo, "spec/policy/operating.launch.json"), "utf8"));
+const treasury = JSON.parse(readFileSync(join(repo, "spec/treasury/policy.launch.json"), "utf8"));
 const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
 const registry = parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) });
 const wall = { now: () => new Date().toISOString() as Instant, every: (ms: number, tick: () => void) => ((h: NodeJS.Timeout) => () => clearInterval(h))(setInterval(tick, ms)) };
@@ -46,7 +46,9 @@ before(async () => {
 	w.gm = newId("role");
 	w.type = newId("task_type");
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [w.entity]);
-	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), w.entity, operating]);
+	// A signed policy version holds only the treasury keys (spec 14, G-08), as in production: the runner reads its plan
+	// usage settings from the operating policy file.
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), w.entity, treasury]);
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture venture', 'operating')", [w.business, w.entity]);
 	await s.admin.query("insert into role values ($1, $2, 'gm')", [w.gm, w.business]);
 	await s.admin.query("insert into task_type values ($1, 'gm.daily_review', 'L1')", [w.type]);
