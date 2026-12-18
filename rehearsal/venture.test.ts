@@ -8,8 +8,8 @@ import { SCRIPTS, scripted } from "./agents/scripts.ts";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
-import { NIGHT_REGISTRY, ROOT } from "./run.ts";
-import { BUSINESS_EVENTS_SQL, businessEvents, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { NIGHT_REGISTRY, ROOT, TZ } from "./run.ts";
+import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
 import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
 import { readFileSync } from "node:fs";
@@ -18,6 +18,25 @@ import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
 import { SCRIPT } from "./customers.ts";
 import { DAY, HOUR, QUESTIONS } from "./night.ts";
+import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
+import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
+
+// Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle. A night starts at
+// 00:30 in its zone on the weekday its run date gives it, and the cycles run on their own schedule.
+test("day 9.5: a brain.reverify expires the day 2.5 claim by day 9.5 for a night that starts on any weekday but Thursday, and day 9 runs a brain.bundle", () => {
+	const reverify = cycleNamed("brain.reverify")!;
+	const bundle = cycleNamed("brain.bundle")!;
+	const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: TZ });
+	const none: string[] = [];
+	for (let k = 0; k < 7; k++) {
+		const start = zoned(addDays("2027-01-03", k), "00:30", TZ);
+		const due = Date.parse(deadlineOf(claimReviewBy(new Date(start + 2.5 * DAY).toISOString()) as Day));
+		assert.ok(due > start + 2.5 * DAY, "the claim is current when it is proposed");
+		if (!plan(reverify, TZ, due, start + 9.5 * DAY).length) none.push(weekday.format(start));
+		assert.equal(plan(bundle, TZ, start + 9 * DAY, start + 9.5 * DAY).length, 1);
+	}
+	assert.deepEqual(none, ["Thu"]);
+});
 
 test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
 	const roles = join(ROOT, "roles");

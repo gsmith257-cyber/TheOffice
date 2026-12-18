@@ -67,6 +67,11 @@ export async function onLog(q: Query, said: (ref: string) => number, x: { entity
 	throw new Error(`no ${x.type} naming ${refs.join(" and ")} since ${x.since} (the mains' logs name it ${said(refs[0]!)} times, which is not evidence): ${why}`);
 }
 
+// The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
+// at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. That
+// run comes by day 9.5 for a night that starts on any weekday but Thursday (venture.test.ts).
+export const claimReviewBy = (proposedAt: string): string => new Date(Date.parse(proposedAt) + DAY).toISOString().slice(0, 10);
+
 export const BUSINESS_EVENTS_SQL = "select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq";
 
 // The business's event types on the log since `since`, without the agents' tool calls. The bound is the whole second,
@@ -437,9 +442,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = brain({ pool: w.control, entity: w.entity, dir: paths.dir, worker: fakeWorker(paths.dir) });
 		const at = w.now();
 		await b.open(at);
-		// Due before the second Sunday's brain.reverify (day 9.15), whose G-45 expire moves it to expired: the restore drill
-		// on day 12 stops the mains, and they stay stopped while its reconciliation finds an unexplained effect.
-		const reviewBy = w.iso(4 * DAY).slice(0, 10);
+		// Due early enough that a brain.reverify before day 9.5 expires it (claimReviewBy): the restore drill on day 12 stops
+		// the mains, and they stay stopped while its reconciliation finds an unexplained effect.
+		const reviewBy = claimReviewBy(at);
 		const p = await b.propose({ role: w.roles.ceo!, draft: { path: "portfolio/rehearsal-refunds-early.md", scope: "portfolio", title: "Refunds arrive early", description: "Refunds arrive early.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: at.slice(0, 10), confidence: "medium", review_by: reviewBy, body: "Most refund requests arrive within two days of the first charge." }, at });
 		if (!p.ok) throw new Error(`the claim was refused: ${p.reason}`);
 		claim = p.value.claim as MemoryClaimId;
@@ -448,12 +453,17 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		await b.search({ role: w.roles.ceo!, scopes: ["portfolio"], query: "refund requests first two days", limit: 5, mode: "current", at });
 		return [...(await log("claim.proposed", claim, 0, "no claim was proposed")), ...(await log("claim.transitioned", [claim, '"act": "verify"'], 0, "the claim's verify recorded nothing"))];
 	});
-	// Day 9 runs the second Sunday's brain.reverify (04:00 in the night's zone, day 9.15) and that night's brain.bundle
-	// (02:00, day 9.06): the step cites the claim's own expire and the two cycles of its day.
+	// The claim's expire comes from the first Sunday's brain.reverify (04:00 in the night's zone) after its review_by, on a
+	// day from 3.15 to 9.15 by the night's start weekday: the step cites the expire, the reverify that completed at or
+	// after it, and day 9's brain.bundle (02:00, day 9.06).
 	step(9.5, "memory review: the claim expires, and the weekly re-verification and nightly bundle run", async () => {
 		const c = need(claim, "claim");
-		const out = await log("claim.transitioned", [c, '"act": "expire"'], 9 * DAY, "G-45's expire, which brain.reverify runs first, did not expire the claim");
-		for (const cycle of ["brain.reverify", "brain.bundle"]) out.push(...(await log("cycle.completed", `"cycle": "${cycle}"`, 9 * DAY, `control ran no ${cycle} on day 9: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`)));
+		const why = (cycle: string) => `control ran no ${cycle}: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`;
+		const out = await log("claim.transitioned", [c, '"act": "expire"'], 2.5 * DAY, "G-45's expire, which brain.reverify runs first, did not expire the claim");
+		const [expired] = await w.q("select at from event where entity = $1 and type = 'claim.transitioned' and strpos(payload::text, $2) > 0 and strpos(payload::text, $3) > 0 order by at limit 1", [w.entity, c, '"act": "expire"']);
+		const since = new Date(expired!.at as string | Date).toISOString();
+		out.push(...(await onLog(w.q, w.said, { entity: w.entity, type: "cycle.completed", ref: '"cycle": "brain.reverify"', since }, `${why("brain.reverify")} after the claim's expire`)));
+		out.push(...(await log("cycle.completed", '"cycle": "brain.bundle"', 9 * DAY, `${why("brain.bundle")} on day 9`)));
 		return out;
 	});
 

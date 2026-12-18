@@ -202,7 +202,7 @@ export function portHeld(port: number, table = "/proc/net/tcp"): boolean {
 const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal", "payment_reference"] });
 export const NIGHT_REGISTRY = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
 
-const TZ = "America/Denver";
+export const TZ = "America/Denver";
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
 const MAILBOX = "support@venture.example.com";
@@ -492,10 +492,12 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				name: "day 18: the owner stops the entity",
 				at: 18 * DAY,
 				act: async () => {
-					const r = await auth.stop({ scope: { scope: "entity", entity }, owner: role.owner!, at: clock.now() });
+					// The bound is taken before the call: its event's `at` is floored to the second, and a second can end during it.
+					const since = clock.now();
+					const r = await auth.stop({ scope: { scope: "entity", entity }, owner: role.owner!, at: since });
 					if (!r.ok) throw new Error(`the stop was refused: ${JSON.stringify(r)}`);
 					stopped = { hold: String(r.value), at: clock.now() };
-					return [`hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since: stopped.at }, "the stop recorded no owner.stop"))];
+					return [`hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since }, "the stop recorded no owner.stop"))];
 				},
 			},
 			drill("stop", 19 * DAY + 10 * HOUR, async () => {
