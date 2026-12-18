@@ -1,7 +1,7 @@
 // The deploy gate (lead decision L5; docs/spec/14-operating-loop.md#nightly-rehearsal: a failed rehearsal blocks
 // deploys until it passes again). A control-plane deploy passes only when the latest completed nightly run on main
 // succeeded and tested exactly the commit being deployed. There is no override: the way past a red night is a green
-// run, started by its schedule or by workflow_dispatch. It fails closed: an API error, an answer it cannot read, no
+// one, the next scheduled night or a rerun of the red one. It fails closed: an API error, an answer it cannot read, no
 // completed night, a red night or a night on another commit all refuse.
 // The deploy step reads the runs with its own token through `gh`, so this file never handles a credential:
 //   gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&exclude_pull_requests=true&per_page=20" \
@@ -11,11 +11,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 export const RUNS_PATH = "actions/workflows/nightly.yml/runs?branch=main&exclude_pull_requests=true&per_page=20";
-// A night is the schedule's or a dispatched run; a pull request's run on the workflow file tests a branch.
-const NIGHTS = new Set(["schedule", "workflow_dispatch"]);
+// A night is a run of the daily schedule, which nightly.yml's run-name titles NIGHT_TITLE. The weekly suites' runs,
+// scheduled or dispatched, carry another title and run no night, so they never count.
+export const NIGHT_TITLE = "Nightly rehearsal";
 
 export type Decision = { pass: boolean; reason: string; run: number | null };
-type Run = { id: number; head_sha: string; head_branch: string; event: string; status: string; conclusion: string | null };
+type Run = { id: number; head_sha: string; head_branch: string; event: string; status: string; conclusion: string | null; display_title?: string };
 
 const isRun = (r: unknown): r is Run => {
 	const x = r as Run;
@@ -33,7 +34,7 @@ export function decide(answer: string, commit: string): Decision {
 	}
 	const runs = (body as { workflow_runs?: unknown }).workflow_runs;
 	if (!Array.isArray(runs) || !runs.every(isRun)) return refuse(`the Actions API answered without a list of runs: ${JSON.stringify(body).slice(0, 200)}`);
-	const night = runs.find((r) => r.head_branch === "main" && NIGHTS.has(r.event) && r.status === "completed");
+	const night = runs.find((r) => r.head_branch === "main" && r.event === "schedule" && r.display_title === NIGHT_TITLE && r.status === "completed");
 	if (!night) return refuse("no completed nightly rehearsal on main");
 	if (night.conclusion !== "success") return refuse(`the latest completed night, run ${night.id}, ended ${night.conclusion ?? "with no conclusion"}`, night.id);
 	if (night.head_sha !== commit) return refuse(`the latest green night, run ${night.id}, tested ${night.head_sha}, not ${commit}`, night.id);

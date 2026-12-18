@@ -3,17 +3,17 @@ name: nightly
 # The nightly rehearsal (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal) and the database-backed
 # mutation suites that ci.yml does not run. docs/runbooks/rehearsal.md says how to read a night and rerun a red one.
 # No secret and no write permission: the night runs on fakes, and `rehearsal/gate.ts` reads these runs with the
-# deploy job's own token.
+# deploy job's own token. Actions minutes cost the owner, so the night runs on the daily schedule only and the suites
+# on their own weekly one or by hand (lead decision L26).
 
 on:
   schedule:
     - cron: "17 3 * * *"
+    - cron: "41 4 * * 0"
   workflow_dispatch:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - "rehearsal/**"
-      - ".github/workflows/nightly.yml"
+
+# The deploy gate counts only runs with the night's title, so a suites run never opens it.
+run-name: ${{ github.event.schedule == '17 3 * * *' && 'Nightly rehearsal' || 'Mutation suites' }}
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ permissions:
 
 # A newer run waits for the running one. A night is never cancelled part way, because its report is the gate's evidence.
 concurrency:
-  group: nightly-${{ github.event.pull_request.number || github.ref }}
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -30,6 +30,7 @@ env:
 jobs:
   rehearsal:
     name: Rehearsal
+    if: github.event.schedule == '17 3 * * *'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -44,25 +45,19 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-      # The brain worker's wheels are for CPython 3.13 (packages/brain/requirements.txt).
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
-      - name: Install the brain worker's Python dependencies, Faiss among them
-        run: |
-          python -m venv .venv
-          .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
       - name: Build the rehearsal's Postgres image and print its libfaketime's sha256
         run: |
           docker build --progress=plain -t office-rehearsal-pg rehearsal/postgres
           docker run --rm --entrypoint sha256sum office-rehearsal-pg /usr/local/lib/faketime/libfaketime.so.1
-      # Idle, so the driver runs initdb, pg_ctl and pg_basebackup in it with `docker exec`. The night's folder is mounted at
-      # the same path inside, so the offset file and the cluster's folder have one name on both sides.
+      # Idle, so the driver runs initdb, pg_ctl, pg_basebackup and pg_dump in it with `docker exec`. The night's folder is
+      # mounted at the same path inside, so the offset file and the cluster's folder have one name on both sides.
       - name: Start the image idle on the host network
         run: |
           mkdir -p "$RUNNER_TEMP/night"
           docker run -d --name office-rehearsal-pg --network host -v "$RUNNER_TEMP/night:$RUNNER_TEMP/night" --entrypoint sleep office-rehearsal-pg infinity
           docker exec office-rehearsal-pg install -d -o postgres -g postgres "$RUNNER_TEMP/night/pg"
+      # The same command a night runs locally (docs/runbooks/rehearsal.md). The executor's internal port and control's
+      # are the cluster's port plus 1 and plus 2.
       - name: Run the night
         env:
           REHEARSAL_PG_EXEC: docker exec -u postgres office-rehearsal-pg
@@ -71,8 +66,6 @@ jobs:
           REHEARSAL_FAKETIME: /usr/local/lib/faketime/libfaketime.so.1
           OFFICE_CLOCK_FILE: ${{ runner.temp }}/night/offset
           REHEARSAL_OUT: ${{ github.workspace }}/rehearsal-out
-          BRAIN_PYTHON: ${{ github.workspace }}/.venv/bin/python
-          PYTHONDONTWRITEBYTECODE: "1"
           COMMIT: ${{ github.sha }}
         run: pnpm --filter @theoffice/rehearsal rehearse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -92,18 +85,33 @@ jobs:
           fi
 
   # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
-  # from minutes to hours, so they run here and not on every pull request. The caps are estimates with room to spare.
+  # from minutes to hours, so they run here and not on every pull request. A cap measured here is about five times the
+  # suite's time on the 4-core builder container, since a runner has fewer cores; the rest are estimates with room to spare.
   suites:
     name: Mutations ${{ matrix.suite }}
-    if: github.event_name != 'pull_request'
+    if: github.event.schedule == '41 4 * * 0' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # 35 plants, 142 s on 18 December 2026.
           - suite: packages/executor/mutations.ts
-            minutes: 90
+            minutes: 15
+          # 12 plants, 154 s on 18 December 2026.
+          - suite: packages/control/loop/mutations.ts
+            minutes: 15
+          # 8 plants, 45 s on 18 December 2026.
+          - suite: packages/control/brain/mutations.ts
+            minutes: 10
+          # 17 plants, 5 s on 18 December 2026.
+          - suite: packages/connectors/m365-mail/mutations.ts
+            minutes: 10
+          - suite: packages/control/tools/mutations.ts
+            minutes: 60
+          - suite: packages/control/ventures/mutations.ts
+            minutes: 60
           - suite: packages/control/accountability/mutations.ts
             minutes: 90
           - suite: packages/control/delivery/mutations.ts
