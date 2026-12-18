@@ -20,7 +20,7 @@ import { type OfferOf, postProcessorEvents, releaseHoldbacks } from "../../contr
 import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { close, hoursAfter, type Scratch, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe, fee } from "./fake.ts";
-import { backfill, openCheckout, receive } from "./receive.ts";
+import { backfill, CheckoutRefused, openCheckout, receive } from "./receive.ts";
 import { MANIFEST, PARSED, Stripe } from "./stripe.ts";
 import { fileURLToPath } from "node:url";
 import { MAIL_FREE_WRITES } from "../../executor/entry.ts";
@@ -1429,6 +1429,29 @@ for (const voidOpen of [false, true]) {
 }
 
 const OFFER = { order: "ord_chk1", name: "Fixture", amount_cents: 4900, success_url: "https://shop.example.com/ok", cancel_url: "https://shop.example.com/no" };
+
+test("G-43: a venture winding down or closed opens no checkout, refused by name before Stripe is called, and an operating one still opens", async () => {
+	const w = await world();
+	assert.match(await openCheckout(w.receiver, { ...OFFER, order: "ord_open_a" }), /^https:\/\/checkout\.stripe\.com\//, "an operating venture opens one");
+	const sent = w.fake.received.length;
+	// The state alone, past the transition trigger, which this test is not about.
+	const moveTo = async (state: string) => {
+		const c = await s.admin.connect();
+		try {
+			await c.query("begin");
+			await c.query("set local session_replication_role = replica");
+			await c.query("update business set state = $1 where id = $2", [state, w.business]);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+	};
+	for (const [state, reason] of [["winding_down", "venture_winding_down"], ["commercially_closed", "venture_closed"], ["financially_closed", "venture_closed"]] as const) {
+		await moveTo(state);
+		await assert.rejects(openCheckout(w.receiver, { ...OFFER, order: `ord_${state}` }), (e: unknown) => e instanceof CheckoutRefused && e.reason === reason, state);
+	}
+	assert.equal(w.fake.received.length, sent, "no refused checkout reached Stripe");
+});
 // Every provider.called row of the connector, the capability-free ones included.
 const calledRows = async (w: Awaited<ReturnType<typeof world>>) => Number((await s.admin.query("select count(*) from event where type = 'provider.called' and payload ->> 'connector' = $1", [w.connector])).rows[0].count);
 
