@@ -28,6 +28,7 @@ const SUITES = {
 	processordb: ["packages/connectors/processor/processor.db.test.ts"],
 	auditdb: ["packages/audit/audit.db.test.ts"],
 	auditjobdb: ["packages/audit/job.db.test.ts"],
+	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -98,6 +99,7 @@ const all: Mutation[] = [
 	m("PR-17: the public host drops Stripe's signature header", HOST, 'signature: [req.headers["stripe-signature"]].flat()[0] ?? ""', 'signature: ""', "maindb", STRIPE_HOOK),
 	m("PR-17: the executor watches every entity's mail connectors", ENTRY, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the load takes a runner connector for a provider to load", EXECUTOR, "and c.state = 'live' and c.provider <> all($2) order by c.id", "and c.state = 'live' and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
+	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", "G-25: an inbound mail's subject and body are stored through core's store redactor, so no token, card, address or phone lands in mail_message"),
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
 ];
 

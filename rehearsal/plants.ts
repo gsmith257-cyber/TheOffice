@@ -26,6 +26,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["effect.unexplained: a late record passes", "drills/unexplained.ts", "> DAY", "> 30 * DAY", "drills/drills.test.ts"],
 	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
 	["canary: a hit passes", "drills/canary.ts", "hits.map((h) => `the ${h.canary}", "hits.filter(() => false).map((h) => `the ${h.canary}", "drills/drills.test.ts"],
+	["canary: a dump's hit names no table", "drills/canary.ts", "...(tables[i] ? { table: tables[i] } : {})", "", "drills/drills.test.ts"],
+	["canary: a sender's address in mail_message asks no owner question", "drills/canary.ts", "...asked.map((s) => `owner question: ${QUESTIONS[s.question]}`)", "", "drills/drills.test.ts"],
 	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
 	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
 	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],

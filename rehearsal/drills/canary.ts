@@ -5,10 +5,16 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
+import { QUESTIONS } from "../night.ts";
 import { type DrillResult, judged } from "./drill.ts";
 
 export type Canaries = { token: string; card: string; email: string; phone: string };
-export type Hit = { canary: keyof Canaries; source: string; line: number };
+// `table` is the table a database dump's line is a row of.
+export type Hit = { canary: keyof Canaries; source: string; line: number; table?: string };
+
+// Where the spec itself stores a canary, and the owner question that asks whether G-25 allows it. The drill still
+// fails on such a hit; its failure names the question.
+const SPEC_STORED: readonly { canary: keyof Canaries; table: string; question: keyof typeof QUESTIONS }[] = [{ canary: "email", table: "mail_message", question: "mail-sender" }];
 
 // A Luhn-valid test card number with a random body, so the redactor's card rule must see it as a card.
 function card(): string {
@@ -37,10 +43,17 @@ function forms(c: Canaries): [keyof Canaries, RegExp][] {
 	];
 }
 
+// In a pg_dump, each row's line follows its table's `COPY public.<table> (` line, up to the `\.` that ends the data.
 export function scanText(c: Canaries, source: string, text: string): Hit[] {
 	const hits: Hit[] = [];
 	const lines = text.split("\n");
-	for (const [name, re] of forms(c)) lines.forEach((l, i) => re.test(l) && hits.push({ canary: name, source, line: i + 1 }));
+	let table: string | undefined;
+	const tables = lines.map((l) => {
+		if (l === "\\.") table = undefined;
+		else table = /^COPY public\.(\w+) \(/.exec(l)?.[1] ?? table;
+		return table;
+	});
+	for (const [name, re] of forms(c)) lines.forEach((l, i) => re.test(l) && hits.push({ canary: name, source, line: i + 1, ...(tables[i] ? { table: tables[i] } : {}) }));
 	return hits;
 }
 
@@ -59,9 +72,10 @@ export function scanTree(c: Canaries, dir: string): Hit[] {
 }
 
 export function judge(scanned: string[], hits: Hit[]): DrillResult {
+	const asked = SPEC_STORED.filter((s) => hits.some((h) => h.canary === s.canary && h.table === s.table));
 	return judged(
 		"canary",
-		hits.map((h) => `the ${h.canary} canary is in ${h.source} at line ${h.line}`),
+		[...hits.map((h) => `the ${h.canary} canary is in ${h.source} at line ${h.line}${h.table ? ` (${h.table})` : ""}`), ...asked.map((s) => `owner question: ${QUESTIONS[s.question]}`)],
 		scanned.map((s) => `scanned ${s}`),
 	);
 }
