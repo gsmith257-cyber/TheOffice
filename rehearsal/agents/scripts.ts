@@ -18,6 +18,34 @@ export const SCRIPTS: Readonly<Record<string, (r: Request) => Step[]>> = {
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "research.ranking", body: { week: taskInput(r.prompt).week, ranking: ideas(r.prompt), registrations: [], archived: [] } } },
 	],
+	// The GM's daily review (venture.daily_review): the business's state as control gave it, and nothing to change.
+	"gm.daily_review": (r) => {
+		const i = taskInput(r.prompt);
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "report", input: { kind: "venture.daily_report", body: { state: i.state, feed_as_of: `${String(i.day)}T00:00:00Z`, metric_changes: [], exceptions: [], tasks_planned: [], hires: [], retirements: [], staffing_requests: [], decisions_requested: [], key_results: [] } } },
+		];
+	},
+	// The CEO's weekly capital review (capital.weekly_review): the memo starts from the treasury review control named.
+	"ceo.capital_review": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "capital.memo", body: { treasury_review: taskInput(r.prompt).treasury_review, ranking: [], limit_changes: [], memo: "No option changes this week: the night holds cash." } } },
+	],
+	// The Controller's monthly close (close.monthly): the month's package, with nothing left in suspense.
+	"controller.monthly_close": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "close.package", body: { period: taskInput(r.prompt).period, package: "The month's trial balance and reconciliations, as the night's ledger holds them.", open_items: [] } } },
+	],
+	// The independent reviewer's monthly scoring (scoring.monthly): no archived forecast has an outcome yet.
+	"reviewer.monthly_scoring": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "scoring.monthly", body: { month: taskInput(r.prompt).month, forecast_scores: [] } } },
+	],
+	// The Controller's P0 task on an unexplained effect: the dashboard charge, made by a person outside the trail.
+	"controller.unexplained_effect": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "effect.explained", body: { ref: taskInput(r.prompt).ref, cause: "a charge made by hand in the processor's dashboard, outside the trail", evidence: `the effect.unexplained event for ${String(taskInput(r.prompt).ref)}`, owner_told: true } } },
+	],
 };
 
 export function scripted<T>(r: T): T {
