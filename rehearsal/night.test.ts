@@ -1,0 +1,111 @@
+// The night's composition with stand-ins: a step passes only on its event-log row, never on a main's log; a failure
+// names what control lacks; the script acts on its days and checks later; the clock never jumps while control has a
+// cycle in flight; and after a restore the mains start only once the reconciliation that follows it passed.
+import assert from "node:assert/strict";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import type { Instant } from "../packages/core/treasury/keys.ts";
+import { offsetClock } from "./clock.ts";
+import type { RestoreRecord } from "./drills/restore.ts";
+import { blame, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, scriptSteps } from "./night.ts";
+import { advance, type Driver } from "./run.ts";
+
+const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
+
+test("a step passes on its event-log row and fails without one, whatever the mains' logs say", async () => {
+	const rows: Record<string, unknown>[] = [];
+	const asked: unknown[][] = [];
+	const ctx: Ctx = { q: async (_sql, args) => (asked.push(args), rows), entity: "ent_a", findings: () => FINDINGS, said: () => 3 };
+	const x = { type: "obligation.opened", ref: "ch_a", since: "2027-01-04T00:30:00.000Z", needs: ["cycle reconcile.daily"] as const };
+	await assert.rejects(evidence(ctx, x), /no obligation\.opened naming ch_a .*name it 3 times, which is not evidence\): B1 cycle reconcile\.daily: no code runs/);
+	rows.push({ ev: "accounting:7 evt_a" });
+	assert.deepEqual(await evidence(ctx, x), ["accounting:7 evt_a"]);
+	assert.deepEqual(asked[0], ["ent_a", "obligation.opened", "2027-01-04T00:30:00.000Z", "ch_a"]);
+});
+
+test("a failure names stage B1's finding, a need outside control, or a defect", () => {
+	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "B1 cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
+	assert.match(blame(["route signup", "cycle venture.daily_review"], FINDINGS), /^not B1's, route signup: no public route/);
+	assert.equal(blame(["cycle processor.backfill"], FINDINGS), "a defect: control lacks none of cycle processor.backfill");
+});
+
+test("the script acts on its day at the fakes and checks a day and ten hours later, on the charge the customer made", async () => {
+	const done: string[] = [];
+	const fakes = {
+		pay: async (n: number, order: string) => (done.push(`pay ${n} ${order}`), "ch_a"),
+		dispute: async (c: string) => done.push(`dispute ${c}`),
+		mail: async (from: string, subject: string) => (done.push(`mail ${from} ${subject}`), "msg-a"),
+	};
+	const seen: unknown[][] = [];
+	const ctx: Ctx = { q: async (_s, args) => (seen.push(args), [{ ev: "accounting:1 evt_b" }]), entity: "ent_a", findings: () => [], said: () => 0 };
+	const steps = scriptSteps(ctx, fakes, (t) => new Date(t).toISOString(), [
+		{ day: 4, customer: "cus-a", act: { kind: "pay", amount_cents: 2900 } },
+		{ day: 7, customer: "cus-a", act: { kind: "dispute" } },
+	]);
+	assert.deepEqual(
+		steps.map((s) => [s.name, s.at / HOUR]),
+		[
+			["day 4: cus-a pays 2900", 96],
+			["day 4: cus-a pays 2900, recorded", 130],
+			["day 7: cus-a disputes the charge", 168],
+			["day 7: cus-a dispute opens a case, recorded", 202],
+		],
+	);
+	for (const s of [...steps].sort((a, b) => a.at - b.at)) await s.act();
+	assert.deepEqual(done, ["pay 2900 ord-cus-a-4", "dispute ch_a"]);
+	assert.deepEqual(
+		seen.map((a) => [a[1], a[2], a[3]]),
+		[
+			["obligation.opened", new Date(96 * HOUR).toISOString(), "ch_a"],
+			["case.opened", new Date(168 * HOUR).toISOString(), "ch_a"],
+		],
+	);
+});
+
+test("every cycle on time: completed runs are the evidence and a missed run fails the step", () => {
+	assert.deepEqual(cyclesOnTime([{ cycle: "processor.backfill", type: "cycle.completed", n: 21 }]), { evidence: ["processor.backfill completed 21"], failures: [] });
+	assert.deepEqual(cyclesOnTime([{ cycle: "runners.dispatch", type: "cycle.missed", n: 2 }]).failures, ["runners.dispatch missed 2"]);
+});
+
+test("the clock never jumps while control has a cycle in flight, even when Postgres is idle", async () => {
+	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "night-")), "offset"));
+	const log: string[] = [];
+	let cycle: Promise<void> | null = new Promise<void>((resolve) =>
+		setTimeout(() => {
+			log.push("cycle done");
+			cycle = null;
+			resolve();
+		}, 200),
+	);
+	const d: Driver = {
+		clock: { ...clock, advanceTo: async (t: Instant) => (log.push("jump"), clock.advanceTo(t)) },
+		procs: [],
+		cron: [],
+		maxJump: HOUR,
+		idle: idleOf({ settled: async () => cycle, idle: async () => true }),
+	};
+	await advance(d, clock.nowMs() + HOUR, new Map());
+	assert.deepEqual(log, ["cycle done", "jump"]);
+});
+
+test("after a restore the mains start only once the reconciliation that follows it passed", async () => {
+	const record: RestoreRecord = { target: "2027-01-13T00:30:01.000Z", anchored: { general: 2 }, lost: [], after: [], job: [{ type: "audit.restored" }], frozen: false };
+	const order: string[] = [];
+	const steps = (reconciled: Record<string, unknown>[]): RestoreSteps => ({
+		stopMains: async () => void order.push("stop"),
+		recover: async () => (order.push("recover"), record),
+		reconcile: async () => (order.push("reconcile"), reconciled),
+		startMains: async () => void order.push("start"),
+	});
+	const ok = await restoreInOrder(steps([{ type: "audit.feed_gap" }, { type: "audit.reconciled", matched: 3 }]));
+	assert.deepEqual(order.splice(0), ["stop", "recover", "reconcile", "start"]);
+	assert.deepEqual(restartFailures(ok), []);
+	const unexplained = await restoreInOrder(steps([{ type: "effect.unexplained", ref: "ch_b" }, { type: "audit.reconciled", matched: 3 }]));
+	assert.deepEqual(order.splice(0), ["stop", "recover", "reconcile"], "an unexplained effect keeps the mains stopped");
+	assert.match(restartFailures(unexplained).join(), /the mains stay stopped: .*ch_b/);
+	const frozen = await restoreInOrder({ ...steps([]), recover: async () => (order.push("recover"), { ...record, frozen: true }) });
+	assert.deepEqual(order.splice(0), ["stop", "recover"], "a restore that left writes frozen reconciles nothing and starts nothing");
+	assert.match(restartFailures(frozen).join(), /could not run under the freeze/);
+});

@@ -1,42 +1,55 @@
 // The nightly rehearsal's driver (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal). It starts the
-// process mains as child processes on one Postgres and one offset clock, runs the audit job as a cron would, walks the
-// script and the drills in virtual time, and writes the night's report. It jumps the clock only when nothing is in
-// flight: every child is alive and Postgres has no statement running and no transaction open.
+// process mains (rehearsal/mains/) as child processes on one Postgres and one offset clock, runs the audit job as a
+// cron would, walks the script and the drills in virtual time, and writes the night's report. It jumps the clock only
+// when nothing is in flight: every child is alive, control has no cycle in flight, and Postgres has no statement
+// running and no transaction open.
 //   node rehearsal/run.ts       (env: REHEARSAL_PG_EXEC, REHEARSAL_PG_DIR, REHEARSAL_PG_PORT, REHEARSAL_FAKETIME, COMMIT,
-//                                OFFICE_CLOCK_FILE, REHEARSAL_OUT, BRAIN_PYTHON; .github/workflows/nightly.yml sets each)
-import { type ChildProcess, spawn } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+//                                OFFICE_CLOCK_FILE, REHEARSAL_OUT; .github/workflows/nightly.yml sets each)
+// The executor's internal port is REHEARSAL_PG_PORT + 1 and control's is + 2. Keys, the vault, the audit store and the
+// runner's files are made at run time beside OFFICE_CLOCK_FILE, in work/, and never go into REHEARSAL_OUT.
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { storeFor } from "../packages/audit/job.ts";
+import { newId } from "../packages/core/ids.ts";
+import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
-import type { OffsetClock } from "./clock.ts";
-import type { Step } from "./report.ts";
+import { authority } from "../packages/control/authority/authority.ts";
+import { addDays, CYCLES, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
+import { openTreasury } from "../packages/control/treasury/treasury.ts";
+import { migrate } from "../packages/db/migrate.ts";
+import { type OffsetClock, offsetClock } from "./clock.ts";
+import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
+import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
+import { pitr, judge as restoreJudge } from "./drills/restore.ts";
+import { called, judge as stopJudge } from "./drills/stop.ts";
+import { recorded as tamperRecorded, tamper, judge as tamperJudge } from "./drills/tamper.ts";
+import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./drills/unexplained.ts";
+import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
+import { auditJob } from "./job.ts";
+import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
+import { cluster } from "./postgres.ts";
+import { type Step, writeReport } from "./report.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-// Each process the night starts, by the lane whose main it is. None is on this branch until the combine.
-export const MAINS = {
-	executor: { file: "packages/executor/main.ts", lane: "A" },
-	control: { file: "packages/control/loop/main.ts", lane: "C" },
-	runner: { file: "packages/runner/main.ts", lane: "D" },
-} as const;
+// The night's mains: thin wrappers that build the fakes and call each production start (lead decision L23).
+export const MAINS = { executor: "rehearsal/mains/executor.ts", control: "rehearsal/mains/control.ts", runner: "rehearsal/mains/runner.ts" } as const;
 
-export function missingMains(root: string, mains: Readonly<Record<string, { file: string; lane: string }>> = MAINS): string[] {
-	return Object.entries(mains)
-		.filter(([, m]) => !existsSync(join(root, m.file)))
-		.map(([name, m]) => `the night needs the ${name} main at ${m.file}, lane ${m.lane}'s, which is not in this tree; it lands at the combine`);
-}
+export type Proc = { name: string; child: ChildProcess; ready: string; stop(): Promise<void>; ask(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
 
-export type Proc = { name: string; child: ChildProcess; stop(): Promise<void> };
-
-// Start a main as a child process. It is ready at its first line of output; its output goes to logs/<name>.log. A main
-// that exits before it is ready, or that stays silent for `readyMs`, fails the night.
-export function startMain(o: { name: string; file: string; env: Record<string, string>; logs: string; readyMs?: number }): Promise<Proc> {
+// Start a main as a child process. It is ready at its first line of output, which `ready` holds; its output goes to
+// logs/<name>.log. A main that exits before it is ready, or that stays silent for `readyMs`, fails the night. With
+// `ipc`, `ask` sends the main a command over the channel rehearsal/mains/ipc.ts answers.
+export function startMain(o: { name: string; file: string; env: Record<string, string>; logs: string; readyMs?: number; ipc?: boolean }): Promise<Proc> {
 	mkdirSync(o.logs, { recursive: true });
-	const log = createWriteStream(join(o.logs, `${o.name}.log`));
+	const log = createWriteStream(join(o.logs, `${o.name}.log`), { flags: "a" });
 	const env = { ...process.env, ...o.env };
 	delete env.NODE_TEST_CONTEXT;
-	const child = spawn(process.execPath, [o.file], { env, stdio: ["ignore", "pipe", "pipe"] });
+	const child = spawn(process.execPath, [o.file], { env, stdio: ["ignore", "pipe", "pipe", ...(o.ipc ? (["ipc"] as const) : [])] });
 	child.stdout!.pipe(log, { end: false });
 	child.stderr!.pipe(log, { end: false });
 	const stop = () =>
@@ -45,11 +58,29 @@ export function startMain(o: { name: string; file: string; env: Record<string, s
 			child.once("exit", () => resolve());
 			child.kill("SIGTERM");
 		});
+	let n = 0;
+	const waiting = new Map<number, { resolve(v: unknown): void; reject(e: Error): void }>();
+	child.on("message", (m: { id: number; ok: boolean; value?: unknown; error?: string }) => {
+		const w = waiting.get(m.id);
+		waiting.delete(m.id);
+		if (w) m.ok ? w.resolve(m.value) : w.reject(new Error(`${o.name}: ${m.error}`));
+	});
+	child.once("exit", () => {
+		for (const w of waiting.values()) w.reject(new Error(`${o.name} exited`));
+		waiting.clear();
+	});
+	const ask = (cmd: string, args: Record<string, unknown> = {}) =>
+		new Promise<unknown>((resolve, reject) => {
+			if (!child.connected) return reject(new Error(`${o.name} has no command channel`));
+			const id = ++n;
+			waiting.set(id, { resolve, reject });
+			child.send({ id, cmd, args });
+		});
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(() => reject(new Error(`${o.name} printed nothing within ${o.readyMs ?? 30_000} ms`)), o.readyMs ?? 30_000);
-		child.stdout!.once("data", () => {
+		child.stdout!.once("data", (d: Buffer) => {
 			clearTimeout(timer);
-			resolve({ name: o.name, child, stop });
+			resolve({ name: o.name, child, ready: String(d).split("\n")[0]!, stop, ask });
 		});
 		child.once("exit", (code, signal) => {
 			clearTimeout(timer);
@@ -61,10 +92,12 @@ export function startMain(o: { name: string; file: string; env: Record<string, s
 // A step of the script: when it runs, in virtual ms after the night's start, and what it does. `act` returns the
 // step's evidence ids and throws to fail it.
 export type StepDef = { name: string; at: number; act: () => Promise<string[]> };
-// A task the driver runs as a cron would, every `every` virtual ms.
-export type Cron = { name: string; every: number; run: () => Promise<unknown> };
+// A task the driver runs as a cron would, every `every` virtual ms, first `first` ms after the start (default `every`).
+export type Cron = { name: string; every: number; first?: number; run: () => Promise<unknown> };
 
-export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number };
+// `stops`: instants, ascending, the clock lands on exactly on its way, such as each cycle's planned time, so a cycle
+// whose deadline is shorter than `maxJump` runs at its time.
+export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[] };
 
 const iso = (t: number) => new Date(t).toISOString() as Instant;
 
@@ -85,7 +118,8 @@ export async function quiet(d: Driver): Promise<void> {
 export async function advance(d: Driver, target: number, due: Map<string, number>): Promise<void> {
 	while (d.clock.nowMs() < target) {
 		await quiet(d);
-		const next = Math.min(target, d.clock.nowMs() + d.maxJump, ...d.cron.map((c) => due.get(c.name) ?? Infinity));
+		const stop = d.stops?.find((t) => t > d.clock.nowMs()) ?? Infinity;
+		const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop, ...d.cron.map((c) => due.get(c.name) ?? Infinity));
 		await d.clock.advanceTo(iso(next));
 		for (const c of d.cron)
 			if ((due.get(c.name) ?? Infinity) <= d.clock.nowMs()) {
@@ -99,10 +133,16 @@ export async function advance(d: Driver, target: number, due: Map<string, number
 
 export async function runSteps(d: Driver, steps: readonly StepDef[]): Promise<Step[]> {
 	const start = d.clock.nowMs();
-	const due = new Map(d.cron.map((c) => [c.name, start + c.every]));
+	const due = new Map(d.cron.map((c) => [c.name, start + (c.first ?? c.every)]));
 	const out: Step[] = [];
 	for (const s of [...steps].sort((a, b) => a.at - b.at)) {
-		await advance(d, start + s.at, due);
+		try {
+			await advance(d, start + s.at, due);
+		} catch (e) {
+			// A main died or the night never quieted: the steps so far stand, and the night stops here.
+			out.push({ name: `the night stopped before ${s.name}`, verdict: "fail", virtual_at: d.clock.now(), wall_ms: 0, evidence: [], failures: [(e as Error).message] });
+			break;
+		}
 		const wall = Date.now();
 		const virtual_at = d.clock.now();
 		try {
@@ -119,14 +159,329 @@ export async function runSteps(d: Driver, steps: readonly StepDef[]): Promise<St
 export const IDLE_SQL = `select count(*)::int as busy from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()
 	and backend_type = 'client backend' and state in ('active', 'idle in transaction', 'idle in transaction (aborted)')`;
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	const missing = missingMains(ROOT);
-	if (missing.length) {
-		for (const m of missing) console.error(m);
-		process.exit(2);
-	}
-	// The night's composition, the script table of build plan PR-17 wired to these mains and the drills' live halves, is
-	// the combine's: it needs the mains' entry points and their evidence events.
-	console.error("the night's script table is not wired on this branch; it lands at the combine with the mains");
-	process.exit(2);
+// A socket in /proc/net/tcp holds `port` as its local port, in any state.
+export function portHeld(port: number, table = "/proc/net/tcp"): boolean {
+	const hex = `:${port.toString(16).toUpperCase().padStart(4, "0")}`;
+	return existsSync(table) && readFileSync(table, "utf8").split("\n").slice(1).some((l) => l.trim().split(/\s+/)[1]?.endsWith(hex));
 }
+
+const TZ = "America/Denver";
+const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
+const MAILBOX = "support@venture.example.com";
+const NIGHT_DAYS = 21;
+
+// One night, from a fresh cluster to the report. Returns the exit code: 0 for a green night.
+export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
+	const need = (k: string): string => e[k] ?? (console.error(`${k} is unset`), process.exit(2));
+	const port = Number(need("REHEARSAL_PG_PORT"));
+	const clockFile = need("OFFICE_CLOCK_FILE");
+	const out = need("REHEARSAL_OUT");
+	const commit = e.COMMIT ?? "unknown";
+	const logs = join(out, "logs");
+	const work = join(dirname(clockFile), "work");
+	for (const d of [logs, join(work, "keys"), join(work, "store"), join(work, "transcripts"), join(work, "runner", "home"), join(work, "runner", "third")]) mkdirSync(d, { recursive: true });
+	const wallStart = Date.now();
+	const clock = offsetClock(clockFile);
+	// The night starts at 00:30 in the entity's zone, a day ahead, so the daily cycles keep their places.
+	await clock.advanceTo(iso(zoned(addDays(dayOf(clock.nowMs(), TZ), 1), "00:30", TZ)));
+	const startedAt = clock.now();
+	const pgc = cluster({ exec: need("REHEARSAL_PG_EXEC").split(" ").filter(Boolean), bin: e.REHEARSAL_PG_BIN ?? "/usr/lib/postgresql/16/bin", dir: need("REHEARSAL_PG_DIR"), port, host: "localhost", offsetFile: clockFile, faketime: e.REHEARSAL_FAKETIME || null });
+	const procs: Proc[] = [];
+	const steps: Step[] = [];
+	const drills: DrillResult[] = [];
+	const pools: pg.Pool[] = [];
+	// A cancelled job or a timeout stops the mains and the cluster before the driver goes.
+	const abort = () => {
+		for (const p of procs) p.child.kill("SIGTERM");
+		try {
+			pgc.stop();
+		} catch {}
+		process.exit(1);
+	};
+	process.once("SIGTERM", abort);
+	process.once("SIGINT", abort);
+	const pool = (user: string) => {
+		const p = new pg.Pool({ connectionString: pgc.url("office", user), max: 4 });
+		// The restore drill stops the server under the pool's idle connections.
+		p.on("error", () => {});
+		pools.push(p);
+		return p;
+	};
+	try {
+		pgc.init();
+		pgc.start();
+		pgc.createdb("office");
+		await migrate(pgc.url());
+		const admin = pool("postgres");
+		const asControl = pool("office_control");
+
+		// The entity, its policy from rehearsal/policy.json, the company roles, and one operating venture with Stripe and
+		// Microsoft 365 connectors. Every key is made now and kept in work/.
+		const entity = newId("legal_entity") as LegalEntityId;
+		await admin.query("insert into entity values ($1, 'Rehearsal LLC')", [entity]);
+		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [newId("policy_version"), entity, POLICY]);
+		const role: Record<string, RoleId> = {};
+		for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead"]) {
+			role[t] = newId("role") as RoleId;
+			await admin.query("insert into role values ($1, null, $2)", [role[t], t]);
+		}
+		const business = newId("business");
+		await admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Rehearsal venture', 'operating')", [business, entity]);
+		await admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), business]);
+		const connector = { stripe: newId("connector"), mail: newId("connector") };
+		await admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'stripe', 'live'), ($2, $3, 'm365-mail', 'live')", [connector.stripe, connector.mail, business]);
+		await openTreasury(asControl, entity);
+
+		const key = (name: string, text: string) => (writeFileSync(join(work, "keys", name), text, { mode: 0o600 }), join(work, "keys", name));
+		const owner = generateKeyPairSync("ed25519");
+		const signing = generateKeyPairSync("ed25519");
+		const secret = () => randomBytes(24).toString("hex");
+		const internal = secret();
+		const unsubscribe = secret();
+		const keys = {
+			OWNER_PUBLIC_KEY: key("owner.pem", owner.publicKey.export({ type: "spki", format: "pem" }).toString()),
+			SIGNING_KEY: key("signing.pem", signing.privateKey.export({ type: "pkcs8", format: "pem" }).toString()),
+			INTERNAL_KEY: key("internal", internal),
+			UNSUBSCRIBE_KEY: key("unsubscribe", unsubscribe),
+		};
+		const entry = (c: string, ref: string, s: string) => ({ connector: c, ref, environment: "development", secret: s });
+		const vault = key(
+			"vault.json",
+			JSON.stringify([
+				entry("executor", "executor/internal-key", internal),
+				entry("executor", "executor/capability-public-key", signing.publicKey.export({ type: "spki", format: "pem" }).toString()),
+				entry("executor", "executor/unsubscribe-key", unsubscribe),
+				entry(connector.stripe, "stripe-restricted-key", secret()),
+				entry(connector.stripe, "stripe-webhook-secret", secret()),
+				entry(connector.mail, "m365-mail/client-secret", secret()),
+			]),
+		);
+		const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
+		writeFileSync(join(work, "runner", "registry.json"), JSON.stringify({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) }));
+		const setup = join(work, "runner", "setup.json");
+		writeFileSync(setup, JSON.stringify({ thirdPartyRoot: join(work, "runner", "third"), registry: join(work, "runner", "registry.json"), accounts: [{ id: "claude-a", tool: "claude-code", order: 1, home: join(work, "runner", "home") }], transcripts: join(work, "transcripts"), timeoutMs: 20_000 }));
+		pgc.basebackup();
+
+		// The mains, in order: the executor, control, then the runner.
+		const ports = { internal: port + 1, control: port + 2 };
+		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
+		const requests = join(logs, "requests.jsonl");
+		const mains = {
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests },
+			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
+			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
+		};
+		const live: Partial<Record<keyof typeof MAINS, Proc>> = {};
+		let findings: readonly string[] = [];
+		// The mains' ports sit in Linux's ephemeral range, so an outgoing socket, the night's own connections to Postgres
+		// among them, can hold one, and keeps it in TIME_WAIT for a minute after it closes. Each main starts once its port
+		// is free, and one that still could not listen is started again, up to five times.
+		const portOf: Partial<Record<keyof typeof MAINS, number>> = { executor: ports.internal, control: ports.control };
+		const start = async (name: keyof typeof MAINS): Promise<Proc> => {
+			for (let attempt = 1; ; attempt++) {
+				const port = portOf[name];
+				for (const end = Date.now() + 90_000; port !== undefined && portHeld(port) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 1000));
+				const log = join(logs, `${name}.log`);
+				const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
+				try {
+					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: name !== "runner", readyMs: 60_000 });
+				} catch (err) {
+					if (attempt === 5 || !readFileSync(log, "utf8").slice(before).includes("EADDRINUSE")) throw err;
+				}
+			}
+		};
+		const startMains = async () => {
+			for (const name of ["executor", "control", "runner"] as const) {
+				const p = await start(name);
+				live[name] = p;
+				procs.push(p);
+				if (name === "control") findings = (JSON.parse(p.ready) as { findings: string[] }).findings;
+			}
+		};
+		const stopMains = async () => {
+			for (const name of ["runner", "control", "executor"] as const) await live[name]?.stop();
+			procs.splice(0);
+			for (const k of Object.keys(live)) delete live[k as keyof typeof MAINS];
+		};
+		await startMains();
+		const executor = () => live.executor ?? Promise.reject(new Error("the executor is stopped"));
+		const ask = async (cmd: string, args: Record<string, unknown>) => (await executor()).ask(cmd, args);
+
+		// The audit job's runs, each line also in logs/audit.log.
+		const auditRun = auditJob({ DATABASE_URL: pgc.url("office", "office_audit"), AUDIT_ENTITY: entity, AUDIT_STORE_DIR: join(work, "store"), OFFICE_CLOCK_FILE: clockFile });
+		const job = async (task: string) => {
+			const lines = await auditRun(task);
+			appendFileSync(join(logs, "audit.log"), lines.map((l) => `${clock.now()} ${task} ${JSON.stringify(l)}\n`).join(""));
+			return lines;
+		};
+		// The idle query on the admin pool's kept connections, so polling opens no new socket.
+		const idle = idleOf({ settled: async () => live.control?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
+		const night = clock.nowMs();
+		const d: Driver = {
+			clock,
+			idle,
+			procs,
+			maxJump: HOUR,
+			quietMs: 180_000,
+			// Every planned time of each cycle control runs that is not a minute cadence, so each runs at its time.
+			stops: [...new Set(CYCLES.filter((c) => c.scope === "entity" && c.period.every !== "minutes").flatMap((c) => plan(c, TZ, night, night + (NIGHT_DAYS + 1) * DAY).map((p) => p.planned)))].sort((a, b) => a - b),
+			cron: [
+				{ name: "audit segments", every: 6 * HOUR, run: () => job("segments") },
+				{ name: "audit verify", every: DAY, run: () => job("verify") },
+				// Two hours after the executor's daily effects read, which runs on the night's start's time of day.
+				{ name: "audit reconcile", every: DAY, first: DAY + 2 * HOUR, run: () => job("reconcile") },
+			],
+		};
+		const q =async (sql: string, args: unknown[]) => (await admin.query(sql, args)).rows as Record<string, unknown>[];
+		const said = (ref: string) => ["executor", "control", "runner"].reduce((n, m) => n + (existsSync(join(logs, `${m}.log`)) ? readFileSync(join(logs, `${m}.log`), "utf8").split(ref).length - 1 : 0), 0);
+		const ctx = { q, entity, findings: () => findings, said };
+		const isoAt = (t: number) => iso(night + t);
+
+		// The drills' live halves, each a step whose verdict goes to the drills table.
+		const drill = (name: string, when: number, run: () => Promise<DrillResult>): StepDef => ({
+			name: `drill ${name}`,
+			at: when,
+			act: async () => {
+				const r = await run().catch((err: Error): DrillResult => ({ drill: name as DrillResult["drill"], verdict: "fail", evidence: [], failures: [`the drill stopped: ${err.message}`] }));
+				drills.push(r);
+				return r.evidence;
+			},
+		});
+		const auditPolicy = OPERATING.audit;
+		const canaries = plant();
+		let dashboard: { charge: string; madeAt: string } | null = null;
+		let tampered: { chain: string; seq: number; at: string } | null = null;
+		let stopped: { hold: string; at: string } | null = null;
+		const requestLog = (): LoggedRequest[] =>
+			existsSync(requests)
+				? readFileSync(requests, "utf8")
+						.split("\n")
+						.filter(Boolean)
+						.map((l, i) => ({ line: i + 1, ...(JSON.parse(l) as Omit<LoggedRequest, "line">) }))
+				: [];
+		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+
+		const schedule: StepDef[] = [
+			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(storeFor({ OFFICE_ENV: "development", AUDIT_STORE_DIR: join(work, "store") }, auditPolicy, () => new Date(clock.nowMs())), `night-${commit.slice(0, 12)}`))),
+			{
+				name: "day 1: canaries planted in inbound mail and a Stripe customer",
+				at: DAY,
+				act: async () => {
+					await ask("mail", { from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
+					await ask("customer", { email: canaries.email, phone: canaries.phone, description: canaries.token });
+					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
+				},
+			},
+			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })) }, isoAt),
+			// Mid-afternoon, inside one daily effects read's window.
+			{
+				name: "day 10.25: a charge made in Stripe's dashboard",
+				at: 10.25 * DAY,
+				act: async () => {
+					dashboard = { charge: String(await ask("pay", { amount_cents: 4100, order: null })), madeAt: clock.now() };
+					return [`charge ${dashboard.charge} at the fake Stripe, with no action behind it`];
+				},
+			},
+			drill("effect_unexplained", 11 * DAY + 10 * HOUR, async () => {
+				if (!dashboard) throw new Error("no dashboard charge was made");
+				return unexplainedJudge({ ...dashboard, events: await unexplainedRecorded(admin, dashboard.madeAt) });
+			}),
+			drill("restore", 12 * DAY, async () => {
+				const r = await restoreInOrder({
+					stopMains,
+					recover: () =>
+						pitr({
+							cluster: pgc,
+							clock,
+							job,
+							write: async () => {
+								for (let i = 0; i < 20; i++) await asControl.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), entity, JSON.stringify({ drill: "restore", step: i })]);
+							},
+						}),
+					reconcile: () => job("reconcile"),
+					startMains,
+				});
+				const base = restoreJudge(r.record);
+				const failures = [...base.failures, ...restartFailures(r)];
+				return { ...base, verdict: failures.length ? "fail" : "pass", failures, evidence: [...base.evidence, ...r.reconciled.map((l) => `reconcile ${String(l.type)}`), r.restarted ? "mains restarted after the reconciliation" : "mains stayed stopped"] };
+			}),
+			{
+				name: "day 15: an anchored event edited as the table's owner",
+				at: 15 * DAY,
+				act: async () => {
+					const { seq } = (await q("select coalesce(max((payload ->> 'to_seq')::int), 0) as seq from event where type = 'audit.segment_written' and payload ->> 'chain' = 'general'", []))[0] as { seq: number };
+					if (seq < 2) throw new Error("no anchored general event to tamper with");
+					tampered = { chain: "general", seq: seq - 1, at: clock.now() };
+					await tamper(admin, tampered.chain, tampered.seq);
+					return [`general:${tampered.seq} at ${tampered.at}`];
+				},
+			},
+			drill("tamper", 16 * DAY + 10 * HOUR, async () => {
+				if (!tampered) throw new Error("nothing was tampered with");
+				return tamperJudge({ entity, ...tampered, events: await tamperRecorded(admin, tampered.at) });
+			}),
+			{
+				name: "day 18: the owner stops the entity",
+				at: 18 * DAY,
+				act: async () => {
+					const r = await auth.stop({ scope: { scope: "entity", entity }, owner: role.owner!, at: clock.now() });
+					if (!r.ok) throw new Error(`the stop was refused: ${JSON.stringify(r)}`);
+					stopped = { hold: String(r.value), at: clock.now() };
+					return [`hold ${stopped.hold} at ${stopped.at}`];
+				},
+			},
+			drill("stop", 19 * DAY + 10 * HOUR, async () => {
+				if (!stopped) throw new Error("the owner stop was not placed");
+				const s = stopped;
+				const r = stopJudge({ stopAt: s.at, called: await called(admin, s.at), requests: requestLog().filter((x) => Date.parse(x.at) > Date.parse(s.at)) });
+				const resumed = await auth.releaseHold({ hold: s.hold as never, by: role.owner!, at: clock.now() });
+				return { ...r, evidence: [...r.evidence, resumed.ok ? `owner.resume of ${s.hold}` : `the resume was refused: ${JSON.stringify(resumed)}`] };
+			}),
+			{
+				name: `day ${NIGHT_DAYS}: every cycle control ran completed by its deadline`,
+				at: NIGHT_DAYS * DAY,
+				act: async () => {
+					const r = cyclesOnTime((await q(CYCLES_SQL, [entity])) as { cycle: string; type: string; n: number }[]);
+					if (r.failures.length) throw new Error(r.failures.join("; "));
+					return r.evidence;
+				},
+			},
+			{
+				name: `day ${NIGHT_DAYS}: reconciliation found no unexplained difference but the dashboard charge`,
+				at: NIGHT_DAYS * DAY,
+				act: async () => {
+					const rows = await q("select chain || ':' || seq || ' ' || id as ev, payload ->> 'ref' as ref from event where entity = $1 and type = 'effect.unexplained' order by chain, seq", [entity]);
+					const other = rows.filter((r) => r.ref !== (dashboard as { charge: string } | null)?.charge);
+					if (other.length) throw new Error(`unexplained: ${other.map((r) => `${String(r.ev)} ${String(r.ref)}`).join("; ")}`);
+					return rows.map((r) => String(r.ev));
+				},
+			},
+			drill("canary", NIGHT_DAYS * DAY + HOUR, async () => {
+				const dump = join(work, "dump.sql");
+				const exec = need("REHEARSAL_PG_EXEC").split(" ").filter(Boolean);
+				const r = spawnSync(exec[0]!, [...exec.slice(1), `${e.REHEARSAL_PG_BIN ?? "/usr/lib/postgresql/16/bin"}/pg_dump`, "-h", "/tmp", "-p", String(port), "office"], { encoding: "utf8", maxBuffer: 1 << 30 });
+				if (r.status !== 0) throw new Error(`pg_dump failed: ${r.stderr}`);
+				writeFileSync(dump, r.stdout);
+				const scanned = [logs, join(work, "transcripts"), join(work, "store")];
+				return canaryJudge(["the database dump", ...scanned], [...scanTree(canaries, dirname(dump)).filter((h) => h.source === "dump.sql"), ...scanned.flatMap((s) => scanTree(canaries, s))]);
+			}),
+		];
+		const names = new Set(schedule.filter((s) => s.name.startsWith("drill ")).map((s) => s.name));
+		steps.push(...(await runSteps(d, schedule)).filter((s) => !names.has(s.name)));
+		await stopMains();
+	} catch (err) {
+		steps.push({ name: "the night could not start", verdict: "fail", virtual_at: clock.now(), wall_ms: 0, evidence: [], failures: [(err as Error).message] });
+	} finally {
+		for (const p of procs) await p.stop();
+		for (const p of pools) await p.end().catch(() => {});
+		try {
+			pgc.stop();
+		} catch {}
+	}
+	const report = writeReport(out, { commit, started_at: startedAt, steps, drills, wall_ms: Date.now() - wallStart });
+	console.log(`night ${report.verdict}: ${steps.length} steps, ${drills.length} drills, ${((Date.now() - wallStart) / 1000).toFixed(0)} s; ${join(out, "report.md")}`);
+	return report.verdict === "pass" ? 0 : 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = await rehearse(process.env);

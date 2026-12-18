@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { offsetClock } from "./clock.ts";
-import { type Driver, missingMains, runSteps, startMain } from "./run.ts";
+import { type Driver, portHeld, runSteps, startMain } from "./run.ts";
 
 const HOUR = 3_600_000;
 const STUB = fileURLToPath(new URL("./test/stub-main.ts", import.meta.url));
@@ -39,10 +39,34 @@ test("steps run at their virtual times, after the main has caught up, with cron 
 	}
 });
 
-test("a missing main and a main that dies are named", async () => {
-	assert.deepEqual(missingMains("/nonexistent", { executor: { file: "packages/executor/main.ts", lane: "A" } }), [
-		"the night needs the executor main at packages/executor/main.ts, lane A's, which is not in this tree; it lands at the combine",
-	]);
+test("the clock lands on each stop, and a cron runs first at its own offset", async () => {
+	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "driver-")), "offset"));
+	const t0 = clock.nowMs();
+	const minutes = (t: number) => Math.round((t - t0) / 60_000);
+	const landed: number[] = [];
+	const ran: number[] = [];
+	const d: Driver = {
+		clock: { ...clock, advanceTo: async (t) => (landed.push(minutes(Date.parse(t))), clock.advanceTo(t)) },
+		procs: [],
+		idle: async () => true,
+		maxJump: HOUR,
+		stops: [t0 + 90 * 60_000],
+		cron: [{ name: "reconcile", every: 2 * HOUR, first: 150 * 60_000, run: async () => ran.push(minutes(clock.nowMs())) }],
+	};
+	await runSteps(d, [{ name: "end", at: 3 * HOUR, act: async () => [] }]);
+	assert.deepEqual(landed, [60, 90, 150, 180]);
+	assert.deepEqual(ran, [150]);
+});
+
+test("a port is held while any socket has it as its local port, and only then", () => {
+	const table = join(mkdtempSync(join(tmpdir(), "tcp-")), "tcp");
+	writeFileSync(table, "  sl  local_address rem_address   st tx_queue rx_queue\n   0: 0100007F:D5F0 0100007F:D5EE 06 00000000:00000000\n");
+	assert.equal(portHeld(54768, table), true, "a client socket in TIME_WAIT holds its local port");
+	assert.equal(portHeld(54766, table), false, "the remote end's port is not held here");
+	assert.equal(portHeld(54767, table), false);
+});
+
+test("a main that dies before it is ready is named", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "driver-"));
 	await assert.rejects(startMain({ name: "stub", file: STUB, env: { STUB_FAIL: "1", OFFICE_CLOCK_FILE: join(dir, "offset") }, logs: dir, readyMs: 5000 }), /stub exited \(3\) before it was ready/);
 });
