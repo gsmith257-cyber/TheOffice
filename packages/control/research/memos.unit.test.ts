@@ -7,13 +7,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { OPERATING } from "./constraints.ts";
 import { designOf, FIELDS, isObject, parseMemo } from "./memo.ts";
 import { ratesBps } from "./power.ts";
 import { SOURCE } from "./research.ts";
 
-const REPO = fileURLToPath(new URL("../../../", import.meta.url));
-const RESEARCH = join(REPO, "research");
-const LIMITS: { max_false_fail_bps: number; max_false_pass_bps: number } = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8")).experiments;
+const RESEARCH = fileURLToPath(new URL("../../../research/", import.meta.url));
+const LIMITS = OPERATING.experiments;
 
 // Each problem with the memos in a folder: a name the importer refuses, the importer's refusal, or a rate above its
 // limit, compared exactly as registration compares it. README.md holds the template and is not a memo.
