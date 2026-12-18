@@ -2,9 +2,11 @@
 // rehearsal's offset clock with fake executor ports, and control's port for the executor host's forwards.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/main.db.test.ts
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +21,8 @@ import { type Scratch, scratch, world as treasuryWorld } from "../treasury/fixtu
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { type ControlDeps, type ControlEnv, macOf, MAC_HEADER, startControl } from "./main.ts";
+import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
+import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
 const TZ = "America/Denver";
 const MIN = 60_000;
@@ -33,11 +37,14 @@ const MISSING = ["reconcile.daily", "venture.daily_review", "research.weekly_rev
 
 let s: Scratch;
 let controlUrl: string;
+let executorUrl: string;
 before(async () => {
 	s = await scratch("main");
 	const u = new URL(s.url);
 	u.username = "office_control";
 	controlUrl = u.toString();
+	u.username = "office_executor";
+	executorUrl = u.toString();
 });
 after(async () => {
 	await s.drop();
@@ -175,4 +182,99 @@ test("PR-17: control's port answers the executor host's confirm and unsubscribe 
 	} finally {
 		await c.stop();
 	}
+});
+
+// Control's entry as a development child process with its key files and the environment given. `lines` fills as it
+// prints; stop() ends it and waits for its exit.
+function entry(entity: LegalEntityId, internalKey: string, more: Readonly<Record<string, string>>) {
+	const dir = mkdtempSync(join(tmpdir(), "control-entry-"));
+	const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+	const child = spawn(process.execPath, [MAIN], {
+		env: {
+			PATH: process.env.PATH,
+			OFFICE_ENV: "development",
+			DATABASE_URL: controlUrl,
+			ENTITY: entity,
+			ENTITY_TZ: TZ,
+			PORT: "0",
+			OWNER_PUBLIC_KEY: file("owner.pem", owner.publicKey.export({ type: "spki", format: "pem" }).toString()),
+			SIGNING_KEY: file("signing.pem", signing.privateKey.export({ type: "pkcs8", format: "pem" }).toString()),
+			INTERNAL_KEY: file("internal", internalKey),
+			UNSUBSCRIBE_KEY: file("unsubscribe", "unsubscribe-key-a"),
+			...more,
+		},
+	});
+	const lines: string[] = [];
+	let rest = "";
+	child.stdout.on("data", (d) => {
+		const parts = (rest + String(d)).split("\n");
+		rest = parts.pop() ?? "";
+		lines.push(...parts);
+	});
+	child.stderr.on("data", (d) => void lines.push(`stderr: ${String(d)}`));
+	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+	return { lines, stop: () => (child.kill("SIGTERM"), exited) };
+}
+
+// True once `done` holds, or false after `ms`.
+async function until(done: () => boolean | Promise<boolean>, ms: number): Promise<boolean> {
+	for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) if (await done()) return true;
+	return done();
+}
+
+// A real executor on a file vault, behind a proxy that passes each request and answer through and notes what it saw.
+async function executorBehindProxy(entity: LegalEntityId) {
+	const dir = mkdtempSync(join(tmpdir(), "control-executor-"));
+	const own = (ref: string, secret: string) => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret });
+	const vault = join(dir, "vault.json");
+	writeFileSync(vault, JSON.stringify([own(EXECUTOR_INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a")]));
+	const x = await startExecutor(
+		{ OFFICE_ENV: "development", DATABASE_URL: executorUrl, ENTITY: entity, VAULT: vault, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" },
+		{ clock: { now: () => Date.now(), sleep: async () => undefined, every: () => () => undefined } },
+	);
+	const seen: { path: string; status: number; signed: boolean }[] = [];
+	const proxy = createServer((req, res) => {
+		void (async () => {
+			let body = "";
+			for await (const chunk of req) body += String(chunk);
+			const r = await fetch(`${x.internal}${req.url}`, { method: "POST", headers: { authorization: req.headers.authorization ?? "", "content-type": "application/json" }, body });
+			const text = await r.text();
+			const mac = r.headers.get(MAC_HEADER);
+			seen.push({ path: req.url ?? "", status: r.status, signed: mac !== null });
+			res.writeHead(r.status, mac === null ? {} : { [MAC_HEADER]: mac }).end(text);
+		})();
+	});
+	await new Promise<void>((resolve) => proxy.listen(0, resolve));
+	return {
+		url: `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`,
+		seen,
+		stop: async () => {
+			await new Promise<void>((resolve) => proxy.close(() => resolve()));
+			await x.stop();
+		},
+	};
+}
+
+test("PR-17: control's entry runs its cycles through the executor's internal port with its key, on the clock file it names, and refuses an answer its key did not sign", async () => {
+	const [entity, other] = [await world(), await world()];
+	const x = await executorBehindProxy(entity);
+	// The clock file puts control at 03:00 three days ahead, inside processor.backfill's window (00:00 to 07:00).
+	const day = dayOf(Date.now() + 3 * 86_400_000, TZ);
+	const clockFile = join(mkdtempSync(join(tmpdir(), "control-clock-")), "offset");
+	writeFileSync(clockFile, `+${Math.ceil((zoned(day, "03:00", TZ) - Date.now()) / 1000)}s`);
+	const completed = async (e: LegalEntityId, loop: string) => (await s.admin.query("select planned_at from cycle_run where entity = $1 and loop = $2 and state = 'completed'", [e, loop])).rows.map((r) => (r.planned_at as Date).getTime());
+	const good = entry(entity, "internal-key-a", { EXECUTOR_INTERNAL: x.url, OFFICE_CLOCK_FILE: clockFile });
+	const wrong = entry(other, "internal-key-b", { EXECUTOR_INTERNAL: x.url });
+	try {
+		const both = async () => (await completed(entity, "processor.backfill")).length > 0 && (await completed(entity, "runners.dispatch")).length > 0;
+		assert.ok(await until(both, 20_000), `control's backfill and dispatch completed through the executor:\n${good.lines.join("\n")}`);
+		assert.ok(await until(() => wrong.lines.some((l) => l.includes("does not carry the key")), 5_000), `the answer to the wrong key is refused:\n${wrong.lines.join("\n")}`);
+	} finally {
+		await Promise.all([good.stop(), wrong.stop()]);
+		await x.stop();
+	}
+	assert.deepEqual((await completed(entity, "processor.backfill")).map(at), [at(zoned(day, "00:00", TZ))], "the backfill ran for the clock file's day, not the wall clock's");
+	for (const path of ["/backfill", "/dispatch"]) assert.ok(x.seen.some((r) => r.path === path && r.status === 200 && r.signed), `the executor answered ${path} and signed it`);
+	assert.ok(x.seen.some((r) => r.status === 401 && !r.signed), "the executor refused the wrong key without a signature");
+	assert.deepEqual([...(await completed(other, "processor.backfill")), ...(await completed(other, "runners.dispatch"))], [], "no run completed on an answer the key did not sign");
 });

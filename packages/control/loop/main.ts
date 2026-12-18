@@ -34,6 +34,7 @@ import { staffing } from "../staffing/staffing.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
+import { executorPorts } from "../../executor/main.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { CYCLES, type Cycle, dayOf, plan } from "./cycles.ts";
@@ -366,23 +367,6 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	}
 }
 
-// The executor's ports, through lane A's client (packages/executor/main.ts executorPorts), loaded at the first call.
-function executorClient(base: string, key: string, fetchFn: typeof fetch): ExecutorPorts {
-	const CLIENT: string = "../../executor/main.ts";
-	let client: Promise<ExecutorPorts> | undefined;
-	const get = () =>
-		(client ??= import(CLIENT).then((m) => {
-			if (typeof m.executorPorts !== "function") throw new Error("this build has no executor client (lane A's executorPorts)");
-			return m.executorPorts(base, async () => key, fetchFn) as ExecutorPorts;
-		}));
-	return {
-		backfill: async () => (await get()).backfill(),
-		versions: async () => (await get()).versions(),
-		dispatch: async () => (await get()).dispatch(),
-		effects: async (since, until) => (await get()).effects(since, until),
-	};
-}
-
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const e = process.env;
 	const need = (k: string): string => {
@@ -417,7 +401,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const clock: Clock = e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock;
 	const beat = e.HEARTBEAT_CONTAINER ? heartbeats(fetch, e.HEARTBEAT_CONTAINER, async () => (await import("../../audit/job.ts")).storageToken(e, fetch)) : undefined;
 	try {
-		const control = await startControl(env, { clock, keys, ports: executorClient(env.EXECUTOR_INTERNAL, keys.internal, fetch), ...(beat ? { beat } : {}) });
+		// The executor's internal port, through its own client, which sends the key and refuses an answer it did not sign.
+		const ports: ExecutorPorts = executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch);
+		const control = await startControl(env, { clock, keys, ports, ...(beat ? { beat } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);
