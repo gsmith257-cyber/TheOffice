@@ -16,7 +16,8 @@ export type ChainRow = {
 	verdict: { ok: boolean; seq: number | null; reason: string | null; at: string } | null;
 };
 export type RunRow = { run: string; role: string; finished_at: string | null; sha256: string | null };
-export type AuditView = { chains: ChainRow[]; open: AuditOpen; runs: RunRow[] };
+// hold: the entity's audit hold in force, which the watchdog places on a broken chain (G-69), or null.
+export type AuditView = { chains: ChainRow[]; open: AuditOpen; hold: { id: string } | null; runs: RunRow[] };
 
 // The owner's read of one transcript through control: refused unless the reader may read it and gave a reason.
 export type TranscriptPort = { read(by: OwnerSession, run: string, reason: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> };
@@ -33,11 +34,12 @@ export async function auditView(pool: pg.Pool, entity: LegalEntityId): Promise<A
 				)
 			).rows.map((r) => [String(r.chain), r] as const),
 		);
-	const [heads, segments, verdicts, open, runs] = await Promise.all([
+	const [heads, segments, verdicts, open, hold, runs] = await Promise.all([
 		pool.query(`select distinct on (chain) chain, seq, hash from event order by chain, seq desc`),
 		latest(["audit.segment_written"]),
 		latest(["audit.verified", "audit.chain_broken"]),
 		auditOpen(pool, entity),
+		pool.query(`select id from hold where class = 'audit' and scope = 'entity' and scope_ref = $1 and released_at is null order by placed_at, id limit 1`, [entity]),
 		pool.query(`select id, role, finished_at, transcript_sha256 from agent_run where entity = $1 order by started_at desc limit 50`, [entity]),
 	]);
 	const head = new Map(heads.rows.map((r) => [String(r.chain), { seq: Number(r.seq), hash: String(r.hash) }]));
@@ -53,6 +55,7 @@ export async function auditView(pool: pg.Pool, entity: LegalEntityId): Promise<A
 			};
 		}),
 		open,
+		hold: hold.rows[0] ? { id: String(hold.rows[0].id) } : null,
 		runs: runs.rows.map((r) => ({ run: String(r.id), role: String(r.role), finished_at: r.finished_at ? iso(r.finished_at) : null, sha256: r.transcript_sha256 ? String(r.transcript_sha256) : null })),
 	};
 }
@@ -77,7 +80,7 @@ export function auditPage(v: AuditView, csrf: string): Html {
 	const broken = v.open.broken;
 	const effects = v.open.unexplained;
 	return h`<p class="meta">The audit job anchors each chain in write-once storage and checks it every day. A break or an effect the trail does not explain stays here until it is answered.</p>
-${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. No hold is placed yet, so new commitments are not paused.</p>` : ""}
+${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. ${v.hold ? "An audit hold pauses new commitments until you release it." : "No audit hold is in force, so new commitments are not paused."}</p>` : ""}
 <div class="audit-chains">${v.chains.map(chainPanel)}</div>
 <section class="panel" aria-labelledby="unexplained"><h2 id="unexplained">Unexplained effects</h2>
 ${effects.length

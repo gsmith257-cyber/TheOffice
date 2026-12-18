@@ -1,5 +1,6 @@
 // Plant one PR-17 defect at a time in a copy of the repository, and check that the test named for it fails: control's
-// start check, the watchdog's audit and treasury holds and the Controller's P0 task (G-69, G-71), the producer each
+// start check, the watchdog's audit and treasury holds, the console's banner on the audit hold and the Controller's P0
+// task (G-69, G-71), the producer each
 // cycle runs through, the clock the scheduler reads, the key on control's port, and the pass's one insert of its missed
 // runs. `--check` only checks that each target text appears once. Arguments, if any, run only the mutations whose names
 // contain one of them.
@@ -19,6 +20,7 @@ const SUITES = {
 	loop: ["packages/control/loop/loop.db.test.ts"],
 	main: ["packages/control/loop/main.db.test.ts"],
 	mail: ["packages/control/loop/mail.unit.test.ts"],
+	console: ["packages/console/audit/audit.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -28,11 +30,15 @@ const MAIN = "packages/control/loop/main.ts";
 const STORE = "packages/control/loop/store.ts";
 const WATCH = "packages/control/loop/watchdog.ts";
 const ELSEWHERE = "packages/control/loop/elsewhere.ts";
+const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
 	m("G-31: control starts without its start check", MAIN, "const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);", "const refusals: string[] = [];", "G-31", "main"),
 	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
+	// PR-17 D: the console's audit banner says whether the audit hold the watchdog placed is in force, from its row.
+	m("G-69: the console's banner never says the audit hold is in force", CONSOLE_AUDIT, 'v.hold ? "An audit hold pauses new commitments until you release it." : ', "", "audit hold is in force", "console"),
+	m("G-69: the console's banner counts a released audit hold as in force", CONSOLE_AUDIT, "class = 'audit' and scope = 'entity' and scope_ref = $1 and released_at is null", "class = 'audit' and scope = 'entity' and scope_ref = $1", "audit hold is in force", "console"),
 	m("G-71: an unexplained effect alerts without the treasury hold", WATCH, 'acts: [{ act: "treasury_hold" }, { act: "controller_task",', 'acts: [{ act: "controller_task",', "G-71", "unit", "loop"),
 	m("G-71: an unexplained effect opens no P0 task", STORE, 'for (const x of acts) if (x.act === "controller_task") await controllerTask(x.effect, at, c);', "", "G-71", "loop"),
 	m("G-71: the Controller's task names no hold to release", STORE, "input: { ...effect, hold }, deadline }", "input: effect, deadline }", "G-71", "loop"),
