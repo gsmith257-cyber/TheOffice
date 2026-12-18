@@ -22,7 +22,8 @@ import { authority } from "../authority/authority.ts";
 import { type Scratch, scratch, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
-import { brainWorker, type ControlDeps, type ControlEnv, macOf, MAC_HEADER, startControl } from "./main.ts";
+import { MAC_HEADER, macOf } from "../../core/mac.ts";
+import { brainWorker, type ControlDeps, type ControlEnv, startControl } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
