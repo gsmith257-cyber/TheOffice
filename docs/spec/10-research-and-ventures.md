@@ -70,7 +70,7 @@ Any business model can enter the pipeline. A venture qualifies only when the age
 | Obligations have a price | Inventory, shipping, returns, warranties and service-level credits can each be reserved as a treasury obligation. |
 | Compliance has a path | A reviewed playbook covers the offer, or a case can be opened and decided before the test starts. |
 
-An idea with any "no" is archived with the reason. The memo template in `research/` carries these lines.
+An idea with any "no" is archived with the reason. The memo template in [`research/README.md`](../../research/README.md) carries these lines.
 
 ## Physical goods
 
