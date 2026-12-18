@@ -43,6 +43,9 @@ const all: Mutation[] = [
 	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },
 	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at })", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at })" },
 	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
+	// PR-17: `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
+	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
+	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

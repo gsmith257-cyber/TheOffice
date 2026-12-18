@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
-import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
@@ -186,6 +186,16 @@ export function toolServer(cfg: {
 					};
 				}
 				if (!authority) return refuse("unavailable", "control serves no decisions here");
+				// A hold's id (`hold_`) takes a release, as the run's role, through authority's releaseHold (spec 06 `decide`,
+				// "a hold release"; spec 04 `hold.release`): the Controller's unexplained-effect playbook ends this way.
+				if (typeof i.request === "string" && i.request.startsWith("hold_")) {
+					const d = i.decision as Record<string, unknown> | null;
+					if (typeof d !== "object" || d === null || d.outcome !== "released" || Object.keys(d).length !== 1) return refuse("bad_input", 'a hold takes the decision { "outcome": "released" }');
+					return async (db) => {
+						const r = await authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db);
+						return r.ok ? { ok: true, result: { hold: i.request, released: true } } : refuse(r.reason, `control refused the release: ${r.reason}`);
+					};
+				}
 				return async (db) => {
 					// authority answers wrong_state for an id it cannot load, which would tell the agent the request exists.
 					if (typeof i.request !== "string" || !(await db.query("select from action_request where id = $1", [i.request])).rowCount) return refuse("unknown_request", "no action request has that id");

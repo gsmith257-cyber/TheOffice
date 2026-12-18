@@ -13,6 +13,7 @@ import type { Authority } from "../packages/control/authority/authority.ts";
 import { brain } from "../packages/control/brain/brain.ts";
 import { fakeWorker } from "../packages/control/brain/worker.ts";
 import { runLaunchGate } from "../packages/control/compliance/gate.ts";
+import { delivery } from "../packages/control/delivery/delivery.ts";
 import { loadPlaybooks } from "../packages/control/compliance/playbook.ts";
 import type { Venture as Offered } from "../packages/control/compliance/venture.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "../packages/control/research/capital.ts";
@@ -20,6 +21,8 @@ import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy
 import { costRecord, type Ctx, importMemo, moveIdea, registerExperiment } from "../packages/control/research/research.ts";
 import { digestModel, operating, simulate } from "../packages/control/research/team-fixture.ts";
 import { fileModelRecord, gradeExperiment, overrideBudget } from "../packages/control/research/team.ts";
+import { loadTaskTypes } from "../packages/control/tasks/load.ts";
+import { taskControl } from "../packages/control/tasks/tasks.ts";
 import { closeSources } from "../packages/control/ventures/sources.ts";
 import { ventures } from "../packages/control/ventures/ventures.ts";
 import { treasury } from "../packages/control/treasury/treasury.ts";
@@ -29,7 +32,7 @@ import type { executorPorts } from "../packages/executor/main.ts";
 import { TOOL_NAMES } from "../packages/control/tools/tools.ts";
 import { revisionOf } from "../packages/core/authority/release.ts";
 import { type Answer, RELEASE_ACTS, session } from "./agents/release.ts";
-import { DAY, HOUR, type Query, type QuestionKey, questionText } from "./night.ts";
+import { DAY, HOUR, type Query, QUESTIONS, type QuestionKey, questionText } from "./night.ts";
 import type { StepDef } from "./run.ts";
 
 const ROOT = new URL("..", import.meta.url);
@@ -122,6 +125,25 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const policyVersion = async () => String((await w.q("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0]!.id) as PolicyVersionId;
 	const ctx = async (role: RoleId): Promise<Ctx> => ({ entity: w.entity, policyVersion: await policyVersion(), role });
 	const log = (type: string, ref: string, since: number, why: string) => onLog(w.q, w.said, { entity: w.entity, type, ref, since: w.iso(since) }, why);
+	// Tickets as control files them (spec 16): its delivery module over its task control, as control's main builds them.
+	const loop = (operating as unknown as { loop: { ladder: never; briefing_max_tokens: number; fan_out: { tasks_per_role_per_day: number }; wip: { open_tasks_per_role: number } } }).loop;
+	const tickets = () =>
+		delivery({
+			pool: w.control,
+			policy: operating as never,
+			tasks: taskControl({
+				pool: w.control,
+				registry: loadTaskTypes(),
+				policy: loop.ladder,
+				briefingCap: loop.briefing_max_tokens,
+				review: async () => {
+					throw new Error("the night reviews no run");
+				},
+				tz: "UTC",
+				caps: { tasks_per_role_per_day: loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: loop.wip.open_tasks_per_role },
+				now: () => Date.parse(w.now()),
+			}),
+		});
 	// The research team and the independent reviewer: hired as the staffing tables hold them, as team-fixture.ts does,
 	// since no staffing decision in the night hires them.
 	const hired: Partial<Record<"lead" | "reviewer" | "quant" | "sims", RoleId>> = {};
@@ -383,6 +405,32 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return out;
 	});
 
+	// The operational miss the turnaround starts from. A 21-day night closes no 30-day window, so G-42's contribution and
+	// refund-rate triggers cannot fire, and spec 10 counts "an S1 ticket filed in the window" as a material operational
+	// miss: the GM files cus-b's day-5 mail, a paid order with no download link, as an S1 that breaks checkout. It comes
+	// after the night's last sale, since the S1 holds the venture's checkout until its fix ships.
+	step(10.5, "operational miss: the GM files cus-b's undelivered order as an S1", async () => {
+		const b = w.operating;
+		const gm = (await w.q("select min(id) as id from role where business = $1 and name = 'gm'", [b]))[0]?.id as RoleId;
+		const asked = (await w.q("select graph_id from mail_message where business = $1 order by received_at limit 1", [b]))[0]?.graph_id;
+		const filed = await tickets().file({
+			entity: w.entity,
+			business: b,
+			by: gm,
+			kind: "bug",
+			severity: "S1",
+			breaks: ["checkout"],
+			summary: "A paid order sent no download link",
+			source: "support_case",
+			found_by: "cus-b's mail of day 5",
+			evidence: { mail: asked ?? null, customer: "cus-b" },
+			key_result: null,
+			at: w.now(),
+		});
+		if (!filed.ok) throw new Error(`the S1 was refused: ${JSON.stringify(filed)}`);
+		return log("ticket.transitioned", filed.ticket, 0, "the S1 recorded no ticket.transitioned");
+	});
+
 	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a
 	// dated recovery experiment, which moves it to turnaround.
 	step(12, "turnaround: control's evaluation moves the venture to watch, and its director authorizes recovery", async () => {
@@ -406,7 +454,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const at = w.now();
 		// authority takes a request only from a task in the request's business (authority.ts, wrong_business).
 		const task = (await w.q("select id from task where owner_role = $1 and business = $2 order by deadline desc limit 1", [w.roles.ceo, b]))[0]?.id as TaskId | undefined;
-		if (!task) throw new Error(`the CEO holds no task in ${b} to request the wind-down from, and authority takes a request only from a task in its business: control opens none while its evaluation has not moved the venture to watch (the turnaround step)`);
+		if (!task) throw new Error(`the CEO holds no task in ${b} to request the wind-down from: owner question: ${QUESTIONS["wind-down-task"]}`);
 		const sub = await w.auth.submit({ requester: w.roles.ceo!, task, draft: { kind: "venture.wind_down", entity: w.entity, business: b, reason: "the recovery did not move the refund rate", expires_at: w.iso(16 * DAY) }, at });
 		if (!sub.ok) throw new Error(`the wind-down request was refused: ${JSON.stringify(sub)}`);
 		const request = sub.value.request;
@@ -424,6 +472,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// Close: the GM's commercial close, verified by the director, then the Controller's monthly close and its archive.
 	step(14, "close: the venture closes commercially", async () => {
 		const b = w.operating;
+		const state = String((await w.q("select state from business where id = $1", [b]))[0]?.state);
+		if (state !== "winding_down") throw new Error(`the venture is ${state}, not winding_down: the commercial close follows the day-13 wind-down, and its failure is that step's`);
 		const gmOf = (await w.q("select min(id) as id from role where business = $1 and name = 'gm'", [b]))[0]?.id as RoleId;
 		return closeOutcome((await v.move({ entity: w.entity, business: b as never, event: "commercially_closed", by: gmOf, verifiedBy: w.roles.ceo!, at: w.now() })) as Move);
 	});
@@ -440,7 +490,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 				: "control started no close.monthly: it runs on the month's first business day, and control runs then only when the mains are up after the restore drill",
 		);
 		const archived = (await w.job("close")).filter((l) => l.type === "audit.close_archived");
-		if (!archived.length) throw new Error("closeArchive archived nothing: no period of the entity is closed");
+		if (!archived.length) throw new Error(`closeArchive archived nothing: no period of the entity is closed, though the Controller's close package landed (${out.join(", ")}): owner question: ${QUESTIONS["month-close"]}`);
 		return [...out, ...archived.map((a) => `${String(a.blob)} ${String(a.sha256)}`)];
 	});
 

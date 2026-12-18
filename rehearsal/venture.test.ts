@@ -8,8 +8,14 @@ import { SCRIPTS, scripted } from "./agents/scripts.ts";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
-import { ROOT } from "./run.ts";
-import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog } from "./venture.ts";
+import { NIGHT_REGISTRY, ROOT } from "./run.ts";
+import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, type VentureWorld, ventureSteps } from "./venture.ts";
+import { readFileSync } from "node:fs";
+import { read, type Seen } from "../packages/runner/stream.ts";
+import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
+import { weekReport } from "./agents/scripts.ts";
+import { SCRIPT } from "./customers.ts";
+import { DAY, HOUR } from "./night.ts";
 
 test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
 	const roles = join(ROOT, "roles");
@@ -24,18 +30,55 @@ test("agents: each scripted task type, and only those, gets passing replay, shad
 	assert.notEqual(other[0]!.evaluation.key, records[0]!.evaluation.key, "another binding is another key, with no record");
 });
 
+test("agents: the night's binding carries every data class a scripted task type reads, so the runner's G-37 check refuses none of them", () => {
+	const types = loadTaskTypes(undefined, join(ROOT, "roles")).types;
+	const registry = parseRegistry(NIGHT_REGISTRY);
+	const beyond = Object.keys(SCRIPTS).flatMap((name) => {
+		const t = types.get(name)!;
+		const allowed = bindingFor(registry, t.tier, "claude-code")!.data_classes;
+		return t.touches.data_classes.filter((c) => !allowed.includes(c)).map((c) => `${name} reads ${c}`);
+	});
+	assert.deepEqual(beyond, []);
+	assert.ok(registry.bindings.every((b) => !b.data_classes.some((c) => ["secrets", "owner_private", "agent_transcript"].includes(c))), "no binding takes a class that never reaches a model");
+});
+
 test("agents: the Research lead's session gets its script after the briefing, ranking the ideas the briefing names", () => {
 	const idea = "idea_01MA3DWTX362WV2GGKEGGTGGA6";
 	const prompt = `playbook\n\n## Task tsk_a\n\n{"week":"2027-01-18"}\n\nthe pipeline: ${idea}, ${idea}`;
-	const r = scripted({ task: "tsk_a", task_type: "research.weekly_review", prompt });
+	const monday = Date.parse("2027-01-18T16:00:00Z");
+	const r = scripted({ task: "tsk_a", task_type: "research.weekly_review", prompt }, monday);
 	const at = r.prompt.indexOf("FAKE:");
 	assert.equal(r.prompt.slice(0, at), `${prompt}\n\n`, "the briefing is kept as control built it");
 	assert.deepEqual(JSON.parse(r.prompt.slice(at + 5)), [
+		{ rate_limit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: Date.parse("2027-01-19T00:00:00Z") / 1000 } },
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "research.ranking", body: { week: "2027-01-18", ranking: [idea], registrations: [], archived: [] } } },
 	]);
 	const other = { task: "tsk_b", task_type: "ceo.review_manager", prompt };
-	assert.equal(scripted(other), other, "a task type with no script runs as control asked");
+	assert.equal(scripted(other, monday), other, "a task type with no script runs as control asked");
+});
+
+test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {
+	const hold = "hold_01MA3Q30Q5MNYKNAA270PZ7K2G";
+	const prompt = `playbook\n\n## Task tsk_c\n\n${JSON.stringify({ ref: "stripe:ch_dash", connector: "processor", kind: "charge", hold })}`;
+	const r = scripted({ task: "tsk_c", task_type: "controller.unexplained_effect", prompt }, Date.parse("2026-12-29T10:30:00Z"));
+	const steps = JSON.parse(r.prompt.slice(r.prompt.indexOf("FAKE:") + 5)) as { tool?: string; input?: Record<string, unknown> }[];
+	assert.deepEqual(steps.map((s) => s.tool).filter(Boolean), ["query", "report", "decide"], "the release comes after the report");
+	assert.deepEqual(steps.at(-1)?.input, { request: hold, decision: { outcome: "released" } });
+});
+
+test("agents: each scripted session reports its account's seven-day week as a real session does, so the Monday research review (P3) is placed off-peak by its deadline", () => {
+	const seen: Seen = { signals: [], result: null };
+	const p3 = (JSON.parse(readFileSync(join(ROOT, "spec/policy/operating.launch.json"), "utf8")) as { plan_usage: { p3_after_week_bps: number } }).plan_usage;
+	for (const start of ["2026-12-21T16:00:00Z", "2027-01-04T16:00:00Z"]) {
+		const now = Date.parse(start);
+		read("claude-code", { type: "rate_limit_event", rate_limit_info: weekReport(now - 3 * DAY).rate_limit }, seen);
+		const usage = seen.signals.at(-1) as { kind: string; used_bps: number; week_resets_at: number };
+		assert.equal(usage.kind, "usage", "the runner reads a seven-day report");
+		const from = offPeakFrom({ reported: { used_bps: usage.used_bps, week_resets_at: usage.week_resets_at } } as unknown as Account, p3, now);
+		assert.ok(from !== null && from <= now, `research.weekly_review at ${start} may run`);
+		assert.ok(usage.week_resets_at > now && usage.week_resets_at <= now + 8 * HOUR, "the week resets after the review's 8-hour deadline starts");
+	}
 });
 
 const x = { entity: "ent_a", type: "pitch.challenged", ref: "idea_a", since: "2027-01-16T07:30:00.000Z" };
@@ -46,6 +89,15 @@ test("venture: a step's evidence is its event on the log, and a main's log namin
 	assert.deepEqual(found, ["pitch.challenged general:7 evt_a"]);
 	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "pitch.challenged", "2027-01-16T07:30:00.000Z", "idea_a"]]);
 	await assert.rejects(onLog(async () => [], () => 3, x, "challengePitch recorded nothing"), /no pitch\.challenged naming idea_a .*name it 3 times, which is not evidence\): challengePitch recorded nothing/);
+});
+
+test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
+	const world = { q: async () => [], control: null, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const steps = ventureSteps(world);
+	const at = (name: string) => steps.find((s) => s.name.includes(name))?.at ?? assert.fail(`no step ${name}`);
+	const lastSale = Math.max(...SCRIPT.filter((s) => s.act.kind === "pay").map((s) => s.day)) * DAY;
+	assert.ok(at("operational miss") > lastSale, "the S1 holds the venture's checkout, so no sale may follow it");
+	assert.ok(at("turnaround") - at("operational miss") >= DAY, "control's venture.evaluation runs once a day");
 });
 
 test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {

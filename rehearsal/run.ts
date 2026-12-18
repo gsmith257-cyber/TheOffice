@@ -194,6 +194,12 @@ export function portHeld(port: number, table = "/proc/net/tcp"): boolean {
 	return existsSync(table) && readFileSync(table, "utf8").split("\n").slice(1).some((l) => l.trim().split(/\s+/)[1]?.endsWith(hex));
 }
 
+// The runner's model registry for the night: fake bindings with the data terms a deploy-time binding records (spec 06).
+// The data-flow table (spec 04) lets a payment reference go to the Controller, whose P0 task on an unexplained effect
+// reads one, so a binding carries every class but secrets, owner private data and transcripts, which reach no model.
+const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal", "payment_reference"] });
+export const NIGHT_REGISTRY = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
+
 const TZ = "America/Denver";
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
@@ -299,8 +305,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "platform/gitlab-automation-token", "gitlab-token-rehearsal"),
 			]),
 		);
-		const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
-		const runnerRegistry = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
+		const runnerRegistry = NIGHT_REGISTRY;
 		writeFileSync(join(work, "runner", "registry.json"), JSON.stringify(runnerRegistry));
 		// G-36: the passing evaluation records of each task type the night scripts, on its one account's tool.
 		await recordEvaluations(asControl, nightEvaluations(join(ROOT, "roles"), runnerRegistry, "claude-code"));

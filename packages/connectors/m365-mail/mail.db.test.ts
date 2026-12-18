@@ -773,6 +773,43 @@ test("a NUL in a subject, body or sender never stops a folder: each field is sto
 	}
 });
 
+// G-25: secrets and customer data never reach storage. The rehearsal's canary drill plants these four kinds in an
+// inbound mail. Each is made at run time, so none is committed.
+function canaries() {
+	const digits = [4, 0, 0, 0, ...Array.from(randomBytes(11), (b) => b % 10)];
+	const sum = digits
+		.slice()
+		.reverse()
+		.reduce((t, d, i) => t + (i % 2 === 0 ? (d * 2 > 9 ? d * 2 - 9 : d * 2) : d), 0);
+	const card = [...digits, (10 - (sum % 10)) % 10].join("");
+	return { token: `sk_test_${randomBytes(18).toString("hex")}`, card, email: `canary.${randomBytes(4).toString("hex")}@example.com`, phone: `+1 555 01${String(randomBytes(1).readUInt8() % 100).padStart(2, "0")} 4321` };
+}
+
+test("G-25: an inbound mail's subject and body are stored through core's store redactor, so no token, card, address or phone lands in mail_message", async () => {
+	const w = await world();
+	const c = canaries();
+	const id = `canary-${w.business}`;
+	const grouped = c.card.match(/.{4}/g)!.join(" ");
+	w.fake.deliver(A, {
+		id,
+		internetMessageId: "<canary@sender.example.net>",
+		from: SENDER,
+		subject: `Card ${grouped}, call ${c.phone}`,
+		body: `My card is ${c.card}, phone ${c.phone}, mail ${c.email}, and my key ${c.token}.`,
+		receivedDateTime: T0,
+	});
+	assert.equal(await w.sync(), 2);
+	const row = (await s.admin.query("select from_address, subject, body, body_sha256 from mail_message where graph_id = $1", [id])).rows[0];
+	assert.deepEqual(row, {
+		from_address: SENDER,
+		subject: "Card [redacted:card], call [redacted:phone]",
+		body: "My card is [redacted:card], phone [redacted:phone], mail [redacted:email], and my key [redacted:api-key].",
+		body_sha256: sha256(row.body),
+	});
+	const stored = JSON.stringify((await s.admin.query("select * from mail_message where graph_id = $1", [id])).rows);
+	for (const [kind, v] of [...Object.entries(c), ["grouped card", grouped] as const]) assert.ok(!stored.includes(v), `the ${kind} canary is stored`);
+});
+
 test("a message Postgres cannot store is set aside with why, the rest of its round is stored, and the cursor moves on", async () => {
 	const w = await world();
 	const round = await deltaRound(w.adapter.parsed, w.io, await cursorOf(execPool, w.connector, A, "inbox"), T0);

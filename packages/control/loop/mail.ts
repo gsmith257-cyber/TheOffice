@@ -5,6 +5,7 @@ import type { ConnectorId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { dueForRenewal, type Subscription } from "../../connectors/m365-mail/inbound.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
+import { GraphError } from "../../connectors/m365-mail/transport.ts";
 
 export type Folder = { connector: ConnectorId; mailbox: string; folder: string };
 export type Kept = Subscription & { connector: ConnectorId };
@@ -41,8 +42,16 @@ export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<
 			await inbound.subscribe({ connector: s.connector, mailbox: s.mailbox, folder: s.folder });
 			created++;
 		} else if (dueForRenewal(s, at)) {
-			await inbound.renew(s);
-			renewed++;
+			// Graph answers 404 for a subscription it holds no longer, as it does for an expired one, so the folder gets a
+			// new one (spec 14's mail subscriptions: "a new subscription for an expired one"). Any other refusal fails the run.
+			const lost = await inbound.renew(s).then(
+				() => false,
+				(e: unknown) => (e instanceof GraphError && e.status === 404 ? true : Promise.reject(e)),
+			);
+			if (lost) {
+				await inbound.subscribe({ connector: s.connector, mailbox: s.mailbox, folder: s.folder });
+				created++;
+			} else renewed++;
 		}
 	}
 	return { renewed, created };

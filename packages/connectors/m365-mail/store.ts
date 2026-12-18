@@ -5,6 +5,7 @@
 // by the business's GM, due a day after the mail arrived, with its `task.created` event, and a `mail.draft_left` task
 // for a reply that may have left a draft no call could delete.
 import type pg from "pg";
+import { redact } from "../../core/redact/redact.ts";
 import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
 import { newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -47,6 +48,16 @@ function refusal(m: InboundMessage): string | null {
 	return null;
 }
 
+// G-25: the subject and body as stored, through core's store redactor, so no secret, card or personal data a sender
+// wrote lands in mail_message. The body's SHA-256 is the stored body's. A field that is not text is left for Postgres
+// to refuse, so its message is set aside.
+function redacted(m: InboundMessage): InboundMessage {
+	const subject = typeof m.subject === "string" ? redact(m.subject, "store") : m.subject;
+	if (typeof m.body !== "string") return { ...m, subject };
+	const body = redact(m.body, "store");
+	return { ...m, subject, body, body_sha256: sha256(body) };
+}
+
 // As office_executor. Returns how many messages were new. A message refused, before Postgres or by it, is set aside in
 // mail_set_aside with the reason, under its Graph id with control characters and lone surrogates escaped and keyed by
 // that escaped id's SHA-256, so no id is too long for the key. The rest of the round and its cursor are stored and the
@@ -59,7 +70,7 @@ export async function recordRound(pool: pg.Pool, r: { connector: ConnectorId; bu
 			const id = JSON.stringify(m.graph_id).slice(1, -1);
 			return c.query("insert into mail_set_aside (connector, mailbox, folder, graph_id, graph_id_sha256, reason, recorded_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [r.connector, m.mailbox, m.folder, id, sha256(id), reason, r.at]);
 		};
-		for (const m of r.messages) {
+		for (const m of r.messages.map(redacted)) {
 			const why = refusal(m);
 			if (why) {
 				await setAside(m, why);

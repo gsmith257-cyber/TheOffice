@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileStore } from "../../packages/audit/store.ts";
 import { redact } from "../../packages/core/redact/redact.ts";
+import { QUESTIONS } from "../night.ts";
 import { judge as canaryJudge, plant, scanText, scanTree } from "./canary.ts";
 import type { Row } from "./drill.ts";
 import { judge as restoreJudge, type RestoreRecord } from "./restore.ts";
@@ -87,4 +88,16 @@ test("the canary scan finds each planted canary wherever it lands, and nothing i
 	assert.equal(scanText(c, "raw", text).length, 4);
 	assert.deepEqual(scanText(c, "redacted", redact(text, "store")), [], "the store profile of core's redactor removes every canary");
 	assert.equal(canaryJudge(["dir"], []).verdict, "pass");
+});
+
+test("a canary in a dump's row names its table, and a sender's address in mail_message names its owner question, still failing", () => {
+	const c = plant();
+	const dump = ["COPY public.mail_message (connector, from_address, body) FROM stdin;", `con_a\t${c.email}\t[redacted:card]`, "\\.", "", "COPY public.task_report (body) FROM stdin;", `card ${c.card}`, "\\.", `-- ${c.phone}`].join("\n");
+	const hits = scanText(c, "dump.sql", dump);
+	assert.deepEqual(hits.map((h) => `${h.canary} ${h.line} ${h.table ?? "-"}`).sort(), ["card 6 task_report", "email 2 mail_message", "phone 8 -"]);
+	const r = canaryJudge(["dump"], hits);
+	assert.equal(r.verdict, "fail");
+	assert.deepEqual(r.failures.slice(0, 3).sort(), ["the card canary is in dump.sql at line 6 (task_report)", "the email canary is in dump.sql at line 2 (mail_message)", "the phone canary is in dump.sql at line 8"]);
+	assert.deepEqual(r.failures.slice(3), [`owner question: ${QUESTIONS["mail-sender"]}`]);
+	assert.ok(!canaryJudge(["dump"], hits.filter((h) => h.canary !== "email")).failures.some((f) => f.startsWith("owner question")), "only a sender's address in mail_message asks it");
 });

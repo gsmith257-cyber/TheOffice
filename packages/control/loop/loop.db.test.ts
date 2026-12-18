@@ -1252,9 +1252,11 @@ test("G-71: an effect.unexplained from reconciliation alerts the Controller and 
 	const tasks = async () =>
 		(await s.admin.query("select t.id, tt.name as type, t.owner_role, t.priority, t.state, t.input, t.deadline, t.business from task t join task_type tt on tt.id = t.task_type where tt.name = $1 and t.owner_role = $2", [UNEXPLAINED_TASK_TYPE, w.role.controller])).rows;
 	const opened = await tasks();
+	// The task names the treasury hold the same pass placed, which the playbook's last step releases with `decide`.
+	const hold = (await s.admin.query("select id from hold where scope = 'entity' and scope_ref = $1 and class = 'treasury'", [w.entity])).rows[0].id;
 	assert.deepEqual(
 		opened.map((t) => [t.type, t.owner_role, t.priority, t.state, t.input, at(t.deadline.getTime()), t.business]),
-		[[UNEXPLAINED_TASK_TYPE, w.role.controller, "P0", "open", { ref, connector: "processor", kind: "charge" }, at(NOW + LIMITS.p0_ceo_hours * H), null]],
+		[[UNEXPLAINED_TASK_TYPE, w.role.controller, "P0", "open", { ref, connector: "processor", kind: "charge", hold }, at(NOW + LIMITS.p0_ceo_hours * H), null]],
 	);
 	const created = await events(w.entity, "task.created");
 	assert.deepEqual(created.map((p) => [p.task, p.task_type, p.priority]), [[opened[0].id, UNEXPLAINED_TASK_TYPE, "P0"]], "the task is the entity's, by its task.created event");
