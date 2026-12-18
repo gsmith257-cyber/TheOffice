@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -195,14 +196,12 @@ function copy(): string {
 	return tmp;
 }
 
-// The failing tests' names, or "" when every test passes.
-async function suite(tmp: string, tests: readonly string[]): Promise<string> {
+async function suite(tmp: string, tests: readonly string[]): Promise<Failure | null> {
 	try {
 		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-reporter=tap", ...tests], { cwd: tmp, maxBuffer: 1 << 26 });
-		return "";
+		return null;
 	} catch (e) {
-		const out = String((e as { stdout?: string }).stdout ?? e);
-		return [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]).join(" | ") || out.slice(0, 200);
+		return failure(e);
 	}
 }
 
@@ -216,8 +215,8 @@ async function mutant([name, file, ...edits]: Mutation): Promise<string> {
 	const tmp = copy();
 	try {
 		writeFileSync(join(tmp, file), source);
-		const failed = await suite(tmp, testsFor(file));
-		return failed ? `ok   ${name}: ${failed.slice(0, 160)}` : `FAIL ${name}: the tests still pass`;
+		const failed = await judged(() => suite(tmp, testsFor(file)));
+		return failed ? caught(name, failed) : `FAIL ${name}: the tests still pass`;
 	} finally {
 		rmSync(tmp, { recursive: true, force: true });
 	}
@@ -228,7 +227,7 @@ const baseline = copy();
 const broken = await suite(baseline, [...LEDGER_TESTS, ...POSTINGS_TESTS]);
 rmSync(baseline, { recursive: true, force: true });
 if (broken) {
-	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	console.log(unmutatedFails(broken));
 	process.exit(1);
 }
 // One mutant at a time: migrations alter cluster-wide roles, and two at once collide.
@@ -238,7 +237,7 @@ const chosen = names.length ? mutations.filter(([name]) => names.some((n) => nam
 const lines: string[] = [];
 for (const m of chosen) lines.push(await mutant(m));
 console.log(lines.join("\n"));
-const failed = lines.filter((l) => l.startsWith("FAIL")).length;
+const failed = lines.filter(failsSuite).length;
 const seconds = ((performance.now() - started) / 1000).toFixed(1);
-console.log(failed ? `${failed} of ${chosen.length} mutations survived` : `all ${chosen.length} mutations caught in ${seconds}s`);
+console.log(failed ? `${failed} of ${chosen.length} mutations survived or broke the copy` : `all ${chosen.length} mutations caught in ${seconds}s`);
 process.exit(failed ? 1 : 0);
