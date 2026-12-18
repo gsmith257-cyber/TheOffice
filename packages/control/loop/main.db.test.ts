@@ -22,7 +22,7 @@ import { authority } from "../authority/authority.ts";
 import { type Scratch, scratch, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
-import { type ControlDeps, type ControlEnv, macOf, MAC_HEADER, startControl } from "./main.ts";
+import { brainWorker, type ControlDeps, type ControlEnv, macOf, MAC_HEADER, startControl } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
@@ -407,6 +407,32 @@ test("PR-17: control's entry runs its cycles through the executor's internal por
 	for (const path of ["/backfill", "/dispatch"]) assert.ok(x.seen.some((r) => r.path === path && r.status === 200 && r.signed), `the executor answered ${path} and signed it`);
 	assert.ok(x.seen.some((r) => r.status === 401 && !r.signed), "the executor refused the wrong key without a signature");
 	assert.deepEqual([...(await completed(other, "processor.backfill")), ...(await completed(other, "runners.dispatch"))], [], "no run completed on an answer the key did not sign");
+});
+
+test("PR-17: with BRAIN_WORKER_APP_ID control's brain worker client sends a token its managed identity minted for the worker's app, and without it none", async () => {
+	const asked: URL[] = [];
+	const seen: (string | undefined)[] = [];
+	const server = createServer((req, res) => {
+		if (req.url?.startsWith("/identity")) {
+			asked.push(new URL(req.url, "http://127.0.0.1"));
+			const token = req.headers["x-identity-header"] === "header-a" ? "tok-brain-a" : "tok-wrong";
+			return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ access_token: token, expires_on: String(Math.floor(Date.now() / 1000) + 3600) }));
+		}
+		seen.push(req.headers.authorization);
+		req.resume().once("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ commit: null, hits: [] })));
+	});
+	await new Promise<void>((resolve) => server.listen(0, resolve));
+	const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	const identity = { IDENTITY_ENDPOINT: `${base}/identity`, IDENTITY_HEADER: "header-a" };
+	try {
+		const q = { query: "a", scopes: ["general"] } as never;
+		await brainWorker({ ...identity, BRAIN_WORKER_APP_ID: "00000000-0000-4000-8000-0000000000ab" }, base).search(q);
+		await brainWorker(identity, base).search(q);
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+	assert.deepEqual(asked.map((u) => [u.searchParams.get("resource"), u.searchParams.get("api-version")]), [["00000000-0000-4000-8000-0000000000ab", "2019-08-01"]], "one token, for the worker's app");
+	assert.deepEqual(seen, ["Bearer tok-brain-a", undefined], "the token goes to the worker, and no app id sends none");
 });
 
 test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify and brain.bundle, and without them both stay findings", async () => {
