@@ -48,14 +48,16 @@ function refusal(m: InboundMessage): string | null {
 	return null;
 }
 
-// G-25: the subject and body as stored, through core's store redactor, so no secret, card or personal data a sender
-// wrote lands in mail_message. The body's SHA-256 is the stored body's. A field that is not text is left for Postgres
-// to refuse, so its message is set aside.
+// G-25: the subject, body and Reply-To addresses as stored, through core's store redactor, so no secret, card or
+// personal data a sender wrote lands in mail_message. A reply never goes to a Reply-To, so only the sender's address is
+// kept as it came. The body's SHA-256 is the stored body's. A field that is not text is left for Postgres to refuse, so
+// its message is set aside.
 function redacted(m: InboundMessage): InboundMessage {
 	const subject = typeof m.subject === "string" ? redact(m.subject, "store") : m.subject;
-	if (typeof m.body !== "string") return { ...m, subject };
+	const reply_to = m.reply_to.map((a) => redact(a, "store"));
+	if (typeof m.body !== "string") return { ...m, subject, reply_to };
 	const body = redact(m.body, "store");
-	return { ...m, subject, body, body_sha256: sha256(body) };
+	return { ...m, subject, reply_to, body, body_sha256: sha256(body) };
 }
 
 // As office_executor. Returns how many messages were new. A message refused, before Postgres or by it, is set aside in

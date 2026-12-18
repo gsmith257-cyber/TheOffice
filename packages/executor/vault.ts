@@ -50,8 +50,8 @@ export const KEY_VAULT_API = "2025-07-01";
 export const KEY_VAULT_RESOURCE = "https://vault.azure.net";
 
 // A secret's name in Key Vault, which allows only letters, digits and dashes, 127 at most: the scope, two dashes, then
-// the reference with each run of other characters as one dash.
-export const secretName = (connector: ConnectorId, ref: string): string => `${connector}--${ref}`.replace(/[^0-9A-Za-z-]+/g, "-");
+// the reference, with each other character a dash, as spec 07 tells the operator who writes the secret.
+export const secretName = (connector: ConnectorId, ref: string): string => `${connector}--${ref}`.replace(/[^0-9A-Za-z-]/g, "-");
 
 export function keyVault(o: { url: string; token: () => Promise<string>; environment: Environment; fetchFn?: typeof fetch }): Vault {
 	const get = o.fetchFn ?? fetch;

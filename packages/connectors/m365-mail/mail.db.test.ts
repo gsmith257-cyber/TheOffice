@@ -785,7 +785,7 @@ function canaries() {
 	return { token: `sk_test_${randomBytes(18).toString("hex")}`, card, email: `canary.${randomBytes(4).toString("hex")}@example.com`, phone: `+1 555 01${String(randomBytes(1).readUInt8() % 100).padStart(2, "0")} 4321` };
 }
 
-test("G-25: an inbound mail's subject and body are stored through core's store redactor, so no token, card, address or phone lands in mail_message", async () => {
+test("G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message", async () => {
 	const w = await world();
 	const c = canaries();
 	const id = `canary-${w.business}`;
@@ -794,14 +794,16 @@ test("G-25: an inbound mail's subject and body are stored through core's store r
 		id,
 		internetMessageId: "<canary@sender.example.net>",
 		from: SENDER,
+		replyTo: c.email,
 		subject: `Card ${grouped}, call ${c.phone}`,
 		body: `My card is ${c.card}, phone ${c.phone}, mail ${c.email}, and my key ${c.token}.`,
 		receivedDateTime: T0,
 	});
 	assert.equal(await w.sync(), 2);
-	const row = (await s.admin.query("select from_address, subject, body, body_sha256 from mail_message where graph_id = $1", [id])).rows[0];
+	const row = (await s.admin.query("select from_address, reply_to, subject, body, body_sha256 from mail_message where graph_id = $1", [id])).rows[0];
 	assert.deepEqual(row, {
 		from_address: SENDER,
+		reply_to: ["[redacted:email]"],
 		subject: "Card [redacted:card], call [redacted:phone]",
 		body: "My card is [redacted:card], phone [redacted:phone], mail [redacted:email], and my key [redacted:api-key].",
 		body_sha256: sha256(row.body),

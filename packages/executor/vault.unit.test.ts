@@ -69,6 +69,7 @@ async function fakeKeyVault(secrets: Record<string, { value: string; tags?: Reco
 
 test("Key Vault answers a scope's secret by its name, with the identity's token", async () => {
 	assert.equal(secretName(SHOP, "sendgrid/api-key"), "con-shop-a--sendgrid-api-key");
+	assert.equal(secretName(SHOP, "a//b.c"), "con-shop-a--a--b-c", "each character Key Vault does not allow is one dash");
 	const kv = await fakeKeyVault({ "con-shop-a--sendgrid-api-key": { value: "fixture-key-c", tags: { environment: "production" } } }, "kv-token-a");
 	try {
 		const v: Vault = keyVault({ url: `${kv.url}/`, token: async () => "kv-token-a", environment: "production" });

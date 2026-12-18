@@ -70,11 +70,13 @@ const RESTORE_FROZEN = "a restore whose database disagrees with an anchored segm
 const RESTORE_LOST = "a restore rebuilds the anchored events a point-in-time restore lost, row for row, and then reopens writes";
 const RECORD = "packages/executor/infra/record.ts";
 const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's";
+const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
 	m("Key Vault accepts another environment's credential", VAULT, "return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);", "return { ref, environment: environment as Environment, secret: body.value };", "vault", "Key Vault refuses another environment's credential and an untagged secret"),
 	m("the file vault reads another scope's secret", VAULT, "x?.connector === connector && x.ref === ref", "x?.ref === ref", "vault", "the file vault returns a scope's secret with its environment tag"),
+	m("a Key Vault name makes a run of other characters one dash", VAULT, "`${connector}--${ref}`.replace(/[^0-9A-Za-z-]/g, \"-\")", "`${connector}--${ref}`.replace(/[^0-9A-Za-z-]+/g, \"-\")", "vault", "Key Vault answers a scope's secret by its name, with the identity's token"),
 	m("an ARM error drops its code", ARM, 'throw new ArmError(res.status, typeof code === "string" ? code : "");', 'throw new ArmError(res.status, "");', "arm", "an ARM error answer throws its status and Resource Manager's code"),
 	m("an ARM token is never sent", ARM, "{ authorization: `Bearer ${r.credential}` }", "{}", "arm", "ARM receives the request with the identity's token, and its answer comes back"),
 	m("the identity's token is kept past its expiry", IDENTITY, "if (kept && o.now() < kept.until)", "if (kept)", "arm", "the managed identity's token is read with its header and client id, and kept until shortly before it expires"),
@@ -121,7 +123,8 @@ const all: Mutation[] = [
 	m("PR-17: the Stripe webhook route takes any live connector", MAIN, 'if (!(await live()).some((c) => c.id === connector && c.provider === "stripe"))', "if (!(await live()).some((c) => c.id === connector))", "maindb", STRIPE_HOOK),
 	m("PR-17: the executor watches every entity's mail connectors", ENTRY, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the load takes a runner connector for a provider to load", EXECUTOR, "and c.state = 'live' and c.provider <> all($2) order by c.id", "and c.state = 'live' and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
-	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", "G-25: an inbound mail's subject and body are stored through core's store redactor, so no token, card, address or phone lands in mail_message"),
+	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", MAIL_STORED),
+	m("G-25: an inbound mail's Reply-To is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", 'const reply_to = m.reply_to.map((a) => redact(a, "store"));', "const reply_to = m.reply_to;", "maildb", MAIL_STORED),
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
 	// PR-17 B5: the new venture's deploy path in the running executor.
 	m("a preview names a Container Apps connector that is not live", MAIN, "and c.provider = $3 and c.state = 'live' order by c.id limit 1", "and c.provider = $3 and c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
