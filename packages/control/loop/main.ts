@@ -99,7 +99,6 @@ export const MISSING: Readonly<Record<string, string>> = {
 	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
 	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
-	"venture.evaluation": "no venture sources were given (lane G's)",
 };
 
 const ROLES = ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead"] as const;
@@ -176,7 +175,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
 		const rollback: Rollback = deps.rollback ?? (async () => Promise.reject(new Error("control has no rollback port: ExecutorPorts has none")));
 		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
-		const ven = deps.ventureSources ? ventures({ pool, policy: OPERATING.ventures, sources: deps.ventureSources, ownerKey: keys.owner, now: () => clock.now() }) : null;
+		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
+		// replaces a source, and the four the spec names no record for answer null until the owner decides.
+		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now() });
 
 		const by = r.controller;
 		const hold = (cls: "treasury" | "audit") => async (at: Instant, db: pg.PoolClient) => {

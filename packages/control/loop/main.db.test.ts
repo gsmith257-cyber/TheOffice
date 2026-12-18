@@ -115,7 +115,6 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 		keys,
 		ports: fakePorts,
 		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }) },
-		ventureSources: {},
 		fetchFn: async (url) => (fetched.push(String(url)), new Response("", { status: 200 })),
 		rollback: async () => ({ revision: "rev-a" }),
 		beat: async (b) => void beats.push(b),
