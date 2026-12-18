@@ -5,7 +5,8 @@
 // producer yet is a finding, listed in what startControl returns and in the startup log, never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
-//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] node main.ts
+//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
+//   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory>] node main.ts
 import { createHmac, createPrivateKey, createPublicKey, type KeyObject, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -25,6 +26,10 @@ import { type CheckResult, releases, type Rollback, type Sites } from "../delive
 import { delivery } from "../delivery/delivery.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
+import { fileStore } from "../../audit/store.ts";
+import { brain } from "../brain/brain.ts";
+import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
+import { httpWorker, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
@@ -60,11 +65,30 @@ export type ControlEnv = {
 // executor/unsubscribe-key.
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer };
 export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }> };
+// The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
+// which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
+export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
+	return async (pool) => {
+		const publisher = brain({ pool, entity: o.entity, dir: o.dir, worker: o.worker });
+		await publisher.open(o.at());
+		const cfg = { brain: publisher, pool, entity: o.entity, dir: o.dir, worker: o.worker, bundles: o.bundles };
+		return { reverify: reverify(cfg), bundle: bundle(cfg) };
+	};
+}
+
+// The bundle store on a directory: the audit store's fileStore, its general container. Production's versioned `bundles`
+// container in infra/brain has no adapter yet.
+export function bundleDir(dir: string, now: () => Date): BundleStore {
+	const store = fileStore(dir, { accounting: 1, general: 1, "insights-activity-logs": 1, runs: 1 }, now);
+	return { create: (n, body) => store.create("general", n, body), get: (n) => store.get("general", n), list: (p) => store.list("general", p) };
+}
+
 export type ControlDeps = {
 	clock: Clock;
 	ports: ExecutorPorts;
 	keys: ControlKeys;
-	brain?: Brain;
+	// The brain's two cycles, or a factory that builds them on control's own pool (brainCycles).
+	brain?: Brain | ((pool: pg.Pool) => Brain | Promise<Brain>);
 	ventureSources?: Partial<VentureSources>;
 	fetchFn?: typeof fetch;
 	// The executor's rollback of a release whose check failed. ExecutorPorts has none yet.
@@ -202,6 +226,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			accountability: (db, at) => acc.pass(db, at),
 		});
 		const now = () => clock.now();
+		// The brain's cycles, built on this pool when deps gives a factory (the entry's brainCycles), so control opens one pool.
+		const mind = typeof deps.brain === "function" ? await deps.brain(pool) : deps.brain;
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
@@ -232,8 +258,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"synthetic.hourly": env.SITES_DOMAIN ? (p, at) => l.checkSites(p, at, (t) => rel.hourly({ entity, at: t, sites })) : null,
 			// G-83: the library's update tasks, as their cycle.
 			"library.updates": (p) => l.run("library.updates", null, p, async () => lib.updates(now()), now),
-			"brain.reverify": deps.brain ? (p) => l.run("brain.reverify", null, p, async () => ({ sampled: (await deps.brain!.reverify(now())).sampled }), now) : null,
-			"brain.bundle": deps.brain ? (p) => l.run("brain.bundle", null, p, async () => ({ blob: (await deps.brain!.bundle(now())).blob }), now) : null,
+			"brain.reverify": mind ? (p) => l.run("brain.reverify", null, p, async () => ({ sampled: (await mind.reverify(now())).sampled }), now) : null,
+			"brain.bundle": mind ? (p) => l.run("brain.bundle", null, p, async () => ({ blob: (await mind.bundle(now())).blob }), now) : null,
 			// G-42: each operating venture's evaluation, after the day's processor backfill.
 			"venture.evaluation": ven
 				? (p) =>
@@ -411,7 +437,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	try {
 		// The executor's internal port, through its own client, which sends the key and refuses an answer it did not sign.
 		const ports: ExecutorPorts = executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch);
-		const control = await startControl(env, { clock, keys, ports, ...(beat ? { beat } : {}) });
+		// The brain's cycles, when the brain share's mount, the worker's address and the bundle directory are all given.
+		const brainDep =
+			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
+				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: httpWorker(e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
+				: {};
+		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);

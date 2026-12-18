@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -282,4 +282,43 @@ test("PR-17: control's entry runs its cycles through the executor's internal por
 	for (const path of ["/backfill", "/dispatch"]) assert.ok(x.seen.some((r) => r.path === path && r.status === 200 && r.signed), `the executor answered ${path} and signed it`);
 	assert.ok(x.seen.some((r) => r.status === 401 && !r.signed), "the executor refused the wrong key without a signature");
 	assert.deepEqual([...(await completed(other, "processor.backfill")), ...(await completed(other, "runners.dispatch"))], [], "no run completed on an answer the key did not sign");
+});
+
+test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify and brain.bundle, and without them both stay findings", async () => {
+	const [entity, other] = [await world(), await world()];
+	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, neither cycle asks it.
+	const worker = createServer((req, res) => {
+		const answer = req.url === "/search" ? { commit: null, hits: [] } : req.url === "/rebuild" ? { commit: null, scopes: {} } : {};
+		req.resume().once("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer)));
+	});
+	await new Promise<void>((resolve) => worker.listen(0, resolve));
+	// 05:00 on a Sunday at least a day ahead: inside brain.reverify's window (Sunday 04:00, a day long) and brain.bundle's
+	// (02:00 to 06:00).
+	let day = dayOf(Date.now() + 86_400_000, TZ);
+	while (new Date(`${day}T12:00:00Z`).getUTCDay() !== 0) day = addDays(day, 1);
+	const clockFile = join(mkdtempSync(join(tmpdir(), "control-clock-")), "offset");
+	writeFileSync(clockFile, `+${Math.ceil((zoned(day, "05:00", TZ) - Date.now()) / 1000)}s`);
+	const bundles = mkdtempSync(join(tmpdir(), "control-bundles-"));
+	const brainEnv = { BRAIN_DIR: join(mkdtempSync(join(tmpdir(), "control-brain-")), "brain.git"), BRAIN_WORKER_URL: `http://127.0.0.1:${(worker.address() as AddressInfo).port}`, BRAIN_BUNDLES: bundles };
+	const completed = async (e: LegalEntityId, loop: string) => (await s.admin.query("select 1 from cycle_run where entity = $1 and loop = $2 and state = 'completed'", [e, loop])).rows.length;
+	// No executor answers: these cycles need none.
+	const good = entry(entity, "internal-key-a", { EXECUTOR_INTERNAL: "http://127.0.0.1:9", OFFICE_CLOCK_FILE: clockFile, ...brainEnv });
+	const bare = entry(other, "internal-key-a", { EXECUTOR_INTERNAL: "http://127.0.0.1:9", OFFICE_CLOCK_FILE: clockFile, BRAIN_DIR: brainEnv.BRAIN_DIR, BRAIN_WORKER_URL: brainEnv.BRAIN_WORKER_URL });
+	try {
+		const both = async () => (await completed(entity, "brain.reverify")) > 0 && (await completed(entity, "brain.bundle")) > 0;
+		assert.ok(await until(both, 20_000), `brain.reverify and brain.bundle completed through the entry:\n${good.lines.join("\n")}`);
+		assert.ok(await until(() => bare.lines.some((l) => l.startsWith("control: started")), 10_000), `the entry without BRAIN_BUNDLES started:\n${bare.lines.join("\n")}`);
+	} finally {
+		await Promise.all([good.stop(), bare.stop()]);
+		await new Promise<void>((resolve) => worker.close(() => resolve()));
+	}
+	assert.deepEqual(good.lines.filter((l) => /finding: cycle brain\./.test(l)), [], "with all three set, neither brain cycle is a finding");
+	const blobs = readdirSync(join(bundles, "general"), { recursive: true }).map(String);
+	assert.ok(blobs.some((b) => b.endsWith(".bundle")), `the nightly bundle is in BRAIN_BUNDLES: ${blobs.join(", ")}`);
+	assert.deepEqual(
+		bare.lines.filter((l) => /finding: cycle brain\./.test(l)).map((l) => l.replace(/: no brain was given.*/, "")),
+		["control: finding: cycle brain.reverify", "control: finding: cycle brain.bundle"],
+		"with one variable missing, both brain cycles stay findings",
+	);
+	assert.equal((await completed(other, "brain.reverify")) + (await completed(other, "brain.bundle")), 0);
 });
