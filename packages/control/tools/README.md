@@ -8,8 +8,15 @@
 | `server.ts` | `toolServer`: serves `/tool` and `/hook` over HTTP on the control host, and writes each call's record before its effect, in one transaction |
 | `mcp.ts` | the stdio MCP bridge a session starts, with its run's id and key |
 | `hook.ts` | the managed `PreToolUse` and `SubagentStart` hook of a sandbox |
+| `contact.ts` | `contactChange`: G-23's contact change. It registers the apply of `customer.change_contact` with authority and answers the confirmation route. Kept apart from `server.ts`, so the tool server loads without a connector package |
+| `contact.db.test.ts` | the contact change through the tools, on Postgres |
+| `mutations.ts` | plants 10 defects in the contact change, one at a time in a copy, and fails unless `contact.db.test.ts` catches each, after the unmutated copy passes |
 
-The package has unit tests only. Its calls against Postgres run in the runner's database tests (`packages/runner/runner.db.test.ts`), which start a real tool server on a scratch database.
+Most calls against Postgres run in the runner's database tests (`packages/runner/runner.db.test.ts`), which start a real tool server on a scratch database. `DATABASE_URL=... pnpm --filter @theoffice/control-tools test:db` runs this package's own.
+
+## The contact change
+
+A customer's request to change a contact opens a compliance case ([untrusted input](../../../docs/spec/07-security.md#untrusted-input)), so Compliance requests the change, with `request_action` and a `customer.change_contact` naming the customer id and the new address, once the case allows it. authority refuses any other title as `not_requester`, a customer with no contact on file as `unknown_customer`, and the customer's latest address as `no_change`. The digest covers the new address and the old one, the latest confirmed contact, where the link goes. The request routes as a data action in pattern, so the venture's GM approves it. The approval records the new address pending through the SendGrid connector's `recordContact`, in the decision's own transaction, so the approval lands with the pending contact or not at all, and authority refuses to decide the kind as `apply_missing` while nothing registered the apply. Then a `mail.send` to that customer with no body names the pending contact's confirmation body, which authority sends only to the old address. Only the customer's POST to the link confirms the change, through `confirmEndpoint` at the route `contactChange` returns, which the control main serves on its port and the mail host forwards to ([PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal)).
 
 ## The rules
 

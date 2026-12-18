@@ -1,0 +1,99 @@
+// Plant one defect at a time in G-23's contact change (the action kind, its resolution, who may request it, the apply
+// that records it, the confirmation mail and the confirm route) in a copy of the packages, and check that this
+// package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
+// Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/tools/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+type Mutation = { name: string; file: string; from: string; to: string };
+
+const ACTION = "core/authority/action.ts";
+const AUTHORITY = "control/authority/authority.ts";
+const CONTACT = "control/tools/contact.ts";
+const all: Mutation[] = [
+	// The digest covers the new address.
+	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
+	{ name: "c2: the resolved action drops the new address", file: AUTHORITY, from: "return { ...d, previous: String(confirmed.address), in_pattern: true };", to: 'return { ...d, address: "", previous: String(confirmed.address), in_pattern: true };' },
+	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "previous: String(confirmed.address)", to: "previous: String(now.address)" },
+	// Only the role the spec names starts it.
+	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
+	{ name: "c5: authority asks nobody's title before a request", file: AUTHORITY, from: 'if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };', to: "" },
+	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === d.address) return refuse("no_change");', to: "" },
+	// The approval reaches recordContact, and lands only with it.
+	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];', to: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];' },
+	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address: a.address, at: d.at });", to: "const contact = { address: a.address, state: \"pending\", confirmation_sha256: \"\" };" },
+	// The confirmation mail is the pending contact's own body.
+	{ name: "c9: a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
+	// Only confirmEndpoint confirms.
+	{ name: "c10: the confirm route answers without confirmEndpoint", file: CONTACT, from: "confirmEndpoint(cfg.pool, cfg.linkKey, req, at)", to: 'Promise.resolve({ status: 200, contentType: "text/plain; charset=utf-8", body: "confirmed" })' },
+];
+
+// Every package with each package's node_modules linked to the original, and the files the tests read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-tools-mutant-"));
+	cpSync(join(repo, "packages"), join(dir, "packages"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<Failure | null> {
+	const cwd = join(dir, "packages/control/tools");
+	try {
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26, timeout: 600_000 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	const source = readFileSync(join(repo, "packages", m.file), "utf8");
+	const count = source.split(m.from).length - 1;
+	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
+		const failed = await judged(() => suite(dir));
+		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+if (!process.env.DATABASE_URL) {
+	console.error("DATABASE_URL is not set");
+	process.exit(2);
+}
+const base = copy();
+try {
+	const f = await suite(base);
+	if (f) {
+		console.log(`FAIL the unmutated copy fails: ${f.text}`);
+		process.exit(1);
+	}
+} finally {
+	rmSync(base, { recursive: true, force: true });
+}
+const only = process.argv.slice(2);
+const chosen = only.length ? all.filter((m) => only.some((o) => m.name.includes(o))) : all;
+let failed = 0;
+for (const m of chosen) {
+	const line = await mutant(m);
+	console.log(line);
+	if (failsSuite(line)) failed++;
+}
+console.log(failed ? `${failed} of ${chosen.length} mutations survived or broke the copy` : `ok: ${chosen.length} mutations caught`);
+process.exit(failed ? 1 : 0);

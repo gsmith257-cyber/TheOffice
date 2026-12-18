@@ -40,13 +40,20 @@ Nothing outside the tests calls this module yet. Until the callers below exist, 
 
 A recovery experiment does not go through research's `registerExperiment` and has no error rates: it tests an operating venture's exit thresholds over a dated window, and research's power designs cover acquisition only ([registering an experiment](../../../docs/spec/10-research-and-ventures.md#registering-an-experiment)). `authorizeRecovery` archives its forecast through research's `archive()`, with the exit thresholds as the pass rule, and 0033 refuses a `venture_recovery` row without that forecast at commit (G-41).
 
-Each close record's source is a `VentureSources` function. `liveSubscriptions` counts the business's subscriptions in PR-12g's register that still renew, `active` or `renewal_due`; a cancelled one running to its term's end does not block the close. Records the repository does not keep yet answer null until wired, which refuses as `record_missing`: launch tests, live checkouts, campaigns, wind-down notice receipts and unrelated paying customers. Nothing in production builds `ventures()` with its sources yet. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
+Each close record's source is a `VentureSources` function, and `closeSources(pool)` in `sources.ts` gives them all, read in the guard's own transaction. `ventures()` uses them unless the caller overrides one.
+
+- `liveSubscriptions` counts the business's subscriptions in PR-12g's register that still renew, `active` or `renewal_due`; a cancelled one running to its term's end does not block the close.
+- `liveCheckouts` counts the business's hosted checkout sessions that may still take a payment: each checkout call's `provider.called` row, which the executor flags `checkout` and commits before it sends, younger than `CHECKOUT_LIVE_SECONDS`. That is Stripe's 24-hour session lifetime, which the adapter keeps since it sets no `expires_at`, plus the processor manifest's 120-second landing bound, both on the database's clock.
+- The spec names no record yet for launch tests, campaigns, wind-down notice receipts or unrelated paying customers, so those four answer null, which refuses as `record_missing`. A venture launches and closes only once each has a source.
+
+Nothing in production builds `ventures()` yet: the control main ([PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal)) passes `closeSources`. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
 
 ## Run and test
 
 | Command | Does |
 |---|---|
 | `pnpm --filter @theoffice/control-ventures test` | `tsc` |
-| `DATABASE_URL=... pnpm --filter @theoffice/control-ventures test:db` | `ventures.db.test.ts`: the Result, the stale-feed and 119-day Unit items, each close record, the wind-down and hold rules, recovery, G-18's conditions and the registry snapshot. `capital.db.test.ts`: G-18's limits, who may set them, the owner's signature, the order they resolve in, and each comparison with its record |
+| `DATABASE_URL=... pnpm --filter @theoffice/control-ventures test:db` | `ventures.db.test.ts`: the Result, the stale-feed and 119-day Unit items, each close record, the wind-down and hold rules, recovery, G-18's conditions and the registry snapshot. `capital.db.test.ts`: G-18's limits, who may set them, the owner's signature, the order they resolve in, and each comparison with its record. `sources.db.test.ts`: each close source finds its business's live record and only that, and a source with no record answers null |
+| `DATABASE_URL=... node packages/control/ventures/mutations.ts` | plants 8 defects in the close sources, one at a time in a copy, and fails unless this package's database tests catch each, after the unmutated copy passes |
 | `node spec/ventures/vectors.ts` | the `watch` trigger's golden vectors; `--write` regenerates `vectors.json` after an intended rule change. `packages/core`'s test runs the check, because the CI workflow, which the operator owns, does not list it |
 | `node packages/core/metrics/lint.ts` | G-44's lint over `packages/console`; `--self-test` plants five reads and fails unless each is caught |
