@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ConnectorId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { GraphError } from "../../connectors/m365-mail/transport.ts";
 import { type Fetch, heartbeats, STORAGE_VERSION } from "./heartbeat.ts";
 import { type Folder, type Inbound, isolationTest, type Kept, keepSubscriptions, type Report } from "./mail.ts";
 
@@ -47,6 +48,17 @@ test("mail.subscriptions asks for nothing when every folder's subscription has m
 	const { port, asked } = inbound([kept("a", "inbox", hours(25)), kept("b", "archive", hours(160))]);
 	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 0, created: 0 });
 	assert.deepEqual(asked, []);
+});
+
+test("mail.subscriptions makes a new subscription for a folder whose renewal Graph answers 404, since Graph holds that subscription no longer, and lets any other refusal fail the run", async () => {
+	const { port, asked } = inbound([kept("lost", "inbox", hours(23)), kept("due", "archive", hours(20))]);
+	const renew = port.renew;
+	port.renew = async (s) => (s.id === "lost" ? Promise.reject(new GraphError(404, "ResourceNotFound")) : renew(s));
+	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 1, created: 1 });
+	assert.deepEqual(asked, ["subscribe connector_1/inbox", "renew due"]);
+
+	port.renew = async () => Promise.reject(new GraphError(403, "ExtensionError"));
+	await assert.rejects(keepSubscriptions(port, AT), /403 ExtensionError/, "a refusal that is no 404 is the run's failure");
 });
 
 test("G-27: a failed isolation check holds every mail connector the test covers; a pass holds none", async () => {

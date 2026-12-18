@@ -19,6 +19,7 @@
 //     and continues by an @odata.nextLink that carries $skip and the request's other query options
 //     (https://learn.microsoft.com/graph/api/mailfolder-list-messages, https://learn.microsoft.com/graph/paging, read
 //     17 December 2026).
+import { randomUUID } from "node:crypto";
 import type { Request, Transport } from "../../executor/connector.ts";
 import { NoResponse, urlOf } from "../../executor/connector.ts";
 import { GraphError } from "./transport.ts";
@@ -120,7 +121,8 @@ export class FakeGraph implements Transport {
 			const b = r.body as { resource: string; expirationDateTime: string; clientState: string };
 			const target = /^users\/([^/]+)\//.exec(b.resource)?.[1];
 			if (!target || !allowed.includes(target)) throw new GraphError(403, "ExtensionError");
-			const id = `sub-${this.subscriptions.size + 1}`;
+			// A GUID, as Graph gives, so a fake made again (the night restarts its mains) never repeats an id it gave before.
+			const id = randomUUID();
 			this.subscriptions.set(id, { resource: b.resource, expirationDateTime: b.expirationDateTime, clientState: b.clientState });
 			return { id, expirationDateTime: b.expirationDateTime };
 		}
