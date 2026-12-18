@@ -160,7 +160,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return x;
 	};
 	const steps: StepDef[] = [];
-	const step = (day: number, name: string, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act });
+	const step = (day: number, name: string, act: () => Promise<string[]>) => steps.push({ name: `venture day ${Number(day.toFixed(2))}: ${name}`, at: day * DAY, act });
 
 	// Research memo: the owner funds the entity, then the Research lead imports the research team's R-01 memo, which
 	// parseMemo reads and files as an idea in Screen with its forecast.
