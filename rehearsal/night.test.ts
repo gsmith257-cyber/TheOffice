@@ -25,6 +25,13 @@ test("a step passes on its event-log row and fails without one, whatever the mai
 	assert.deepEqual(asked[0], ["ent_a", "obligation.opened", "2027-01-04T00:30:00.000Z", "ch_a"]);
 });
 
+test("a step's bound on the log is the whole second its instant falls in, since append_event stamps events to the second", async () => {
+	const asked: unknown[][] = [];
+	const ctx: Ctx = { q: async (_sql, args) => (asked.push(args), [{ ev: "general:7 evt_a" }]), entity: "ent_a", findings: () => FINDINGS, said: () => 0 };
+	await evidence(ctx, { type: "release.previewed", ref: "pilot-web--d1c6b5c7170e", since: "2026-12-19T19:30:08.371Z", needs: [] });
+	assert.deepEqual(asked, [["ent_a", "release.previewed", "2026-12-19T19:30:08.000Z", "pilot-web--d1c6b5c7170e"]]);
+});
+
 test("a failure names control's finding, the owner question the step waits on with its text, or a defect", () => {
 	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "control lacks cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
 	assert.equal(blame(["question dispute"], FINDINGS), `owner question: ${QUESTIONS.dispute}`);

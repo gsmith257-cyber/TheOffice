@@ -56,7 +56,7 @@ export const QUESTIONS = {
 		"gitlab-project":
 			"How is a venture's GitLab project created? Spec 18 gives the source host through 'a typed action for anything else' and names no kind, so no process creates the project, its runner or its Container Apps app. Recommended: name the action kind `gitlab.create_project`, approved by the GM within the venture, or make the project, runner and app change-plan steps of the launch plan.",
 		"release-tasks":
-			"Which task types carry the release acts? roles/qa signs a release check with `decide`, roles/developer requests `deploy.release` with `request_action`, and spec 16 has the GM approve it, but no registered task type grants those tools to those roles, so the runner can start no session for them. Recommended: register qa.release_check (decide), developer.release (request_action) and gm.release_approval (decide), each with its evaluation set, opened when a preview is recorded, when QA passes it, and when the request waits on the GM.",
+			"Which task types carry the release acts and the GM's launch plan? roles/qa signs a release check with `decide`, roles/developer requests `deploy.release` with `request_action`, spec 16 has the GM approve it, and roles/gm has the GM turn the bill of materials into a provisioning plan at Incubate and `submit` it, but no registered task type grants those tools to those roles (the GM's are gm.daily_review and gm.library_update, which grant neither), so the runner can start no session for them. Recommended: register gm.launch_plan (submit), opened when the venture enters Incubate, and qa.release_check (decide), developer.release (request_action) and gm.release_approval (decide), opened when a preview is recorded, when QA passes it, and when the request waits on the GM, each with its evaluation set.",
 	},
 } as const;
 
@@ -80,8 +80,12 @@ export function blame(needs: readonly Need[], findings: readonly string[]): stri
 	return lacking.length ? lacking.join("; ") : `a defect: control lacks none of ${needs.join(", ")}`;
 }
 
+// append_event stamps an event's `at` to the whole second (date_trunc('second', clock_timestamp())), so an event recorded
+// in the same second as a bound carries an earlier stamp than the bound itself: a bound on `at` is its whole second.
+export const toSecond = (iso: string) => new Date(Math.floor(Date.parse(iso) / 1000) * 1000).toISOString();
+
 export async function evidence(ctx: Ctx, x: Expect): Promise<string[]> {
-	const rows = await ctx.q(EVIDENCE_SQL, [ctx.entity, x.type, x.since, x.ref]);
+	const rows = await ctx.q(EVIDENCE_SQL, [ctx.entity, x.type, toSecond(x.since), x.ref]);
 	if (rows.length) return rows.map((r) => String(r.ev));
 	throw new Error(`no ${x.type} naming ${x.ref} since ${x.since}${x.found ? `; ${x.found}` : ""} (the mains' logs name it ${ctx.said(x.ref)} times, which is not evidence): ${blame(x.needs, ctx.findings())}`);
 }

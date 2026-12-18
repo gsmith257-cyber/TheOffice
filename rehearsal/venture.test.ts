@@ -9,7 +9,9 @@ import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
 import { NIGHT_REGISTRY, ROOT } from "./run.ts";
-import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, type VentureWorld, ventureSteps } from "./venture.ts";
+import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
+import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
 import { readFileSync } from "node:fs";
 import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
@@ -91,6 +93,12 @@ test("venture: a step's evidence is its event on the log, and a main's log namin
 	await assert.rejects(onLog(async () => [], () => 3, x, "challengePitch recorded nothing"), /no pitch\.challenged naming idea_a .*name it 3 times, which is not evidence\): challengePitch recorded nothing/);
 });
 
+test("venture: a step's bound on the log is the whole second its instant falls in, since append_event stamps events to the second", async () => {
+	const asked: unknown[][] = [];
+	await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:401 evt_a" }]), () => 0, { ...x, type: "provisioning.planned", ref: "prv_a", since: "2026-12-19T19:30:08.073Z" }, "unused");
+	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "provisioning.planned", "2026-12-19T19:30:08.000Z", "prv_a"]]);
+});
+
 test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
 	const world = { q: async () => [], control: null, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
@@ -98,6 +106,21 @@ test("venture: the S1 that moves the venture to watch is filed after the night's
 	const lastSale = Math.max(...SCRIPT.filter((s) => s.act.kind === "pay").map((s) => s.day)) * DAY;
 	assert.ok(at("operational miss") > lastSale, "the S1 holds the venture's checkout, so no sale may follow it");
 	assert.ok(at("turnaround") - at("operational miss") >= DAY, "control's venture.evaluation runs once a day");
+});
+
+test("venture: the GM's launch plan answers to the pitch's stack budget, carries each partner once and each pitched packet unchanged but for its id, and passes spec 18's checks at the night's limits", () => {
+	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning };
+	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
+	const { id: _, ...packet } = example.steps.find((s) => s.id === "data_account")!;
+	for (const pitch of [{ ...PILOT_PITCH, packets: {} }, { ...PILOT_PITCH, partners: [...PILOT_PITCH.partners, "dataco"], packets: { dataco: packet } }]) {
+		const plan = launchPlan({ business: "biz_a", app: "pilot-web", pitch });
+		assert.deepEqual(check(plan, limits), []);
+		assert.equal(plan.stack_budget_cents, pitch.stack_budget_cents);
+		assert.ok(totals(plan, limits).committed_cents <= pitch.stack_budget_cents, "control refuses over_pitch_stack_budget");
+		for (const p of pitch.partners) assert.equal(plan.steps.filter((s) => s.id === p).length, 1, `${p} is in the plan once`);
+		for (const [p, s] of Object.entries(pitch.packets)) assert.deepEqual(plan.steps.find((x) => x.id === p), { ...s, id: p }, "control refuses pitch_packet_mismatch");
+		assert.deepEqual(LAUNCH_PLAN_ACT(plan), [{ tool: "submit", input: { record: { kind: "provisioning.plan", plan } } }]);
+	}
 });
 
 test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {

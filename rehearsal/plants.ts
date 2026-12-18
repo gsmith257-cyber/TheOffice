@@ -65,6 +65,14 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["driver: work parked on the clock never lets the clock jump", "run.ts", "else if (Date.now() - park.since >= (d.parkMs ?? 1000)) return due;", "else if (false) return due;", "night.test.ts"],
 	["driver: the clock jumps whenever a cycle is in flight, though work runs", "run.ts", "const due = (await d.parked?.()) ?? null;", "const due = d.clock.nowMs() + 60_000;", "night.test.ts"],
 	["clock: a repeating timer counts as work parked on the clock", "clock.ts", "const due = timers.find((t) => t.period === null)?.due ?? null;", "const due = timers[0]?.due ?? null;", "clock.test.ts"],
+	// Stage B8: the GM's launch plan, built from the pitch's bill of materials and submitted through control's /tool.
+	["launch: the plan answers to its own figure, not the pitch's", "agents/launch.ts", "stack_budget_cents: x.pitch.stack_budget_cents,", "stack_budget_cents: 100_000,", "venture.test.ts"],
+	["launch: a pitched packet becomes a setup step", "agents/launch.ts", "if (packet) return { ...packet, id: p };", "if (false && packet) return { ...packet, id: p };", "venture.test.ts"],
+	["launch: the app's monthly charge has no cancellation path", "agents/launch.ts", 'monthly_cents: 300, cancellation: "api",', "monthly_cents: 300,", "venture.test.ts"],
+	["launch: the GM's session submits another record", "agents/launch.ts", 'record: { kind: "provisioning.plan", plan }', 'record: { kind: "owner_capital.limit", plan }', "venture.test.ts"],
+	["night: a step's bound keeps its milliseconds", "night.ts", "[ctx.entity, x.type, toSecond(x.since), x.ref]", "[ctx.entity, x.type, x.since, x.ref]", "night.test.ts"],
+	["venture: a step's bound keeps its milliseconds", "venture.ts", "[x.entity, x.type, toSecond(x.since), x.ref]", "[x.entity, x.type, x.since, x.ref]", "venture.test.ts"],
+	["night: the second-bound rounds up", "night.ts", "Math.floor(Date.parse(iso) / 1000)", "Math.ceil(Date.parse(iso) / 1000)", "night.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
