@@ -13,6 +13,7 @@ import { repo } from "../../packages/control/brain/repo.ts";
 import { httpWorker } from "../../packages/control/brain/worker.ts";
 import { brainCycles, bundleDir, type ControlEnv, type ControlKeys, StartRefused, startControl } from "../../packages/control/loop/main.ts";
 import { brainPaths } from "../venture.ts";
+import { serveFiles, siteFiles } from "../checks/run.ts";
 import { executorPorts } from "../../packages/executor/main.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { answer, need } from "./ipc.ts";
@@ -24,8 +25,24 @@ const env: ControlEnv = {
 	ENTITY_TZ: need("ENTITY_TZ"),
 	PORT: Number(need("PORT")),
 	EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
-	...(process.env.SITES_DOMAIN ? { SITES_DOMAIN: process.env.SITES_DOMAIN } : {}),
+	// The ventures' live sites, https://<app>.<SITES_DOMAIN>: the night serves rehearsal/checks/site/ for each app.
+	SITES_DOMAIN: process.env.SITES_DOMAIN ?? "sites.rehearsal.example.com",
 };
+// control's fetch: a venture's site answers from the fixture site's files (rehearsal/checks/site/) as text, since
+// fakeFetch answers JSON and the checks read pages; every other request, such as the executor's internal port, goes
+// out as before.
+const site = serveFiles(siteFiles());
+const controlFetch: typeof fetch = async (input, init) => {
+	const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+	if (!new URL(url).host.endsWith(`.${env.SITES_DOMAIN}`)) return fetch(input, init);
+	const a = await site(url);
+	return new Response(a.body, { status: a.status, headers: { "content-type": "text/html" } });
+};
+// The night compresses 21 days into minutes, and the driver jumps up to an hour at a time. Two cycles whose spec cadence
+// is shorter than that miss only because of the compression, so the night runs them on its own cadence: audit.segment
+// at the audit job's six-hour cron (run.ts), and runners.dispatch hourly. Running them at 15 and 1 minutes would take
+// about 2,000 and 30,000 driver stops.
+const CADENCE = { "audit.segment": { everyMinutes: 360, deadlineMinutes: 360 }, "runners.dispatch": { everyMinutes: 60, deadlineMinutes: 60 } };
 const keys: ControlKeys = {
 	owner: createPublicKey(readFileSync(need("OWNER_PUBLIC_KEY"), "utf8")),
 	signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
@@ -59,6 +76,8 @@ try {
 		clock,
 		...(b ? { brain: brainCycles({ entity: env.ENTITY, dir: b.BRAIN_DIR, worker: httpWorker(b.BRAIN_WORKER_URL), bundles: bundleDir(b.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) } : {}),
 		keys,
+		fetchFn: controlFetch,
+		cadence: CADENCE,
 		ports: executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch),
 		log: (line) => process.stderr.write(`${line}\n`),
 	});
