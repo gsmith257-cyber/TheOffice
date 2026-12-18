@@ -210,6 +210,8 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 
 A connector author can never grant its own production scopes.
 
+The executor loads a live connector through the adapter of its provider. A venture's `azure-containerapps` connector has no adapter, so the executor's start lists it as refused, and the deployer reads that row itself. A `gitlab-runner` connector is not loaded at all, as [reconciling against the providers](17-audit-and-transcripts.md#reconciling-against-the-providers) says. No process writes a venture's connector rows yet: who does waits on the owner question `deploy-path/connector-rows` in [the rehearsal runbook](../runbooks/rehearsal.md#owner-questions).
+
 ## Memory claim lifecycle
 
 A claim's state is the `status` field in its file's frontmatter. `control`'s brain publisher is the only writer, and it makes each transition below as one git commit.
@@ -219,7 +221,7 @@ A claim's state is the `status` field in its file's frontmatter. `control`'s bra
 | none | a role proposes a claim with its source and scope | `proposed` |
 | `proposed` | a designated reviewer verifies the source | `verified` |
 | `proposed` | the reviewer rejects it | `rejected` |
-| `verified` | a contradiction is found | `contested` |
+| `verified` | a contradiction is found, by a verifier of its scope or by `control`'s monthly sweep | `contested` |
 | `verified` | its review deadline passes | `expired` |
 | `contested`, `expired` | revalidated | `verified` |
 | `contested`, `expired` | replaced by a newer claim | `superseded` |
