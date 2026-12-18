@@ -323,6 +323,68 @@ test("Unit: two instances replaying at once append a missing event once and rais
 	assert.equal(await count("select count(*) from event where type = 'brain.commit_malformed' and payload ->> 'commit' = $1", bad), 1);
 });
 
+const proposedAt = async (path: string) => Number((await s.admin.query("select count(*) from event where type = 'claim.proposed' and payload ->> 'path' = $1", [path])).rows[0].count);
+// Returns once a session of the scratch database waits on a lock, or after 10 s.
+async function lockWaiter(): Promise<void> {
+	for (let i = 0; i < 400; i++) {
+		if ((await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0].n) return;
+		await new Promise((r) => setTimeout(r, 25));
+	}
+}
+
+test("G-70: the replay takes a call's claim whose transaction ended without it off the branch, and appends no event for it", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const path = `${A}/offer/stopped-call.md`;
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		// control stops after the claim's commit and before the call commits: nothing runs the undo, and the database
+		// rolls the transaction back.
+		value(await b.propose({ role: role.gmA, draft: draft(path, A, "Stopped call", "Candle note from a stopped call."), at: T0 }, { db: c, onRollback: () => {} }));
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+	assert.equal((await git.files(await git.head())).has(path), true);
+	assert.deepEqual(await b.replay(), { events: [], malformed: [] });
+	assert.equal(await proposedAt(path), 0, "the replay appended the event of a call that did not commit");
+	const files = await git.files(await git.head());
+	assert.equal(files.has(path), false, "the claim of a call that did not commit stayed on the branch");
+	const listing = (await git.blobs([files.get(`${A}/offer/README.md`) ?? ""])).get(files.get(`${A}/offer/README.md`) ?? "") ?? "";
+	assert.ok(!listing.includes("stopped-call.md"), "the directory's README still lists the removed claim");
+	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay finds nothing to do");
+	assert.equal(await proposedAt(path), 0);
+});
+
+test("G-70: another control instance's replay waits for an open call: it keeps the claim of a call that commits, and takes off, with no event, the claim of one that does not", async () => {
+	const { dir } = await setup();
+	const git = repo(dir);
+	const other = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
+	for (const end of ["commit", "rollback"] as const) {
+		const path = `${A}/offer/open-call-${end}.md`;
+		let replayed: Promise<unknown> = Promise.resolve("never started");
+		// The other instance replays after the claim's commit and before its event, while the call's transaction is open.
+		const b = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir), afterCommit: async () => {
+			replayed = other.replay().catch((e: Error) => `threw: ${e.message}`);
+			await lockWaiter();
+		} });
+		const undo: (() => Promise<unknown>)[] = [];
+		const c = await s.control.connect();
+		try {
+			await c.query("begin");
+			value(await b.propose({ role: role.gmA, draft: draft(path, A, `Open call ${end}`, "Candle note from an open call."), at: T0 }, { db: c, onRollback: (f) => undo.push(f) }));
+			await c.query(end);
+		} finally {
+			c.release();
+		}
+		for (const f of end === "rollback" ? undo : []) await f();
+		assert.deepEqual(await replayed, { events: [], malformed: [] }, `${end}: the replay appended a call's event`);
+		assert.equal(await proposedAt(path), end === "commit" ? 1 : 0, end);
+		assert.equal((await git.files(await git.head())).has(path), end === "commit", end);
+	}
+});
+
 test("Unit: a write on a head that moved lands nothing and says so, and the branch stays where the other writer put it", async () => {
 	const { dir } = await setup();
 	const git = repo(dir);

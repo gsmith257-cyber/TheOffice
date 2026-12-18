@@ -10,19 +10,20 @@ import { join } from "node:path";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import type pg from "pg";
-import { type Brain, brain } from "../brain/brain.ts";
+import pg from "pg";
+import { type Brain, brain, type Draft } from "../brain/brain.ts";
 import { repo } from "../brain/repo.ts";
 import { fakeWorker } from "../brain/worker.ts";
-import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
+import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { toolServer, Unrecorded } from "./server.ts";
-import { TOOL_NAMES, TOOLS } from "./tools.ts";
+import { type Answer, TOOL_NAMES, TOOLS } from "./tools.ts";
 
 const now = () => new Date().toISOString() as Instant;
 const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 let s: Scratch;
 let home: string;
-const runs = {} as Record<"ceo" | "gm", { run: string; key: string }>;
+let entity: LegalEntityId;
+const runs = {} as Record<"ceo" | "gm", { run: string; key: string; role: RoleId }>;
 let server: ReturnType<typeof toolServer>;
 let bare: ReturnType<typeof toolServer>;
 let dir: string;
@@ -30,7 +31,7 @@ let b: Brain;
 
 before(async () => {
 	s = await scratch("claimtool");
-	const entity = newId("legal_entity") as LegalEntityId;
+	entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
@@ -43,7 +44,7 @@ before(async () => {
 		const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
 		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
 		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, role, entity, createHash("sha256").update(key).digest("hex"), TOOL_NAMES]);
-		runs[t] = { run, key };
+		runs[t] = { run, key, role };
 	}
 	home = mkdtempSync(join(tmpdir(), "claim-tool-"));
 	dir = join(home, "brain.git");
@@ -58,6 +59,22 @@ after(async () => {
 });
 
 const draft = (path: string) => ({ path, scope: "portfolio", title: "Refunds arrive early", description: "Refunds arrive early.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: day(0), confidence: "medium", review_by: day(9), body: "Most refund requests arrive within two days of the first charge." });
+const proposed = async (path: string) => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.proposed' and payload ->> 'path' = $1", [path])).rows[0].n);
+const stalled = (ms: number) => new Promise<"stalled">((r) => setTimeout(() => r("stalled"), ms).unref());
+// office_control sessions on the scratch database that give up a lock wait after 10 s, so calls that wait on each
+// other end in an error instead of a hang.
+function controlPool(max: number): pg.Pool {
+	const u = new URL(s.url);
+	u.username = "office_control";
+	return new pg.Pool({ connectionString: u.toString(), max, options: "-c lock_timeout=10000" });
+}
+// Returns once a session of the scratch database waits on a lock, or after 10 s.
+async function lockWaiter(): Promise<void> {
+	for (let i = 0; i < 400; i++) {
+		if ((await s.admin.query("select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")).rows[0].n) return;
+		await new Promise((r) => setTimeout(r, 25));
+	}
+}
 
 test("PR-17: propose_claim proposes the claim through control's brain publisher, as the run's role", async () => {
 	const r = await server.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/refunds-early.md") });
@@ -100,7 +117,6 @@ const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unkno
 
 test("G-70: propose_claim's claim lands in the call's transaction, after its agent.tool_called row, or not at all", async () => {
 	const git = repo(dir);
-	const proposed = async (path: string) => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.proposed' and payload ->> 'path' = $1", [path])).rows[0].n);
 	const head = await git.head();
 	// The database refuses control's agent.tool_called row, as it would any append that cannot commit: no claim lands.
 	await s.admin.query("update event_type set inserter = 'office_runner' where type = 'agent.tool_called'");
@@ -123,6 +139,68 @@ test("G-70: propose_claim's claim lands in the call's transaction, after its age
 	assert.equal(r.ok, true, JSON.stringify(r));
 	assert.equal(await proposed("portfolio/uncommitted.md"), 1);
 	assert.notEqual(await git.head(), head);
+});
+
+test("G-70: a propose_claim call reads the database only on its own connection, so it finishes on a pool of one", async () => {
+	const one = controlPool(1);
+	const srv = toolServer({ pool: one, authority: null, now, brain: brain({ pool: one, entity, dir, worker: fakeWorker(dir) }) });
+	// The draft names its owner, so both of the publisher's role reads run inside the call.
+	const r = await Promise.race([srv.call({ ...runs.ceo, tool: "propose_claim", input: { ...draft("portfolio/one-connection.md"), owner: runs.ceo.role } }), stalled(10_000)]);
+	assert.notEqual(r, "stalled", "the call waited for a second connection while its transaction held the chain heads");
+	assert.equal((r as Answer).ok, true, JSON.stringify(r));
+	await close(one);
+});
+
+// A publisher and a tool server on one pool. The call's transaction starts another write of the same publisher once:
+// after the call's agent.tool_called row (`called`), or in place of its commit, which then fails (`commit`).
+function withOtherWrite(at: "called" | "commit", path: string) {
+	const pool = controlPool(8);
+	const pub = brain({ pool, entity, dir, worker: fakeWorker(dir) });
+	let other: Promise<string> | null = null;
+	// Another write of the same publisher, outside any call: its commit lands on the branch, then its event waits on
+	// the chain heads the call's transaction holds.
+	const start = async () => {
+		other = pub.propose({ role: runs.ceo.role, draft: draft(path) as Draft, at: now() }).then((x) => (x.ok ? "ok" : x.reason), (e: Error) => `threw: ${e.message}`);
+		await lockWaiter();
+	};
+	const srv = toolServer({
+		pool: through(pool, async (c, sql, p) => {
+			if (at === "commit" && sql === "commit" && !other) {
+				await start();
+				throw new Error("fixture: the commit failed");
+			}
+			const r = await c.query(sql, p);
+			if (at === "called" && p?.[1] === "agent.tool_called" && !other) await start();
+			return r;
+		}),
+		authority: null,
+		now,
+		brain: pub,
+	});
+	return { srv, pub, other: () => other ?? "never started", end: () => close(pool) };
+}
+
+test("G-70: a propose_claim call does not wait behind its publisher's other write, which waits on the call's chain heads", async () => {
+	const w = withOtherWrite("called", "portfolio/queued.md");
+	const r = await w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/in-call.md") });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(await w.other(), "ok", "the other write waited on the call while the call waited on it");
+	await w.end();
+});
+
+test("G-70: a propose_claim call that does not commit after another write landed on its claim leaves neither the claim nor its event, before or after a replay", async () => {
+	const git = repo(dir);
+	const w = withOtherWrite("commit", "portfolio/on-top.md");
+	await assert.rejects(w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/under.md") }), Unrecorded);
+	assert.equal(await w.other(), "ok");
+	const files = await git.files(await git.head());
+	assert.equal(files.has("portfolio/under.md"), false, "the claim of a call that did not commit stayed on the branch");
+	assert.equal(files.has("portfolio/on-top.md"), true, "the write on top of it came off the branch");
+	assert.equal(await proposed("portfolio/under.md"), 0);
+	await w.pub.open(now());
+	assert.equal(await proposed("portfolio/under.md"), 0, "the replay appended the event of a call that did not commit");
+	assert.equal(await proposed("portfolio/on-top.md"), 1);
+	await w.end();
 });
 
 test("PR-17: a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {
