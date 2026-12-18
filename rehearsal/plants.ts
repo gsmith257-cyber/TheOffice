@@ -49,6 +49,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: the S1 is filed before the night's last sale", "venture.ts", 'step(10.5, "operational miss', 'step(8.5, "operational miss', "venture.test.ts"],
 	["venture: no daily evaluation runs between the S1 and the turnaround", "venture.ts", 'step(10.5, "operational miss', 'step(11.5, "operational miss', "venture.test.ts"],
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
+	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
+	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request)])", "JSON.stringify(script(x as Request))", "venture.test.ts"],
+	["agents: the seven-day report names a reset already past", "agents/scripts.ts", "Math.ceil((now + 1 - RESET_ANCHOR) / WEEK_MS)", "Math.floor((now + 1 - RESET_ANCHOR) / WEEK_MS)", "venture.test.ts"],
 	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
 	["agents: the script replaces the briefing", "agents/scripts.ts", "prompt: `${x.prompt}\\n\\nFAKE:", "prompt: `FAKE:", "venture.test.ts"],
 	// Stage B3b round 2: the driver's jump to a sleep a main parked on the clock (the GitLab VM stall).

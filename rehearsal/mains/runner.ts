@@ -29,12 +29,13 @@ const fromControl = controlRequest(control, readFileSync(need("INTERNAL_KEY"), "
 const request = async (task: string) => {
 	const r = await fromControl(task);
 	console.error("ok" in r ? `runner: request ${task} refused ${r.reason}: ${r.message}` : `runner: request ${task} ${r.task_type}`);
-	return scripted(r);
+	return scripted(r, clock.nowMs());
 };
+const clock = offsetClock(need("OFFICE_CLOCK_FILE"));
 const runner = await startRunner(
 	{ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId },
 	{
-		clock: loopClock(offsetClock(need("OFFICE_CLOCK_FILE"))),
+		clock: loopClock(clock),
 		cli: CLI,
 		setup: {
 			rolesDir: join(REPO, "roles"),

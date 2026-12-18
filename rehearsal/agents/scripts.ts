@@ -48,8 +48,18 @@ export const SCRIPTS: Readonly<Record<string, (r: Request) => Step[]>> = {
 	],
 };
 
-export function scripted<T>(r: T): T {
+// What a Claude Code session reports first: its account's seven-day limit, how much of the week is used and when it
+// resets (packages/runner/stream.ts reads it). The night's account resets each Tuesday at 00:00 UTC, so it has a known
+// week, and the Monday research review, P3, falls in the late part of that week, where spec 14's off-peak rule puts P3.
+const WEEK_MS = 7 * 86_400_000;
+const RESET_ANCHOR = Date.UTC(2026, 11, 22);
+export function weekReport(now: number): { rate_limit: Record<string, unknown> } {
+	const resets = RESET_ANCHOR + Math.ceil((now + 1 - RESET_ANCHOR) / WEEK_MS) * WEEK_MS;
+	return { rate_limit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: Math.floor(resets / 1000) } };
+}
+
+export function scripted<T>(r: T, now: number): T {
 	const x = r as T & Partial<Request>;
 	const script = typeof x.task_type === "string" && typeof x.prompt === "string" ? SCRIPTS[x.task_type] : undefined;
-	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify(script(x as Request))}` } : r;
+	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request)])}` } : r;
 }
