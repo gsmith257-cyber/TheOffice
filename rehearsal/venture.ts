@@ -185,7 +185,25 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return x;
 	};
 	const steps: StepDef[] = [];
-	const step = (day: number, name: string, act: () => Promise<string[]>) => steps.push({ name: `venture day ${Number(day.toFixed(2))}: ${name}`, at: day * DAY, act });
+	// Each failed step's reason, by its name: a later step that cannot act without it fails quoting it, so that row names
+	// the same owner question.
+	const failed = new Map<string, string>();
+	const after = (name: string) => failed.get(name) ?? `"${name}" recorded no failure, a defect`;
+	const step = (day: number, name: string, act: () => Promise<string[]>) =>
+		steps.push({
+			name: `venture day ${Number(day.toFixed(2))}: ${name}`,
+			at: day * DAY,
+			act: async () => {
+				try {
+					return await act();
+				} catch (e) {
+					failed.set(name, (e as Error).message);
+					throw e;
+				}
+			},
+		});
+	const LAUNCH = "pilot: the GM launches the venture";
+	const WIND_DOWN = "wind-down: the CEO's venture.wind_down, after its challenge";
 
 	// Research memo: the owner funds the entity, then the Research lead imports the research team's R-01 memo, which
 	// parseMemo reads and files as an idea in Screen with its forecast.
@@ -377,7 +395,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 
 	// Pilot: the GM's launch, verified by the venture's director. Its launch-test record is one the owner has to name.
-	step(2, "pilot: the GM launches the venture", async () => {
+	step(2, LAUNCH, async () => {
 		const b = need(pilot, "pilot venture");
 		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
 		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
@@ -392,7 +410,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const state = String((await w.q("select state from business where id = $1", [b]))[0]!.state);
 		const rows = await w.q("select chain || ':' || seq || ' ' || id as ev from event where business = $1 and type = 'synthetic.checked' order by chain, seq", [b]);
 		if (rows.length) return rows.map((r) => `synthetic.checked ${String(r.ev)}`);
-		throw new Error(state === "operating" ? `no synthetic.checked for ${b} while it operates: a defect` : `no synthetic.checked for ${b}: the checks read only operating ventures, and the pilot is ${state} until its launch passes (the launch step)`);
+		throw new Error(state === "operating" ? `no synthetic.checked for ${b} while it operates: a defect` : `no synthetic.checked for ${b}: the checks read only operating ventures, and the pilot is ${state} because the day-2 launch failed: ${after(LAUNCH)}`);
 	});
 
 	// The research team through the runner: control opens the Research lead's weekly review, the runner runs it on the
@@ -471,7 +489,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 
 	// Wind-down: the CEO requests venture.wind_down from its capital review task, the independent reviewer challenges
 	// it, the CEO approves, and the CEO's move to winding_down cites the approved request.
-	step(13, "wind-down: the CEO's venture.wind_down, after its challenge", async () => {
+	step(13, WIND_DOWN, async () => {
 		const t = await hire();
 		const b = w.operating;
 		const at = w.now();
@@ -496,7 +514,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	step(14, "close: the venture closes commercially", async () => {
 		const b = w.operating;
 		const state = String((await w.q("select state from business where id = $1", [b]))[0]?.state);
-		if (state !== "winding_down") throw new Error(`the venture is ${state}, not winding_down: the commercial close follows the day-13 wind-down, and its failure is that step's`);
+		if (state !== "winding_down") throw new Error(`the venture is ${state}, not winding_down, because the day-13 wind-down failed: ${after(WIND_DOWN)}`);
 		const gmOf = (await w.q("select min(id) as id from role where business = $1 and name = 'gm'", [b]))[0]?.id as RoleId;
 		return closeOutcome((await v.move({ entity: w.entity, business: b as never, event: "commercially_closed", by: gmOf, verifiedBy: w.roles.ceo!, at: w.now() })) as Move);
 	});

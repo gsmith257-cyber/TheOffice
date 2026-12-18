@@ -73,6 +73,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: a step's bound keeps its milliseconds", "night.ts", "[ctx.entity, x.type, toSecond(x.since), x.ref]", "[ctx.entity, x.type, x.since, x.ref]", "night.test.ts"],
 	["venture: a step's bound keeps its milliseconds", "venture.ts", "[x.entity, x.type, toSecond(x.since), x.ref]", "[x.entity, x.type, x.since, x.ref]", "venture.test.ts"],
 	["night: the second-bound rounds up", "night.ts", "Math.floor(Date.parse(iso) / 1000)", "Math.ceil(Date.parse(iso) / 1000)", "night.test.ts"],
+	["venture: a failed step's reason is not kept", "venture.ts", "failed.set(name, (e as Error).message);", "", "venture.test.ts"],
+	["venture: the close names no wind-down failure", "venture.ts", "because the day-13 wind-down failed: ${after(WIND_DOWN)}", "and its failure is that step's", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

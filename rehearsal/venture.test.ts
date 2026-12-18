@@ -17,7 +17,7 @@ import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
 import { SCRIPT } from "./customers.ts";
-import { DAY, HOUR } from "./night.ts";
+import { DAY, HOUR, QUESTIONS } from "./night.ts";
 
 test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
 	const roles = join(ROOT, "roles");
@@ -121,6 +121,16 @@ test("venture: the GM's launch plan answers to the pitch's stack budget, carries
 		for (const [p, s] of Object.entries(pitch.packets)) assert.deepEqual(plan.steps.find((x) => x.id === p), { ...s, id: p }, "control refuses pitch_packet_mismatch");
 		assert.deepEqual(LAUNCH_PLAN_ACT(plan), [{ tool: "submit", input: { record: { kind: "provisioning.plan", plan } } }]);
 	}
+});
+
+test("venture: a step that cannot act without an earlier one fails quoting that step's failure, so its row names the same owner question", async () => {
+	const q = async (sql: string) => (sql.startsWith("select state from business") ? [{ state: "turnaround" }] : []);
+	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const steps = ventureSteps(world);
+	const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
+	const question = QUESTIONS["wind-down-task"].slice(0, 60);
+	await assert.rejects(act("wind-down: the CEO's"), (e: Error) => e.message.includes(question));
+	await assert.rejects(act("close: the venture closes commercially"), (e: Error) => e.message.startsWith("the venture is turnaround, not winding_down, because the day-13 wind-down failed: ") && e.message.includes(question));
 });
 
 test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {
