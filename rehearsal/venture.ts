@@ -269,7 +269,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = brain({ pool: w.control, entity: w.entity, dir: paths.dir, worker: fakeWorker(paths.dir) });
 		const at = w.now();
 		await b.open(at);
-		const reviewBy = w.iso(9 * DAY).slice(0, 10);
+		// Due before the second Sunday's brain.reverify (day 9.15), whose G-45 expire moves it to expired: the restore drill
+		// on day 12 stops the mains, and they stay stopped while its reconciliation finds an unexplained effect.
+		const reviewBy = w.iso(4 * DAY).slice(0, 10);
 		const p = await b.propose({ role: w.roles.ceo!, draft: { path: "portfolio/rehearsal-refunds-early.md", scope: "portfolio", title: "Refunds arrive early", description: "Refunds arrive early.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: at.slice(0, 10), confidence: "medium", review_by: reviewBy, body: "Most refund requests arrive within two days of the first charge." }, at });
 		if (!p.ok) throw new Error(`the claim was refused: ${p.reason}`);
 		claim = p.value.claim as MemoryClaimId;
@@ -278,7 +280,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		await b.search({ role: w.roles.ceo!, scopes: ["portfolio"], query: "refund requests first two days", limit: 5, mode: "current", at });
 		return [...(await log("claim.proposed", claim, 0, "no claim was proposed")), ...(await log("claim.transitioned", claim, 0, "no claim was verified")), ...(await log("claim.transitioned", '"act": "verify"', 0, "no transition was a verify"))];
 	});
-	step(20, "memory review: the claim expires, and the weekly re-verification and nightly bundle run", async () => {
+	step(9.5, "memory review: the claim expires, and the weekly re-verification and nightly bundle run", async () => {
 		const c = need(claim, "claim");
 		const out = await log("claim.transitioned", '"act": "expire"', 0, "G-45's expire, which brain.reverify runs first, expired nothing");
 		for (const cycle of ["brain.reverify", "brain.bundle"]) out.push(...(await log("cycle.completed", `"cycle": "${cycle}"`, 0, `control ran no ${cycle}: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`)));
@@ -306,9 +308,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const t = await hire();
 		const b = w.operating;
 		const at = w.now();
-		const task = (await w.q("select id from task where owner_role = $1 order by deadline desc limit 1", [w.roles.ceo]))[0]?.id as TaskId | undefined;
-		if (!task) throw new Error("the CEO has no task to request the wind-down from: control opened no capital review");
-		const sub = await w.auth.submit({ requester: w.roles.ceo!, task, draft: { kind: "venture.wind_down", business: b, reason: "the recovery did not move the refund rate", expires_at: w.iso(16 * DAY) }, at });
+		// authority takes a request only from a task in the request's business (authority.ts, wrong_business).
+		const task = (await w.q("select id from task where owner_role = $1 and business = $2 order by deadline desc limit 1", [w.roles.ceo, b]))[0]?.id as TaskId | undefined;
+		if (!task) throw new Error(`the CEO holds no task in ${b} to request the wind-down from, and authority takes a request only from a task in its business: control opens none while its evaluation has not moved the venture to watch (the turnaround step)`);
+		const sub = await w.auth.submit({ requester: w.roles.ceo!, task, draft: { kind: "venture.wind_down", entity: w.entity, business: b, reason: "the recovery did not move the refund rate", expires_at: w.iso(16 * DAY) }, at });
 		if (!sub.ok) throw new Error(`the wind-down request was refused: ${JSON.stringify(sub)}`);
 		const request = sub.value.request;
 		const ch = await w.auth.recordChallenge({ request, challenge: { challenger: t.reviewer, evidence_at: w.iso(12.9 * DAY) as Instant, conclusion_at: at, challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false } });
@@ -329,7 +332,17 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return closeOutcome((await v.move({ entity: w.entity, business: b as never, event: "commercially_closed", by: gmOf, verifiedBy: w.roles.ceo!, at: w.now() })) as Move);
 	});
 	step(17, "close: the Controller's monthly close, and its archive", async () => {
-		const out = await log("cycle.completed", '"cycle": "close.monthly"', 0, "the Controller's monthly close produced no package");
+		// close.monthly runs on the month's first business day (2027-01-04 in a night that starts mid-December), and its
+		// package is the Controller's agent session's report, whose script the agent-cycle stage writes.
+		const started = (await w.q("select count(*)::int as n from event where entity = $1 and type = 'cycle.started' and payload ->> 'cycle' = 'close.monthly'", [w.entity]))[0]?.n as number;
+		const out = await log(
+			"cycle.completed",
+			'"cycle": "close.monthly"',
+			0,
+			started
+				? `close.monthly started ${started} time(s), and its close.package waits on the Controller's agent session, whose script the agent-cycle stage writes`
+				: "control started no close.monthly: it runs on the month's first business day, and control runs then only when the mains are up after the restore drill",
+		);
 		const archived = (await w.job("close")).filter((l) => l.type === "audit.close_archived");
 		if (!archived.length) throw new Error("closeArchive archived nothing: no period of the entity is closed");
 		return [...out, ...archived.map((a) => `${String(a.blob)} ${String(a.sha256)}`)];
