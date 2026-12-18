@@ -24,6 +24,7 @@ import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { graphTransport } from "../connectors/m365-mail/transport.ts";
+import type { Receiver } from "../connectors/processor/receive.ts";
 import { Stripe } from "../connectors/processor/stripe.ts";
 import { stripeTransport } from "../connectors/processor/transport.ts";
 import { sendgrid } from "../connectors/sendgrid/sendgrid.ts";
@@ -319,7 +320,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		timers.push(clock.every(RECONCILE_MS, () => void daily().catch(failed)));
 
 		// The processor.backfill cycle's port, through each processor connector's executor `call`.
-		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver: (connector) => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) }) });
+		// A processor connector's receiver, whose `call` is the executor's, so every read and checkout is recorded first (G-70).
+		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) });
+		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver });
 
 		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
 		let dispatch: DispatchPort = async () => ({ started: [], running: false });
@@ -427,7 +430,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		);
 		servers.push(internal);
 		const internalPort = await listen(internal, env.INTERNAL_PORT);
-		return { url: `http://127.0.0.1:${hostPort}`, internal: `http://127.0.0.1:${internalPort}`, refused: started.refused, failed: started.failed, egress, stop };
+		return { url: `http://127.0.0.1:${hostPort}`, internal: `http://127.0.0.1:${internalPort}`, refused: started.refused, failed: started.failed, egress, receiver, stop };
 	} catch (e) {
 		await stop();
 		throw e;

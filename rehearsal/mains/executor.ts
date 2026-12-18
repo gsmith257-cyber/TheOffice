@@ -17,7 +17,9 @@ import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
 import { approvedBody } from "../../packages/connectors/m365-mail/store.ts";
+import pg from "pg";
 import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
+import { openCheckout } from "../../packages/connectors/processor/receive.ts";
 import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/stripe.ts";
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
@@ -118,9 +120,20 @@ try {
 	});
 	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
 	let mails = 0;
+	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
 	answer({
-		// A customer pays at checkout, or, with a null order, a person charges a card in Stripe's dashboard.
-		pay: async (a) => stripe.pay(Number(a.amount_cents), "US", a.order === null ? null : String(a.order)).charge,
+		// A customer pays at the hosted checkout the executor opened for the order through its `call` on the business's
+		// Stripe connector (receive.ts openCheckout), so the call's provider.called row keeps `checkout/<order>` and the
+		// reconcile explains the sale. With a null order a person charges a card in Stripe's dashboard, with no checkout.
+		pay: async (a) => {
+			const amount = Number(a.amount_cents);
+			if (a.order === null) return stripe.pay(amount, "US", null).charge;
+			const order = String(a.order);
+			const connector = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' order by c.id limit 1", [env.ENTITY])).rows[0]?.id;
+			if (!connector) throw new Error("no live Stripe connector to open the checkout on");
+			await openCheckout(x.receiver(connector), { order, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
+			return stripe.pay(amount, "US", order).charge;
+		},
 		dispute: async (a) => stripe.delivery("charge.dispute.created", { object: "dispute", charge: String(a.charge), amount: Number(a.amount_cents), status: "needs_response" }).body,
 		customer: async (a) => stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }).body,
 		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
