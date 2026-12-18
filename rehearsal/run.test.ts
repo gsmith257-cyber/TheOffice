@@ -8,6 +8,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { offsetClock } from "./clock.ts";
+import { questionText } from "./night.ts";
+import { verdictOf } from "./report.ts";
 import { type Driver, portHeld, runSteps, startMain } from "./run.ts";
 
 const HOUR = 3_600_000;
@@ -37,6 +39,19 @@ test("steps run at their virtual times, after the main has caught up, with cron 
 	} finally {
 		await main.stop();
 	}
+});
+
+test("a seeded step is never a pass: its row names the owner question its state waits for, and the night fails", async () => {
+	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "driver-")), "offset"));
+	const d: Driver = { clock, procs: [], maxJump: 6 * HOUR, idle: async () => true, cron: [] };
+	const steps = await runSteps(d, [
+		{ name: "Preview", at: HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path/preview" },
+		{ name: "Release", at: 2 * HOUR, act: async () => ["release.deployed general:9"] },
+	]);
+	assert.deepEqual(steps.map((s) => [s.name, s.verdict, s.evidence]), [["Preview", "seeded", ["revision pilot-web--0123456789ab"]], ["Release", "pass", ["release.deployed general:9"]]]);
+	assert.deepEqual(steps[0]!.failures, [`seeded until owner question deploy-path/preview: ${questionText("deploy-path/preview")}`]);
+	assert.match(steps[0]!.failures[0]!, /Who asks for a preview\?/);
+	assert.equal(verdictOf({ commit: "c", started_at: clock.now(), steps, drills: [], wall_ms: 0 }), "fail");
 });
 
 test("the clock lands on each stop, and a cron runs first at its own offset", async () => {

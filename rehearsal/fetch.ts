@@ -46,6 +46,14 @@ export function redactBody(text: string, type: string): string {
 
 const credentialOf = (h: Headers) => h.get("private-token") ?? h.get("authorization")?.replace(/^(Bearer|Basic)\s+/i, "") ?? "";
 
+// The executor's own calls to control's port (the release recheck before a traffic switch, and the forwarded
+// confirmation and unsubscribe routes) go out on loopback; every other request goes to `fakes`. Only control's exact
+// origin leaves, so the night still talks to no provider.
+export function withControl(control: string | undefined, fakes: typeof fetch): typeof fetch {
+	const origin = control ? new URL(control).origin : null;
+	return (input, init) => (origin !== null && new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url).origin === origin ? fetch(input, init) : fakes(input, init));
+}
+
 export function fakeFetch(routes: Readonly<Record<string, Transport>>, log: (entry: Logged) => void = () => {}, now: () => number = Date.now): typeof fetch {
 	return async (input, init) => {
 		const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);

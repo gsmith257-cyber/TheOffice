@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { redact } from "../packages/core/redact/redact.ts";
 import type { DrillResult, Verdict } from "./drills/drill.ts";
 
-export type Step = { name: string; verdict: Verdict; virtual_at: string; wall_ms: number; evidence: string[]; failures: string[] };
+// A step is `seeded` when it created state no production path creates yet: never a pass, so it fails the night.
+export type Step = { name: string; verdict: Verdict | "seeded"; virtual_at: string; wall_ms: number; evidence: string[]; failures: string[] };
 export type Night = { commit: string; started_at: string; steps: Step[]; drills: DrillResult[]; wall_ms: number };
 export type Report = Night & { verdict: Verdict };
 

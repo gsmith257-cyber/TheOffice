@@ -3,6 +3,7 @@
 // then the memory review and the office replay. Each step acts through the package entry the spec names, as the role
 // that owns the act, on the night's database and clock, and its evidence is a query on the event log. A main's log is
 // never evidence. Where a step's path stops at a record the owner has still to name, the step fails with that reason.
+import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import pg from "pg";
@@ -24,7 +25,11 @@ import { ventures } from "../packages/control/ventures/ventures.ts";
 import { treasury } from "../packages/control/treasury/treasury.ts";
 import { officeFeed } from "../packages/console/office/read.ts";
 import type { Office } from "../packages/console/office/project.ts";
-import { DAY, HOUR, type Query } from "./night.ts";
+import type { executorPorts } from "../packages/executor/main.ts";
+import { TOOL_NAMES } from "../packages/control/tools/tools.ts";
+import { revisionOf } from "../packages/core/authority/release.ts";
+import { type Answer, RELEASE_ACTS, session } from "./agents/release.ts";
+import { DAY, HOUR, type Query, type QuestionKey, questionText } from "./night.ts";
 import type { StepDef } from "./run.ts";
 
 const ROOT = new URL("..", import.meta.url);
@@ -98,6 +103,12 @@ export type VentureWorld = {
 	clockFile: string;
 	job(task: string): Promise<Record<string, unknown>[]>;
 	iso(t: number): string;
+	// The pilot's deploy path: the executor main's fakes over IPC (mains/executor.ts), the executor's internal port,
+	// control's address for the agents' sessions, and the owner's signature on a delegation.
+	executor(cmd: string, args: Record<string, unknown>): Promise<unknown>;
+	ports: Pick<ReturnType<typeof executorPorts>, "installCi" | "preview">;
+	controlUrl: string;
+	ownerSign(doc: Record<string, unknown>): string;
 };
 
 const one = async <T>(r: Promise<{ ok: true; value: T } | { ok: false; reason: string; field?: string | null }>, what: string): Promise<T> => {
@@ -226,24 +237,98 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("case.decided", run.case, 0, "the gate decided no case");
 	});
 
-	// Pilot: the venture's preview and release on the fake Container Apps, and control's hourly synthetic checks of its
-	// site. Each record a process writes on the way, on the event log.
-	step(1.5, "pilot: provisioning, preview and release, and the hourly synthetic checks", async () => {
+	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. The state the spec names no producer for yet is
+	// created here, each on its own seeded row with the owner question it waits for; every act after a seed goes through
+	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
+	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act, seeded: question });
+	const P = { app: "pilot-web", base: "registry.office.internal/pilot:base", image: "registry.office.internal/pilot:launch" };
+	const deploy: { commit?: string; revision?: string; request?: string; since?: string; runs?: Record<keyof typeof RELEASE_ACTS, { run: string; key: string }> } = {};
+	// A release act's session: control's answer to its one call, or the step fails with control's refusal.
+	const act = async (who: keyof typeof RELEASE_ACTS, steps: Parameters<typeof session>[0]["steps"]): Promise<Answer> => {
+		const r = need(deploy.runs ?? null, "release runs")[who];
+		const [answer] = await session({ control: w.controlUrl, ...r, steps });
+		if (!answer?.ok) throw new Error(`${who}'s ${steps[0]!.tool} was refused: ${JSON.stringify(answer ?? null)}`);
+		return answer;
+	};
+	seed(1.5, "pilot: the venture's live azure-containerapps connector, written as admin", "deploy-path/connector-rows", async () => {
 		const b = need(pilot, "pilot venture");
-		const found: string[] = [];
-		const missing: string[] = [];
-		for (const [type, why] of [
-			["change.planned", "no provisioning plan was made for the venture: provisioning() runs in control only for the subscription review, and no role's tool files a launch plan"],
-			["release.deployed", "no release of the venture was deployed: no task asks for a deploy.release, and the executor's deployer runs only with VENTURE_APPS set"],
-		] as const) {
-			const rows = await w.q(LOGGED_SQL, [w.entity, type, w.iso(0), b]);
-			if (rows.length) found.push(...rows.map((r) => `${type} ${String(r.ev)}`));
-			else missing.push(`no ${type}: ${why}`);
+		deploy.since = w.now();
+		const id = newId("connector");
+		await w.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'live')", [id, b]);
+		return [`connector ${id} azure-containerapps live for ${b}`];
+	});
+	seed(1.5, "pilot: the venture's GitLab project, runner and Container Apps app, made at the executor's fakes", "deploy-path/gitlab-project", async () => {
+		const r = (await w.executor("venture", { business: need(pilot, "pilot venture"), app: P.app, image: P.base })) as Record<string, unknown>;
+		return [`project ${String(r.project)}`, `runner ${String(r.runner)} for job ${String(r.job)}`, `app ${String(r.app)} serving ${String(r.live)}`];
+	});
+	seed(1.5, "pilot: the CI template installed through the executor's /deploy/install", "deploy-path/install-ci", async () => {
+		const r = await w.ports.installCi({ business: need(pilot, "pilot venture"), exceptions: [] });
+		return [`installed for ${String(r.installed)}, exceptions ${JSON.stringify(r.exceptions)}`];
+	});
+	step(1.5, "pilot: a developer's change and its green CI on the venture's runner", async () => {
+		const r = (await w.executor("change", { business: need(pilot, "pilot venture"), branch: "pilot-launch", title: "Pilot launch", files: { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }), "index.html": "<p>Pilot</p>" } })) as { commit: string; status: string };
+		if (r.status !== "success") throw new Error(`the pipeline of ${r.commit} ended ${r.status}`);
+		deploy.commit = r.commit;
+		return [`commit ${r.commit}: pipeline ${r.status} on the venture's runner`];
+	});
+	seed(1.5, "pilot: the green commit's preview through the executor's /deploy/preview", "deploy-path/preview", async () => {
+		const b = need(pilot, "pilot venture");
+		const commit = need(deploy.commit ?? null, "green commit");
+		const p = await w.ports.preview({ business: b, app: P.app, commit, image: P.image });
+		if (!p.ok) throw new Error(`the preview was refused ${p.reason}`);
+		deploy.revision = p.revision;
+		return [`revision ${p.revision}`, ...(await log("ci.read", commit, 1.5 * DAY, "the preview read no CI")), ...(await log("release.previewed", p.revision, 1.5 * DAY, "the preview recorded nothing"))];
+	});
+	seed(1.5, "pilot: the venture's QA and developer, and the QA, developer and GM runs of the release acts, written as admin", "deploy-path/release-tasks", async () => {
+		const b = need(pilot, "pilot venture");
+		const role = { qa: newId("role") as RoleId, developer: newId("role") as RoleId, gm: need(gm, "GM") };
+		await w.admin.query("insert into role values ($1, $3, 'qa'), ($2, $3, 'worker')", [role.qa, role.developer, b]);
+		const runs = {} as Record<keyof typeof RELEASE_ACTS, { run: string; key: string }>;
+		for (const who of ["qa", "developer", "gm"] as const) {
+			const task = newId("task");
+			await w.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, $4 from task_type where name = 'adhoc'", [task, b, role[who], w.iso(30 * DAY)]);
+			const run = { run: newId("agent_run"), key: randomBytes(16).toString("hex") };
+			await w.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run.run, task, role[who], w.entity, createHash("sha256").update(run.key).digest("hex"), TOOL_NAMES]);
+			runs[who] = run;
 		}
-		const site = await w.q("select count(*)::int as n from event where entity = $1 and type = 'cycle.completed' and payload ->> 'cycle' = 'synthetic.hourly'", [w.entity]);
-		if (!site[0]!.n) missing.push("no synthetic.hourly run: control has no SITES_DOMAIN in the night, and no venture has a deployed site to check");
+		deploy.runs = runs;
+		return Object.entries(runs).map(([who, r]) => `${who} run ${r.run}`);
+	});
+	step(1.5, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session on control's /tool", async () => {
+		const b = need(pilot, "pilot venture");
+		const [commit, revision] = [need(deploy.commit ?? null, "green commit"), need(deploy.revision ?? null, "preview")];
+		// The owner's delegations to the venture's GM, as B5's process test signs them.
+		for (const kind of ["infra", "data", "scope"]) await one(w.auth.delegate(w.ownerSign({ role: need(gm, "GM"), kind, scope: { entity: w.entity }, limits: {}, version: 1, revoked: false })) as never, `the GM's ${kind} delegation`);
+		const check = await act("qa", RELEASE_ACTS.qa({ revision, commit }));
+		const expires_at = new Date(Date.parse(w.now()) + 7 * DAY).toISOString();
+		const draft = { kind: "deploy.release", entity: w.entity, business: b, app: P.app, commit, image: P.image, rollback: `${P.app}--base`, fixes: [], expires_at };
+		const requested = await act("developer", RELEASE_ACTS.developer({ draft }));
+		deploy.request = String(requested.result?.request);
+		await act("gm", RELEASE_ACTS.gm({ request: deploy.request, expires_at }));
+		if (revision !== revisionOf(P.app, commit)) throw new Error(`the preview ${revision} is not the commit's revision`);
+		return [`preview_check ${String(check.result?.preview_check)}`, ...(await log("release.checked", revision, 1.5 * DAY, "QA's decide recorded no check")), ...(await log("approval.decided", deploy.request, 1.5 * DAY, "the GM's decide recorded no approval"))];
+	});
+	// The release itself: control's next minute tick reserves the approved request, issues its capability and sends it to
+	// the executor, which rechecks through control, reads CI again and switches traffic.
+	step(1.5 + 1 / 24, "pilot: control's minute tick dispatches the release, and the executor deploys it", async () => {
+		const b = need(pilot, "pilot venture");
+		const request = need(deploy.request ?? null, "deploy.release request");
+		const revision = need(deploy.revision ?? null, "preview");
+		const types = (await w.q("select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq", [b, need(deploy.since ?? null, "deploy start")])).map((r) => String(r.type));
+		const order = ["ci.read", "release.previewed", "release.checked", "action.requested", "approval.decided", "capability.issued", "release.deployed", "action.executed"];
+		const at = order.map((t) => types.indexOf(t));
+		const missing: string[] = [];
+		if (at.some((i, k) => i < 0 || (k > 0 && i < at[k - 1]!))) missing.push(`the business's events are not in the order ${order.join(", ")}: ${types.join(", ")}`);
+		const claimed = Number((await w.q("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [request]))[0]!.n);
+		if (claimed !== 1) missing.push(`${claimed} claimed capabilities for ${request}, not 1`);
+		const live = String(await w.executor("live", { app: P.app }));
+		if (live !== revision) missing.push(`the app serves ${live}, not ${revision}`);
+		const passed = await w.q("select id from preview_check where business = $1 and revision = $2 and passed", [b, revision]);
+		if (!passed.length) missing.push(`no passed preview_check of ${revision}`);
+		const lines = w.said(`deploy.release ${request}:`);
+		if (!lines) missing.push(`control's log has no "control: deploy.release ${request}:" line`);
 		if (missing.length) throw new Error(missing.join("; "));
-		return found;
+		return [`events ${order.join(" < ")}`, `1 claimed capability for ${request}`, `${P.app} serves ${live}`, `preview_check ${String(passed[0]!.id)} passed`, `control's log names the dispatch ${lines} times`, ...(await log("release.deployed", revision, 1.5 * DAY, "the executor recorded no release"))];
 	});
 
 	// Pilot: the GM's launch, verified by the venture's director. Its launch-test record is one the owner has to name.
@@ -251,7 +336,18 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = need(pilot, "pilot venture");
 		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
 		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
+		if (r.reason === "no_paid_order") throw new Error(`the launch was refused no_paid_order: a paid order is a charge at the pilot's own Stripe connector, and nothing writes one before launch (owner question deploy-path/connector-rows: ${questionText("deploy-path/connector-rows")})`);
 		throw new Error(r.reason === "record_missing" ? LAUNCH_RECORD : `the launch was refused ${r.reason}`);
+	});
+
+	// Pilot: control's hourly synthetic checks of the released site (spec 14's cycle table), each a synthetic.checked event
+	// of the business. They read only operating ventures, so the pilot's site is checked once its launch has passed.
+	step(2.25, "pilot: the hourly synthetic checks run on the released site", async () => {
+		const b = need(pilot, "pilot venture");
+		const state = String((await w.q("select state from business where id = $1", [b]))[0]!.state);
+		const rows = await w.q("select chain || ':' || seq || ' ' || id as ev from event where business = $1 and type = 'synthetic.checked' order by chain, seq", [b]);
+		if (rows.length) return rows.map((r) => `synthetic.checked ${String(r.ev)}`);
+		throw new Error(state === "operating" ? `no synthetic.checked for ${b} while it operates: a defect` : `no synthetic.checked for ${b}: the checks read only operating ventures, and the pilot is ${state} until its launch passes (the launch step)`);
 	});
 
 	// The research team through the runner: control opens the Research lead's weekly review, the runner runs it on the

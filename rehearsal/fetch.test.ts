@@ -7,7 +7,25 @@ import { stripeTransport } from "../packages/connectors/processor/transport.ts";
 import { FakeStripe } from "../packages/connectors/processor/fake.ts";
 import { GraphError } from "../packages/connectors/m365-mail/fake.ts";
 import { NoResponse, type Request, type Transport } from "../packages/executor/connector.ts";
-import { fakeFetch, type Logged, unform } from "./fetch.ts";
+import { createServer } from "node:http";
+import { fakeFetch, type Logged, unform, withControl } from "./fetch.ts";
+
+test("the executor's calls to control's own origin go out on loopback, and every other request, another port on loopback too, goes to the fakes", async () => {
+	const control = createServer((_req, res) => res.end("control"));
+	await new Promise<void>((r) => control.listen(0, "127.0.0.1", () => r()));
+	const url = `http://127.0.0.1:${(control.address() as { port: number }).port}`;
+	try {
+		const faked: string[] = [];
+		const f = withControl(url, async (input) => (faked.push(String(input)), new Response("fake")));
+		assert.equal(await (await f(`${url}/releases/recheck`, { method: "POST" })).text(), "control");
+		assert.equal(await (await f("http://127.0.0.1:9/elsewhere")).text(), "fake");
+		assert.equal(await (await f("https://api.stripe.com/v1/charges")).text(), "fake");
+		assert.equal(await (await withControl(undefined, async () => new Response("fake"))(`${url}/releases/recheck`)).text(), "fake");
+		assert.deepEqual(faked, ["http://127.0.0.1:9/elsewhere", "https://api.stripe.com/v1/charges"]);
+	} finally {
+		control.close();
+	}
+});
 
 const request = (o: Partial<Request>): Request => ({ method: "POST", host: "api.stripe.com", path: "/v1/checkout/sessions", query: {}, body: null, key: null, credential: "rk_fixture", ...o });
 

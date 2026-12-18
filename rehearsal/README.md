@@ -45,6 +45,36 @@ FAKETIME_NO_CACHE=1
 DONT_FAKE_MONOTONIC=1
 ```
 
+## Seeded rows
+
+Some state the night needs has no producer in the spec yet. The night creates that state itself and shows it in the report as a row with the verdict `seeded`. The row names the owner question the state waits for, from `QUESTIONS` in `night.ts`. A seeded row is never a pass, so a night with one fails.
+
+The pilot's deploy path has these seeded rows, all at venture day 1.5. Each waits on a question in the `deploy-path` group:
+
+| Seeded row | What the night does | Owner question |
+|---|---|---|
+| the venture's live azure-containerapps connector | inserts the connector row as admin | `deploy-path/connector-rows` |
+| the venture's GitLab project, runner and Container Apps app | the executor main's `venture` command makes them at the fakes | `deploy-path/gitlab-project` |
+| the CI template | calls the executor's `/deploy/install` | `deploy-path/install-ci` |
+| the green commit's preview | calls the executor's `/deploy/preview` | `deploy-path/preview` |
+| the QA, developer and GM runs of the release acts | inserts the venture's QA and developer roles, a task for each of the three roles and a run on each task, as admin | `deploy-path/release-tasks` |
+
+Everything after a seed runs through production paths:
+
+- The developer's change runs its CI on the venture's runner.
+- QA's `decide`, the developer's `request_action` of `deploy.release` and the GM's `decide` each run in a fake CLI session (`agents/release.ts`) through the run's MCP bridge to `control`'s `/tool`.
+- `control`'s minute tick dispatches the approved release, and the executor deploys it.
+
+The step "control's minute tick dispatches the release" passes only on this evidence:
+
+- the business's events in order;
+- one claimed capability;
+- the app's live revision `<app>--<12 hex>`;
+- a passed `preview_check` row;
+- `control`'s log line for the dispatch.
+
+When the owner answers a question, the night replaces its seeded row with the production path the answer names.
+
 ## libfaketime must be built without its sleep wrappers
 
 Use libfaketime 0.9.10, built from Debian's `faketime_0.9.10.orig.tar.gz` (sha256 `729ad33b9c750a50d9c68e97b90499680a74afd1568d859c574c0fe56fe7947f`) with `make -C src FAKETIME_COMPILE_CFLAGS=-UFAKE_SLEEP`.

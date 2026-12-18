@@ -7,11 +7,13 @@
 //     GitLab transport is not fetch.
 // The adapters are the launch adapters, with the Microsoft 365 manifest marked for development. Its one ready line is
 // the entry's executor.started line. Over the IPC channel the driver acts as a customer, or a person at a provider's
-// dashboard, would: pay, dispute, mail, and a customer record at Stripe.
+// dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
+// stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
+// app's live revision.
 import { appendFileSync, readFileSync } from "node:fs";
-import type { Environment } from "../../packages/core/connector/manifest.ts";
-import type { ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
-import { gitlab } from "../../packages/connectors/gitlab/gitlab.ts";
+import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
+import type { BusinessId, ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
+import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
 import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
@@ -24,12 +26,14 @@ import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
 import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
-import { FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
+import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
+import { runnerJob } from "../../packages/executor/infra/runners.ts";
+import { direct } from "../../packages/executor/infra/send.ts";
 import { type ExecutorEnv, NOTIFY_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { executorClock, offsetClock } from "../clock.ts";
-import { fakeFetch } from "../fetch.ts";
+import { fakeFetch, withControl } from "../fetch.ts";
 import { DISPUTE_DAYS } from "../policy.ts";
 import { answer, need } from "./ipc.ts";
 
@@ -65,6 +69,15 @@ const graphHost: Transport = {
 };
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
+const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal" });
+// The pilot's stack, which no process creates yet (the night's owner questions deploy-path/gitlab-project and
+// deploy-path/connector-rows): the driver's `venture` command sends GitLab's own calls with the automation token, as an
+// applied plan's step would, and each venture's runner job runs its CI jobs on ciImage with its runner's token.
+const parsedGitlab = parseManifest(GITLAB_MANIFEST);
+if (!parsedGitlab.ok) throw new Error(parsedGitlab.errors.join("; "));
+const setupGitlab = direct(parsedGitlab.value, gl, { credential: () => "gitlab-token-rehearsal", stopped: () => false, check: gitlab({ now: c.nowMs }).check });
+const runnerTokens = new Map<string, string>();
+const runCi = ciImage(gl, runnerTokens);
 // With GITLAB_VM, the internal GitLab's VM exists on the fake Azure, deallocated, and the executor's managed identity
 // answers through fakeFetch with the fake Azure's token. gitlab.com answers the version check's release list.
 const IDENTITY = "identity.rehearsal.internal";
@@ -89,6 +102,7 @@ const env: ExecutorEnv = {
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 	...(mailbox ? { M365_MAILBOX: mailbox } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
+	...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
 	...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
 	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
@@ -109,8 +123,8 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs),
-		transports: { "gitlab.office.internal": new FakeGitLab({ automationToken: "gitlab-token-rehearsal" }), "management.azure.com": arm },
+		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
+		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		adapters: (b) => {
 			const body = approvedBody(b.pool);
 			return new Map<string, Adapter>([
@@ -160,6 +174,31 @@ try {
 			}
 			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
 		},
+		// The venture's stack as an applied launch plan would leave it: its private project on the internal GitLab, a
+		// project runner whose token its runner job under runnerJob(business) holds, and its app on Container Apps in
+		// multiple revision mode, serving a base revision.
+		venture: async (a) => {
+			const business = String(a.business) as BusinessId;
+			const project = (await setupGitlab(calls.createProject(business, gl.group.id))) as { id: number };
+			const runner = (await setupGitlab(calls.projectRunner(project.id, `runner-${runnerJob(business)}`))) as { id: number; token: string };
+			runnerTokens.set(runnerJob(business), runner.token);
+			apps.addApp(String(a.app), String(a.image), "base");
+			return { project: project.id, runner: runner.id, job: runnerJob(business), app: String(a.app), live: apps.live(String(a.app)) };
+		},
+		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every CI
+		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status.
+		change: async (a) => {
+			const business = String(a.business) as BusinessId;
+			const path = projectPath(business);
+			const expires = new Date(c.nowMs() + 4 * 86_400_000).toISOString().slice(0, 10);
+			const token = ((await setupGitlab(calls.sandboxToken(business, `sandbox-${String(a.branch)}`, expires))) as { token: string }).token;
+			gl.push(token, path, String(a.branch), { ...gl.clone(token, path).get("main"), ...(a.files as Record<string, string>) });
+			await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) });
+			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
+			const p = gl.pipelines.at(-1)!;
+			return { commit: p.sha, status: p.status };
+		},
+		live: async (a) => apps.live(String(a.app)),
 	});
 	const quit = () => void x.stop().then(() => process.exit(0));
 	process.once("SIGTERM", quit);

@@ -18,6 +18,8 @@ import { newId } from "../packages/core/ids.ts";
 import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
+import { signDocument } from "../packages/core/authority/signed.ts";
+import { executorPorts } from "../packages/executor/main.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { openTreasury } from "../packages/control/treasury/treasury.ts";
 import { migrate } from "../packages/db/migrate.ts";
@@ -31,7 +33,7 @@ import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./dr
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
 import { auditJob } from "./job.ts";
-import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
+import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
 import { ventureSteps } from "./venture.ts";
@@ -93,7 +95,9 @@ export function startMain(o: { name: string; file: string; env: Record<string, s
 
 // A step of the script: when it runs, in virtual ms after the night's start, and what it does. `act` returns the
 // step's evidence ids and throws to fail it.
-export type StepDef = { name: string; at: number; act: () => Promise<string[]> };
+// `seeded`: the step creates state no production path creates yet, which waits for that owner question; its row is
+// marked seeded with the question, never pass.
+export type StepDef = { name: string; at: number; act: () => Promise<string[]>; seeded?: QuestionKey };
 // A task the driver runs as a cron would, every `every` virtual ms, first `first` ms after the start (default `every`).
 export type Cron = { name: string; every: number; first?: number; run: () => Promise<unknown> };
 
@@ -169,7 +173,9 @@ export async function runSteps(d: Driver, steps: readonly StepDef[]): Promise<St
 		const wall = Date.now();
 		const virtual_at = d.clock.now();
 		try {
-			out.push({ name: s.name, verdict: "pass", virtual_at, wall_ms: Date.now() - wall, evidence: await s.act(), failures: [] });
+			const evidence = await s.act();
+			// A seed is never a pass: its row names the owner question the state it created waits for.
+			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded)}`] } : { name: s.name, verdict: "pass", virtual_at, wall_ms: 0, evidence, failures: [] });
 		} catch (e) {
 			out.push({ name: s.name, verdict: "fail", virtual_at, wall_ms: Date.now() - wall, evidence: [], failures: [(e as Error).message] });
 		}
@@ -198,6 +204,8 @@ const ISOLATION = (now: number) => ({ M365_SCAN_CLIENT_ID: "scan-rehearsal", M36
 const NIGHT_DAYS = 21;
 // The internal GitLab's VM, which the executor's GitLab path starts, stops and backs up on the fake Azure.
 const GITLAB_VM = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+// The ventures' Container Apps apps' subscription and resource group, where the executor's deployer previews and releases.
+const VENTURE_APPS = "00000000-0000-4000-8000-00000000000a/rg-ventures";
 
 // One night, from a fresh cluster to the report. Returns the exit code: 0 for a green night.
 export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
@@ -305,7 +313,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2" },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 		};
@@ -413,7 +421,13 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				},
 			},
 			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })) }, isoAt),
-			...ventureSteps({ q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt }),
+			...ventureSteps({
+				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
+				executor: ask,
+				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
+				controlUrl: `http://127.0.0.1:${ports.control}`,
+				ownerSign: (doc) => signDocument(doc, owner.privateKey),
+			}),
 			// Mid-afternoon, inside one daily effects read's window.
 			{
 				name: "day 10.25: a charge made in Stripe's dashboard",
