@@ -487,7 +487,11 @@ export function loop(cfg: LoopConfig) {
 	async function controllerTask(effect: { ref: string; connector: string; kind: string }, at: Instant, c: pg.PoolClient): Promise<void> {
 		const ct = port(cfg.controllerTasks, "controllerTasks");
 		const deadline = iso(Date.parse(at) + cfg.limits.p0_ceo_hours * 3_600_000);
-		const r = await ct.tasks.open({ type: UNEXPLAINED_TASK_TYPE, entity, business: null, owner: ct.controller, creator: null, input: effect, deadline }, c);
+		// The task names the entity's open treasury hold, which this pass placed with the effect's alert, so the
+		// playbook's last step can release it with `decide` once the cause is reported.
+		const hold = (await c.query("select id from hold where scope = 'entity' and scope_ref = $1 and class = 'treasury' and released_at is null order by placed_at desc, id desc limit 1", [entity])).rows[0]?.id;
+		if (typeof hold !== "string") throw new Error(`the Controller's task for ${effect.ref} names no open treasury hold`);
+		const r = await ct.tasks.open({ type: UNEXPLAINED_TASK_TYPE, entity, business: null, owner: ct.controller, creator: null, input: { ...effect, hold }, deadline }, c);
 		if (!r.ok) throw new Error(`the Controller's task for ${effect.ref} was refused: ${r.reason}: ${r.message}`);
 	}
 

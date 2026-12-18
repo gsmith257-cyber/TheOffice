@@ -35,6 +35,7 @@ const all: Mutation[] = [
 	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
 	m("G-71: an unexplained effect alerts without the treasury hold", WATCH, 'acts: [{ act: "treasury_hold" }, { act: "controller_task",', 'acts: [{ act: "controller_task",', "G-71", "unit", "loop"),
 	m("G-71: an unexplained effect opens no P0 task", STORE, 'for (const x of acts) if (x.act === "controller_task") await controllerTask(x.effect, at, c);', "", "G-71", "loop"),
+	m("G-71: the Controller's task names no hold to release", STORE, "input: { ...effect, hold }, deadline }", "input: effect, deadline }", "G-71", "loop"),
 	m("PR-17: a cycle runs through another cycle's producer", MAIN, '"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),', '"infra.plan_expiry": (p, at) => l.reviewCases(p, at, async () => []),', "virtual Monday", "main"),
 	m("PR-17: the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
 	m("PR-17: control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),

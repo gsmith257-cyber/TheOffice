@@ -16,7 +16,7 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	},
 	decide: {
 		description:
-			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action.",
+			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action. On a hold (a hold_ id) your role may release, the decision is { outcome: released }.",
 		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
 	},
 	request_action: {

@@ -37,6 +37,9 @@ const all: Mutation[] = [
 	// PR-17: propose_claim goes through the brain publisher as the run's role, which sets the status; the agent cannot.
 	{ name: "p1: propose_claim takes fields a claim does not hold", file: "control/tools/server.ts", from: "const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings", to: "const bad = strings" },
 	{ name: "p2: propose_claim proposes as the CEO whatever role calls", file: "control/tools/server.ts", from: "const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });\n\t\t\t\tconst answer", to: "const r = await brain.propose({ role: (await cfg.pool.query(\"select id from role where title = 'ceo'\")).rows[0].id, draft: i as unknown as Draft, at });\n\t\t\t\tconst answer" },
+	// PR-17: `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
+	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
+	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

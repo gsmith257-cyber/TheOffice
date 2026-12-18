@@ -1100,8 +1100,9 @@ export function authority(cfg: Config) {
 		}, db);
 	}
 
-	// Only a releaser of the hold's class, and never a role whose open request the hold covers (SOD-03).
-	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+	// Only a releaser of the hold's class, and never a role whose open request the hold covers (SOD-03). In a transaction
+	// of its own, or in the caller's (db), as an agent's `decide` on the hold runs in its tool call's transaction.
+	async function releaseHold(r: { hold: HoldId; by: RoleId; at: Instant; session?: OwnerSession }, db?: Db): Promise<Result<null>> {
 		return run(async (c) => {
 			const h = await one(c, "select * from hold where id = $1 and released_at is null for update", [r.hold]);
 			if (!h) return refuse("wrong_state");
@@ -1120,7 +1121,7 @@ export function authority(cfg: Config) {
 			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold, ...withSession(r.session) }, r.by);
 			if (h.class === "stop") await openResumes(c, hold, r.at);
 			return null;
-		});
+		}, db);
 	}
 
 	// Whether a stop names something that exists here: this entity, one of its businesses, a kind the registry defines.

@@ -41,6 +41,13 @@
 				"description": "what the provider did, such as charge or refund",
 				"x-data-class": "business_internal",
 				"x-money": false
+			},
+			"hold": {
+				"type": "string",
+				"maxLength": 40,
+				"description": "the entity's treasury hold placed with the effect's alert, which the last step releases with decide",
+				"x-data-class": "business_internal",
+				"x-money": false
 			}
 		},
 		"required": [

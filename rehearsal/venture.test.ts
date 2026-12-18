@@ -58,6 +58,15 @@ test("agents: the Research lead's session gets its script after the briefing, ra
 	assert.equal(scripted(other, monday), other, "a task type with no script runs as control asked");
 });
 
+test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {
+	const hold = "hold_01MA3Q30Q5MNYKNAA270PZ7K2G";
+	const prompt = `playbook\n\n## Task tsk_c\n\n${JSON.stringify({ ref: "stripe:ch_dash", connector: "processor", kind: "charge", hold })}`;
+	const r = scripted({ task: "tsk_c", task_type: "controller.unexplained_effect", prompt }, Date.parse("2026-12-29T10:30:00Z"));
+	const steps = JSON.parse(r.prompt.slice(r.prompt.indexOf("FAKE:") + 5)) as { tool?: string; input?: Record<string, unknown> }[];
+	assert.deepEqual(steps.map((s) => s.tool).filter(Boolean), ["query", "report", "decide"], "the release comes after the report");
+	assert.deepEqual(steps.at(-1)?.input, { request: hold, decision: { outcome: "released" } });
+});
+
 test("agents: each scripted session reports its account's seven-day week as a real session does, so the Monday research review (P3) is placed off-peak by its deadline", () => {
 	const seen: Seen = { signals: [], result: null };
 	const p3 = (JSON.parse(readFileSync(join(ROOT, "spec/policy/operating.launch.json"), "utf8")) as { plan_usage: { p3_after_week_bps: number } }).plan_usage;

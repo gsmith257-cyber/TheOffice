@@ -41,10 +41,13 @@ export const SCRIPTS: Readonly<Record<string, (r: Request) => Step[]>> = {
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "scoring.monthly", body: { month: taskInput(r.prompt).month, forecast_scores: [] } } },
 	],
-	// The Controller's P0 task on an unexplained effect: the dashboard charge, made by a person outside the trail.
+	// The Controller's P0 task on an unexplained effect: the dashboard charge, made by a person outside the trail. The
+	// playbook's last step releases the treasury hold the task names, once the cause is reported, so the entity's
+	// commitments, its venture moves and its mail subscriptions resume.
 	"controller.unexplained_effect": (r) => [
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "effect.explained", body: { ref: taskInput(r.prompt).ref, cause: "a charge made by hand in the processor's dashboard, outside the trail", evidence: `the effect.unexplained event for ${String(taskInput(r.prompt).ref)}`, owner_told: true } } },
+		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },
 	],
 };
 
