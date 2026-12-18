@@ -10,6 +10,8 @@ export type Folder = { connector: ConnectorId; mailbox: string; folder: string }
 export type Kept = Subscription & { connector: ConnectorId };
 
 export type Inbound = {
+	// Every folder the live mail connectors read, so a folder with no subscription yet gets its first one.
+	folders(): Promise<Folder[]>;
 	subscriptions(): Promise<Kept[]>;
 	renew(s: Kept): Promise<unknown>;
 	subscribe(f: Folder): Promise<unknown>;
@@ -17,9 +19,10 @@ export type Inbound = {
 
 const folderOf = (s: Kept): string => `${s.connector}/${s.mailbox}/${s.folder}`;
 
-// One run of the mail.subscriptions cycle: for each folder's newest subscription, a new one when it has expired, since
-// Graph then holds it no longer, and a renewal once dueForRenewal says so. A removed subscription is replaced at once,
-// on its lifecycle notification, by the executor entry's wake.
+// One run of the mail.subscriptions cycle: a first subscription for each read folder that has none, since change
+// notifications reach only a subscribed folder (08's mail connector); for each folder's newest subscription, a new one
+// when it has expired, since Graph then holds it no longer, and a renewal once dueForRenewal says so. A removed
+// subscription is replaced at once, on its lifecycle notification, by the executor entry's wake.
 export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<{ renewed: number; created: number }> {
 	const newest = new Map<string, Kept>();
 	for (const s of await inbound.subscriptions()) {
@@ -28,6 +31,11 @@ export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<
 	}
 	let renewed = 0;
 	let created = 0;
+	for (const f of await inbound.folders())
+		if (!newest.has(`${f.connector}/${f.mailbox}/${f.folder}`)) {
+			await inbound.subscribe(f);
+			created++;
+		}
 	for (const s of newest.values()) {
 		if (Date.parse(s.expires_at) <= Date.parse(at)) {
 			await inbound.subscribe({ connector: s.connector, mailbox: s.mailbox, folder: s.folder });

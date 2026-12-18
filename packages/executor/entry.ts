@@ -52,6 +52,8 @@ export type InboundConfig = {
 	notificationUrl: string;
 	now: () => Instant;
 	maxPages?: number;
+	// The business's shared mailbox the connector reads (M365_MAILBOX). Customer mail arrives in its inbox.
+	mailbox?: string;
 };
 
 const answered = (a: unknown): { id: string; expires_at: Instant } => {
@@ -63,6 +65,13 @@ const answered = (a: unknown): { id: string; expires_at: Instant } => {
 export function mailInbound(cfg: InboundConfig) {
 	const { pool } = cfg;
 	const iso = (t: unknown) => new Date(t instanceof Date ? t.getTime() : Date.parse(String(t))).toISOString() as Instant;
+
+	// The inbox of the configured mailbox, for each live Microsoft 365 connector.
+	async function folders(): Promise<Folder[]> {
+		if (!cfg.mailbox) return [];
+		const rows = (await pool.query("select id from connector where provider = 'm365-mail' and state = 'live' order by id")).rows;
+		return rows.map((r) => ({ connector: r.id as ConnectorId, mailbox: cfg.mailbox as string, folder: "inbox" }));
+	}
 
 	async function subscriptions(): Promise<Kept[]> {
 		const rows = (await pool.query("select id, connector, mailbox, folder, expires_at, client_state_sha256 from mail_subscription order by connector, mailbox, folder, expires_at, id")).rows;
@@ -108,7 +117,7 @@ export function mailInbound(cfg: InboundConfig) {
 		}
 	}
 
-	return { subscriptions, resync, subscribe, renew, wake };
+	return { folders, subscriptions, resync, subscribe, renew, wake };
 }
 
 export type MailInbound = ReturnType<typeof mailInbound>;

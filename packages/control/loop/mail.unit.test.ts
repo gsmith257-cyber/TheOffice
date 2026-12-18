@@ -13,9 +13,10 @@ const C1 = "connector_1" as ConnectorId;
 const C2 = "connector_2" as ConnectorId;
 const kept = (id: string, folder: string, expires_at: Instant, connector = C1): Kept => ({ id, connector, mailbox: "support@a.example.com", folder, expires_at, client_state_sha256: "x" });
 
-function inbound(rows: Kept[]) {
+function inbound(rows: Kept[], watched: Folder[] = []) {
 	const asked: string[] = [];
 	const port: Inbound = {
+		folders: async () => watched,
 		subscriptions: async () => rows,
 		renew: async (s: Kept) => asked.push(`renew ${s.id}`),
 		subscribe: async (f: Folder) => asked.push(`subscribe ${f.connector}/${f.folder}`),
@@ -33,6 +34,13 @@ test("mail.subscriptions renews a folder's newest subscription within a day of e
 	]);
 	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 2, created: 1 });
 	assert.deepEqual(asked, ["renew due", "subscribe connector_2/inbox", "renew edge"]);
+});
+
+test("PR-17: mail.subscriptions creates the first subscription of each watched folder that has none, and none for a folder that has one", async () => {
+	const box = "support@a.example.com";
+	const { port, asked } = inbound([kept("a", "inbox", hours(72))], [{ connector: C1, mailbox: box, folder: "inbox" }, { connector: C2, mailbox: box, folder: "inbox" }]);
+	assert.deepEqual(await keepSubscriptions(port, AT), { renewed: 0, created: 1 });
+	assert.deepEqual(asked, ["subscribe connector_2/inbox"]);
 });
 
 test("mail.subscriptions asks for nothing when every folder's subscription has more than a day left", async () => {

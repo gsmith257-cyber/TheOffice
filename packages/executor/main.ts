@@ -378,7 +378,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		const mail = adapters.get("m365-mail");
 		const mailManifest = mail ? manifestOf("m365-mail") : null;
-		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()) }) : null;
+		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()), ...(env.M365_MAILBOX ? { mailbox: env.M365_MAILBOX } : {}) }) : null;
 		const host = mailHost({
 			notifyPath: NOTIFY_PATH,
 			unsubscribePath: "/unsubscribe",
