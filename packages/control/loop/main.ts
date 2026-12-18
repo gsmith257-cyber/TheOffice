@@ -329,17 +329,24 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if (!handler || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/runner/request") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			let raw = "";
 			for await (const chunk of req) {
 				raw += chunk;
 				if (raw.length > BODY_LIMIT) return void res.writeHead(413).end();
 			}
-			const body = JSON.parse(raw) as { method?: unknown; url?: unknown };
-			if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
-			const page = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
-			const text = JSON.stringify(page);
+			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown };
+			let answer: unknown;
+			if (handler) {
+				if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
+				answer = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
+			} else {
+				// The runner's request for a task's run, with control's briefing, or the refusal.
+				if (typeof body.task !== "string") return void res.writeHead(400).end();
+				answer = await tasks.request(body.task, { entity, policy: await policyVersion() });
+			}
+			const text = JSON.stringify(answer);
 			res.writeHead(200, { "content-type": "application/json", [MAC_HEADER]: macOf(keys.internal, path, text) }).end(text);
 		}
 		await new Promise<void>((resolve) => server.listen(env.PORT, resolve));

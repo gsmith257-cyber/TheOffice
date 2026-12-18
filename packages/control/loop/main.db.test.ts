@@ -179,6 +179,12 @@ test("PR-17: control's port answers the executor host's confirm and unsubscribe 
 			assert.ok(JSON.parse(text).status >= 400, `${path}'s page refuses a link no key signed`);
 		}
 		assert.equal((await fetch(`${c.url}/confirm`)).status, 404, "a GET is no forward");
+		// The runner's request for a task, behind the same key, answered with taskControl's refusal and signed.
+		assert.equal((await post("/runner/request", null, { task: "task_a" })).status, 401, "the runner's request without the key");
+		const r = await post("/runner/request", `Bearer ${INTERNAL}`, { task: "task_a" });
+		const text = await r.text();
+		assert.equal(r.headers.get(MAC_HEADER), macOf(INTERNAL, "/runner/request", text));
+		assert.deepEqual(JSON.parse(text), { ok: false, reason: "unknown_task", message: "no task task_a" });
 	} finally {
 		await c.stop();
 	}

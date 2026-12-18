@@ -14,7 +14,10 @@ import type { Instant } from "../core/treasury/keys.ts";
 import { toolServer } from "../control/tools/server.ts";
 import { type Scratch, scratch } from "../control/treasury/fixture.ts";
 import { after, before, test } from "../db/db-test.ts";
-import { type RunnerSetup, startRunner } from "./main.ts";
+import { controlRequest, type RunnerSetup, startRunner } from "./main.ts";
+import { createHmac } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { parseRegistry } from "./registry.ts";
 import type { RunRequest } from "./run.ts";
 import { localStore } from "./transcript.ts";
@@ -160,4 +163,28 @@ test("stop waits for the session in flight, so no CLI child outlives the runner"
 	await runner.stop();
 	assert.deepEqual(sessionsWith(marker), [], "no session process outlives stop");
 	assert.ok((await runOf(task))[0].finished_at, "the run in flight finished before stop returned");
+});
+
+test("PR-17: the runner asks control's port for a task's run request with the internal key, and refuses an answer control did not sign", async () => {
+	const asked: { path: string; auth: string; body: string }[] = [];
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let body = "";
+			for await (const chunk of req) body += String(chunk);
+			asked.push({ path: req.url ?? "", auth: req.headers.authorization ?? "", body });
+			const text = JSON.stringify({ ok: false, reason: "unknown_task", message: "no task task_a" });
+			res.writeHead(200, sign ? { "x-office-mac": createHmac("sha256", "internal-key-a").update(`/runner/request\n${text}`).digest("base64url") } : {}).end(text);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	try {
+		const request = controlRequest(`http://127.0.0.1:${(control.address() as AddressInfo).port}`, "internal-key-a");
+		assert.deepEqual(await request("task_a"), { ok: false, reason: "unknown_task", message: "no task task_a" });
+		assert.deepEqual(asked, [{ path: "/runner/request", auth: "Bearer internal-key-a", body: JSON.stringify({ task: "task_a" }) }]);
+		sign = false;
+		assert.equal(((await request("task_a")) as { reason: string }).reason, "control_unsigned");
+	} finally {
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
 });

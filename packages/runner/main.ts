@@ -4,7 +4,8 @@
 // is given. A task is claimed by a session-level advisory lock held for its run and by its agent_run row, so a second
 // runner neither starts it while it runs nor after. A sandboxed task opens its sandbox through openSandbox first. stop()
 // ends the rounds and waits for the session in flight, whose child process exits before stop resolves.
-//   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... node packages/runner/main.ts
+//   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... INTERNAL_KEY=<file> [OFFICE_CLOCK_FILE=...] node packages/runner/main.ts
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -124,6 +125,20 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	};
 }
 
+// control's run request for a task, from control's port (POST /runner/request). It sends the internal key, and refuses
+// an answer whose x-office-mac is not the key's HMAC of the route and body, so only control's briefing reaches a session.
+export function controlRequest(control: string, key: string, fetchFn: typeof fetch = fetch): RunnerSetup["request"] {
+	const path = "/runner/request";
+	return async (task) => {
+		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ task }) });
+		const text = await r.text();
+		const mac = Buffer.from(r.headers.get("x-office-mac") ?? "");
+		const want = Buffer.from(createHmac("sha256", key).update(`${path}\n${text}`, "utf8").digest("base64url"));
+		if (mac.length !== want.length || !timingSafeEqual(mac, want)) return { ok: false, reason: "control_unsigned", message: `control's answer to ${path} does not carry the key (${r.status})` };
+		return r.ok ? (JSON.parse(text) as RunRequest | Refusal) : { ok: false, reason: "control_unreachable", message: `control answered ${r.status}` };
+	};
+}
+
 // The CLI as a command: a TypeScript file, such as fake-cli.ts, runs through this Node.
 function executable(cli: string, dir: string): string {
 	if (!cli.endsWith(".ts")) return cli;
@@ -152,15 +167,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 					mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: control, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 					timeoutMs: file.timeoutMs ?? 30 * 60_000,
 					...(file.pollMs ? { pollMs: file.pollMs } : {}),
-					request: async (task) => {
-						const r = await fetch(`${control}/runner/request`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ task }) });
-						return r.ok ? ((await r.json()) as RunRequest | Refusal) : { ok: false, reason: "control_unreachable", message: `control answered ${r.status}` };
-					},
+					request: controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
 				}
 			: undefined;
 	const clock: LoopClock = e.OFFICE_CLOCK_FILE
 		? await import("../../rehearsal/clock.ts").then((m) => m.loopClock(m.offsetClock(e.OFFICE_CLOCK_FILE as string)))
 		: { now: () => new Date().toISOString() as ReturnType<LoopClock["now"]>, every: (ms, tick) => ((h) => () => clearInterval(h))(setInterval(tick, ms)) };
 	const runner = await startRunner({ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId }, { clock, cli: need("RUNNER_CLI"), ...(setup ? { setup } : {}) });
+	console.log(JSON.stringify({ type: "runner.started", entity: e.ENTITY, control: setup ? control : null }));
 	for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => void runner.stop().then(() => process.exit(0)));
 }
