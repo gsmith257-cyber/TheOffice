@@ -8,7 +8,7 @@
 // and runs the daily effects read over every live connector whose adapter has an effects feed (G-71). It writes the
 // egress list from the live manifests (G-26). Every time comes from `deps.clock`.
 //   OFFICE_ENV=development DATABASE_URL=postgresql://office_executor@... ENTITY=ent_... VAULT=<file or Key Vault URL> \
-//   HOST_PORT=8080 INTERNAL_PORT=8081 PUBLIC_BASE=https://hooks.example.com node packages/executor/main.ts
+//   HOST_PORT=8080 INTERNAL_PORT=8081 PUBLIC_BASE=https://hooks.example.com [OFFICE_CLOCK_FILE=...] node packages/executor/main.ts
 import { createHmac, createPublicKey, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
@@ -318,16 +318,18 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	// The composition root's clock: the wall clock, which the rehearsal replaces with its offset clock.
-	const clock: MainClock = {
-		now: () => Date.now(),
-		sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-		every: (ms, tick) => {
-			const t = setInterval(tick, ms);
-			return () => clearInterval(t);
-		},
-	};
 	const e = process.env;
+	// The composition root's clock: the rehearsal's offset clock when OFFICE_CLOCK_FILE names its file, else the wall clock.
+	const clock: MainClock = e.OFFICE_CLOCK_FILE
+		? await import("../../rehearsal/clock.ts").then((m) => ((c) => ({ ...m.executorClock(c), every: c.every }))(m.offsetClock(e.OFFICE_CLOCK_FILE as string)))
+		: {
+				now: () => Date.now(),
+				sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+				every: (ms, tick) => {
+					const t = setInterval(tick, ms);
+					return () => clearInterval(t);
+				},
+			};
 	const env: ExecutorEnv = {
 		OFFICE_ENV: e.OFFICE_ENV as Environment,
 		DATABASE_URL: e.DATABASE_URL ?? "",

@@ -5,7 +5,7 @@
 // producer yet is a finding, listed in what startControl returns and in the startup log, never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
-//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [CLOCK_OFFSET_FILE=...] node main.ts
+//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] node main.ts
 import { createHmac, createPrivateKey, createPublicKey, type KeyObject, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -414,7 +414,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
 	};
 	// The nightly rehearsal's compressed clock, when it names its offset file; else the system clock.
-	const clock: Clock = e.CLOCK_OFFSET_FILE ? loopClock(offsetClock(e.CLOCK_OFFSET_FILE)) : systemClock;
+	const clock: Clock = e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock;
 	const beat = e.HEARTBEAT_CONTAINER ? heartbeats(fetch, e.HEARTBEAT_CONTAINER, async () => (await import("../../audit/job.ts")).storageToken(e, fetch)) : undefined;
 	try {
 		const control = await startControl(env, { clock, keys, ports: executorClient(env.EXECUTOR_INTERNAL, keys.internal, fetch), ...(beat ? { beat } : {}) });
