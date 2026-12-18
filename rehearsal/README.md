@@ -7,13 +7,15 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | File | Does |
 |---|---|
 | `run.ts` | the driver and one night's wiring: the cluster, the entity, the keys made at run time, the mains in order, the audit job's crons, the script and the drills' live halves, then the report. It jumps the clock only when nothing is in flight, and lands on each cycle's planned time. |
-| `night.ts` | the night's composition: each script step's act and its evidence query on the event log, what a failure lacks (stage B1's cycle or port, a need outside `control`, or a defect), the wait that lets the clock jump, and the restore order |
+| `night.ts` | the night's composition: `QUESTIONS`, the owner questions a step waits on; each script step's act and its evidence query on the event log; what a failure lacks (a cycle or port `control` reports it does not run, an owner question, or a defect); the wait that lets the clock jump; and the restore order |
+| `venture.ts` | the venture's life: the research memo, the competing recommendation and the pilot through its deploy path, then turnaround, wind-down and close, the memory review and the office replay. Each step acts through the package entry the spec names, as the role that owns the act, and a seeded step names its owner question. |
+| `agents/` | the night's agent sessions: `scripts.ts`, what the runner's fake CLI acts out for each task type a step needs; `launch.ts`, the GM's launch plan; `release.ts`, the release acts of QA, the developer and the GM; and `evaluations.ts`, the passing evaluations each scripted task type needs (G-36) |
 | `mains/` | the night's executor, `control` and runner: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `ipc.ts` answers the driver's commands. |
 | `clock.ts` | the offset clock every process and Postgres share, below |
 | `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
 | `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
 | `job.ts` | runs one task of the audit job against the night's database, file store and clock |
-| `fetch.ts` | `fakeFetch`, the night's network: sends each provider host's requests to its in-process fake through the real transports, logs each request, and fails a host with no fake as a network error |
+| `fetch.ts` | `fakeFetch`, the night's network: sends each provider host's requests to its in-process fake through the real transports, logs each request, and fails a host with no fake as a network error. `withControl` lets only `control`'s own origin through to the real network. The request log drops the value of every field named for a secret, token, password, credential or key, and runs core's store redactor over the rest. |
 | `customers.ts` | the four synthetic customers and their script by virtual day |
 | `policy.ts`, `policy.json` | the rehearsal's operating policy: the launch policy with a 7-day dispute window. `node rehearsal/policy.ts --write` regenerates the JSON. |
 | `drills/` | the stop, restore, tamper, unexplained-effect, write-once and canary drills, each a pure `judge` over its evidence plus the steps that gather it |
@@ -22,6 +24,9 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
 | `checks/` | PR-12e's hourly synthetic checks and the fixture site the night serves, with [their own README](checks/README.md) |
 | `test/stub-main.ts` | a stand-in process for the driver's tests |
+| `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them |
+
+The night serves each venture's site from `checks/site/` under `SITES_DOMAIN` (`sites.rehearsal.example.com` unless set), and runs the internal GitLab's VM on the fake Azure. With `BRAIN_PYTHON`, a Python 3.13 venv with `packages/brain/requirements.txt`, `control`'s main starts the brain worker on loopback with `--no-auth` and runs the brain cycles. Without it the brain cycles do not run. [The runbook](../docs/runbooks/rehearsal.md#locally) has the whole command, and [what the night changes from production](../docs/runbooks/rehearsal.md#what-the-night-changes-from-production), such as its two cadence overrides.
 
 ## The clock
 
@@ -53,6 +58,7 @@ The pilot's deploy path has these seeded rows, all at venture day 1.5. Each wait
 
 | Seeded row | What the night does | Owner question |
 |---|---|---|
+| the GM's Incubate run | inserts a task for the GM and a run on it, as admin, for the launch plan's session | `deploy-path/release-tasks` |
 | the venture's live azure-containerapps connector | inserts the connector row as admin | `deploy-path/connector-rows` |
 | the venture's GitLab project, runner and Container Apps app | the executor main's `venture` command makes them at the fakes | `deploy-path/gitlab-project` |
 | the CI template | calls the executor's `/deploy/install` | `deploy-path/install-ci` |
@@ -104,4 +110,4 @@ Limits:
 
 ## Tests
 
-`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `night.test.ts` checks that a step passes only on its event-log row, that the clock never jumps while `control` has a cycle in flight, and that the mains restart only after the reconciliation that follows a restore passes. `node rehearsal/plants.ts` plants 24 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.
+`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `night.test.ts` checks that a step passes only on its event-log row, that the clock never jumps while `control` has a cycle in flight, and that the mains restart only after the reconciliation that follows a restore passes. `node rehearsal/plants.ts` plants 59 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.
