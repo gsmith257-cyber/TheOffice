@@ -6,7 +6,8 @@
 // project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
 // before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
-import type { BusinessId } from "../../core/ids.ts";
+import type pg from "pg";
+import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Power } from "./power.ts";
 import { armParams, type Send } from "./send.ts";
 
@@ -69,6 +70,27 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 }
 
 export type Runners = ReturnType<typeof runners>;
+
+// The provider of a venture's runner connector, the business's vault scope that holds its runner token.
+export const RUNNER_PROVIDER = "gitlab-runner";
+
+// The poll's ventures, from the database: each business of the entity with a live runner connector. Its project's id is
+// read once from the internal GitLab by the venture's path, and its runner job is `job-<business>` in the VM's resource
+// group (infra/gitlab).
+export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; vm: string; gitlab: Send }): () => Promise<Venture[]> {
+	const projects = new Map<BusinessId, number>();
+	const group = cfg.vm.slice(0, cfg.vm.toLowerCase().indexOf("/providers/"));
+	return async () => {
+		const sql = "select distinct c.business from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = $2 and c.state = 'live' order by c.business";
+		const out: Venture[] = [];
+		for (const { business } of (await cfg.pool.query(sql, [cfg.entity, RUNNER_PROVIDER])).rows as { business: BusinessId }[]) {
+			const project = projects.get(business) ?? ((await cfg.gitlab(calls.project(business))) as { id: number }).id;
+			projects.set(business, project);
+			out.push({ business, project, job: `${group}/providers/Microsoft.App/jobs/job-${business}` });
+		}
+		return out;
+	};
+}
 
 // The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab answers.
 // A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the

@@ -36,7 +36,7 @@ import { mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
-import { dispatchPort, runners } from "./infra/runners.ts";
+import { dispatchPort, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
@@ -283,7 +283,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
 			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
 			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
-			const ci = runners({ gitlab: glSend, arm: armSend, ventures: () => [] });
+			const ci = runners({ gitlab: glSend, arm: armSend, ventures: venturesOf({ pool, entity: env.ENTITY, vm: env.GITLAB_VM, gitlab: glSend }) });
 			const tool = power({
 				vm: env.GITLAB_VM,
 				location: env.GITLAB_LOCATION ?? "",

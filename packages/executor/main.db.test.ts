@@ -196,6 +196,43 @@ test("G-70: the executor with the company GitLab records each tool call's provid
 	]);
 });
 
+test("PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {
+	const ent = await entity();
+	const [polled, quiet] = [newId("business"), newId("business")];
+	for (const b of [polled, quiet]) await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [b, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'gitlab-runner', 'live')", [newId("connector"), polled]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'gitlab-runner', 'revoked')", [newId("connector"), quiet]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector: PROCESS_SCOPE, ref: GITLAB_AUTOMATION, environment: "development", secret: "glpat-automation-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	const sent: string[] = [];
+	const transports = {
+		"management.azure.com": { send: async (r: Request) => (sent.push(`${r.method} ${r.path}`), r.path.includes("/jobs/") ? { value: [] } : { statuses: [{ code: "ProvisioningState/succeeded" }, { code: "PowerState/running" }] }) },
+		"gitlab.office.internal": { send: async (r: Request) => (sent.push(`${r.method} ${r.path}`), r.path.endsWith("/jobs") ? [] : r.path.includes("/projects/") ? { id: 77, visibility: "private" } : { version: "17.6.0" }) },
+		"gitlab.com": { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] },
+	};
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(T0 / 1000 + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" }, { clock: clock(), fetchFn: identity, transports });
+	try {
+		const ports = executorPorts(x.internal, async () => "internal-key-a");
+		await ports.versions();
+		assert.deepEqual(await ports.dispatch(), { started: [], running: true });
+	} finally {
+		await x.stop();
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+	const of = (b: string) => sent.filter((l) => l.toLowerCase().includes(b.toLowerCase()));
+	assert.deepEqual(of(quiet), [], "a business whose runner connector is not live is not polled");
+	// Its project, read once by its path; its pending and running CI jobs; its runner job's executions, beside the VM.
+	const project = `GET /api/v4/projects/ventures%2F${polled.toLowerCase()}`;
+	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/job-${polled}/executions`].sort());
+});
+
 test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
 	// Control's port: each forward it is asked, and its page, signed with the internal key while `sign` holds.
 	const asked: { path: string; auth: string; body: { method: string; url: string } }[] = [];
