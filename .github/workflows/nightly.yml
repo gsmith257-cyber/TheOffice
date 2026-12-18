@@ -95,8 +95,8 @@ jobs:
           fi
 
   # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
-  # from minutes to hours, so they run here and not on every pull request. A cap measured here is about five times the
-  # suite's time on the 4-core builder container, since a runner has fewer cores; the rest are estimates with room to spare.
+  # from minutes to hours, so they run here and not on every pull request. The first four caps were set from each
+  # suite's time on the 4-core builder container on 18 December 2026, and the rest are estimates with room to spare.
   suites:
     name: Mutations ${{ matrix.suite }}
     if: github.event.schedule == '41 4 * * 0' || github.event_name == 'workflow_dispatch'
@@ -106,16 +106,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 35 plants, 142 s on 18 December 2026.
           - suite: packages/executor/mutations.ts
             minutes: 15
-          # 12 plants, 154 s on 18 December 2026.
           - suite: packages/control/loop/mutations.ts
             minutes: 15
-          # 8 plants, 45 s on 18 December 2026.
           - suite: packages/control/brain/mutations.ts
             minutes: 10
-          # 17 plants, 5 s on 18 December 2026.
           - suite: packages/connectors/m365-mail/mutations.ts
             minutes: 10
           - suite: packages/control/tools/mutations.ts
