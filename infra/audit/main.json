@@ -385,6 +385,7 @@
 							"args": ["packages/audit/job.ts", "[variables('jobs')[copyIndex()].task]"],
 							"env": [
 								{ "name": "DATABASE_URL", "secretRef": "database-url" },
+								{ "name": "OFFICE_ENV", "value": "production" },
 								{ "name": "AUDIT_ENTITY", "value": "[parameters('auditEntity')]" },
 								{ "name": "AUDIT_ACCOUNT_URL", "value": "[format('https://{0}.blob.core.windows.net', variables('audit'))]" },
 								{ "name": "TRANSCRIPTS_ACCOUNT_URL", "value": "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]" },
