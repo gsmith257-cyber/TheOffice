@@ -55,7 +55,8 @@ const PLANTS: readonly Plant[] = [
 	{ name: "PR-17: a call's commit does not say it is a call's", file: BRAIN, from: "if (w.call) lines.push(`${CALL}: yes`);", to: "", test: BRAIN_DB },
 	{ name: "PR-17: the replay appends a call's claim event as any other", file: BRAIN, from: "if (!r.value.call) writes.push({ w: r.value, commit });\n\t\t\t\telse if (!removed.has(commit))", to: "writes.push({ w: r.value, commit });\n\t\t\t\tif (r.value.call && !removed.has(commit))", test: BRAIN_DB },
 	{ name: "PR-17: the replay does not wait for an open call", file: BRAIN, from: "\t\t\tawait headsFree();\n\t\t\tconst landed", to: "\t\t\tconst landed", test: BRAIN_DB },
-	{ name: "PR-17: the replay leaves a call's claim on the branch once the call ended without it", file: BRAIN, from: "for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, x.at);", to: "", test: BRAIN_DB },
+	{ name: "PR-17: the replay leaves a call's claim on the branch once the call ended without it", file: BRAIN, from: "for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, now);", to: "", test: BRAIN_DB },
+	{ name: "G-45: a removal the replay makes renders its READMEs at the removed write's time", file: BRAIN, from: "await remove(x.commit, x.w, now);", to: "await remove(x.commit, x.w, log.find((l) => l.commit === x.commit)?.at ?? now);", test: BRAIN_DB },
 	// PR-17 G: the replay leaves a commit the general purge may have reached as it is.
 	{ name: "spec 17: the replay acts on a commit whose event the general purge may have deleted", file: BRAIN, from: "return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;", to: "return -Infinity;", test: PURGE },
 	{ name: "spec 17: the replay's horizon leaves no margin for control's clock", file: BRAIN, from: "(kept.at as Date).getTime() + PURGE_MARGIN_MS", to: "(kept.at as Date).getTime()", test: PURGE },
