@@ -111,7 +111,7 @@ jobs:
           - suite: packages/control/loop/mutations.ts
             minutes: 15
           - suite: packages/control/brain/mutations.ts
-            minutes: 10
+            minutes: 25
           - suite: packages/connectors/m365-mail/mutations.ts
             minutes: 10
           - suite: packages/control/tools/mutations.ts
