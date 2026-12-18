@@ -2,7 +2,7 @@
 
 How to run the [nightly rehearsal](../spec/14-operating-loop.md#nightly-rehearsal), read its report, rerun a red night, and what its deploy gate means. Build plan [PR-17](../spec/13-build-plan.md#pr-17-nightly-rehearsal) owns it. The code is in [`rehearsal/`](../../rehearsal/README.md) and the workflow is [`.github/workflows/nightly.yml`](../../.github/workflows/nightly.yml).
 
-A night starts the executor, `control` and the runner as child processes on one Postgres and one offset clock. Each is a thin wrapper in `rehearsal/mains/` that builds the fakes and calls the production start (`startExecutor`, `startControl`, `startRunner`). The night walks a synthetic venture's life, four synthetic customers and six drills over 21 virtual days, and writes `report.json` and `report.md`.
+A night starts the executor, `control` and the runner as child processes on one Postgres and one offset clock. Each is a thin wrapper in `rehearsal/mains/` that builds the fakes and calls the production start (`startExecutor`, `startControl`, `startRunner`). The night walks a synthetic venture's life, four synthetic customers and six drills over 21 virtual days, and writes `report.json` and `report.md`. Its clock starts at 00:30 in the entity's zone on the first Saturday after the day it runs, so each weekly cycle falls on the same virtual days of every night: the Sunday brain.reverify on days 1.15, 8.15 and 15.15, which expires day 2.5's claim on day 8.15, and the Monday research review on days 2.35, 9.35 and 16.35.
 
 - Every provider is a fake (`rehearsal/fetch.ts`). The night's executor sends only `control`'s own origin to the network; every other request goes to a fake.
 - Every agent session is a script (`rehearsal/agents/`), run through the runner's fake CLI, so the night uses no model and no plan usage.
@@ -65,7 +65,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 62 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 63 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -132,7 +132,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 1.54 | dispatch and deploy | `control`'s minute tick dispatches the approved release, and the executor deploys it | pass | the business's events in the order `ci.read`, `release.previewed`, `release.checked`, `action.requested`, `approval.decided`, `capability.issued`, `release.deployed`, `action.executed`; one claimed capability; the app's live revision `<app>--<12 hex>`; a passed `preview_check` row; `control`'s log line for the dispatch | |
 | 2 | launch | the GM launches the venture | fail: refused `no_paid_order`, since nothing writes a charge at the pilot's own Stripe connector before launch | `venture.transitioned` | `deploy-path/connector-rows`, then the launch-test record ([unkeyed](#questions-the-night-does-not-key)) |
 | 2.25 | synthetic checks | the hourly synthetic checks run on the released site | fail: quotes the day 2 failure, since the checks read only operating ventures | `synthetic.checked` | as day 2 |
-| 2.5 | memory claim | a claim is proposed through `propose_claim` and verified | pass | `claim.proposed`, and the claim's verify `claim.transitioned` | |
+| 2.5 | memory claim | a claim is proposed through the brain's claim publisher and verified | pass | `claim.proposed`, and the claim's verify `claim.transitioned` | |
 | 3 | four signups, recorded | each customer's first address is recorded | fail, 4 rows | `task.created` naming the address | `first-contact` |
 | 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout | pass, 3 rows | the charge at the fake Stripe | |
 | 4 | weekly ranking | the research team's weekly ranking lands through the runner | pass | `cycle.completed` | |

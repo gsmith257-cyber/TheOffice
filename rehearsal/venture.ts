@@ -68,8 +68,8 @@ export async function onLog(q: Query, said: (ref: string) => number, x: { entity
 }
 
 // The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
-// at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. That
-// run comes by day 9.5 for a night that starts on any weekday but Thursday (venture.test.ts).
+// at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. A night
+// starts on a Saturday (nightStart in run.ts), so that run is on day 8.15 (venture.test.ts).
 export const claimReviewBy = (proposedAt: string): string => new Date(Date.parse(proposedAt) + DAY).toISOString().slice(0, 10);
 
 export const BUSINESS_EVENTS_SQL = "select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq";
@@ -453,9 +453,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		await b.search({ role: w.roles.ceo!, scopes: ["portfolio"], query: "refund requests first two days", limit: 5, mode: "current", at });
 		return [...(await log("claim.proposed", claim, 0, "no claim was proposed")), ...(await log("claim.transitioned", [claim, '"act": "verify"'], 0, "the claim's verify recorded nothing"))];
 	});
-	// The claim's expire comes from the first Sunday's brain.reverify (04:00 in the night's zone) after its review_by, on a
-	// day from 3.15 to 9.15 by the night's start weekday: the step cites the expire, the reverify that completed at or
-	// after it, and day 9's brain.bundle (02:00, day 9.06).
+	// The claim's expire comes from the first Sunday's brain.reverify (04:00 in the night's zone) after its review_by, on
+	// day 8.15 of a night that starts on a Saturday: the step cites the expire, the reverify that completed at or after it,
+	// and day 9's brain.bundle (02:00, day 9.06).
 	step(9.5, "memory review: the claim expires, and the weekly re-verification and nightly bundle run", async () => {
 		const c = need(claim, "claim");
 		const why = (cycle: string) => `control ran no ${cycle}: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`;

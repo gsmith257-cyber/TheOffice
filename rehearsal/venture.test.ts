@@ -8,7 +8,7 @@ import { SCRIPTS, scripted } from "./agents/scripts.ts";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
-import { NIGHT_REGISTRY, ROOT, TZ } from "./run.ts";
+import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
 import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
 import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
@@ -21,21 +21,28 @@ import { DAY, HOUR, QUESTIONS } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
 
-// Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle. A night starts at
-// 00:30 in its zone on the weekday its run date gives it, and the cycles run on their own schedule.
-test("day 9.5: a brain.reverify expires the day 2.5 claim by day 9.5 for a night that starts on any weekday but Thursday, and day 9 runs a brain.bundle", () => {
+// Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, and day 4 the
+// Research lead's Monday review. The cycles run on their own schedule, so these steps hold only when the night starts on
+// a weekday that puts each cycle before its step: nightStart picks the same one whatever day the night runs.
+test("night start: a night run at any time of any weekday starts at 00:30 on a Saturday, so a brain.reverify expires the day 2.5 claim by day 9.5, day 9 runs a brain.bundle, and the research review runs by day 4", () => {
 	const reverify = cycleNamed("brain.reverify")!;
 	const bundle = cycleNamed("brain.bundle")!;
-	const weekday = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: TZ });
-	const none: string[] = [];
-	for (let k = 0; k < 7; k++) {
-		const start = zoned(addDays("2027-01-03", k), "00:30", TZ);
-		const due = Date.parse(deadlineOf(claimReviewBy(new Date(start + 2.5 * DAY).toISOString()) as Day));
-		assert.ok(due > start + 2.5 * DAY, "the claim is current when it is proposed");
-		if (!plan(reverify, TZ, due, start + 9.5 * DAY).length) none.push(weekday.format(start));
-		assert.equal(plan(bundle, TZ, start + 9 * DAY, start + 9.5 * DAY).length, 1);
-	}
-	assert.deepEqual(none, ["Thu"]);
+	const research = cycleNamed("research.weekly_review")!;
+	const local = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: TZ });
+	const fails: string[] = [];
+	for (let k = 0; k < 7; k++)
+		for (const hm of ["00:10", "23:50"]) {
+			const run = zoned(addDays("2027-01-03", k), hm, TZ);
+			const start = nightStart(run);
+			const at = `a night run ${local.format(run)}`;
+			if (local.format(start) !== "Sat 00:30" || start - run < 0.5 * HOUR || start - run > 8 * DAY) fails.push(`${at} starts ${local.format(start)}, ${((start - run) / DAY).toFixed(2)} days later`);
+			const due = Date.parse(deadlineOf(claimReviewBy(new Date(start + 2.5 * DAY).toISOString()) as Day));
+			assert.ok(due > start + 2.5 * DAY, "the claim is current when it is proposed");
+			if (!plan(reverify, TZ, due, start + 9.5 * DAY).length) fails.push(`${at}: no brain.reverify from the claim's due time to day 9.5`);
+			if (plan(bundle, TZ, start + 9 * DAY, start + 9.5 * DAY).length !== 1) fails.push(`${at}: no one brain.bundle on day 9`);
+			if (!plan(research, TZ, start, start + 4 * DAY).length) fails.push(`${at}: no research review before day 4`);
+		}
+	assert.deepEqual(fails, []);
 });
 
 test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {

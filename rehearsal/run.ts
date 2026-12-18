@@ -203,6 +203,12 @@ const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${ti
 export const NIGHT_REGISTRY = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
 
 export const TZ = "America/Denver";
+// The night's start: 00:30 in the entity's zone on the first Saturday after the day `now` falls on. The daily cycles keep
+// their places, and each weekly cycle falls on the same virtual day of every night, whatever weekday the night runs.
+export function nightStart(now: number): number {
+	const today = dayOf(now, TZ);
+	return zoned(addDays(today, 7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)), "00:30", TZ);
+}
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
 const MAILBOX = "support@venture.example.com";
@@ -227,8 +233,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 	for (const d of [logs, join(work, "keys"), join(work, "store"), join(work, "transcripts"), join(work, "runner", "home"), join(work, "runner", "third")]) mkdirSync(d, { recursive: true });
 	const wallStart = Date.now();
 	const clock = offsetClock(clockFile);
-	// The night starts at 00:30 in the entity's zone, a day ahead, so the daily cycles keep their places.
-	await clock.advanceTo(iso(zoned(addDays(dayOf(clock.nowMs(), TZ), 1), "00:30", TZ)));
+	await clock.advanceTo(iso(nightStart(clock.nowMs())));
 	const startedAt = clock.now();
 	const pgc = cluster({ exec: need("REHEARSAL_PG_EXEC").split(" ").filter(Boolean), bin: e.REHEARSAL_PG_BIN ?? "/usr/lib/postgresql/16/bin", dir: need("REHEARSAL_PG_DIR"), port, host: "localhost", offsetFile: clockFile, faketime: e.REHEARSAL_FAKETIME || null });
 	const procs: Proc[] = [];
