@@ -97,6 +97,10 @@ export type ControlDeps = {
 	rollback?: Rollback;
 	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
 	beat?: (beat: Heartbeat, at: Instant) => Promise<void>;
+	// A cadence and deadline in minutes that replace a cycle's spec ones, for both the tick and the watchdog. Only the
+	// rehearsal's wrapper sets it, so a cycle such as runners.dispatch keeps up with the clock's hour jumps. The entry
+	// never does, and reads no variable for it.
+	cadence?: Readonly<Record<string, { everyMinutes: number; deadlineMinutes: number }>>;
 	log?: (line: string) => void;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
@@ -140,6 +144,13 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const log = deps.log ?? ((line: string) => console.log(line));
 	const failed = (e: unknown) => log(`control: ${e instanceof Error ? e.message : String(e)}`);
 	const fetchFn = deps.fetchFn ?? fetch;
+	const overridden = Object.keys(deps.cadence ?? {});
+	const unknown = overridden.filter((name) => !cycleNamed(name));
+	if (unknown.length) throw new Error(`cadence override for no such cycle: ${unknown.join(", ")}`);
+	const cycles: readonly Cycle[] = CYCLES.map((c) => {
+		const o = deps.cadence?.[c.name];
+		return o ? { ...c, period: { every: "minutes" as const, minutes: o.everyMinutes }, deadline: { minutes: o.deadlineMinutes } } : c;
+	});
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
 		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map() });
@@ -212,6 +223,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			pool,
 			entity,
 			tz,
+			registry: cycles,
 			live,
 			limits: limitsOf(OPERATING, treasuryPolicy.value),
 			treasuryHold: hold("treasury"),
@@ -272,7 +284,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const begin =
 			(name: string): Producer =>
 			async (planned) => {
-				const c = cycleNamed(name) as Cycle;
+				const c = cycleNamed(name, cycles) as Cycle;
 				const p = Date.parse(planned);
 				const deadline = deadlineOf(c, p, tz);
 				const businesses = c.scope === "business" ? (await pool.query("select id from business where entity = $1 and state <> all($2) and not research order by id", [entity, CLOSED])).rows.map((x) => String(x.id)) : [null];
@@ -297,7 +309,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			).rows;
 			for (const x of open) {
 				const p = Date.parse(x.planned);
-				const deadline = deadlineOf(cycleNamed(x.cycle) as Cycle, p, tz);
+				const deadline = deadlineOf(cycleNamed(x.cycle, cycles) as Cycle, p, tz);
 				const agent = agents[x.cycle];
 				const out = agent ? await agentOutput(pool, agent, x.business, deadline) : await auditOutput(pool, entity, x.cycle, p, deadline, at, OPERATING.audit.transcript_retention_days);
 				if (out) await l.complete(x.cycle, x.business, x.planned, out, now(), x.started);
@@ -363,7 +375,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				: null,
 		};
 		const findings: string[] = [];
-		for (const c of CYCLES) {
+		for (const c of cycles) {
 			const p = table[c.name];
 			// A business cycle's producer starts the run of each business itself.
 			if (p) producers.set(c.name, p);
@@ -377,7 +389,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const first = new Map<string, number>();
 		for (const x of (await pool.query("select loop, min(planned_at) as at from cycle_run where entity = $1 group by loop", [entity])).rows) first.set(String(x.loop), (x.at as Date).getTime());
 		for (const name of producers.keys()) live[name] = iso(Math.min(first.get(name) ?? start, start));
-		const wired = CYCLES.filter((c) => producers.has(c.name));
+		const wired = cycles.filter((c) => producers.has(c.name));
 
 		// In-flight work, so a driver can wait until nothing runs (settled) and stop waits for it.
 		const inflight = new Set<Promise<unknown>>();
@@ -467,7 +479,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		}
 		await new Promise<void>((resolve) => server.listen(env.PORT, resolve));
 		const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-		log(`control: started for ${entity} at ${iso(start)}, ${producers.size} of ${CYCLES.length} cycles run here, ${findings.length} findings`);
+		log(`control: started for ${entity} at ${iso(start)}, ${producers.size} of ${CYCLES.length} cycles run here, ${findings.length} findings, ${overridden.length ? `cadence set for ${overridden.join(", ")}` : "every cycle on its spec cadence"}`);
 		for (const f of findings) log(`control: finding: ${f}`);
 
 		async function settled(): Promise<void> {

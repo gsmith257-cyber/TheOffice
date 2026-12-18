@@ -244,6 +244,37 @@ test("PR-17: control opens a GM's daily review task and records the run when its
 	}
 });
 
+test("PR-17: a cadence override moves when control plans a cycle and when the watchdog records it missed", async () => {
+	const entity = await world();
+	const ten = zoned("2026-12-14", "10:00", TZ);
+	const h = (n: number) => at(ten + n * 60 * MIN);
+	let t = ten + 30_000;
+	const ticks: (() => void)[] = [];
+	const log: string[] = [];
+	const c = await startControl(env(entity, "development"), {
+		clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) },
+		keys,
+		ports: fakePorts,
+		cadence: { "runners.dispatch": { everyMinutes: 60, deadlineMinutes: 120 } },
+		log: (l) => void log.push(l),
+	});
+	try {
+		await c.settled();
+		// Three hours on at one instant: one tick, then the watchdog's pass.
+		t += 3 * 60 * MIN;
+		ticks[0]?.();
+		ticks[1]?.();
+		await c.settled();
+	} finally {
+		await c.stop();
+	}
+	const rows = async (state: string) => (await s.admin.query("select planned_at from cycle_run where entity = $1 and loop = 'runners.dispatch' and state = $2 order by planned_at", [entity, state])).rows.map((r) => at((r.planned_at as Date).getTime()));
+	assert.deepEqual(await rows("completed"), [h(0), h(3)], "dispatch is planned on the hour, and the jump runs only its latest run");
+	assert.deepEqual(await rows("missed"), [h(1)], "the watchdog records missed only the hourly run whose 2-hour deadline passed");
+	assert.ok(log.some((l) => l.startsWith("control: started") && l.endsWith("cadence set for runners.dispatch")), `the start line names the override:\n${log.join("\n")}`);
+	await assert.rejects(startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, cadence: { "runners.dispatchx": { everyMinutes: 60, deadlineMinutes: 120 } }, log: () => undefined }), /runners\.dispatchx/);
+});
+
 test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {
 	const entity = await world();
 	const t = Date.parse("2026-12-09T15:00:00.000Z");
@@ -402,6 +433,7 @@ test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry 
 		const both = async () => (await completed(entity, "brain.reverify")) > 0 && (await completed(entity, "brain.bundle")) > 0;
 		assert.ok(await until(both, 20_000), `brain.reverify and brain.bundle completed through the entry:\n${good.lines.join("\n")}`);
 		assert.ok(await until(() => bare.lines.some((l) => l.startsWith("control: started")), 10_000), `the entry without BRAIN_BUNDLES started:\n${bare.lines.join("\n")}`);
+		assert.ok(bare.lines.some((l) => l.startsWith("control: started") && l.endsWith("every cycle on its spec cadence")), `the entry sets no cadence override:\n${bare.lines.join("\n")}`);
 	} finally {
 		await Promise.all([good.stop(), bare.stop()]);
 		await new Promise<void>((resolve) => worker.close(() => resolve()));
