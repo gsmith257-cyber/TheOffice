@@ -27,7 +27,7 @@ import { delivery } from "../delivery/delivery.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
-import { brain } from "../brain/brain.ts";
+import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
@@ -38,6 +38,7 @@ import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
+import { toolServer } from "../tools/server.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
@@ -66,7 +67,8 @@ export type ControlEnv = {
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
 // executor/unsubscribe-key.
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer };
-export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }> };
+// `propose`, when present, is the process's publisher's, which the agent tool propose_claim calls.
+export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"] };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
 // which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
 export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
@@ -74,7 +76,7 @@ export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Wor
 		const publisher = brain({ pool, entity: o.entity, dir: o.dir, worker: o.worker });
 		await publisher.open(o.at());
 		const cfg = { brain: publisher, pool, entity: o.entity, dir: o.dir, worker: o.worker, bundles: o.bundles };
-		return { reverify: reverify(cfg), bundle: bundle(cfg) };
+		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose };
 	};
 }
 
@@ -134,6 +136,8 @@ const AUDIT_CYCLES = ["audit.segment", "audit.verification", "transcript.purge"]
 const NEEDED = ["owner", "ceo", "controller", "compliance", "platform_lead"] as const;
 const BACK_MS = 8 * 86_400_000;
 const BODY_LIMIT = 16 * 1024;
+// The tool server's own limit on a call's body (tools/server.ts).
+const TOOL_BODY_LIMIT = 400_000;
 const iso = (t: number) => new Date(t).toISOString() as Instant;
 export const MAC_HEADER = "x-office-mac";
 export const macOf = (key: string, path: string, body: string): string => createHmac("sha256", key).update(`${path}\n${body}`, "utf8").digest("base64url");
@@ -242,6 +246,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const now = () => clock.now();
 		// The brain's cycles, built on this pool when deps gives a factory (the entry's brainCycles), so control opens one pool.
 		const mind = typeof deps.brain === "function" ? await deps.brain(pool) : deps.brain;
+		const proposeClaim = mind?.propose;
+		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
@@ -458,6 +464,18 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const server = createServer((req, res) => void serve(req, res).catch((e) => (failed(e), res.headersSent || res.writeHead(500).end())));
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
+			// The agent tools (G-70): a session's MCP bridge (tools/mcp.ts) posts each call with its run's id and key, which
+			// the tool server checks and records before any effect, so these two paths take no internal key.
+			if ((path === "/tool" || path === "/hook") && req.method === "POST") {
+				let raw = "";
+				for await (const chunk of req) {
+					raw += chunk;
+					if (raw.length > TOOL_BODY_LIMIT) return void res.writeHead(413).end();
+				}
+				const call = JSON.parse(raw);
+				const [status, out] = path === "/tool" ? [200, await agentTools.call(call)] : await agentTools.hook(call).then((h) => [h.allowed ? 200 : 403, h] as const);
+				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
+			}
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
 			if ((!handler && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();

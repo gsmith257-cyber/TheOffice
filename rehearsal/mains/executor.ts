@@ -60,6 +60,16 @@ const graphHost: Transport = {
 };
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
+// With GITLAB_VM, the internal GitLab's VM exists on the fake Azure, deallocated, and the executor's managed identity
+// answers through fakeFetch with the fake Azure's token. gitlab.com answers the version check's release list.
+const IDENTITY = "identity.rehearsal.internal";
+if (e.GITLAB_VM) {
+	azure.addVm(e.GITLAB_VM.split("/").pop()!);
+	e.AZURE_CLIENT_ID ??= "00000000-0000-4000-8000-0000000000c1";
+	e.IDENTITY_ENDPOINT ??= `http://${IDENTITY}/msi/token`;
+}
+const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
+const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
 // One ARM host: Container Apps' paths go to its fake, the rest to compute's.
 const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/") ? apps : azure).send(r) };
 
@@ -94,7 +104,7 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal") }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs),
+		fetchFn: fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs),
 		transports: { "gitlab.office.internal": new FakeGitLab({ automationToken: "gitlab-token-rehearsal" }), "management.azure.com": arm },
 		adapters: (b) => {
 			const body = approvedBody(b.pool);

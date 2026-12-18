@@ -34,6 +34,9 @@ const all: Mutation[] = [
 	{ name: "c9: a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
 	// Only confirmEndpoint confirms.
 	{ name: "c10: the confirm route answers without confirmEndpoint", file: CONTACT, from: "confirmEndpoint(cfg.pool, cfg.linkKey, req, at)", to: 'Promise.resolve({ status: 200, contentType: "text/plain; charset=utf-8", body: "confirmed" })' },
+	// PR-17: propose_claim goes through the brain publisher as the run's role, which sets the status; the agent cannot.
+	{ name: "p1: propose_claim takes fields a claim does not hold", file: "control/tools/server.ts", from: "const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings", to: "const bad = strings" },
+	{ name: "p2: propose_claim proposes as the CEO whatever role calls", file: "control/tools/server.ts", from: "const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });\n\t\t\t\tconst answer", to: "const r = await brain.propose({ role: (await cfg.pool.query(\"select id from role where title = 'ceo'\")).rows[0].id, draft: i as unknown as Draft, at });\n\t\t\t\tconst answer" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

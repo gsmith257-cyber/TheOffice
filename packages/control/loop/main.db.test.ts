@@ -314,6 +314,25 @@ test("PR-17: control's port answers the executor host's confirm and unsubscribe 
 	}
 });
 
+test("PR-17: control's port serves the agent tools: a session's call reaches the tool server with its run's key and no internal key", async () => {
+	const entity = await world();
+	const t = Date.parse("2026-12-09T15:00:00.000Z");
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
+	try {
+		await c.settled();
+		const post = (path: string, body: unknown) => fetch(`${c.url}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+		const tool = await post("/tool", { run: "run_00000000000000000000000000", key: "k", tool: "query", input: { view: "task" } });
+		assert.equal(tool.status, 200, "a tool call needs no internal key");
+		assert.deepEqual(await tool.json(), { ok: false, refused: "unknown_run", message: "no such run" }, "the tool server answers, and refuses a run that does not exist");
+		const hook = await post("/hook", { run: "run_00000000000000000000000000", key: "k", event: "PreToolUse", tool: "Bash", input: {} });
+		assert.equal(hook.status, 403);
+		assert.deepEqual(await hook.json(), { allowed: false, reason: "unknown_run" });
+		assert.equal((await fetch(`${c.url}/tool`)).status, 404, "a GET is no tool call");
+	} finally {
+		await c.stop();
+	}
+});
+
 // Control's entry as a development child process with its key files and the environment given. `lines` fills as it
 // prints; stop() ends it and waits for its exit.
 function entry(entity: LegalEntityId, internalKey: string, more: Readonly<Record<string, string>>) {

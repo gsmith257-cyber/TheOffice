@@ -17,6 +17,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { NO_EFFECTS_FEED } from "../core/connector/manifest.ts";
 import { closeArchives } from "./close.ts";
 import { gapFeed, LAUNCH_GAPS, reconcile, storedFeed } from "./reconcile.ts";
 import { restore } from "./restore.ts";
@@ -58,9 +59,9 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 					// leaves the window.
 					const read = (
 						await deps.db.query(
-							`select c.id as c from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live'
+							`select c.id as c from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' and c.provider <> all($3)
 							union select payload ->> 'connector' from event where type = 'effects.read' and (payload ->> 'until')::timestamptz > $2 order by 1`,
-							[deps.entity, since.toISOString()],
+							[deps.entity, since.toISOString(), Object.keys(NO_EFFECTS_FEED)],
 						)
 					).rows.map((r) => storedFeed(deps.db, String(r.c), deps.policy.reconcile_interval_hours));
 					const r = await reconcile(ctx, [...Object.keys(LAUNCH_GAPS).map(gapFeed), ...read], since, deps.now);

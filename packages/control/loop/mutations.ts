@@ -59,6 +59,7 @@ const all: Mutation[] = [
 		"one statement",
 		"loop",
 	),
+	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 ];
 
 function copy(): string {

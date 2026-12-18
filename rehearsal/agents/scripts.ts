@@ -1,0 +1,27 @@
+// The night's agents: what packages/runner/fake-cli.ts acts out for a task type the night's steps need. The night's
+// runner appends a task's script to the briefing control built, after the `FAKE:` marker the fake CLI reads, so the
+// session calls control's tools as a role's agent would. A task type with no script runs a session that does nothing.
+type Step = { tool: string; input: Record<string, unknown> };
+type Request = { task_type: string; prompt: string };
+
+// The task's input, which control's briefing writes as JSON under its `## Task <id>` heading.
+export function taskInput(prompt: string): Record<string, unknown> {
+	const m = /^## Task \S+\n\n(.*)$/m.exec(prompt);
+	return m ? (JSON.parse(m[1]!) as Record<string, unknown>) : {};
+}
+
+const ideas = (prompt: string) => [...new Set(prompt.match(/\bidea_[0-9A-HJKMNP-TV-Z]{26}\b/g) ?? [])].slice(0, 50);
+
+export const SCRIPTS: Readonly<Record<string, (r: Request) => Step[]>> = {
+	// The Research lead's weekly review: it reads its task and reports the week's ranking of the ideas its briefing names.
+	"research.weekly_review": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "research.ranking", body: { week: taskInput(r.prompt).week, ranking: ideas(r.prompt), registrations: [], archived: [] } } },
+	],
+};
+
+export function scripted<T>(r: T): T {
+	const x = r as T & Partial<Request>;
+	const script = typeof x.task_type === "string" && typeof x.prompt === "string" ? SCRIPTS[x.task_type] : undefined;
+	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify(script(x as Request))}` } : r;
+}

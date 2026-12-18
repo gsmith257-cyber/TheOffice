@@ -10,6 +10,7 @@ import type { AccountConfig } from "../../packages/runner/ledger.ts";
 import { controlRequest, startRunner } from "../../packages/runner/main.ts";
 import { parseRegistry } from "../../packages/runner/registry.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
+import { scripted } from "../agents/scripts.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { need } from "./ipc.ts";
 
@@ -21,13 +22,14 @@ if (process.env.RUNNER_CLI && process.env.RUNNER_CLI !== CLI) {
 }
 const control = need("OFFICE_CONTROL_URL");
 const file = JSON.parse(readFileSync(need("RUNNER_SETUP"), "utf8")) as { thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number };
-// control's run request, checked against its key. Each request's answer is logged, so the night's runner.log shows
-// every task the runner asked for and how control answered.
+// control's run request, checked against its key, with the night's script for the task type appended
+// (rehearsal/agents). Each request's answer is logged, so the night's runner.log shows every task the runner asked for
+// and how control answered.
 const fromControl = controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim());
 const request = async (task: string) => {
 	const r = await fromControl(task);
 	console.error("ok" in r ? `runner: request ${task} refused ${r.reason}: ${r.message}` : `runner: request ${task} ${r.task_type}`);
-	return r;
+	return scripted(r);
 };
 const runner = await startRunner(
 	{ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId },

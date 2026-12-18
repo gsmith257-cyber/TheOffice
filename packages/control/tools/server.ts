@@ -13,6 +13,7 @@ import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type Task
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
+import type { Brain, Draft } from "../brain/brain.ts";
 import { propose } from "../improvement/improvement.ts";
 import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
@@ -34,7 +35,7 @@ const MAX_BODY = 100_000;
 // accountability: the entity's follow-ups (packages/control/accountability), whose typed actions roles record with
 // `decide` on a fup_ id, as their skills say.
 // limits: the entity's G-18 owner-capital limits (packages/control/ventures/limits.ts), which the CEO changes with `submit`.
-export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant; accountability?: Pick<Accountability, "act"> | null; limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null }) {
+export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant; accountability?: Pick<Accountability, "act"> | null; limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null; brain?: Pick<Brain, "propose"> | null }) {
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -186,9 +187,25 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					return s.ok ? { ok: true, result: { setting: s.value } } : refuse(s.reason, `control refused the change: ${s.reason}`);
 				};
 			}
-			// Their records come with later build plan entries: consults with PR-12c, claims with PR-13.
+			// A claim goes through control's brain publisher as the run's role (docs/spec/09-memory.md#writing): the
+			// publisher sets the id, the status and the author, checks the scope and scans the file, and commits it.
+			case "propose_claim": {
+				const brain = cfg.brain;
+				if (!brain) return refuse("unavailable", "control serves no brain here");
+				const strings = ["path", "scope", "title", "description", "kind", "data_class", "source", "observed_at", "confidence", "review_by", "body"];
+				const optional = ["jurisdiction", "supersedes", "owner"];
+				const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings.find((k) => typeof i[k] !== "string") ?? optional.find((k) => k in i && typeof i[k] !== "string");
+				if (bad) return refuse("bad_input", `${bad}: a claim holds ${strings.join(", ")}, and may hold ${optional.join(", ")}, each a string`);
+				// The publisher's write is a git commit and its own claim event, appended on the publisher's connection. Inside
+				// this call's transaction it would wait on the chain lock the agent.tool_called row holds, so the claim is
+				// proposed here, once the run's key and state are checked and before that transaction opens, and the call's
+				// rows record its answer.
+				const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });
+				const answer: Answer = r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
+				return async () => answer;
+			}
+			// Consults come with a later build plan entry, PR-12c.
 			case "consult":
-			case "propose_claim":
 				return refuse("not_built", `${tool} has no record behind it yet`);
 		}
 	}

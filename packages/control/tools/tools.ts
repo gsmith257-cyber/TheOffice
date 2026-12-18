@@ -25,7 +25,29 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 		inputSchema: schema({ draft: { type: "object" }, body: { type: "string" } }, ["draft"]),
 	},
 	consult: { description: "Ask a specialist role a question, or add a question to an open compliance case.", inputSchema: schema({ to: { type: "string" }, question: { type: "string" } }, ["to", "question"]) },
-	propose_claim: { description: "Propose a memory claim with its source.", inputSchema: schema({ claim: { type: "string" }, source: { type: "string" } }, ["claim", "source"]) },
+	propose_claim: {
+		description:
+			"Propose a memory claim with its source (docs/spec/09-memory.md). path is <scope>/<slug>.md, or a venture's <scope>/<subdirectory>/<slug>.md, in a scope your role may write. control sets the id, the status, you as the author, and the review fields; another role verifies it.",
+		inputSchema: schema(
+			{
+				path: { type: "string" },
+				scope: { type: "string" },
+				title: { type: "string" },
+				description: { type: "string" },
+				kind: { type: "string" },
+				data_class: { type: "string" },
+				source: { type: "string" },
+				observed_at: { type: "string" },
+				confidence: { type: "string" },
+				jurisdiction: { type: "string" },
+				review_by: { type: "string" },
+				supersedes: { type: "string" },
+				owner: { type: "string" },
+				body: { type: "string" },
+			},
+			["path", "scope", "title", "description", "kind", "data_class", "source", "observed_at", "confidence", "review_by", "body"],
+		),
+	},
 	propose_improvement: {
 		description: "File an item in the improvement backlog: the problem, the evidence as ids of tasks, runs or events, the proposed change, and the registered metric it should move. The item is all it writes.",
 		inputSchema: schema({ problem: { type: "string" }, evidence: { type: "array", items: { type: "string" } }, proposed_change: { type: "string" }, metric: { type: "string" } }, ["problem", "evidence", "proposed_change", "metric"]),

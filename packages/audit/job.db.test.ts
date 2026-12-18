@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pg from "pg";
+import { NO_EFFECTS_FEED, RUNNER_PROVIDER } from "../core/connector/manifest.ts";
 import { newId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { fakeBlobService } from "./blob-service.fake.ts";
@@ -143,6 +144,17 @@ test("reconcile reports a gap for a live connector the executor has never read, 
 	const mine = out.filter((o) => ([live, proposed, elsewhere] as string[]).includes(o.connector ?? ""));
 	assert.deepEqual(mine.map((o) => [o.type, o.connector]), [["audit.feed_gap", live]], JSON.stringify(out));
 	assert.match(mine[0]!.gap!, new RegExp(`has not read ${live}'s effects feed from `));
+});
+
+test("PR-17: reconcile leaves out a live connector whose provider has no effects feed, such as a venture's runner connector", async () => {
+	const business = newId("business");
+	const [runner, probe] = [newId("connector"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Runner fixture')", [business, s.entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'live'), ($4, $2, 'probe', 'live')", [runner, business, RUNNER_PROVIDER, probe]);
+	const out = (await within("reconcile", new Date())) as { type: string; connector?: string }[];
+	const mine = out.filter((o) => ([runner, probe] as string[]).includes(o.connector ?? ""));
+	assert.deepEqual(mine.map((o) => [o.type, o.connector]), [["audit.feed_gap", probe]], JSON.stringify(out));
+	assert.ok(NO_EFFECTS_FEED[RUNNER_PROVIDER], "the shared list names the runner provider");
 });
 
 const purgedOf = async (run: string) => (await s.admin.query("select payload from event where type = 'transcript.purged' and payload ->> 'run' = $1", [run])).rows.map((r) => r.payload);
