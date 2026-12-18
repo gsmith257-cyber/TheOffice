@@ -29,6 +29,11 @@ test("G-24: a connector with a null recovery date cannot go live", () => {
 	assert.deepEqual(liveProblems(parsed(vendorManifest()), "production"), ["the manifest is tagged development, and this process runs in production"]);
 });
 
+test("G-24: a connector whose provider's terms do not allow automated access cannot go live", () => {
+	const barred = parsed(vendorManifest({ automated_access: { allowed: false, clause: "https://vendor.example/terms#api", checked_on: "2026-11-30" } }));
+	assert.deepEqual(liveProblems(barred, "development"), ["the provider's terms do not allow automated access"]);
+});
+
 test("G-24: the manifest schema refuses a missing field, an unknown field and an operation off its endpoints", () => {
 	const { account: _, ...missing } = vendorManifest();
 	assert.ok(errors(missing).some((e) => e.startsWith("manifest.account")));

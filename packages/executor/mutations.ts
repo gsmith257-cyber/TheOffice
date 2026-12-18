@@ -30,6 +30,9 @@ const SUITES = {
 	auditjobdb: ["packages/audit/job.db.test.ts"],
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
+	executor: ["packages/executor/executor.unit.test.ts"],
+	manifest: ["packages/core/connector/manifest.test.ts"],
+	restoredb: ["packages/audit/restore.db.test.ts"],
 };
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const PILOT_PATH = "PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes";
@@ -53,6 +56,20 @@ const STRIPE = "packages/connectors/processor/stripe.ts";
 const AUDIT = "packages/audit/reconcile.ts";
 const EXPLAINED = "G-71: a Stripe charge is explained only when its order names a hosted checkout its own connector opened";
 const SALE_E2E = "G-71: a sale through the hosted checkout is explained, and a charge made at Stripe or naming an order no checkout opened is unexplained, within one window";
+const WEBHOOK = "packages/connectors/processor/webhook.ts";
+const WEBHOOK_READ = "a webhook is verified before anything is read from it, and only typed fields leave it";
+const SIGNATURES = "Should-fix 9: a v0 signature, a signature from the future and any v1 but a good one are refused, and every v1 is tried";
+const CONNECTOR = "packages/executor/connector.ts";
+const REQUEST_QUERY = "Unit: requestFor sends every fixed key, lets a call set only the keys its operation declares, and no free-form query leaves";
+const LINK = "Unit: callFromLink turns a provider's next-page link into a Call, and requestFor checks it like any other";
+const MANIFEST = "packages/core/connector/manifest.ts";
+const RETRY = "G-16: a connector that writes needs a lookup by idempotency key, and a key that outlives the landing bound";
+const LIVE = "G-24: a connector with a null recovery date cannot go live";
+const RESTORE = "packages/audit/restore.ts";
+const RESTORE_FROZEN = "a restore whose database disagrees with an anchored segment leaves writes frozen";
+const RESTORE_LOST = "a restore rebuilds the anchored events a point-in-time restore lost, row for row, and then reopens writes";
+const RECORD = "packages/executor/infra/record.ts";
+const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -118,6 +135,49 @@ const all: Mutation[] = [
 	// PR-17 (B6): control's own entry serves QA's release check and the GM's launch plan on its /tool route.
 	m("control's /tool serves no release check", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview }, provisioning: prov", "provisioning: prov", "pilotdb", PILOT_PATH),
 	m("control's /tool serves no launch plan", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview }, provisioning: prov", "delivery: { checkPreview: rel.checkPreview }", "pilotdb", PILOT_PATH),
+	// PR-17 C2: the changed files no plant reached. Stripe's webhook: its signature, its replay window and what it lets in.
+	m("webhook: a delivery whose signature does not match is read", WEBHOOK, '\tif (!match) return "bad_signature";\n', "", "processor", WEBHOOK_READ),
+	m("webhook: the signature does not cover the body", WEBHOOK, ".update(`${t}.${body}`, \"utf8\")", '.update(String(t), "utf8")', "processor", WEBHOOK_READ),
+	m("webhook: a stale delivery replays", WEBHOOK, 'return Math.abs(nowSeconds - t) > TOLERANCE_SECONDS ? "stale" : "ok";', 'return "ok";', "processor", WEBHOOK_READ),
+	m("webhook: a signature from the future is taken", WEBHOOK, "Math.abs(nowSeconds - t) > TOLERANCE_SECONDS", "nowSeconds - t > TOLERANCE_SECONDS", "processor", SIGNATURES),
+	m("webhook: a v0 signature is taken", WEBHOOK, 'k === "v1" && typeof v === "string"', 'typeof v === "string"', "processor", SIGNATURES),
+	m("webhook: a test endpoint takes a live-mode event", WEBHOOK, 'if (e.livemode !== (environment === "production")) return { ok: false, reason: "live_mode" };', "", "processor", WEBHOOK_READ),
+	m("webhook: a connected account's event is taken", WEBHOOK, 'if (e.account !== undefined) return { ok: false, reason: "malformed" };', "", "processor", "Nits: an event from a connected account is refused, and a sale in another currency is acknowledged and not stored"),
+	m("webhook: a sale's order is taken in any shape", WEBHOOK, 'order: typeof order === "string" && ORDER.test(order) ? order : null', 'order: typeof order === "string" ? order : null', "processor", "G-71: a webhook sale keeps its order only in the shape a hosted checkout writes it, and any other order reads as none"),
+	// The one way a request is built and checked before it leaves (G-57), and a provider's next-page link.
+	m("connector: the guard lets a send-money route leave", CONNECTOR, "if (sendsMoney(r.method, r.path)) throw new Disallowed(", "if (false) throw new Disallowed(", "executor", "G-57: a send-money word inside a segment is a send-money route on any connector"),
+	m("connector: the guard lets a dot segment leave", CONNECTOR, "if (movesRoute(r.path)) throw new Disallowed(", "if (false) throw new Disallowed(", "executor", "G-57: a placeholder value never moves a request to another route"),
+	m("connector: the guard skips the bank allowlist", CONNECTOR, "if (isBank(m) && !bankAllows(r.method, r.path)) throw new Disallowed(", "if (false) throw new Disallowed(", "executor", "G-57: the bank allowlist binds every connector to an account that sends bank transfers, whatever its provider is called"),
+	m("connector: a call sets a query key its operation fixes", CONNECTOR, "if (op.query[k] !== null) throw new Disallowed(", "if (op.query[k] === undefined) throw new Disallowed(", "executor", REQUEST_QUERY),
+	m("connector: the guard lets a query no operation allows leave", CONNECTOR, "if (!ops.some((op) => fits(op.query, r.query))) throw new Disallowed(", "if (false) throw new Disallowed(", "executor", "Unit: guard reads only a query's own keys and string values, and tries every operation on the route"),
+	m("connector: a next-page link on another host becomes a call", CONNECTOR, "if (url.host !== op.host) throw refuse(", "if (false) throw refuse(", "executor", LINK),
+	m("connector: a next-page link over http becomes a call", CONNECTOR, 'if (url.protocol !== "https:") throw refuse("is not https");', "", "executor", LINK),
+	m("connector: a next-page link that repeats a key becomes a call", CONNECTOR, "if (query.has(k)) throw refuse(`repeats ${k}`);", "", "executor", LINK),
+	m("connector: a next-page link changes a fixed query value", CONNECTOR, 'if (typeof fixed === "string" && v !== fixed) throw refuse(', "if (false) throw refuse(", "executor", LINK),
+	// The manifest's rules: what may go live (G-24), retries (G-16), disputes (G-14) and money routes (G-57).
+	m("manifest: a query takes any bracketed key", MANIFEST, "if (!QUERY_KEY.test(k) && !BRACKETED_KEYS.has(k)) errors.push(", "if (!QUERY_KEY.test(k) && !/^[a-z]+\\[[a-z]*\\]$/.test(k)) errors.push(", "manifest", "a query takes Stripe's created[gte] and expand[], settable or fixed, and refuses every other bracketed key"),
+	m("manifest: the bank allowlist misses a connector with the treasury's token", MANIFEST, ' || m.auth.secrets.some((ref) => ref.startsWith("treasury/"))', "", "executor", "G-57: a connector that holds the bank token gets the bank allowlist, whatever rail it declares"),
+	m("manifest: the bank allowlist misses an account that sends bank transfers", MANIFEST, 'boolean => m.rail === "bank_transfer" || m.auth', "boolean => m.auth", "executor", "G-57: the bank allowlist binds every connector to an account that sends bank transfers, whatever its provider is called"),
+	m("manifest: a send-money word inside a segment is missed", MANIFEST, "p.split(/[/._-]/).some((word) => SEND_MONEY_WORDS.test(word))", 'p.split("/").some((word) => SEND_MONEY_WORDS.test(word))', "executor", "G-57: a send-money word inside a segment is a send-money route on any connector"),
+	m("manifest: a percent-encoded path is read as written", MANIFEST, 'while (p.includes("%")) {', "while (false) {", "executor", "G-57: a call to a send-money endpoint never leaves the executor"),
+	m("manifest: a manifest may declare a send-money route", MANIFEST, "if (sendsMoney(op.method, op.path)) errors.push(", "if (false) errors.push(", "executor", "G-57: a call to a send-money endpoint never leaves the executor"),
+	m("manifest: an operation off the endpoints passes", MANIFEST, "if (!m.endpoints.includes(op.host)) errors.push(", "if (false) errors.push(", "executor", "G-24: the manifest schema refuses a missing field, an unknown field and an operation off its endpoints"),
+	m("manifest: a connector that writes needs no lookup", MANIFEST, 'if (writes && !(m.retry.idempotency && lookup?.effect === "read")) errors.push(', "if (false) errors.push(", "executor", RETRY),
+	m("manifest: the idempotency key may expire before a request lands", MANIFEST, "if (m.retry.key_lifetime_seconds < m.retry.max_landing_seconds) errors.push(", "if (false) errors.push(", "executor", RETRY),
+	m("manifest: a processor needs no dispute window", MANIFEST, 'if (m.rail === "processor_refund" && m.disputes === null) errors.push(', "if (false) errors.push(", "executor", "G-14: a processor manifest without its dispute window is refused"),
+	m("manifest: an account the owner cannot recover goes live", MANIFEST, "if (m.account.owner_recoverable_verified_at === null) out.push(", "if (false) out.push(", "executor", LIVE),
+	m("manifest: a manifest of another environment goes live", MANIFEST, "if (m.environment !== environment) out.push(", "if (false) out.push(", "executor", LIVE),
+	m("manifest: a provider whose terms bar automated access goes live", MANIFEST, "if (!m.automated_access.allowed) out.push(", "if (false) out.push(", "executor", "G-24: a connector whose provider's terms do not allow automated access cannot go live"),
+	// The audit job's restore: it freezes writes, rebuilds only the lost anchored events, and reopens only on a verified chain.
+	m("restore: writes reopen on a chain that does not verify", RESTORE, "\t\t\tif (broken) return { rebuilt, verified: false };\n", "", "restoredb", RESTORE_FROZEN),
+	m("restore: writes stay open while the restore rebuilds", RESTORE, '\tawait ctx.db.query("update write_freeze set frozen = true");\n', "", "restoredb", RESTORE_FROZEN),
+	m("restore: anchored events the database still holds are rebuilt again", RESTORE, "if (e.seq === head + out.length + 1) out.push(e);", "out.push(e);", "restoredb", RESTORE_LOST),
+	m("restore: the lost events are not put back", RESTORE, 'if (lost.length) await ctx.db.query("select restore_events($1::jsonb)", [JSON.stringify(lost)]);', "", "restoredb", RESTORE_LOST),
+	// The company tools' provider.called row (G-70) and their owner stop.
+	m("record: a tool call's row names another request's digest", RECORD, "request_sha256: requestDigest(r) }", 'request_sha256: requestDigest({ ...r, query: { at: "0" } }) }', "maindb", "G-70: a company tool's call records its provider.called row only for a tool and operation that tool_operation lists, with no connector and no business"),
+	m("record: the company tools ignore the portfolio's stop", RECORD, "(scope = 'portfolio' or scope = 'entity' and scope_ref = $1)", "(scope = 'entity' and scope_ref = $1)", "maindb", TOOLS_STOP),
+	m("record: a released stop still stops the company tools", RECORD, "class = 'stop' and released_at is null and", "class = 'stop' and", "maindb", TOOLS_STOP),
+	m("record: another entity's stop stops the company tools", RECORD, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "maindb", TOOLS_STOP),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
