@@ -53,6 +53,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request)])", "JSON.stringify(script(x as Request))", "venture.test.ts"],
 	["agents: the seven-day report names a reset already past", "agents/scripts.ts", "Math.ceil((now + 1 - RESET_ANCHOR) / WEEK_MS)", "Math.floor((now + 1 - RESET_ANCHOR) / WEEK_MS)", "venture.test.ts"],
 	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
+	["cycles: a run missed under a hold names no hold", "night.ts", 'if (r.held === "stop" || r.held === "audit")', "if (false)", "night.test.ts"],
+	["cycles: a run missed under a hold passes the step", "night.ts", "const failures = [...missed].map(", "const failures = [...missed].filter(([, m]) => m.held.size === 0).map(", "night.test.ts"],
 	["agents: the Controller's session never releases the treasury hold", "agents/scripts.ts", '		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },\n', "", "venture.test.ts"],
 	["agents: the script replaces the briefing", "agents/scripts.ts", "prompt: `${x.prompt}\\n\\nFAKE:", "prompt: `FAKE:", "venture.test.ts"],
 	// Stage B3b round 2: the driver's jump to a sleep a main parked on the clock (the GitLab VM stall).

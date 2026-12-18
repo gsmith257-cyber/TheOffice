@@ -89,6 +89,23 @@ test("every cycle on time: completed runs are the evidence and a missed run fail
 	assert.deepEqual(cyclesOnTime([{ cycle: "runners.dispatch", type: "cycle.missed", n: 2 }]).failures, ["runners.dispatch missed 2"]);
 });
 
+test("every cycle on time: a run missed under the owner stop or the audit hold names that hold and its owner question, and still fails", () => {
+	const r = cyclesOnTime([
+		{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 },
+		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 3, held: null },
+		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 15, held: "stop" },
+		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 47, held: "audit" },
+		{ cycle: "self_hosted.version_check", type: "cycle.missed", n: 1, held: "stop" },
+	]);
+	assert.deepEqual(r.failures, [
+		"mail.subscriptions missed 65 (15 under the owner stop, 47 under the audit hold)",
+		"self_hosted.version_check missed 1 (1 under the owner stop)",
+		`owner question: ${QUESTIONS["stop-cycles"]}`,
+		`owner question: ${QUESTIONS["tamper-recovery"]}`,
+	]);
+	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 }]).failures, [], "no missed run, no question");
+});
+
 test("the clock never jumps while control has a cycle in flight, even when Postgres is idle", async () => {
 	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "night-")), "offset"));
 	const log: string[] = [];
