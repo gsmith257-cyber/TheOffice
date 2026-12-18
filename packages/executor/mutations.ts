@@ -113,6 +113,9 @@ const all: Mutation[] = [
 	m("the dispatch looks for another entity's releases", "packages/control/delivery/release.ts", "where q.action ->> 'entity' = $1 and", "where q.action ->> 'entity' <> $1 and", "pilotdb", PILOT_PATH),
 	m("the executor's capability never reaches it", "packages/control/delivery/release.ts", "outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) :", "outcome: issued.ok ? { ok: true } :", "pilotdb", PILOT_PATH),
 	m("QA's decide on a preview reaches no check", "packages/control/tools/server.ts", "const r = await cfg.delivery.checkPreview({", "const r = await (async (_: unknown) => ({ ok: true as const, preview_check: \"0\", tickets: [] }))({", "pilotdb", PILOT_PATH),
+	// PR-17 (B6): control's own entry serves QA's release check and the GM's launch plan on its /tool route.
+	m("control's /tool serves no release check", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview }, provisioning: prov", "provisioning: prov", "pilotdb", PILOT_PATH),
+	m("control's /tool serves no launch plan", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview }, provisioning: prov", "delivery: { checkPreview: rel.checkPreview }", "pilotdb", PILOT_PATH),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

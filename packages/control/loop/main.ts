@@ -248,7 +248,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// The brain's cycles, built on this pool when deps gives a factory (the entry's brainCycles), so control opens one pool.
 		const mind = typeof deps.brain === "function" ? await deps.brain(pool) : deps.brain;
 		const proposeClaim = mind?.propose;
-		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null });
+		// QA's release check (decide with a revision) and the GM's launch plan (submit provisioning.plan) reach their owners
+		// through the same route as every other tool call.
+		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview }, provisioning: prov });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {

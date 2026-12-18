@@ -16,16 +16,9 @@ import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { revisionOf } from "../../core/authority/release.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
-import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
-import { delivery } from "../../control/delivery/delivery.ts";
-import { releases } from "../../control/delivery/release.ts";
-import { loadTaskTypes } from "../../control/tasks/load.ts";
-import { taskControl } from "../../control/tasks/tasks.ts";
-import { toolServer } from "../../control/tools/server.ts";
 import { TOOL_NAMES } from "../../control/tools/tools.ts";
 import { type Scratch, scratch, world as treasuryWorld, vectors } from "../../control/treasury/fixture.ts";
-import { CHECKS } from "../../../rehearsal/checks/run.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { runnerJob } from "../infra/runners.ts";
@@ -184,23 +177,20 @@ test("PR-17: a venture goes from preview through QA's check and an approved depl
 		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
 		assert.ok((await a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: "2026-11-30T00:00:00.000Z", decisions }, owner.privateKey))).ok);
 		const v = await ventureWorld(entity);
-		const at = () => new Date(v.w.clock.now()).toISOString() as Instant;
 		const role = { gm: newId("role") as RoleId, qa: newId("role") as RoleId, dev: newId("role") as RoleId };
 		await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'qa'), ($3, $4, 'worker')", [role.gm, role.qa, role.dev, v.business]);
 		for (const k of ["infra", "data", "scope"]) assert.ok((await a.delegate(signDocument({ role: role.gm, kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok);
 		const tty = newId("task_type");
-		const task = newId("task") as TaskId;
 		await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
-		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, v.business, tty, role.dev]);
-		const qaRun = { run: newId("agent_run"), key: "qa-key-pilot-a" };
-		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [qaRun.run, task, role.qa, entity, createHash("sha256").update(qaRun.key).digest("hex"), TOOL_NAMES]);
-		const tasks = taskControl({
-			pool: s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review: async () => ({ reviewer: role.qa, accepted: true, reason: null }), tz: "UTC",
-			caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
-		});
-		await tasks.sync();
-		const rel = releases({ pool: s.control, delivery: delivery({ pool: s.control, tasks, policy: operating }), checks: CHECKS, rollback: async () => ({ revision: "" }) });
-		const tools = toolServer({ pool: s.control, authority: a, now: at, delivery: { checkPreview: rel.checkPreview } });
+		// A run of each of the three roles, each on a task of the venture, as the runner would start them.
+		const runOf = async (r: RoleId, key: string) => {
+			const t = newId("task") as TaskId;
+			await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [t, v.business, tty, r]);
+			const run = newId("agent_run");
+			await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, t, r, entity, createHash("sha256").update(key).digest("hex"), TOOL_NAMES]);
+			return { run, key };
+		};
+		const runs = { qa: await runOf(role.qa, "qa-key-pilot-a"), dev: await runOf(role.dev, "dev-key-pilot-a"), gm: await runOf(role.gm, "gm-key-pilot-a") };
 		// Control's port, chosen before either starts: the executor rechecks a release there.
 		const controlPort = await new Promise<number>((resolve) => {
 			const probe = createServer().listen(0, "127.0.0.1", () => {
@@ -214,21 +204,32 @@ test("PR-17: a venture goes from preview through QA's check and an approved depl
 			{ clock: quiet(v.w.clock.now), fetchFn, transports: v.transports },
 		);
 		const ports = executorPorts(x.internal, async () => INTERNAL);
-		let control: { lines: string[]; stop: () => Promise<void> } | null = null;
+		let control: ReturnType<typeof controlEntry> | null = null;
 		try {
 			await ports.installCi({ business: v.business, exceptions: [] });
 			const commit = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
 			const image = "registry.office.internal/pilot:launch";
 			const revision = revisionOf(v.app, commit);
 			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit, image }), { ok: true, revision });
-			// QA passes the preview with decide, through the tool server, as its run.
-			const check = await tools.call({ ...qaRun, tool: "decide", input: { revision, commit, decision: "pass", findings: [] } });
+			// QA passes the preview, the developer requests the release and the GM approves it, each as its run through
+			// control's /tool, the route a session's MCP bridge posts to.
+			control = controlEntry(entity, u.toString(), owner.publicKey, { PORT: String(controlPort), EXECUTOR_INTERNAL: x.internal });
+			await control.ready;
+			const tool = async (r: { run: string; key: string }, name: string, input: unknown) =>
+				(await (await fetch(`http://127.0.0.1:${controlPort}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...r, tool: name, input }) })).json()) as { ok: boolean; result?: Record<string, unknown>; refused?: string };
+			const check = await tool(runs.qa, "decide", { revision, commit, decision: "pass", findings: [] });
 			assert.equal(check.ok, true, JSON.stringify(check));
-			const sub = await a.submit({ requester: role.dev, task, draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, image, rollback: `${v.app}--base`, fixes: [], expires_at: new Date(v.w.clock.now() + 7 * 86_400_000).toISOString() }, at: at() });
-			assert.ok(sub.ok, JSON.stringify(sub));
-			const decided = await a.decide({ request: sub.value.request, approver: role.gm, outcome: { outcome: "approved", expires_at: new Date(v.w.clock.now() + 7 * 86_400_000).toISOString() as Instant } as never, at: at() });
-			assert.ok(decided.ok, JSON.stringify(decided));
-			// Control's first tick sends the approved release.
+			const expires_at = new Date(Date.now() + 7 * 86_400_000).toISOString();
+			const sub = await tool(runs.dev, "request_action", { draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, image, rollback: `${v.app}--base`, fixes: [], expires_at } });
+			assert.equal(sub.ok, true, JSON.stringify(sub));
+			const request = String(sub.result?.request);
+			const decided = await tool(runs.gm, "decide", { request, decision: { outcome: "approved", expires_at } });
+			assert.equal(decided.ok, true, JSON.stringify(decided));
+			// The GM's launch plan reaches provisioning's own checks through the same route, which refuse an empty plan.
+			const plan = await tool(runs.gm, "submit", { record: { kind: "provisioning.plan", plan: {} } });
+			assert.deepEqual([plan.ok, plan.refused === "unavailable"], [false, false], JSON.stringify(plan));
+			// A restarted control's first tick sends the approved release.
+			await control.stop();
 			control = controlEntry(entity, u.toString(), owner.publicKey, { PORT: String(controlPort), EXECUTOR_INTERNAL: x.internal });
 			const deployed = async () => (await s.admin.query("select 1 from event where business = $1 and type = 'release.deployed'", [v.business])).rowCount === 1;
 			for (const end = Date.now() + 15_000; Date.now() < end && !(await deployed()); ) await new Promise((r) => setTimeout(r, 200));
@@ -238,8 +239,8 @@ test("PR-17: a venture goes from preview through QA's check and an approved depl
 			console.log(rows.map((r) => `${r.seq} ${r.type} ${JSON.stringify(r.payload)}`).join("\n"));
 			const types = rows.map((r) => r.type);
 			assert.ok(types.indexOf("release.previewed") < types.indexOf("release.deployed"));
-			assert.ok(control.lines.some((l) => l.includes(`deploy.release ${sub.value.request}:`)), control.lines.join("\n"));
-			assert.equal((await s.admin.query("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [sub.value.request])).rows[0].n, 1, "the executor claimed the capability once");
+			assert.ok(control.lines.some((l) => l.includes(`deploy.release ${request}:`)), control.lines.join("\n"));
+			assert.equal((await s.admin.query("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [request])).rows[0].n, 1, "the executor claimed the capability once");
 		} finally {
 			await control?.stop();
 			await x.stop();
@@ -269,5 +270,12 @@ function controlEntry(entity: LegalEntityId, url: string, ownerKey: KeyObject, m
 	child.stdout.on("data", (d) => void lines.push(...String(d).split("\n").filter(Boolean)));
 	child.stderr.on("data", (d) => void lines.push(`stderr: ${String(d)}`));
 	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-	return { lines, stop: () => (child.kill("SIGTERM"), exited) };
+	// Its port serves once its start line is logged.
+	const ready = new Promise<void>((resolve, reject) => {
+		const poll = setInterval(() => {
+			if (lines.some((l) => l.includes("control: started"))) (clearInterval(poll), resolve());
+			else if (child.exitCode !== null) (clearInterval(poll), reject(new Error(`control exited: ${lines.join("\n")}`)));
+		}, 50);
+	});
+	return { lines, ready, stop: () => (child.kill("SIGTERM"), exited) };
 }
