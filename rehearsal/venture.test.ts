@@ -1,0 +1,44 @@
+// The venture lifecycle's judgments on recorded data: a step's evidence is the event log and never a main's log, the
+// close passes only on the move, and the office's map and table must show the same tasks.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { scripted } from "./agents/scripts.ts";
+import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog } from "./venture.ts";
+
+test("agents: the Research lead's session gets its script after the briefing, ranking the ideas the briefing names", () => {
+	const idea = "idea_01MA3DWTX362WV2GGKEGGTGGA6";
+	const prompt = `playbook\n\n## Task tsk_a\n\n{"week":"2027-01-18"}\n\nthe pipeline: ${idea}, ${idea}`;
+	const r = scripted({ task: "tsk_a", task_type: "research.weekly_review", prompt });
+	const at = r.prompt.indexOf("FAKE:");
+	assert.equal(r.prompt.slice(0, at), `${prompt}\n\n`, "the briefing is kept as control built it");
+	assert.deepEqual(JSON.parse(r.prompt.slice(at + 5)), [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "research.ranking", body: { week: "2027-01-18", ranking: [idea], registrations: [], archived: [] } } },
+	]);
+	const other = { task: "tsk_b", task_type: "gm.daily_review", prompt };
+	assert.equal(scripted(other), other, "a task type with no script runs as control asked");
+});
+
+const x = { entity: "ent_a", type: "pitch.challenged", ref: "idea_a", since: "2027-01-16T07:30:00.000Z" };
+
+test("venture: a step's evidence is its event on the log, and a main's log naming the ref is not evidence", async () => {
+	const asked: unknown[][] = [];
+	const found = await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:7 evt_a" }]), () => 0, x, "unused");
+	assert.deepEqual(found, ["pitch.challenged general:7 evt_a"]);
+	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "pitch.challenged", "2027-01-16T07:30:00.000Z", "idea_a"]]);
+	await assert.rejects(onLog(async () => [], () => 3, x, "challengePitch recorded nothing"), /no pitch\.challenged naming idea_a .*name it 3 times, which is not evidence\): challengePitch recorded nothing/);
+});
+
+test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {
+	assert.deepEqual(closeOutcome({ ok: true, from: "winding_down", to: "commercially_closed" }), ["moved winding_down -> commercially_closed"]);
+	assert.throws(() => closeOutcome({ ok: false, reason: "record_missing" }), (e: Error) => e.message === OWNER_RECORDS);
+	assert.throws(() => closeOutcome({ ok: false, reason: "live_checkout" }), /refused live_checkout, before the records/);
+});
+
+test("venture: the office replay fails when its map and table disagree", () => {
+	const desk = (key: string, ids: string[]) => ({ key, tasks: ids.map((id) => ({ id })) });
+	const office = (map: string[][], table: string[]) => ({ rooms: [{ desks: map.map((ids, i) => desk(`d${i}`, ids)) }], tasks: table.map((id) => ({ id })) }) as never;
+	assert.deepEqual(officeDisagrees(office([["tsk_a"], ["tsk_b"]], ["tsk_b", "tsk_a"])), []);
+	assert.deepEqual(officeDisagrees(office([["tsk_a"]], ["tsk_a", "tsk_b"])), ["tsk_b is in the table but not on the map"]);
+	assert.deepEqual(officeDisagrees(office([["tsk_a"], ["tsk_a", "tsk_c"]], ["tsk_a"])), ["tsk_c is on the map but not in the table", "tsk_a sits at two desks"]);
+});

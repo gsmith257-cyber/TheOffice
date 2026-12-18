@@ -37,6 +37,12 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: the mains start before the post-restore reconciliation passes", "night.ts", "\tconst reconciled = record.frozen", "\tawait s.startMains();\n\tconst reconciled = record.frozen", "night.test.ts"],
 	["driver: a cron runs first at its cadence, not its offset", "run.ts", "start + (c.first ?? c.every)", "start + c.every", "run.test.ts"],
 	["driver: the clock jumps past a stop", "run.ts", "const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop,", "const next = Math.min(target, d.clock.nowMs() + d.maxJump,", "run.test.ts"],
+	// Stage B3b: the venture lifecycle (venture.ts) and the night's agent scripts (agents/).
+	["venture: a step judged by a main's log", "venture.ts", "if (rows.length) return rows.map((r) => `${x.type}", "if (rows.length || said(x.ref) > 0) return rows.map((r) => `${x.type}", "venture.test.ts"],
+	["venture: a close step passes on record_missing", "venture.ts", "if (m.ok) return [`moved ${m.from} -> ${m.to}`];", 'if (m.ok || m.reason === "record_missing") return ["closed"];', "venture.test.ts"],
+	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
+	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
+	["agents: the script replaces the briefing", "agents/scripts.ts", "prompt: `${x.prompt}\\n\\nFAKE:", "prompt: `FAKE:", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

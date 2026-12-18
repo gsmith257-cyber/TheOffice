@@ -33,6 +33,7 @@ import { auditJob } from "./job.ts";
 import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
+import { ventureSteps } from "./venture.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -374,6 +375,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				},
 			},
 			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })) }, isoAt),
+			...ventureSteps({ q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt }),
 			// Mid-afternoon, inside one daily effects read's window.
 			{
 				name: "day 10.25: a charge made in Stripe's dashboard",

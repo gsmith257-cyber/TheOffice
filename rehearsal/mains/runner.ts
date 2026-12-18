@@ -10,6 +10,7 @@ import type { AccountConfig } from "../../packages/runner/ledger.ts";
 import { controlRequest, startRunner } from "../../packages/runner/main.ts";
 import { parseRegistry } from "../../packages/runner/registry.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
+import { scripted } from "../agents/scripts.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { need } from "./ipc.ts";
 
@@ -20,6 +21,7 @@ if (process.env.RUNNER_CLI && process.env.RUNNER_CLI !== CLI) {
 	process.exit(2);
 }
 const control = need("OFFICE_CONTROL_URL");
+const asked = controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim());
 const file = JSON.parse(readFileSync(need("RUNNER_SETUP"), "utf8")) as { thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number };
 const runner = await startRunner(
 	{ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId },
@@ -35,7 +37,8 @@ const runner = await startRunner(
 			mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: control, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 			timeoutMs: file.timeoutMs ?? 30 * 60_000,
 			...(file.pollMs ? { pollMs: file.pollMs } : {}),
-			request: controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
+			// control's run request, with the night's script for the task type appended (rehearsal/agents).
+			request: async (task) => scripted(await asked(task)),
 		},
 	},
 );

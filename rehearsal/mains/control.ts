@@ -3,11 +3,16 @@
 // to stderr, so its one ready line on stdout is {type: "control.started", url, findings}: the findings name each
 // cycle and port it lacks. Over the IPC channel the driver asks `settled`, answered once no cycle control started is
 // still in flight.
+import { spawn } from "node:child_process";
 import { createPrivateKey, createPublicKey } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { Environment } from "../../packages/core/connector/manifest.ts";
 import type { LegalEntityId } from "../../packages/core/ids.ts";
-import { type ControlEnv, type ControlKeys, StartRefused, startControl } from "../../packages/control/loop/main.ts";
+import { repo } from "../../packages/control/brain/repo.ts";
+import { httpWorker } from "../../packages/control/brain/worker.ts";
+import { brainCycles, bundleDir, type ControlEnv, type ControlKeys, StartRefused, startControl } from "../../packages/control/loop/main.ts";
+import { brainPaths } from "../venture.ts";
 import { executorPorts } from "../../packages/executor/main.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { answer, need } from "./ipc.ts";
@@ -28,9 +33,31 @@ const keys: ControlKeys = {
 	unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
 };
 
+// The brain: with BRAIN_PYTHON, a Python with packages/brain/requirements.txt, the worker packages/brain/server.py runs
+// beside control on loopback with no auth, since the night holds no Entra token, and control's three BRAIN_* variables
+// name its repository, its address and the bundle directory under the night's work folder.
+async function brainWorker(python: string): Promise<{ BRAIN_DIR: string; BRAIN_WORKER_URL: string; BRAIN_BUNDLES: string }> {
+	const paths = brainPaths(need("OFFICE_CLOCK_FILE"));
+	mkdirSync(paths.bundles, { recursive: true });
+	if (!(await repo(paths.dir).exists())) await repo(paths.dir).init();
+	const p = spawn(python, [fileURLToPath(new URL("../../packages/brain/server.py", import.meta.url)), "--repo", paths.dir, "--index", paths.index, "--port", "0", "--no-auth"], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+	process.once("exit", () => p.kill());
+	const port = await new Promise<string>((resolve, reject) => {
+		p.stdout.on("data", (b: Buffer) => {
+			const m = /listening (\d+)/.exec(String(b));
+			if (m) resolve(m[1]!);
+		});
+		p.once("exit", (code) => reject(new Error(`the brain worker exited ${code}`)));
+	});
+	return { BRAIN_DIR: paths.dir, BRAIN_WORKER_URL: `http://127.0.0.1:${port}`, BRAIN_BUNDLES: paths.bundles };
+}
+
 try {
+	const clock = loopClock(offsetClock(need("OFFICE_CLOCK_FILE")));
+	const b = process.env.BRAIN_PYTHON ? await brainWorker(process.env.BRAIN_PYTHON) : null;
 	const control = await startControl(env, {
-		clock: loopClock(offsetClock(need("OFFICE_CLOCK_FILE"))),
+		clock,
+		...(b ? { brain: brainCycles({ entity: env.ENTITY, dir: b.BRAIN_DIR, worker: httpWorker(b.BRAIN_WORKER_URL), bundles: bundleDir(b.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) } : {}),
 		keys,
 		ports: executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch),
 		log: (line) => process.stderr.write(`${line}\n`),
