@@ -9,7 +9,7 @@ import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
 import { NIGHT_REGISTRY, ROOT } from "./run.ts";
-import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { BUSINESS_EVENTS_SQL, businessEvents, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
 import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
 import { readFileSync } from "node:fs";
@@ -97,6 +97,13 @@ test("venture: a step's bound on the log is the whole second its instant falls i
 	const asked: unknown[][] = [];
 	await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:401 evt_a" }]), () => 0, { ...x, type: "provisioning.planned", ref: "prv_a", since: "2026-12-19T19:30:08.073Z" }, "unused");
 	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "provisioning.planned", "2026-12-19T19:30:08.000Z", "prv_a"]]);
+});
+
+test("venture: the release's dispatch order reads the business's events from the whole second its deploy started", async () => {
+	const asked: unknown[][] = [];
+	const types = await businessEvents(async (sql, args) => (asked.push([sql, ...args]), [{ type: "ci.read" }, { type: "release.previewed" }]), "biz_a", "2026-12-19T19:30:08.073Z");
+	assert.deepEqual(types, ["ci.read", "release.previewed"]);
+	assert.deepEqual(asked, [[BUSINESS_EVENTS_SQL, "biz_a", "2026-12-19T19:30:08.000Z"]]);
 });
 
 test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
