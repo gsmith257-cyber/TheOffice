@@ -394,7 +394,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 				: "control started no close.monthly: it runs on the month's first business day, and control runs then only when the mains are up after the restore drill",
 		);
 		const archived = (await w.job("close")).filter((l) => l.type === "audit.close_archived");
-		if (!archived.length) throw new Error("closeArchive archived nothing: no period of the entity is closed");
+		if (!archived.length) throw new Error(`closeArchive archived nothing: no period of the entity is closed, though the Controller's close package landed (${out.join(", ")}): owner question: ${QUESTIONS["month-close"]}`);
 		return [...out, ...archived.map((a) => `${String(a.blob)} ${String(a.sha256)}`)];
 	});
 
