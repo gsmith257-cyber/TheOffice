@@ -79,10 +79,10 @@ export type Config = {
 	afterCommit?: (commit: string) => Promise<void>;
 };
 
-// A tool call's open transaction for one write: its connection, and a hook that runs an undo if it does not commit.
-// The write takes the chain heads on it before the branch moves, and the replay relies on that transaction holding
-// them until it ends.
-export type Tx = { db: pg.ClientBase; onRollback(undo: () => Promise<unknown>): void };
+// A tool call's open transaction for one write: its connection, and a hook that runs an undo if it does not commit,
+// told whether the call sent its COMMIT, which may then have landed though it failed. The write takes the chain heads
+// on it before the branch moves, and the replay relies on that transaction holding them until it ends.
+export type Tx = { db: pg.ClientBase; onRollback(undo: (inDoubt: boolean) => Promise<unknown>): void };
 
 // What a proposing role supplies. control adds the id, the status, the author and the review fields.
 export type Draft = {
@@ -383,8 +383,9 @@ export function brain(cfg: Config) {
 		const id = (await git.write(s.head, files, message, at)) ?? (await lost());
 		const parent = s.head;
 		// The branch moves back to where the write found it, or, when another write landed on top, a removal takes the
-		// claim off.
-		if (tx) tx.onRollback(async () => (parent !== null && (await git.unwrite(id, parent))) || (await remove(id, write, at)));
+		// claim off. After a COMMIT that failed, the claim stays if its event landed, or if that cannot be read: the replay
+		// decides then.
+		if (tx) tx.onRollback(async (inDoubt) => (inDoubt && !(await missing(write.event))) || (parent !== null && (await git.unwrite(id, parent))) || (await remove(id, write, at)));
 		await cfg.afterCommit?.(id);
 		await append(write, id, tx?.db);
 		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
@@ -531,6 +532,17 @@ export function brain(cfg: Config) {
 	async function horizon(): Promise<number> {
 		const kept = (await pool.query("select seq, at from event where chain = 'general' order by seq limit 1")).rows[0];
 		return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;
+	}
+
+	// Whether an event is missing once every transaction that held the chain heads has ended, as the replay finds it.
+	// False when that cannot be read.
+	async function missing(event: string): Promise<boolean> {
+		try {
+			await headsFree();
+			return !(await pool.query("select from event where id = $1", [event])).rowCount;
+		} catch {
+			return false;
+		}
 	}
 
 	// Waits until every transaction that held the chain heads when it began has ended, a call's among them.

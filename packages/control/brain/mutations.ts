@@ -39,7 +39,10 @@ const PLANTS: readonly Plant[] = [
 	{ name: "claim: a verified claim need not name its verifier", file: CLAIM, from: "if (reviewed !== (", to: "if (false && reviewed !== (", test: BRAIN_UNIT },
 	{ name: "repo: a write moves the branch without its compare-and-swap", file: REPO, from: '["update-ref", BRANCH, commit, parent ?? "0000000000000000000000000000000000000000"]', to: '["update-ref", BRANCH, commit]', test: "packages/control/brain/brain.db.test.ts" },
 	// PR-17 D: an agent's claim moves the branch back when its call's transaction does not commit (G-70).
-	{ name: "PR-17: the publisher leaves a call's claim on the branch when the call does not commit", file: BRAIN, from: "if (tx) tx.onRollback(async () => (parent !== null && (await git.unwrite(id, parent))) || (await remove(id, write, at)));", to: "", test: CLAIM_TOOL },
+	{ name: "PR-17: the publisher leaves a call's claim on the branch when the call does not commit", file: BRAIN, from: "if (tx) tx.onRollback(async (inDoubt) => (inDoubt && !(await missing(write.event))) || (parent !== null && (await git.unwrite(id, parent))) || (await remove(id, write, at)));", to: "", test: CLAIM_TOOL },
+	// PR-17 G: a call whose COMMIT failed may have committed: its undo looks for the claim's event first.
+	{ name: "PR-17: an undo after a failed COMMIT takes the claim off without looking for its event", file: BRAIN, from: "(inDoubt && !(await missing(write.event))) || ", to: "", test: CLAIM_TOOL },
+	{ name: "PR-17: an undo after a failed COMMIT finds the claim's event missing when it looks", file: BRAIN, from: 'return !(await pool.query("select from event where id = $1", [event])).rowCount;', to: "return true;", test: CLAIM_TOOL },
 	// PR-17 E: a call's claim reads only on the call's connection and skips the publisher's queue, so it waits on nothing
 	// that waits on the chain heads its transaction holds.
 	{ name: "PR-17: a call's claim reads its author's role through the pool", file: BRAIN, from: "const reader = await readerOf(role, tx?.db);", to: "const reader = await readerOf(role);", test: CLAIM_TOOL },
@@ -51,7 +54,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "PR-17: a call's write takes the chain heads only at its event", file: BRAIN, from: 'if (tx) await tx.db.query("select lock_chain_heads()");', to: "", test: BRAIN_DB },
 	{ name: "PR-17: a call's commit does not say it is a call's", file: BRAIN, from: "if (w.call) lines.push(`${CALL}: yes`);", to: "", test: BRAIN_DB },
 	{ name: "PR-17: the replay appends a call's claim event as any other", file: BRAIN, from: "if (!r.value.call) writes.push({ w: r.value, commit });\n\t\t\t\telse if (!removed.has(commit))", to: "writes.push({ w: r.value, commit });\n\t\t\t\tif (r.value.call && !removed.has(commit))", test: BRAIN_DB },
-	{ name: "PR-17: the replay does not wait for an open call", file: BRAIN, from: "\t\t\tawait headsFree();\n", to: "", test: BRAIN_DB },
+	{ name: "PR-17: the replay does not wait for an open call", file: BRAIN, from: "\t\t\tawait headsFree();\n\t\t\tconst landed", to: "\t\t\tconst landed", test: BRAIN_DB },
 	{ name: "PR-17: the replay leaves a call's claim on the branch once the call ended without it", file: BRAIN, from: "for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, x.at);", to: "", test: BRAIN_DB },
 	// PR-17 G: the replay leaves a commit the general purge may have reached as it is.
 	{ name: "spec 17: the replay acts on a commit whose event the general purge may have deleted", file: BRAIN, from: "return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;", to: "return -Infinity;", test: PURGE },

@@ -369,7 +369,7 @@ test("G-70: another control instance's replay waits for an open call: it keeps t
 			replayed = other.replay().catch((e: Error) => `threw: ${e.message}`);
 			await lockWaiter();
 		} });
-		const undo: (() => Promise<unknown>)[] = [];
+		const undo: ((inDoubt: boolean) => Promise<unknown>)[] = [];
 		const c = await s.control.connect();
 		try {
 			await c.query("begin");
@@ -378,7 +378,7 @@ test("G-70: another control instance's replay waits for an open call: it keeps t
 		} finally {
 			c.release();
 		}
-		for (const f of end === "rollback" ? undo : []) await f();
+		for (const f of end === "rollback" ? undo : []) await f(false);
 		assert.deepEqual(await replayed, { events: [], malformed: [] }, `${end}: the replay appended a call's event`);
 		assert.equal(await proposedAt(path), end === "commit" ? 1 : 0, end);
 		assert.equal((await git.files(await git.head())).has(path), end === "commit", end);
