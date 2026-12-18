@@ -6,7 +6,7 @@
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
 //   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
-//   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory>] node main.ts
+//   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createHmac, createPrivateKey, createPublicKey, type KeyObject, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -29,7 +29,7 @@ import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
 import { brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
-import { httpWorker, type Worker } from "../brain/worker.ts";
+import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
@@ -105,6 +105,13 @@ export type ControlDeps = {
 	log?: (line: string) => void;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
+
+// The brain worker's client for control's entry. The worker answers only a request with an Entra token for its own app
+// (packages/brain/auth.py), so with BRAIN_WORKER_APP_ID, the worker's application client id, control's managed identity
+// mints one for that app. Without it no token is sent, which only a worker started with --no-auth answers.
+export function brainWorker(e: Readonly<Record<string, string | undefined>>, url: string): Worker {
+	return httpWorker(url, e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined);
+}
 
 export class StartRefused extends Error {
 	readonly refusals: readonly string[];
@@ -557,7 +564,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		// The brain's cycles, when the brain share's mount, the worker's address and the bundle directory are all given.
 		const brainDep =
 			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
-				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: httpWorker(e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
+				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
 				: {};
 		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));

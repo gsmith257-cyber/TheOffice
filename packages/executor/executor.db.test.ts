@@ -720,6 +720,17 @@ test("G-24: a connector with a null recovery date cannot go live, and the execut
 	assert.deepEqual((await w.start({ clock })).loaded, { loaded: [], refused: [] }, "the executor loads only live connectors");
 });
 
+test("PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
+	const w = await world();
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const [runner, other] = [newId("connector") as ConnectorId, newId("connector") as ConnectorId];
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'gitlab-runner', 'live'), ($2, $3, 'vendor-x', 'live')", [runner, other, w.business]);
+	const { loaded } = await w.start({ clock });
+	assert.equal(loaded.loaded.includes(runner), false, "the runner connector is not loaded");
+	assert.deepEqual(loaded.refused.filter((r) => r.connector === runner), [], "nor refused: the runner poll reads it, and no call goes through it");
+	assert.deepEqual(loaded.refused.filter((r) => r.connector === other), [{ connector: other, problems: ["no signed adapter for vendor-x"] }]);
+});
+
 test("G-26: the executor refuses a credential tagged for another environment, and a live-mode key in development", async () => {
 	const w = await world();
 	const clock = virtualClock(T1);
