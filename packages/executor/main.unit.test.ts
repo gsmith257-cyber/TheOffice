@@ -10,7 +10,7 @@ import { MANIFEST as GITLAB } from "../connectors/gitlab/gitlab.ts";
 import { MANIFEST as MAIL } from "../connectors/m365-mail/mail.ts";
 import { COMPUTE, RELEASES } from "./infra/send.ts";
 import type { ConnectorId } from "../core/ids.ts";
-import { effectsRound, egressList, executorPorts, internalServer, MAC_HEADER, macOf } from "./main.ts";
+import { controlPort, effectsRound, egressList, executorPorts, internalServer, MAC_HEADER, macOf } from "./main.ts";
 
 const KEY = "internal-key-a";
 const parsed = (m: unknown) => {
@@ -83,4 +83,24 @@ test("one connector whose effects read throws is recorded as not read, and the r
 		{ connector: b, ok: false, reason: "graph answered 503" },
 		{ connector: c, ok: false, reason: "blocked" },
 	]);
+});
+
+test("PR-17: the deployer's recheck asks control's port with the key and takes only control's signed answer", async () => {
+	const asked: { url: string; auth: string; body: unknown }[] = [];
+	let answer = { refusal: null as string | null };
+	let sign = true;
+	const fetchFn = (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
+		asked.push({ url: String(input), auth: new Headers(init?.headers).get("authorization") ?? "", body: JSON.parse(String(init?.body)) });
+		const text = JSON.stringify(answer);
+		return new Response(text, { status: 200, headers: sign ? { [MAC_HEADER]: macOf(KEY, "/releases/recheck", text) } : {} });
+	}) as typeof fetch;
+	const port = controlPort("http://control.invalid/", KEY, fetchFn);
+	const action = { kind: "deploy.release", business: "biz_a" };
+	assert.equal(await port.recheck(action, "req_a"), null, "control lets the release go");
+	answer = { refusal: "s1_open" };
+	assert.equal(await port.recheck(action, "req_a"), "s1_open", "control's refusal reaches the deployer");
+	assert.deepEqual(asked[0], { url: "http://control.invalid/releases/recheck", auth: `Bearer ${KEY}`, body: { action, release: "req_a" } });
+	answer = { refusal: null };
+	sign = false;
+	await assert.rejects(port.recheck(action, "req_a"), /does not carry the key/, "an unsigned go is no go: the deployer switches nothing");
 });

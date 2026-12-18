@@ -33,7 +33,7 @@ const INTERNAL = randomBytes(32).toString("base64url");
 const keys = { owner: owner.publicKey, signing: signing.privateKey, internal: INTERNAL, unsubscribe: randomBytes(32) };
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
 // The cycles no producer runs in control's process yet, as the startup log names them.
-const MISSING = ["reconcile.daily", "venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge", "mail.subscriptions", "mail.isolation_test"];
+const MISSING = ["reconcile.daily", "venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge"];
 
 let s: Scratch;
 let controlUrl: string;
@@ -63,7 +63,15 @@ async function world(without?: string) {
 }
 
 const env = (entity: LegalEntityId, OFFICE_ENV: ControlEnv["OFFICE_ENV"]): ControlEnv => ({ OFFICE_ENV, DATABASE_URL: controlUrl, ENTITY: entity, ENTITY_TZ: TZ, PORT: 0, EXECUTOR_INTERNAL: "http://127.0.0.1:9", SITES_DOMAIN: "sites.test" });
-const fakePorts: ControlDeps["ports"] = { backfill: async () => [], versions: async () => [], dispatch: async () => ({ started: [], running: false }), effects: async () => [] };
+const fakePorts: ControlDeps["ports"] = {
+	backfill: async () => [],
+	versions: async () => [],
+	dispatch: async () => ({ started: [], running: false }),
+	effects: async () => [],
+	rollback: async () => ({ revision: "rev-a" }),
+	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
+	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
+};
 
 test("G-31: starting control's process in production with O-7 unset exits 1 with owner_decision_missing:O-7, before it serves", async () => {
 	const entity = await world("O-7");
@@ -184,6 +192,16 @@ test("PR-17: control's port answers the executor host's confirm and unsubscribe 
 		const text = await r.text();
 		assert.equal(r.headers.get(MAC_HEADER), macOf(INTERNAL, "/runner/request", text));
 		assert.deepEqual(JSON.parse(text), { ok: false, reason: "unknown_task", message: "no task task_a" });
+		// The deployer's release recheck: release_refusal() of the action for its request, behind the key, signed.
+		const action = { kind: "deploy.release", entity, business: "biz_none", app: "app-a", commit: "a".repeat(40), image: "img", rollback: null, fixes: [], expires_at: at(t + 86_400_000) };
+		const recheck = { action, release: "req_none" };
+		assert.equal((await post("/releases/recheck", null, recheck)).status, 401, "the recheck without the key");
+		const rr = await post("/releases/recheck", `Bearer ${INTERNAL}`, recheck);
+		const rtext = await rr.text();
+		assert.equal(rr.headers.get(MAC_HEADER), macOf(INTERNAL, "/releases/recheck", rtext));
+		const why = (await s.control.query("select release_refusal($1::jsonb, $2) as why", [action, "req_none"])).rows[0].why;
+		assert.ok(why, "the database refuses a release of no business");
+		assert.deepEqual(JSON.parse(rtext), { refusal: why });
 	} finally {
 		await c.stop();
 	}

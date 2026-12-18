@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
-import type { LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
+import type { ConnectorId, LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -44,6 +44,7 @@ import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { CYCLES, type Cycle, dayOf, plan } from "./cycles.ts";
 import { type Heartbeat, heartbeats } from "./heartbeat.ts";
+import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 
@@ -91,7 +92,7 @@ export type ControlDeps = {
 	brain?: Brain | ((pool: pg.Pool) => Brain | Promise<Brain>);
 	ventureSources?: Partial<VentureSources>;
 	fetchFn?: typeof fetch;
-	// The executor's rollback of a release whose check failed. ExecutorPorts has none yet.
+	// Replaces the rollback of a release whose check failed, which is otherwise the executor's (ports.rollback).
 	rollback?: Rollback;
 	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
 	beat?: (beat: Heartbeat, at: Instant) => Promise<void>;
@@ -118,8 +119,6 @@ export const MISSING: Readonly<Record<string, string>> = {
 	"audit.segment": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
 	"audit.verification": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
 	"transcript.purge": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
-	"mail.subscriptions": "it runs in the executor, and ExecutorPorts has no mail subscriptions port",
-	"mail.isolation_test": "it reads the tenant through the executor, and ExecutorPorts has no isolation port",
 	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
 	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
@@ -197,7 +196,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open });
 		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
-		const rollback: Rollback = deps.rollback ?? (async () => Promise.reject(new Error("control has no rollback port: ExecutorPorts has none")));
+		// The executor's deployer rolls a release back (its /rollback route), unless a test gives its own.
+		const rollback: Rollback = deps.rollback ?? ((x) => deps.ports.rollback(x));
 		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
 		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
 		// replaces a source, and the four the spec names no record for answer null until the owner decides.
@@ -255,6 +255,25 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"processor.backfill": (p, at) => l.backfillProcessors(p, at, deps.ports.backfill),
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
+			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the hourly
+			// renewals, and the weekly isolation test, whose failed check holds every live mail connector for Compliance (G-27).
+			"mail.subscriptions": (p) => l.run("mail.subscriptions", null, p, () => deps.ports.mailSubscriptions(now()), now),
+			"mail.isolation_test": (p) =>
+				l.run(
+					"mail.isolation_test",
+					null,
+					p,
+					async () => {
+						const mail = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [entity])).rows.map((x) => x.id as ConnectorId);
+						const held = async (connector: ConnectorId) => {
+							const h = await a.placeHold({ scope: { scope: "connector", connector }, class: "compliance", by: r.compliance, at: now() });
+							if (!h.ok) throw new Error(`the hold on ${connector} was refused: ${JSON.stringify(h)}`);
+						};
+						const { code, checks } = await isolationTest(() => deps.ports.mailIsolation(now()), held, mail);
+						return { code, checks };
+					},
+					now,
+				),
 			"synthetic.hourly": env.SITES_DOMAIN ? (p, at) => l.checkSites(p, at, (t) => rel.hourly({ entity, at: t, sites })) : null,
 			// G-83: the library's update tasks, as their cycle.
 			"library.updates": (p) => l.run("library.updates", null, p, async () => lib.updates(now()), now),
@@ -287,7 +306,6 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			if (p && c.scope === "entity") producers.set(c.name, p);
 			else findings.push(`cycle ${c.name}: ${p ? "a business cycle, which this scheduler does not plan" : (MISSING[c.name] ?? "no producer")}`);
 		}
-		if (!deps.rollback) findings.push("port rollback: ExecutorPorts has none, so a failed synthetic check rolls nothing back");
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
 		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
 
@@ -356,18 +374,23 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if ((!handler && path !== "/runner/request") || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			let raw = "";
 			for await (const chunk of req) {
 				raw += chunk;
 				if (raw.length > BODY_LIMIT) return void res.writeHead(413).end();
 			}
-			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown };
+			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown; action?: unknown; release?: unknown };
 			let answer: unknown;
 			if (handler) {
 				if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
 				answer = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
+			} else if (path === "/releases/recheck") {
+				// G-60 at the switch, for the executor's deployer: the database's release_refusal() of the signed action for its
+				// request (holds, the owner stop and G-60's facts), or null when the release may go.
+				if (typeof body.action !== "object" || body.action === null || typeof body.release !== "string") return void res.writeHead(400).end();
+				answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };
 			} else {
 				// The runner's request for a task's run, with control's briefing, or the refusal.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();

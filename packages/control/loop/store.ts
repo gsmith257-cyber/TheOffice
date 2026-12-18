@@ -5,6 +5,7 @@ import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
@@ -80,6 +81,11 @@ export type ExecutorPorts = {
 	versions: GitLabPort;
 	dispatch: DispatchPort;
 	effects(since: Instant, until: Instant): Promise<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>;
+	// The executor's deployer's rollback (delivery's Rollback), the mail.subscriptions cycle's renewals, and the
+	// mail.isolation_test cycle's report of the configured mailbox's app.
+	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
+	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number }>;
+	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
