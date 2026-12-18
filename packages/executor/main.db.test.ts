@@ -16,7 +16,9 @@ import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
-import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
+import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, MAC_HEADER, macOf, UNSUBSCRIBE_KEY } from "./main.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { toolCalled } from "./infra/record.ts";
 import { COMPUTE, direct } from "./infra/send.ts";
 import { type FileEntry, PROCESS_SCOPE } from "./vault.ts";
@@ -189,4 +191,47 @@ test("G-70: the executor with the company GitLab records each tool call's provid
 		{ host: "management.azure.com", operation: "vm.instance_view", tool: "azure-compute", business: null },
 		{ host: "gitlab.office.internal", operation: "version.get", tool: "gitlab", business: null },
 	]);
+});
+
+test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
+	// Control's port: each forward it is asked, and its page, signed with the internal key while `sign` holds.
+	const asked: { path: string; auth: string; body: { method: string; url: string } }[] = [];
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let body = "";
+			for await (const chunk of req) body += String(chunk);
+			const path = req.url ?? "";
+			asked.push({ path, auth: req.headers.authorization ?? "", body: JSON.parse(body) });
+			const text = JSON.stringify({ status: 200, contentType: "text/html; charset=utf-8", body: `control's page for ${path}` });
+			res.writeHead(200, { "content-type": "application/json", ...(sign ? { [MAC_HEADER]: macOf("internal-key-a", path, text) } : {}) }).end(text);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	const id = await entity();
+	const x = await startExecutor({ ...envOf(id, vaultFile()), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, { clock: clock() });
+	const closed = await startExecutor(envOf(id, vaultFile()), { clock: clock() });
+	try {
+		const confirm = await fetch(`${x.url}/confirm/token-a`);
+		assert.equal(confirm.status, 200);
+		assert.equal(confirm.headers.get("content-type"), "text/html; charset=utf-8");
+		assert.equal(await confirm.text(), "control's page for /confirm");
+		const unsubscribe = await fetch(`${x.url}/unsubscribe/token-b`, { method: "POST" });
+		assert.equal(await unsubscribe.text(), "control's page for /unsubscribe");
+		assert.deepEqual(
+			asked.map((a) => [a.path, a.auth, a.body.method, new URL(a.body.url, "https://hooks.invalid").pathname]),
+			[
+				["/confirm", "Bearer internal-key-a", "GET", "/confirm/token-a"],
+				["/unsubscribe", "Bearer internal-key-a", "POST", "/unsubscribe/token-b"],
+			],
+		);
+		sign = false;
+		const refused = await fetch(`${x.url}/confirm/token-a`);
+		assert.equal(refused.status, 500, "an answer control did not sign is not served");
+		assert.doesNotMatch(await refused.text(), /control's page/);
+		assert.equal((await fetch(`${closed.url}/confirm/token-a`)).status, 503, "without control's address the route stays closed");
+	} finally {
+		await Promise.all([x.stop(), closed.stop()]);
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
 });

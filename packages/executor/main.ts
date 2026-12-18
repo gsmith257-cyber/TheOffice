@@ -59,6 +59,9 @@ export type ExecutorEnv = {
 	GITLAB_LOCATION?: string;
 	// The mailbox the Microsoft 365 connector reads. The mail adapter lists an effects feed only when it has one.
 	M365_MAILBOX?: string;
+	// Control's port (the entry's OFFICE_CONTROL_URL), where the unsubscribe and confirmation routes forward. Without it
+	// they answer 503.
+	CONTROL_URL?: string;
 };
 
 export type ExecutorDeps = {
@@ -146,6 +149,19 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const dispatch: DispatchPort = () => post("/dispatch");
 	const effects = (since: Instant, until: Instant) => post<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>("/effects", { since, until });
 	return { backfill, versions, dispatch, effects };
+}
+
+// The public host's forward to control's port for the unsubscribe and confirmation routes: control writes what a link
+// changes and answers its page, signed with the internal key. An answer the key did not sign is refused, so the host
+// answers 500 rather than serve it.
+export function controlForward(control: string, key: string, path: string, fetchFn: typeof fetch = fetch) {
+	return async (req: { method: string; url: string }): Promise<Page> => {
+		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ method: req.method, url: req.url }), signal: AbortSignal.timeout(MINUTE_MS) });
+		const text = await r.text();
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control's answer to ${path} does not carry the key`);
+		if (!r.ok) throw new Error(`control answered ${path} with ${r.status}`);
+		return JSON.parse(text) as Page;
+	};
 }
 
 const listen = (server: Server, port: number): Promise<number> =>
@@ -289,8 +305,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			unsubscribePath: "/unsubscribe",
 			subscriptions: inbound ? inbound.subscriptions : async () => [],
 			wake: inbound ? inbound.wake : async () => undefined,
-			unsubscribe: unavailable,
-			confirm: { path: "/confirm", handle: unavailable },
+			// Without control's address the routes answer 503: nothing here may write a suppression or a confirmation.
+			unsubscribe: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/unsubscribe", fetchFn) : unavailable,
+			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
 			now: () => iso(now()),
 			failed,
 		});
@@ -340,6 +357,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		PUBLIC_BASE: e.PUBLIC_BASE ?? "",
 		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 		...(e.M365_MAILBOX ? { M365_MAILBOX: e.M365_MAILBOX } : {}),
+		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 	};
 	try {
 		const x = await startExecutor(env, { clock });
