@@ -115,6 +115,11 @@ export function repo(dir: string) {
 				rmSync(tmp, { recursive: true, force: true });
 			}
 		},
+		// Moves the branch from `commit` back to `parent`, only if it is still at `commit`: the write's transaction did not
+		// commit. Another writer's commit on top of it stays, and the replay then appends its event.
+		async unwrite(commit: string, parent: string): Promise<boolean> {
+			return (await git(["update-ref", BRANCH, parent, commit], { allow: [1, 128] })).code === 0;
+		},
 		// A git bundle of the branch with every object it reaches, and the commit it holds as the branch's tip.
 		async bundle(): Promise<{ commit: string; body: Buffer }> {
 			const tmp = mkdtempSync(join(tmpdir(), "brain-bundle-"));

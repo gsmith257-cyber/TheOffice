@@ -78,6 +78,9 @@ export type Config = {
 	afterCommit?: (commit: string) => Promise<void>;
 };
 
+// A caller's open transaction for one write: its connection, and a hook that runs an undo if it does not commit.
+export type Tx = { db: pg.ClientBase; onRollback(undo: () => Promise<unknown>): void };
+
 // What a proposing role supplies. control adds the id, the status, the author and the review fields.
 export type Draft = {
 	path: string;
@@ -308,9 +311,9 @@ export function brain(cfg: Config) {
 	// Whether this call appended the event. Each event is appended once: another control instance's replay may append a
 	// write's event between its commit and the writer's append, or two replays the same one at once, and then the id is
 	// taken and the work is done.
-	async function appendEvent(id: string, type: string, business: BusinessId | null, payload: object, actor: RoleId | null): Promise<boolean> {
+	async function appendEvent(id: string, type: string, business: BusinessId | null, payload: object, actor: RoleId | null, db: pg.Pool | pg.ClientBase = pool): Promise<boolean> {
 		try {
-			await pool.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [id, type, entity, business, payload, actor]);
+			await db.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [id, type, entity, business, payload, actor]);
 			return true;
 		} catch (e) {
 			const { code, constraint } = e as { code?: string; constraint?: string };
@@ -318,7 +321,7 @@ export function brain(cfg: Config) {
 			throw e;
 		}
 	}
-	const append = (w: Write, commit: string) => appendEvent(w.event, w.type, w.business, payloadOf(w, commit), w.actor);
+	const append = (w: Write, commit: string, db?: pg.ClientBase) => appendEvent(w.event, w.type, w.business, payloadOf(w, commit), w.actor, db);
 	// Counts each claim that current retrieval returned, on the UTC day of `at`, for the weekly re-verification sample
 	// (cycles.ts). Historical reads are reviews, not retrievals, and are not counted.
 	async function retrieved(claims: readonly MemoryClaimId[], at: Instant): Promise<void> {
@@ -337,8 +340,10 @@ export function brain(cfg: Config) {
 	};
 
 	// Scan the file name, the commit message and every file written, commit, then the event. Nothing is written when the
-	// scan refuses.
-	async function commit(s: Snapshot, w: Omit<Write, "event">, claim: ClaimFile, at: Instant) {
+	// scan refuses. Inside a caller's transaction (`tx`), the event goes on its connection, the branch moves back to where
+	// the write found it if that transaction does not commit, and the worker's sync is not awaited, so the chain heads the
+	// transaction holds are not held across a call to the worker.
+	async function commit(s: Snapshot, w: Omit<Write, "event">, claim: ClaimFile, at: Instant, tx?: Tx) {
 		const text = serialize(claim);
 		const files = { [w.path]: text, ...(await readmes(s, { [w.path]: text }, at)) };
 		const write: Write = { ...w, event: newId("event") };
@@ -350,14 +355,17 @@ export function brain(cfg: Config) {
 		// A lock older than a minute is a writer that died while moving the branch, or one that stalled there and may still
 		// finish: no retry clears it, the runbook does, once every control replica is stopped (infra/brain/README.md).
 		const id = (await git.write(s.head, files, message, at)) ?? refuse(((await git.lockAge()) ?? 0) > STALE_LOCK_MS ? "locked" : "conflict");
+		const parent = s.head;
+		if (tx && parent) tx.onRollback(() => git.unwrite(id, parent));
 		await cfg.afterCommit?.(id);
-		await append(write, id);
+		await append(write, id, tx?.db);
 		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
-		await cfg.worker.sync(id).catch(() => undefined);
+		const synced = cfg.worker.sync(id).catch(() => undefined);
+		if (!tx) await synced;
 		return { claim: claim.id, path: w.path, status: claim.status, commit: id, event: write.event };
 	}
 
-	async function proposeIn(role: RoleId, d: Draft, at: Instant) {
+	async function proposeIn(role: RoleId, d: Draft, at: Instant, tx?: Tx) {
 		const reader = await readerOf(role);
 		const where = parseClaimPath(d.path) ?? refuse("invalid_claim", ["path is <scope>/<slug>.md, or a venture's <scope>/<subdirectory>/<slug>.md"]);
 		if (scopeName(where.scope) !== d.scope) refuse("scope_mismatch");
@@ -389,7 +397,7 @@ export function brain(cfg: Config) {
 		if (!reviewByFits(c.value, dayOf(at))) refuse("review_by_window");
 		const s = await snapshot();
 		if (s.files.has(d.path)) refuse("path_taken");
-		return commit(s, { type: "claim.proposed", actor: role, claim: c.value.id, path: d.path, scope: d.scope, business: businessOf(where.scope), act: "propose", from: null, to: "proposed" }, c.value, at);
+		return commit(s, { type: "claim.proposed", actor: role, claim: c.value.id, path: d.path, scope: d.scope, business: businessOf(where.scope), act: "propose", from: null, to: "proposed" }, c.value, at, tx);
 	}
 
 	type Move = { role: RoleId | null; claim: MemoryClaimId; act: Act; at: Instant; review_by?: string; by?: MemoryClaimId };
@@ -460,7 +468,11 @@ export function brain(cfg: Config) {
 				if (!(await git.head())) await git.write(null, Object.fromEntries(LAYOUT.map((d) => [readmePath(d), readme(d, [], LAYOUT.filter((x) => x && parentOf(x) === d).map((x) => under(d, x)), at)])), LAYOUT_MESSAGE, at);
 				return replayIn();
 			}),
-		propose: (c: { role: RoleId; draft: Draft; at: Instant }) => serial(() => retried(() => proposeIn(c.role, c.draft, c.at))),
+		// An agent's propose_claim passes its call's transaction (G-70): the claim lands in it, after the call's
+		// agent.tool_called row, or not at all. That transaction holds the chain heads, so the write does not wait its
+		// turn behind this publisher's other writes, which wait on those heads at their event; the branch's
+		// compare-and-swap keeps the writes apart.
+		propose: (c: { role: RoleId; draft: Draft; at: Instant }, tx?: Tx) => (tx ? retried(() => proposeIn(c.role, c.draft, c.at, tx)) : serial(() => retried(() => proposeIn(c.role, c.draft, c.at)))),
 		// A reviewer's move on a claim: verify, reject, contest, revalidate (with a new review_by), supersede (naming the
 		// verified claim that supersedes it) or withdraw.
 		transition: (m: Move & { role: RoleId }) => serial(() => retried(() => transitionIn(m))),

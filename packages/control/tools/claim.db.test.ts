@@ -10,10 +10,12 @@ import { join } from "node:path";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { brain } from "../brain/brain.ts";
+import type pg from "pg";
+import { type Brain, brain } from "../brain/brain.ts";
+import { repo } from "../brain/repo.ts";
 import { fakeWorker } from "../brain/worker.ts";
 import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
-import { toolServer } from "./server.ts";
+import { toolServer, Unrecorded } from "./server.ts";
 import { TOOL_NAMES, TOOLS } from "./tools.ts";
 
 const now = () => new Date().toISOString() as Instant;
@@ -23,6 +25,8 @@ let home: string;
 const runs = {} as Record<"ceo" | "gm", { run: string; key: string }>;
 let server: ReturnType<typeof toolServer>;
 let bare: ReturnType<typeof toolServer>;
+let dir: string;
+let b: Brain;
 
 before(async () => {
 	s = await scratch("claimtool");
@@ -42,8 +46,8 @@ before(async () => {
 		runs[t] = { run, key };
 	}
 	home = mkdtempSync(join(tmpdir(), "claim-tool-"));
-	const dir = join(home, "brain.git");
-	const b = brain({ pool: s.control, entity, dir, worker: fakeWorker(dir) });
+	dir = join(home, "brain.git");
+	b = brain({ pool: s.control, entity, dir, worker: fakeWorker(dir) });
 	await b.open(now());
 	server = toolServer({ pool: s.control, authority: null, now, brain: b });
 	bare = toolServer({ pool: s.control, authority: null, now });
@@ -82,6 +86,43 @@ test("PR-17: propose_claim's MCP schema is the claim control takes: its required
 		const x = await server.call({ ...runs.ceo, tool: "propose_claim", input: { ...input, path: `portfolio/schema-${k.replaceAll("_", "-")}.md`, [k]: "x" } });
 		assert.ok(x.ok || x.refused !== "bad_input" || !x.message.startsWith(`${k}: `), `control refuses the schema's field ${k}: ${JSON.stringify(x)}`);
 	}
+});
+
+// `pool`, whose transactions run each statement through `query`, given the client it would run on.
+const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
+	({
+		query: (sql: string, p?: unknown[]) => pool.query(sql, p),
+		connect: async () => {
+			const c = await pool.connect();
+			return new Proxy(c, { get: (t, k) => (k === "query" ? (sql: string, p?: unknown[]) => query(t, sql, p) : typeof (t as never)[k] === "function" ? ((t as never)[k] as (...a: unknown[]) => unknown).bind(t) : (t as never)[k]) });
+		},
+	}) as unknown as pg.Pool;
+
+test("G-70: propose_claim's claim lands in the call's transaction, after its agent.tool_called row, or not at all", async () => {
+	const git = repo(dir);
+	const proposed = async (path: string) => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.proposed' and payload ->> 'path' = $1", [path])).rows[0].n);
+	const head = await git.head();
+	// The database refuses control's agent.tool_called row, as it would any append that cannot commit: no claim lands.
+	await s.admin.query("update event_type set inserter = 'office_runner' where type = 'agent.tool_called'");
+	try {
+		await assert.rejects(server.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/unrecorded.md") }), Unrecorded);
+	} finally {
+		await s.admin.query("update event_type set inserter = 'office_control' where type = 'agent.tool_called'");
+	}
+	assert.equal(await git.head(), head, "a call whose row did not commit moved the branch");
+	assert.equal(await proposed("portfolio/unrecorded.md"), 0);
+	// The call's transaction takes every statement, the claim's commit lands, and then the transaction fails to commit:
+	// the branch moves back, so the replay finds no commit without its event.
+	const failing = toolServer({ pool: through(s.control, (c, sql, p) => (sql === "commit" ? Promise.reject(new Error("fixture: the commit failed")) : c.query(sql, p))), authority: null, now, brain: b });
+	await assert.rejects(failing.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/uncommitted.md") }), Unrecorded);
+	assert.equal(await git.head(), head, "a call that did not commit left its claim on the branch");
+	await b.open(now());
+	assert.equal(await proposed("portfolio/uncommitted.md"), 0, "the replay appended the event of a call that did not commit");
+	// With the row able to commit, the same proposal lands with its row, so both paths above were live.
+	const r = await server.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/uncommitted.md") });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(await proposed("portfolio/uncommitted.md"), 1);
+	assert.notEqual(await git.head(), head);
 });
 
 test("PR-17: a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {

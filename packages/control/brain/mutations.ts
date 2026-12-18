@@ -34,6 +34,9 @@ const PLANTS: readonly Plant[] = [
 	{ name: "claim: the pre-commit scan misses a card number", file: CLAIM, from: 'RULES.filter((r) => redact(text, "store", [r]) !== text)', to: 'RULES.filter((r) => r.name !== "card-number" && redact(text, "store", [r]) !== text)', test: BRAIN_UNIT },
 	{ name: "claim: a verified claim need not name its verifier", file: CLAIM, from: "if (reviewed !== (", to: "if (false && reviewed !== (", test: BRAIN_UNIT },
 	{ name: "repo: a write moves the branch without its compare-and-swap", file: REPO, from: '["update-ref", BRANCH, commit, parent ?? "0000000000000000000000000000000000000000"]', to: '["update-ref", BRANCH, commit]', test: "packages/control/brain/brain.db.test.ts" },
+	// PR-17 D: an agent's claim moves the branch back when its call's transaction does not commit (G-70).
+	{ name: "PR-17: the publisher leaves a call's claim on the branch when the call does not commit", file: "packages/control/brain/brain.ts", from: "if (tx && parent) tx.onRollback(() => git.unwrite(id, parent));", to: "", test: "packages/control/tools/claim.db.test.ts" },
+	{ name: "repo: unwrite leaves the branch where it is", file: REPO, from: '["update-ref", BRANCH, parent, commit]', to: '["update-ref", BRANCH, commit, commit]', test: "packages/control/tools/claim.db.test.ts" },
 	{ name: "repo: a bundle names its ref, not its commit", file: REPO, from: '.out.trim().split(" ")[0] ?? ""', to: '.out.trim().split(" ")[1] ?? ""', test: CYCLES_TEST },
 	{ name: "repo: a restore leaves the branch unset", file: REPO, from: "file, `${BRANCH}:${BRANCH}`]", to: "file, BRANCH]", test: CYCLES_TEST },
 	{ name: "worker: control sends the worker no token", file: WORKER, from: "...(token ? { authorization: `Bearer ${await token()}` } : {})", to: "...{}", test: BRAIN_UNIT },

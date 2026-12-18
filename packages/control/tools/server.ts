@@ -26,8 +26,11 @@ export type HookCall = { run: string; key: string; event: "PreToolUse" | "Subage
 export class Unrecorded extends Error {}
 
 type Db = pg.PoolClient;
-// What a call does once its agent.tool_called row is written, in the call's transaction.
-type Effect = (db: Db) => Promise<Answer>;
+// What a call does once its agent.tool_called row is written, in the call's transaction. An effect outside the
+// database, such as the brain's git commit, registers its undo with `onRollback`, which runs if the transaction does
+// not commit.
+type OnRollback = (undo: () => Promise<unknown>) => void;
+type Effect = (db: Db, onRollback: OnRollback) => Promise<Answer>;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const digest = (v: unknown) => sha256(JSON.stringify(v ?? null));
@@ -91,15 +94,17 @@ export function toolServer(cfg: {
 		return (await db.query("select finished_at is null as open from agent_run where id = $1", [run])).rows[0].open;
 	}
 
-	async function inTransaction<T>(body: (db: Db) => Promise<T>): Promise<T> {
+	async function inTransaction<T>(body: (db: Db, onRollback: OnRollback) => Promise<T>): Promise<T> {
 		const db = await cfg.pool.connect();
+		const undo: (() => Promise<unknown>)[] = [];
 		try {
 			await db.query("begin");
-			const value = await body(db);
+			const value = await body(db, (f) => undo.push(f));
 			await db.query("commit").catch((e: Error) => Promise.reject(new Unrecorded(`the call did not commit: ${e.message}`)));
 			return value;
 		} catch (e) {
 			await db.query("rollback").catch(() => {});
+			for (const f of undo) await f().catch(() => {});
 			throw e;
 		} finally {
 			db.release();
@@ -242,13 +247,13 @@ export function toolServer(cfg: {
 				const optional = ["jurisdiction", "supersedes", "owner"];
 				const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings.find((k) => typeof i[k] !== "string") ?? optional.find((k) => k in i && typeof i[k] !== "string");
 				if (bad) return refuse("bad_input", `${bad}: a claim holds ${strings.join(", ")}, and may hold ${optional.join(", ")}, each a string`);
-				// The publisher's write is a git commit and its own claim event, appended on the publisher's connection. Inside
-				// this call's transaction it would wait on the chain lock the agent.tool_called row holds, so the claim is
-				// proposed here, once the run's key and state are checked and before that transaction opens, and the call's
-				// rows record its answer.
-				const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });
-				const answer: Answer = r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
-				return async () => answer;
+				// The publisher's write is a git commit and its claim event. It runs in this call's transaction, after the
+				// agent.tool_called row (G-70): the event goes on the transaction's connection, which holds the chain heads,
+				// and the branch moves back if the transaction does not commit.
+				return async (db, onRollback) => {
+					const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at }, { db, onRollback });
+					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
+				};
 			}
 			// Consults come with a later build plan entry, PR-12c.
 			case "consult":
@@ -262,11 +267,11 @@ export function toolServer(cfg: {
 		// A wrong key or a finished run is refused, and the refusal is recorded against the run it named.
 		const { run: row, refused } = named;
 		const planned = refused ? refuse(refused, "this key opens no live run") : await plan(row, c.tool, c.input);
-		return inTransaction(async (db) => {
+		return inTransaction(async (db, onRollback) => {
 			const todo = typeof planned === "function" && !(await stillOpen(db, row.id)) ? refuse("run_finished", "this key opens no live run") : planned;
 			const allowed = typeof todo === "function";
 			const called = await append(db, row, "agent.tool_called", { run: row.id, tool: String(c.tool).slice(0, 64), via: "mcp", input_sha256: digest(c.input), allowed, ...(allowed ? {} : { reason: (todo as { refused: string }).refused }) });
-			const answer = allowed ? await todo(db) : todo;
+			const answer = allowed ? await todo(db, onRollback) : todo;
 			await append(db, row, "agent.tool_answered", { run: row.id, call: called, result_sha256: digest(answer) });
 			return answer;
 		});
