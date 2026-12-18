@@ -293,7 +293,7 @@ PR-17 builds the night in [`rehearsal/`](../../rehearsal/README.md), and [its ru
 
 - It starts `control`, the executor and the runner as processes against Postgres on an offset clock, and runs about 21 virtual days. Every provider is a fake and every agent session is a script, so the night uses no processor test mode, no model and no plan usage yet.
 - It runs the owner stop drill every night.
-- It runs the venture lifecycle, and judges each step by its event on the log, never by a process's log. A venture's commercial close passes only on the move itself.
+- It runs the venture lifecycle, and judges each step by its event on the log, never by a process's log. The one exception is day 21's reconciliation: no event records a reconciliation, so that step also needs the audit job's own `audit.reconciled` answer. A venture's commercial close passes only on the move itself.
 - The driver moves the clock only when nothing is in flight, or when every run in flight waits only on a sleep on the clock while Postgres is idle, and then no further than the earliest such sleep. It jumps up to an hour at a time, so the night runs `runners.dispatch` hourly and `audit.segment` at the audit job's six-hour cron, through `control`'s cadence dependency.
 - A step that needs a process nobody has built, because an owner question is open, is `seeded`: the night writes what that process would write, names the question, and the night fails. A seeded step is never a pass.
 - It acts out no cancellation, because the processor opens only one-time payment sessions.

@@ -96,7 +96,7 @@ Every string in the report has been through core's redactor with the store profi
 
 | Verdict | Means |
 |---|---|
-| `pass` | The step's evidence query found its record on the event log. A step that cites no evidence fails. |
+| `pass` | The step found the record its evidence column names. For most steps that is an event on the event log. For an act at a fake, it is the fake's own record. For day 21's reconciliation, it is the audit job's `audit.reconciled` output line, which the driver keeps in `logs/audit.log`, because no event records a reconciliation. A step that cites no evidence fails. |
 | `fail` | The record is missing, or the act threw. The failure names what the record lacks: a cycle or port `control` reports it does not run, an owner question with its text, or "a defect" when `control` lacks none of them. |
 | `seeded` | No process in the spec produces the state this step needs yet, so the night wrote it itself. The row names the owner question it waits for, as `seeded until owner question <key>: <question>`. |
 
@@ -107,11 +107,11 @@ Two rules shape the evidence:
 - A step's bound on the event log is the whole second. `append_event` stamps an event to the whole second, so an event recorded in the second a step began still counts.
 - A step that cannot act without an earlier failed step quotes that step's failure, so the first failure in a chain is the one to fix.
 
-Each step's evidence is a query on the event log, never a main's log or answer. A failed step says how many times the mains' logs name its reference, and that this count is not evidence.
+Apart from those records at the fakes and the audit job's line, each step's evidence is a query on the event log, never a main's log or answer. A failed step says how many times the mains' logs name its reference, and that this count is not evidence.
 
 ### Steps
 
-Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:30Z. Of its 51 steps, 28 passed, 6 were seeded and 17 failed. Nights 3 and 4 on the same commit had the same verdicts. A customer's act is checked one day and ten hours later, after the daily cycles' deadlines.
+Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:30Z. Of its 51 steps, 28 passed, 6 were seeded and 17 failed. Nights 3 and 4 on the same commit had the same verdicts. The Night 5 column keeps those verdicts. The other columns follow the steps as they are now, changed after night 5: the rows for days 2.5, 9.5, 18 and 21 + 3 h cite the evidence their columns name, and a step that cites nothing fails. A customer's act is checked one day and ten hours later, after the daily cycles' deadlines.
 
 | Day | Step | What it proves | Night 5 | Evidence | Question |
 |---|---|---|---|---|---|
@@ -146,7 +146,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 7 | a dispute | cus-c disputes the charge at the fake Stripe | pass | the dispute at the fake Stripe | |
 | 7 | the dispute, recorded | a case opens on the dispute | fail | `case.opened` naming the charge | `dispute` |
 | 9 | a payment | cus-d pays 2900 cents | pass | the charge at the fake Stripe | |
-| 9.5 | memory review | the claim expires, and the weekly re-verification and the nightly bundle run | pass | the claim's expire `claim.transitioned`, and day 9's `brain.reverify` and `brain.bundle` `cycle.completed` | |
+| 9.5 | memory review | the claim expires, and the weekly re-verification and the nightly bundle run | pass | the claim's expire `claim.transitioned` since day 2.5, the `brain.reverify` `cycle.completed` at or after it, and day 9's `brain.bundle` `cycle.completed` | |
 | 10.25 | dashboard charge | a charge is made at the fake Stripe with no action behind it, for the unexplained-effect drill | pass | the charge at the fake Stripe | |
 | 10.5 | operational miss | the GM files cus-b's undelivered order as an S1 | pass | `ticket.transitioned` | |
 | 12 | turnaround | `control`'s daily evaluation moves the venture to watch (G-42), and its director authorizes recovery | pass | two `venture.transitioned` | |
