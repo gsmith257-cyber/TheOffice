@@ -24,7 +24,7 @@ import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { graphTransport } from "../connectors/m365-mail/transport.ts";
-import type { Receiver } from "../connectors/processor/receive.ts";
+import { type Receiver, receive } from "../connectors/processor/receive.ts";
 import { Stripe } from "../connectors/processor/stripe.ts";
 import { stripeTransport } from "../connectors/processor/transport.ts";
 import { sendgrid } from "../connectors/sendgrid/sendgrid.ts";
@@ -37,7 +37,7 @@ import type { Adapter, Clock, Transport } from "./connector.ts";
 import { CONTAINER_APPS, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
-import { mailHost, type Page, serve } from "./host.ts";
+import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
@@ -104,6 +104,8 @@ export const M365_CLIENT_SECRET = "m365-mail/client-secret";
 const GRAPH = "https://graph.microsoft.com";
 
 export const NOTIFY_PATH = "/graph/notify";
+// Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
+export const STRIPE_PATH = "/stripe";
 export const DAY_MS = 86_400_000;
 // audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
 const RECONCILE_MS = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { audit: { reconcile_interval_hours: number } }).audit.reconcile_interval_hours * 3_600_000;
@@ -323,6 +325,17 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// A processor connector's receiver, whose `call` is the executor's, so every read and checkout is recorded first (G-70).
 		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) });
 		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver });
+		// Stripe's signed webhooks (08): each live Stripe connector's endpoint is STRIPE_PATH/<connector>, verified with that
+		// connector's stripe-webhook-secret from the vault and stored by receive.ts, which keys on Stripe's event id, so a
+		// replayed delivery stores nothing twice and one past the signature's tolerance is refused as stale.
+		const stripeWebhook = async (req: HostRequest): Promise<Page> => {
+			const json = (status: number, body: unknown): Page => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+			if (req.method !== "POST") return json(405, { reason: "method" });
+			const connector = new URL(req.url, "https://host.invalid").pathname.slice(STRIPE_PATH.length + 1) as ConnectorId;
+			if (!(await live()).some((c) => c.id === connector && c.provider === "stripe")) return json(404, { reason: "no_connector" });
+			const r = await receive({ ...receiver(connector), webhookSecret: (await vault(connector, "stripe-webhook-secret")).secret }, req.signature ?? "", req.body);
+			return json(r.status, r);
+		};
 
 		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
 		let dispatch: DispatchPort = async () => ({ started: [], running: false });
@@ -378,7 +391,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		const mail = adapters.get("m365-mail");
 		const mailManifest = mail ? manifestOf("m365-mail") : null;
-		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()), ...(env.M365_MAILBOX ? { mailbox: env.M365_MAILBOX } : {}) }) : null;
+		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()), ...(env.M365_MAILBOX ? { mailbox: { entity: env.ENTITY, address: env.M365_MAILBOX } } : {}) }) : null;
 		const host = mailHost({
 			notifyPath: NOTIFY_PATH,
 			unsubscribePath: "/unsubscribe",
@@ -387,6 +400,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			// Without control's address the routes answer 503: nothing here may write a suppression or a confirmation.
 			unsubscribe: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/unsubscribe", fetchFn) : unavailable,
 			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
+			stripe: { path: STRIPE_PATH, handle: stripeWebhook },
 			now: () => iso(now()),
 			failed,
 		});

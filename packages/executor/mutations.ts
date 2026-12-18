@@ -41,6 +41,8 @@ const SEND = "packages/executor/infra/send.ts";
 const RECONCILE = "packages/executor/infra/reconcile.ts";
 const MAIN = "packages/executor/main.ts";
 const ENTRY = "packages/executor/entry.ts";
+const HOST = "packages/executor/host.ts";
+const STRIPE_HOOK = "PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector";
 const EXECUTOR = "packages/executor/executor.ts";
 const TOOL_CALLS = "packages/db/migrations/0047_tool_calls.sql";
 const STRIPE = "packages/connectors/processor/stripe.ts";
@@ -92,6 +94,9 @@ const all: Mutation[] = [
 	m("the mail subscriptions route keeps nothing", MAIN, "(inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 }))", "Promise.resolve({ renewed: 0, created: 0 })", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the isolation test reads with the scan app's token", MAIN, "const r = await isolationReport(get, { base: GRAPH, appToken, scanToken,", "const r = await isolationReport(get, { base: GRAPH, appToken: scanToken, scanToken,", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the scheduled effects read covers one interval, not two", MAIN, "iso(now() - 2 * RECONCILE_MS)", "iso(now() - RECONCILE_MS)", "maindb", "G-71: two scheduled effects reads a day apart, then a reconcile, list and judge a mail sent in the seconds between the two reads' last days"),
+	m("PR-17: the public host mounts no Stripe webhook route", MAIN, "stripe: { path: STRIPE_PATH, handle: stripeWebhook },", "", "maindb", STRIPE_HOOK),
+	m("PR-17: the public host drops Stripe's signature header", HOST, 'signature: [req.headers["stripe-signature"]].flat()[0] ?? ""', 'signature: ""', "maindb", STRIPE_HOOK),
+	m("PR-17: the executor watches every entity's mail connectors", ENTRY, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the load takes a runner connector for a provider to load", EXECUTOR, "and c.state = 'live' and c.provider <> all($2) order by c.id", "and c.state = 'live' and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
 ];

@@ -11,7 +11,7 @@
 import { randomBytes } from "node:crypto";
 import type pg from "pg";
 import type { Manifest } from "../core/connector/manifest.ts";
-import type { BusinessId, CapabilityId, ConnectorId } from "../core/ids.ts";
+import type { BusinessId, CapabilityId, ConnectorId, LegalEntityId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { createSubscription, deltaRound, renewSubscription, type Wake } from "../connectors/m365-mail/inbound.ts";
 import { sha256 } from "../connectors/m365-mail/mail.ts";
@@ -52,8 +52,9 @@ export type InboundConfig = {
 	notificationUrl: string;
 	now: () => Instant;
 	maxPages?: number;
-	// The business's shared mailbox the connector reads (M365_MAILBOX). Customer mail arrives in its inbox.
-	mailbox?: string;
+	// The business's shared mailbox the connector reads (M365_MAILBOX), and the entity the executor serves (ENTITY).
+	// Customer mail arrives in its inbox, through the entity's own live mail connector.
+	mailbox?: { entity: LegalEntityId; address: string };
 };
 
 const answered = (a: unknown): { id: string; expires_at: Instant } => {
@@ -68,9 +69,10 @@ export function mailInbound(cfg: InboundConfig) {
 
 	// The inbox of the configured mailbox, for each live Microsoft 365 connector.
 	async function folders(): Promise<Folder[]> {
-		if (!cfg.mailbox) return [];
-		const rows = (await pool.query("select id from connector where provider = 'm365-mail' and state = 'live' order by id")).rows;
-		return rows.map((r) => ({ connector: r.id as ConnectorId, mailbox: cfg.mailbox as string, folder: "inbox" }));
+		const watched = cfg.mailbox;
+		if (!watched) return [];
+		const rows = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [watched.entity])).rows;
+		return rows.map((r) => ({ connector: r.id as ConnectorId, mailbox: watched.address, folder: "inbox" }));
 	}
 
 	async function subscriptions(): Promise<Kept[]> {

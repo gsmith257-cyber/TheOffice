@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
 import { type BusinessId, type LegalEntityId, newId } from "../core/ids.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
+import { FakeStripe } from "../connectors/processor/fake.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
 import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
@@ -116,6 +117,36 @@ test("a live connector whose credential is tagged for another environment stops 
 	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters });
 	await x.stop();
 	assert.deepEqual(x.refused, [], "with its credentials tagged for development, the connector loads");
+});
+
+test("PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	const path = vaultFile();
+	const secret = "webhook-signing-fixture-a";
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-a" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
+	writeFileSync(path, JSON.stringify(entries));
+	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	const post = (d: { header: string; body: string }, to = connector) => fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then(async (r) => [r.status, r.headers.get("content-type") === "application/json" ? (((await r.json()) as { reason?: string }).reason ?? null) : await r.text()]);
+	const stored = async () => Number((await s.admin.query("select count(*) as n from processor_event where connector = $1", [connector])).rows[0].n);
+	try {
+		const sale = new FakeStripe(secret, () => T0).pay(2900, "US", "ord_a");
+		assert.deepEqual(await post(sale), [200, null], "a valid signature is stored");
+		assert.equal(await stored(), 1);
+		assert.deepEqual(await post(sale), [200, null], "a replayed delivery is answered");
+		assert.equal(await stored(), 1, "and stores nothing twice");
+		assert.deepEqual(await post(new FakeStripe("another-secret-a", () => T0).pay(2900, "US", "ord_b")), [400, "bad_signature"]);
+		assert.deepEqual(await post(new FakeStripe(secret, () => T0 - 3_600_000).pay(2900, "US", "ord_c")), [400, "stale"], "a delivery past the signature's tolerance is refused");
+		assert.deepEqual(await post(sale, newId("connector")), [404, "no_connector"]);
+		assert.equal(await stored(), 1);
+	} finally {
+		await x.stop();
+	}
 });
 
 // The tool's provider.called row of the request that is leaving, read as the owner, or null when none committed.

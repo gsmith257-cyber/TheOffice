@@ -10,7 +10,7 @@
 // dashboard, would: pay, dispute, mail, and a customer record at Stripe.
 import { appendFileSync, readFileSync } from "node:fs";
 import type { Environment } from "../../packages/core/connector/manifest.ts";
-import type { LegalEntityId } from "../../packages/core/ids.ts";
+import type { ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
 import { gitlab } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
 import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
@@ -27,7 +27,7 @@ import type { Adapter, Request, Transport } from "../../packages/executor/connec
 import { FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
-import { type ExecutorEnv, NOTIFY_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { type ExecutorEnv, NOTIFY_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { executorClock, offsetClock } from "../clock.ts";
 import { fakeFetch } from "../fetch.ts";
 import { DISPUTE_DAYS } from "../policy.ts";
@@ -41,7 +41,10 @@ const mailbox = e.M365_MAILBOX ?? "";
 // The fakes' own tokens. Each is a fake's, not a provider's, and none leaves this process.
 const GRAPH_TOKEN = "graph-token-rehearsal";
 const SCAN_TOKEN = "graph-scan-token-rehearsal";
-const stripe = new FakeStripe("webhook-secret-rehearsal", c.nowMs);
+// The fake Stripe signs its webhooks with the endpoint secret the vault holds for the connector, as Stripe signs with
+// the secret the operator copied into the vault, and sends each to the executor's public host (STRIPE_PATH).
+const HOOKS = (JSON.parse(readFileSync(need("VAULT"), "utf8")) as { connector: string; ref: string; secret: string }[]).find((x) => x.ref === "stripe-webhook-secret");
+const stripe = new FakeStripe(HOOKS?.secret ?? "webhook-secret-rehearsal", c.nowMs);
 const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
 // Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
 // the tenant's directory.
@@ -121,21 +124,30 @@ try {
 	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
 	let mails = 0;
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
+	const stripeConnector = async (): Promise<ConnectorId> => {
+		const id = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' order by c.id limit 1", [env.ENTITY])).rows[0]?.id;
+		if (!id) throw new Error("no live Stripe connector");
+		return id;
+	};
+	// Stripe sends each event's signed webhook to the connector's endpoint on the executor's public host.
+	const signed = async <D extends { header: string; body: string }>(d: D): Promise<D> => {
+		const r = await fetch(`${x.url}${STRIPE_PATH}/${await stripeConnector()}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
+		if (r.status !== 200) throw new Error(`the executor's host answered ${r.status} to Stripe's webhook: ${await r.text()}`);
+		return d;
+	};
 	answer({
 		// A customer pays at the hosted checkout the executor opened for the order through its `call` on the business's
 		// Stripe connector (receive.ts openCheckout), so the call's provider.called row keeps `checkout/<order>` and the
 		// reconcile explains the sale. With a null order a person charges a card in Stripe's dashboard, with no checkout.
 		pay: async (a) => {
 			const amount = Number(a.amount_cents);
-			if (a.order === null) return stripe.pay(amount, "US", null).charge;
+			if (a.order === null) return (await signed(stripe.pay(amount, "US", null))).charge;
 			const order = String(a.order);
-			const connector = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' order by c.id limit 1", [env.ENTITY])).rows[0]?.id;
-			if (!connector) throw new Error("no live Stripe connector to open the checkout on");
-			await openCheckout(x.receiver(connector), { order, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
-			return stripe.pay(amount, "US", order).charge;
+			await openCheckout(x.receiver(await stripeConnector()), { order, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
+			return (await signed(stripe.pay(amount, "US", order))).charge;
 		},
-		dispute: async (a) => stripe.delivery("charge.dispute.created", { object: "dispute", charge: String(a.charge), amount: Number(a.amount_cents), status: "needs_response" }).body,
-		customer: async (a) => stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }).body,
+		dispute: async (a) => (await signed(stripe.delivery("charge.dispute.created", { object: "dispute", charge: String(a.charge), amount: Number(a.amount_cents), status: "needs_response" }))).body,
+		customer: async (a) => (await signed(stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }))).body,
 		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
 		// host, as Graph does, with the subscription's clientState. The host answers and then runs the delta round.
 		mail: async (a) => {
