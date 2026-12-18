@@ -2,6 +2,7 @@
 // rules stay in cycles.ts and watchdog.ts; this file loads their snapshot, records what they decide, places the
 // treasury and audit holds through the authority port, and opens the Controller's P0 task through the task port.
 import pg from "pg";
+import type { SignedCapability } from "../../core/authority/capability.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -86,6 +87,8 @@ export type ExecutorPorts = {
 	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
 	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
+	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
+	execute(capability: SignedCapability): Promise<unknown>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.

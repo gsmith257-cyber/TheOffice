@@ -7,7 +7,10 @@
 // once a run, and the ticket is an S1. An S1 names what it breaks: the check's own, or checkout when the check names
 // none, since the site's journeys failed with it.
 import type pg from "pg";
-import { newId } from "../../core/ids.ts";
+import type { SignedCapability } from "../../core/authority/capability.ts";
+import { type ActionRequestId, newId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { Authority } from "../authority/authority.ts";
 import { type Breaks, SEVERITIES, type Severity } from "../../core/tickets/tickets.ts";
 import type { Delivery } from "./delivery.ts";
 
@@ -275,3 +278,37 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 	return { checkPreview, hourly, liveRelease, lastPass };
 }
 export type Releases = ReturnType<typeof releases>;
+
+// An approved deploy.release goes to the executor (docs/spec/03-domain-model.md, the action request's `ready` row:
+// "`control` issues a capability and the executor claims it"). Each run takes every deploy.release of the entity that
+// is approved, or ready with no claimed capability: a release has no spend, so `reserve` makes it ready at once, then
+// `issue` signs its capability, which authority refuses unless G-60 still holds, and `execute` hands it to the
+// executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so a
+// run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
+export type Dispatched = { request: string; outcome: unknown };
+export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority: Pick<Authority, "reserve" | "issue">; execute: (capability: SignedCapability) => Promise<unknown> }) {
+	return async (at: Instant): Promise<Dispatched[]> => {
+		const due = (
+			await cfg.pool.query(
+				`select q.id, q.state from action_request q where q.action ->> 'entity' = $1 and q.action ->> 'kind' = 'deploy.release'
+				and (q.state = 'approved' or (q.state = 'ready' and not exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)))
+				order by q.id`,
+				[cfg.entity],
+			)
+		).rows as { id: string; state: string }[];
+		const out: Dispatched[] = [];
+		for (const q of due) {
+			const request = q.id as ActionRequestId;
+			if (q.state === "approved") {
+				const r = await cfg.authority.reserve({ request, at });
+				if (!r.ok) {
+					out.push({ request: q.id, outcome: { ok: false, reason: r.reason } });
+					continue;
+				}
+			}
+			const issued = await cfg.authority.issue({ request, at });
+			out.push({ request: q.id, outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) : { ok: false, reason: issued.reason } });
+		}
+		return out;
+	};
+}

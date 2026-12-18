@@ -18,6 +18,7 @@ type Mutation = { name: string; file: string; from: string; to: string };
 const ACTION = "core/authority/action.ts";
 const AUTHORITY = "control/authority/authority.ts";
 const CONTACT = "control/tools/contact.ts";
+const SERVER = "control/tools/server.ts";
 const all: Mutation[] = [
 	// The digest covers the new address.
 	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
@@ -34,6 +35,11 @@ const all: Mutation[] = [
 	{ name: "c9: a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
 	// Only confirmEndpoint confirms.
 	{ name: "c10: the confirm route answers without confirmEndpoint", file: CONTACT, from: "confirmEndpoint(cfg.pool, cfg.linkKey, req, at)", to: 'Promise.resolve({ status: 200, contentType: "text/plain; charset=utf-8", body: "confirmed" })' },
+	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
+	{ name: "d1: a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
+	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },
+	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at })", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at })" },
+	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

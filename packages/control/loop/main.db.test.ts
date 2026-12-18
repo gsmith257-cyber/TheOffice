@@ -76,6 +76,7 @@ const fakePorts: ControlDeps["ports"] = {
 	rollback: async () => ({ revision: "rev-a" }),
 	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
+	execute: async () => ({ ok: false, reason: "unknown_capability" }),
 };
 
 test("G-31: starting control's process in production with O-7 unset exits 1 with owner_decision_missing:O-7, before it serves", async () => {
