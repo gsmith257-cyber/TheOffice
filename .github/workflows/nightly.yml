@@ -45,6 +45,14 @@ jobs:
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
+      # The brain worker (packages/brain) runs in its own venv, so the memory review's expire step runs on a real worker.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the brain worker's venv
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
       - name: Build the rehearsal's Postgres image and print its libfaketime's sha256
         run: |
           docker build --progress=plain -t office-rehearsal-pg rehearsal/postgres
@@ -67,6 +75,8 @@ jobs:
           OFFICE_CLOCK_FILE: ${{ runner.temp }}/night/offset
           REHEARSAL_OUT: ${{ github.workspace }}/rehearsal-out
           COMMIT: ${{ github.sha }}
+          BRAIN_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          PYTHONDONTWRITEBYTECODE: "1"
         run: pnpm --filter @theoffice/rehearsal rehearse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
