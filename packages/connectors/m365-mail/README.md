@@ -55,6 +55,7 @@ The fake Graph keys a mailbox's scope by the credential a request carries. Behin
 
 ## Left to later pull requests
 
-- Deploying the process that serves this connector's two public HTTPS endpoints: PR-17. Until then, the footer's link leads to no served endpoint, so no business goes live on this connector before PR-17.
+- Deploying the process that serves this connector's two public HTTPS endpoints. PR-17's executor process serves `/graph/notify` and `/unsubscribe`, which forwards to control's port; deploying it is the operator's. That process builds this adapter with no footer on file, so it refuses every reply until the owner gives each business's postal address ([the rehearsal runbook](../../../docs/runbooks/rehearsal.md#owner-questions)).
+- The token host. The transport fetches its token from `login.microsoftonline.com` through its own `fetchFn`, not as a routed request, so the host is in neither the manifest's endpoints nor the executor's G-26 egress list.
 - A new message to a customer, and the confirmation link for a new `customer_contact`: the [SendGrid connector](../sendgrid/README.md), build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-message-sender), as G-23's row says. Control refuses customer mail with `no_sender` while the business has no live SendGrid connector.
 - Writing the approved bodies: PR-12's `mail.send` tool writes each drafted body into `mail_body` by its hash, as `office_control`. The adapter reads it through `approvedBody`, as `office_executor`.

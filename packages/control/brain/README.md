@@ -33,7 +33,7 @@ control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-1
 
 ## The cycles
 
-`cycles.ts` takes `BrainCycleConfig`: the process's one `brain()`, its pool, entity, repository and worker, the bundle store and the sample size. control's main runs each function on its period with the run's time.
+`cycles.ts` takes `BrainCycleConfig`: the process's one `brain()`, its pool, entity, repository and worker, the bundle store and the sample size. control's main runs each function on its period with the run's time, and only when `BRAIN_DIR` (the bare repository), `BRAIN_WORKER_URL` and `BRAIN_BUNDLES` (the bundle directory) are all set; otherwise the brain cycles are not scheduled. With `BRAIN_WORKER_APP_ID`, the worker's application client id, control's managed identity mints the worker's Entra token for that app. Without it control sends no token, which only a worker started with `--no-auth` answers.
 
 | Cycle | Does |
 |---|---|
@@ -64,10 +64,10 @@ BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-
 
 ## Not here yet
 
-- The agent tools: `propose_claim` still answers `not_built`, and `query` has no brain view. Both call `propose`, `browse`, `read` and `search` here.
+- The agent tools: `query` has no brain view, so no agent reads a claim through `browse`, `read` or `search` yet. `propose_claim` calls `propose` since [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) ([the tools README](../tools/README.md)).
 - authority's `start.ts` still passes an empty claim source. It takes `claims` from here once control opens the brain at start.
 - The watchdog's G-47 check over `brain_rebuild` (PR-15a), and each scope's p95, which the worker's rebuild does not report.
 - A task that assigns each sampled or contested claim's revalidation to its scope's verifier, and the notice to the GMs whose decisions cite a contested claim: both need a task type. The cycles' outputs list the claims and the citing decisions.
 - Task scratch with its 7-day deletion.
-- The bundle store's production adapter: `packages/audit/store.ts`'s Azure adapter has no `bundles` container on `infra/brain`'s account yet.
+- The bundle store's production adapter: `packages/audit/store.ts`'s Azure adapter has no `bundles` container on `infra/brain`'s account yet. Control's process writes bundles to the `BRAIN_BUNDLES` directory.
 - Department members other than the lead, and `roles/research/` workers: the role table holds a title and a business, not a department, so every worker with no business reads and proposes in every department, as 09 says for launch. Adding a department to roles is a domain-model change that no build plan entry makes yet, an owner question beside a role's entity.

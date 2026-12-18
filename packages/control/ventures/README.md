@@ -46,7 +46,7 @@ Each close record's source is a `VentureSources` function, and `closeSources(poo
 - `liveCheckouts` counts the business's hosted checkout sessions that may still take a payment: each checkout call's `provider.called` row, which the executor flags `checkout` and commits before it sends, younger than `CHECKOUT_LIVE_SECONDS`. That is Stripe's 24-hour session lifetime, which the adapter keeps since it sets no `expires_at`, plus the processor manifest's 120-second landing bound, both on the database's clock.
 - The spec names no record yet for launch tests, campaigns, wind-down notice receipts or unrelated paying customers, so those four answer null, which refuses as `record_missing`. A venture launches and closes only once each has a source.
 
-Nothing in production builds `ventures()` yet: the control main ([PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal)) passes `closeSources`. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
+The control process ([PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal)) builds `ventures()` with `closeSources`. The four records with no source wait on owner decisions, which [the rehearsal runbook](../../../docs/runbooks/rehearsal.md#owner-questions) lists with the night's failed launch and close steps. Suspense items carry no business, so any open one in the entity blocks `financially_closed`. Taxes filed stays an owner exception and is not checked.
 
 ## Run and test
 
