@@ -2,7 +2,7 @@
 // person at the processor's dashboard would, with no action, capability or provider.called row behind it. Within one
 // virtual day the executor's effects read and the audit job's reconcile must record it as `effect.unexplained`.
 import type pg from "pg";
-import { type DrillResult, judged, type Row } from "./drill.ts";
+import { type DrillResult, eventsSince, judged, type Row } from "./drill.ts";
 
 const DAY = 86_400_000;
 
@@ -18,11 +18,4 @@ export function judge(r: UnexplainedRecord): DrillResult {
 	return judged("effect_unexplained", failures, [`charge ${r.charge} at ${r.madeAt}`, ...(found ? [found.id] : [])]);
 }
 
-export async function recorded(db: pg.Pool, since: string): Promise<Row[]> {
-	const r = await db.query(
-		`select id, chain, seq::int as seq, type, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at, entity, payload from event
-		where type = 'effect.unexplained' and at >= $1 order by chain, seq`,
-		[since],
-	);
-	return r.rows;
-}
+export const recorded = (db: pg.Pool, since: string): Promise<Row[]> => eventsSince(db, ["effect.unexplained"], since);
