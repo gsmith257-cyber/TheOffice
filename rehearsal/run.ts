@@ -423,7 +423,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				if (!dashboard) throw new Error("no dashboard charge was made");
 				return unexplainedJudge({ ...dashboard, events: await unexplainedRecorded(admin, dashboard.madeAt) });
 			}),
-			drill("restore", 12 * DAY, async () => {
+			// The restore runs before the dashboard charge is made (lead decision): under L21 the reconciliation after a
+			// restore that finds an unexplained effect keeps the mains stopped, which is right, and would stop the night.
+			drill("restore", 10 * DAY, async () => {
 				const r = await restoreInOrder({
 					stopMains,
 					recover: () =>
