@@ -104,6 +104,8 @@ const GRAPH = "https://graph.microsoft.com";
 
 export const NOTIFY_PATH = "/graph/notify";
 export const DAY_MS = 86_400_000;
+// audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
+const RECONCILE_MS = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { audit: { reconcile_interval_hours: number } }).audit.reconcile_interval_hours * 3_600_000;
 const MINUTE_MS = 60_000;
 
 // The process did not start: its environment or a credential was refused. The message names a reference, never a secret.
@@ -300,7 +302,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES] : [];
 		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra]);
 
-		// The daily effects read (G-71): each live connector whose adapter lists an effects feed, over the last day.
+		// The scheduled effects read (G-71): each live connector whose adapter lists an effects feed, once every
+		// audit.reconcile_interval_hours, over the last two intervals. A reconcile run covers the two intervals before it
+		// from the latest read that reaches back to its start (17), so each read overlaps the last by an interval, and no
+		// effect falls between two reads however late a timer fires.
 		const effects = async (since: Instant, until: Instant) => {
 			const feeds = (await live()).filter((c) => adapters.get(c.provider)?.effects).map((c) => c.id);
 			return effectsRound(feeds, async (c) => {
@@ -309,9 +314,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			});
 		};
 		const daily = async () => {
-			for (const r of await effects(iso(now() - DAY_MS), iso(now()))) if (!r.ok) failed(new Error(`effects read of ${r.connector}: ${r.reason}`));
+			for (const r of await effects(iso(now() - 2 * RECONCILE_MS), iso(now()))) if (!r.ok) failed(new Error(`effects read of ${r.connector}: ${r.reason}`));
 		};
-		timers.push(clock.every(DAY_MS, () => void daily().catch(failed)));
+		timers.push(clock.every(RECONCILE_MS, () => void daily().catch(failed)));
 
 		// The processor.backfill cycle's port, through each processor connector's executor `call`.
 		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver: (connector) => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) }) });
