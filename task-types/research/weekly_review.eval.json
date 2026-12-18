@@ -1,0 +1,27 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "two ideas ranked, one experiment registered, one idea archived",
+			"input": { "week": "2026-12-14" },
+			"output": {
+				"week": "2026-12-14",
+				"ranking": ["idea_01JF6Q3M8V0000000000000001", "idea_01JF6Q3M8V0000000000000002"],
+				"registrations": ["exp_01JF6Q3M8V0000000000000001"],
+				"archived": ["idea_01JF6Q3M8V0000000000000003"]
+			},
+			"accepted": true
+		},
+		{
+			"name": "a ranking that keeps an archived idea",
+			"input": { "week": "2026-12-14" },
+			"output": {
+				"week": "2026-12-14",
+				"ranking": ["idea_01JF6Q3M8V0000000000000003"],
+				"registrations": [],
+				"archived": ["idea_01JF6Q3M8V0000000000000003"]
+			},
+			"accepted": false
+		}
+	]
+}

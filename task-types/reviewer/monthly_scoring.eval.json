@@ -1,0 +1,17 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "one forecast scored against its outcome",
+			"input": { "month": "2026-11" },
+			"output": { "month": "2026-11", "forecast_scores": [{ "forecast": "evt_01JF6Q3M8V0000000000000001", "score_bps": 7200 }] },
+			"accepted": true
+		},
+		{
+			"name": "a score for a month that was not asked",
+			"input": { "month": "2026-11" },
+			"output": { "month": "2026-10", "forecast_scores": [] },
+			"accepted": false
+		}
+	]
+}

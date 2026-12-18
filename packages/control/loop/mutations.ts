@@ -26,6 +26,7 @@ type Mutation = { name: string; file: string; from: string; to: string; suites: 
 const MAIN = "packages/control/loop/main.ts";
 const STORE = "packages/control/loop/store.ts";
 const WATCH = "packages/control/loop/watchdog.ts";
+const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
@@ -42,6 +43,10 @@ const all: Mutation[] = [
 	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "{ clock, keys, ports, ...brainDep, ", "{ clock, keys, ports, ", "BRAIN_DIR", "main"),
 	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
 	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
+	// Stage B1: the cycles whose output lands from elsewhere.
+	m("PR-17: a business cycle plans no run here", MAIN, 'plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz,', "plan(c, tz,", "daily review task", "main"),
+	m("PR-17: the GM's report is recorded as the cycle's output unmapped", MAIN, "output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned,", "output: (x) => ({ ...x, tasks: x.tasks_planned,", "daily review task", "main"),
+	m("PR-17: the purge's run is recorded while a transcript past retention is left", ELSEWHERE, "return r.due === 0 ? { purged: r.purged, held: r.held } : null;", "return { purged: r.purged, held: r.held };", "daily review task", "main"),
 	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
 		"PR-17: the pass inserts its missed runs one at a time",

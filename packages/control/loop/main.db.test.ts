@@ -10,7 +10,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
+import { append as auditAppend } from "../../audit/trail.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type LegalEntityId, newId } from "../../core/ids.ts";
@@ -32,8 +34,11 @@ const signing = generateKeyPairSync("ed25519");
 const INTERNAL = randomBytes(32).toString("base64url");
 const keys = { owner: owner.publicKey, signing: signing.privateKey, internal: INTERNAL, unsubscribe: randomBytes(32) };
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
-// The cycles no producer runs in control's process yet, as the startup log names them.
-const MISSING = ["reconcile.daily", "venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge"];
+// The cycles whose output lands from elsewhere, an agent's report or the audit job's events: control starts each run
+// and records it once that output lands.
+const ELSEWHERE = ["venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge"];
+// Item 5: what a full start leaves as a finding, each waiting on a question.
+const FINDINGS = ["port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)"];
 
 let s: Scratch;
 let controlUrl: string;
@@ -54,7 +59,7 @@ after(async () => {
 // signed by the owner key.
 async function world(without?: string) {
 	const w = await treasuryWorld(s);
-	for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead"]) await s.admin.query("insert into role values ($1, null, $2)", [newId("role"), t]);
+	for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead", "independent_reviewer"]) await s.admin.query("insert into role values ($1, null, $2)", [newId("role"), t]);
 	const a = authority({ pool: s.control, entity: w.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: { challenge: { funding_share_of_limit_basis_bps: 0, wind_down: true, connector_data_class_change: true }, auto_approve_action_kinds: [] }, claims: async () => new Map() });
 	const decisions = Object.fromEntries(OWNER_DECISION_IDS.filter((id) => id !== without).map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
 	const r = await a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: "2026-11-30T00:00:00.000Z", decisions }, owner.privateKey));
@@ -140,7 +145,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 	}
 	const rows = (await s.admin.query("select loop, planned_at, state, recorded_at, reason from cycle_run where entity = $1", [entity])).rows;
 	const recorded = new Map(rows.map((r) => [`${r.loop}/${(r.planned_at as Date).getTime()}`, r]));
-	const wired = CYCLES.filter((x) => !MISSING.includes(x.name));
+	const wired = CYCLES.filter((x) => !ELSEWHERE.includes(x.name));
 	for (const x of wired) {
 		const missed = rows.filter((r) => r.loop === x.name && r.state === "missed").map((r) => (r.planned_at as Date).getTime());
 		if (x.coalesce) {
@@ -159,13 +164,84 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 			assert.ok((r.recorded_at as Date).getTime() <= p.deadline, `${x.name} at ${at(p.planned)} recorded by its deadline ${at(p.deadline)}`);
 		}
 	}
-	for (const name of ["treasury.weekly_review", "money.invariants", "library.updates", "venture.evaluation", "brain.bundle", "brain.reverify", "synthetic.hourly"])
+	for (const name of ["reconcile.daily", "treasury.weekly_review", "money.invariants", "library.updates", "venture.evaluation", "brain.bundle", "brain.reverify", "synthetic.hourly", "mail.subscriptions", "mail.isolation_test"])
 		assert.ok(rows.some((r) => r.loop === name && r.state === "completed"), `${name} ran that day`);
-	assert.deepEqual(rows.filter((r) => MISSING.includes(r.loop)), [], "no cycle without a producer is recorded");
+	// Control started each run of the day whose output comes from elsewhere: the research review, the capital review
+	// and every audit segment, verification and purge.
+	const started = new Set((await s.admin.query("select payload ->> 'cycle' as c, payload ->> 'planned_at' as p from event where entity = $1 and type = 'cycle.started'", [entity])).rows.map((r) => `${r.c}/${Date.parse(r.p)}`));
+	for (const x of CYCLES.filter((y) => ELSEWHERE.includes(y.name) && y.scope === "entity"))
+		for (const p of plan(x, TZ, monday, end).filter((q) => (q.planned - monday) % (60 * MIN) === 0)) assert.ok(started.has(`${x.name}/${p.planned}`), `${x.name} at ${at(p.planned)} was started`);
 	assert.ok(beats.filter((b) => b === "watchdog").length >= 24 + 1, "the watchdog passed at each jump of 15 minutes or more");
-	assert.deepEqual(c.findings.filter((f) => f.startsWith("cycle ")).map((f) => f.split(":")[0]), MISSING.map((m) => `cycle ${m}`));
+	assert.deepEqual(c.findings, FINDINGS, "every cycle has its producer, and every port its dep");
 	for (const f of c.findings) assert.ok(log.includes(`control: finding: ${f}`), `the startup log names ${f}`);
 	assert.deepEqual(fetched, [], "no venture operates, so no site was fetched");
+});
+
+test("PR-17: control opens a GM's daily review task and records the run when its report lands, and records the audit job's runs from its events", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture D', 'operating')", [business, entity]);
+	const gm = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	// An agent run whose transcript is past retention at the purge's planned time.
+	const old = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, role, entity, started_at, finished_at, transcript_sha256) values ($1, $2, $3, now() - interval '50 days', now() - interval '50 days', $4)", [old, gm, entity, "b".repeat(64)]);
+	// Monday 08:00:30 in the entity's zone: the daily review (due 09:00), the verification (09:00), the purge and the
+	// 08:00 segment are open.
+	let t = zoned("2026-12-14", "08:00", TZ) + 30_000;
+	const ticks: (() => void)[] = [];
+	const log: string[] = [];
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) }, keys, ports: fakePorts, log: (l) => void log.push(l) });
+	const tick = async (by: number) => {
+		t += by;
+		ticks[0]?.();
+		await c.settled();
+	};
+	const runs = async () => Object.fromEntries((await s.admin.query("select loop, state, output from cycle_run where entity = $1 and loop = any($2)", [entity, ELSEWHERE])).rows.map((r) => [r.loop, [r.state, r.output]]));
+	// The audit job's events, appended as office_audit and dated at the control clock's time.
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	const append = async (type: string, payload: object) => {
+		const seq = await auditAppend(audit, entity, type, payload);
+		// The event's time on the test's clock: past the append-only trigger, as the release tests date their events.
+		const c = await s.admin.connect();
+		try {
+			await c.query("begin");
+			await c.query("set local session_replication_role = replica");
+			await c.query("update event set at = $3 where entity = $1 and type = $2 and seq = $4", [entity, type, at(t), seq]);
+			await c.query("commit");
+		} finally {
+			c.release();
+		}
+	};
+	try {
+		await c.settled();
+		const task = (await s.admin.query("select t.id, t.owner_role, t.input, t.deadline from task t join task_type tt on tt.id = t.task_type where tt.name = 'gm.daily_review' and t.business = $1", [business])).rows;
+		assert.equal(task.length, 1, `one daily review task for the business: ${log.filter((l) => !l.includes("finding")).join("\n")}`);
+		assert.deepEqual([task[0].owner_role, task[0].input, task[0].deadline.getTime()], [gm, { business, day: "2026-12-14", state: "operating" }, zoned("2026-12-14", "09:00", TZ)]);
+		await tick(60_000);
+		assert.deepEqual(await runs(), {}, "nothing has landed, so no run is recorded");
+		// The report lands, the audit job verifies both chains, writes a segment and purges the old transcript.
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, task[0].id, gm, entity]);
+		const report = { state: "operating", feed_as_of: "2026-12-14T06:00:00Z", metric_changes: [], exceptions: [], tasks_planned: [], hires: [], retirements: [], staffing_requests: [], decisions_requested: [], key_results: [] };
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'venture.daily_report', $3, $4)", [run, task[0].id, report, "c".repeat(64)]);
+		for (const chain of ["accounting", "general"]) await append("audit.verified", { chain, head_seq: 1, checkpoint_seq: 0 });
+		await append("audit.segment_written", { chain: "general", from_seq: 1, to_seq: 2, head_hash: "d".repeat(64), blob: "general/0001.json", sha256: "e".repeat(64) });
+		await tick(60_000);
+		const r = await runs();
+		assert.deepEqual(r["venture.daily_review"], ["completed", { state: "operating", metric_changes: [], exceptions: [], tasks: [], staffing_requests: [], decisions: [] }]);
+		assert.deepEqual(r["audit.verification"], ["completed", { verified: true, findings: [] }]);
+		assert.deepEqual(r["audit.segment"], ["completed", { segment: "general/0001.json" }]);
+		assert.equal(r["transcript.purge"], undefined, "a transcript past retention is still there");
+		await append("transcript.purged", { run: old, blob: `${old}.jsonl`, age_days: 50 });
+		await tick(60_000);
+		assert.deepEqual((await runs())["transcript.purge"], ["completed", { purged: 1, held: 0 }]);
+	} finally {
+		await c.stop();
+		await audit.end();
+	}
 });
 
 test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {

@@ -42,7 +42,8 @@ import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
-import { CYCLES, type Cycle, dayOf, plan } from "./cycles.ts";
+import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
+import { type AgentCycle, agentOutput, auditOutput, monthBefore, openAgentTask, reconciled } from "./elsewhere.ts";
 import { type Heartbeat, heartbeats } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
@@ -110,21 +111,15 @@ export class StartRefused extends Error {
 
 // Why each cycle no producer here runs has none yet.
 export const MISSING: Readonly<Record<string, string>> = {
-	"reconcile.daily": "no code runs the bank feed sync's reconciliation yet",
-	"venture.daily_review": "an agent cycle: no runner records a GM's daily report as the cycle's output yet",
-	"research.weekly_review": "an agent cycle: no runner records the Research lead's ranking yet",
-	"capital.weekly_review": "an agent cycle: no runner records the CEO's capital memo yet",
-	"close.monthly": "an agent cycle: no runner records the Controller's close package yet",
-	"scoring.monthly": "an agent cycle: no runner records the independent reviewer's scoring yet",
-	"audit.segment": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
-	"audit.verification": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
-	"transcript.purge": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
 	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
 	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 };
 
 const ROLES = ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead"] as const;
+const CLOSED = ["commercially_closed", "financially_closed"];
+// The audit job's cycles, whose runs control reads from the job's events (elsewhere.ts auditOutput).
+const AUDIT_CYCLES = ["audit.segment", "audit.verification", "transcript.purge"];
 const NEEDED = ["owner", "ceo", "controller", "compliance", "platform_lead"] as const;
 const BACK_MS = 8 * 86_400_000;
 const BODY_LIMIT = 16 * 1024;
@@ -245,7 +240,74 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			).rows.filter((x) => x.app);
 			return Promise.all(rows.map(async (x) => ({ business: String(x.business), results: (await runChecks(site(String(x.app)), get)) as CheckResult[] })));
 		};
+		// The agent cycles (14's cycle table): the task type each run opens, for the role the table names, with its input,
+		// and the cycle's output from the task's report. The scoring's second half, the Platform lead's refresh of the
+		// evaluation sets and the model registry, has no task type yet.
+		const roleOf = async (business: string | null, name: string): Promise<string | null> => (await pool.query("select min(id) as id from role where business is not distinct from $1::text and name = $2", [business, name])).rows[0]?.id ?? null;
+		const week = async (_b: string | null, p: number) => ({ week: dayOf(p, tz) });
+		const month = (key: string) => async (_b: string | null, p: number) => ({ [key]: monthBefore(dayOf(p, tz)) });
+		const asIs = (x: Record<string, unknown>) => x;
+		const agents: Record<string, AgentCycle> = {
+			"venture.daily_review": {
+				type: "gm.daily_review",
+				kind: "venture.daily_report",
+				owner: (b) => roleOf(b, "gm"),
+				input: async (b, p) => ({ business: b, day: dayOf(p, tz), state: (await pool.query("select state from business where id = $1", [b])).rows[0].state }),
+				output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned, staffing_requests: x.staffing_requests, decisions: x.decisions_requested }),
+			},
+			"research.weekly_review": { type: "research.weekly_review", kind: "research.ranking", owner: () => roleOf(null, "research_lead"), input: week, output: asIs },
+			"capital.weekly_review": {
+				type: "ceo.capital_review",
+				kind: "capital.memo",
+				owner: () => roleOf(null, "ceo"),
+				input: async (b, p) => ({ ...(await week(b, p)), treasury_review: (await pool.query("select id from event where entity = $1 and type = 'treasury.reviewed' order by at desc, seq desc limit 1", [entity])).rows[0]?.id ?? "none" }),
+				output: asIs,
+			},
+			"close.monthly": { type: "controller.monthly_close", kind: "close.package", owner: () => roleOf(null, "controller"), input: month("period"), output: asIs },
+			"scoring.monthly": { type: "reviewer.monthly_scoring", kind: "scoring.monthly", owner: () => roleOf(null, "independent_reviewer"), input: month("month"), output: asIs },
+		};
+		const elsewhere = [...Object.keys(agents), ...AUDIT_CYCLES];
+		// At the planned time: the agent's task, opened once for each business of a business cycle or once for the entity,
+		// and cycle.started. A business with no GM opens nothing, so the watchdog records its review missed.
+		const begin =
+			(name: string): Producer =>
+			async (planned) => {
+				const c = cycleNamed(name) as Cycle;
+				const p = Date.parse(planned);
+				const deadline = deadlineOf(c, p, tz);
+				const businesses = c.scope === "business" ? (await pool.query("select id from business where entity = $1 and state <> all($2) and not research order by id", [entity, CLOSED])).rows.map((x) => String(x.id)) : [null];
+				for (const b of businesses) {
+					const agent = agents[name];
+					if (agent && !(await openAgentTask(pool, entity, tasks.open, agent, b, p, deadline))) continue;
+					const started = await pool.query("select from event where entity = $1 and type = 'cycle.started' and payload ->> 'cycle' = $2 and business is not distinct from $3::text and payload ->> 'planned_at' = $4", [entity, name, b, planned]);
+					if (!started.rowCount) await l.start(name, b, planned, now());
+				}
+			};
+		// Each run started and not yet recorded: its output once the task's report or the audit job's events have landed.
+		async function collect(): Promise<void> {
+			const at = Date.parse(clock.now());
+			const open = (
+				await pool.query(
+					`select e.payload ->> 'cycle' as cycle, e.business, e.payload ->> 'planned_at' as planned, min(e.payload ->> 'at') as started from event e
+					where e.entity = $1 and e.type = 'cycle.started' and e.payload ->> 'cycle' = any($2) and e.at >= $3
+					and not exists (select from cycle_run r where r.entity = $1 and r.loop = e.payload ->> 'cycle' and r.business is not distinct from e.business and r.planned_at = (e.payload ->> 'planned_at')::timestamptz)
+					group by 1, 2, 3 order by 3, 1, 2`,
+					[entity, elsewhere, iso(at - BACK_MS)],
+				)
+			).rows;
+			for (const x of open) {
+				const p = Date.parse(x.planned);
+				const deadline = deadlineOf(cycleNamed(x.cycle) as Cycle, p, tz);
+				const agent = agents[x.cycle];
+				const out = agent ? await agentOutput(pool, agent, x.business, deadline) : await auditOutput(pool, entity, x.cycle, p, deadline, at, OPERATING.audit.transcript_retention_days);
+				if (out) await l.complete(x.cycle, x.business, x.planned, out, now(), x.started);
+			}
+		}
+
 		const table: Record<string, Producer | null> = {
+			...Object.fromEntries(elsewhere.map((name) => [name, begin(name)])),
+			// The daily reconcile: the day's matched statement lines and the suspense list, from the bank import's matching.
+			"reconcile.daily": (p) => l.run("reconcile.daily", null, p, () => reconciled(pool, entity, Date.parse(p), tz), now),
 			"treasury.weekly_review": (p, at) => l.review(p, at),
 			"money.invariants": (p, at) => l.moneyCheck(p, at),
 			"improvement.weekly_review": (p, at) => l.reviewImprovements(p, at, (x) => improvement.review(x)),
@@ -303,8 +365,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const findings: string[] = [];
 		for (const c of CYCLES) {
 			const p = table[c.name];
-			if (p && c.scope === "entity") producers.set(c.name, p);
-			else findings.push(`cycle ${c.name}: ${p ? "a business cycle, which this scheduler does not plan" : (MISSING[c.name] ?? "no producer")}`);
+			// A business cycle's producer starts the run of each business itself.
+			if (p) producers.set(c.name, p);
+			else findings.push(`cycle ${c.name}: ${MISSING[c.name] ?? "no producer"}`);
 		}
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
 		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
@@ -333,7 +396,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				for (const planned of due) {
 					try {
 						const out = await producers.get(c.name)!(iso(planned), clock.now());
-						const rec = (out as { recorded?: unknown }).recorded ?? out;
+						const rec = (out as { recorded?: unknown } | undefined)?.recorded ?? out;
 						if (rec && typeof rec === "object" && "ok" in rec && rec.ok === true && "state" in rec && rec.state === "missed") log(`control: ${c.name} at ${iso(planned)} was recorded missed`);
 					} catch (e) {
 						// Retried from this run at the next tick, while its deadline has not passed.
@@ -358,12 +421,15 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			minute = Math.floor(t / 60_000);
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
-				const all = plan(c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
+				// A business cycle is planned once a period here; its producer starts the run of each business.
+				const all = plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
 				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
 				if (due.length) void track(runDue(c, due, t));
 				else next.set(c.name, t + 1);
 			}
+			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 		}
+		let collecting: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.
 		const watchdog = { watch: (at: Instant) => (pass ??= track(l.watch(at)).finally(() => (pass = null))) };
