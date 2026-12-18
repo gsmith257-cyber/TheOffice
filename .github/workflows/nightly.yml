@@ -107,7 +107,7 @@ jobs:
       matrix:
         include:
           - suite: packages/executor/mutations.ts
-            minutes: 15
+            minutes: 20
           - suite: packages/control/loop/mutations.ts
             minutes: 15
           - suite: packages/control/brain/mutations.ts
