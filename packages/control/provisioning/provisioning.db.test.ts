@@ -25,7 +25,7 @@ import type { LineKey } from "../ledger/statement.ts";
 import { loop } from "../loop/store.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { close, failingCommit, fund, hoursAfter, poolAs, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { close, failingCommit, fund, hoursAfter, type Scratch, scratch, stallPool, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { toolServer, Unrecorded } from "../tools/server.ts";
 import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
@@ -764,16 +764,20 @@ test("G-70: the GM's plan through the tool server's submit lands in the call's t
 	const PLANNED = "select count(*)::int as n from event where entity = $1 and type = 'provisioning.planned'";
 	const CALLS = "select count(*)::int as n from event where entity = $1 and type = 'agent.tool_called'";
 	const counts = async () => [await countOf(PLANS, w.entity), await countOf(EXCEPTIONS, w.entity), await countOf(PLANNED, w.entity), await countOf(CALLS, w.entity)];
-	// The plan is stored and its two owner exceptions open, and then the call's transaction fails to commit.
-	await assert.rejects(toolServer({ pool: failingCommit(s.control), authority: null, now: () => T1, provisioning: w.p }).call(call), Unrecorded);
+	// The plan is stored and its two owner exceptions open, and then the call's transaction fails to commit. A plan that
+	// takes a second connection waits there on the chain heads the call holds.
+	const two = stallPool(s, "office_control", 2);
+	const failed = await two.race(toolServer({ pool: failingCommit(two.pool), authority: null, now: () => T1, provisioning: provisioning({ ...w.cfg, pool: two.pool }) }).call(call).catch((e: Error) => e));
+	assert.notEqual(failed, "stalled", "the plan waited on a second connection for the chain heads its call held");
+	assert.ok(failed instanceof Unrecorded, String(failed));
+	await close(two.pool);
 	assert.deepEqual(await counts(), [0, 0, 0, 0], "the plan committed without its call");
 	// On a pool of one, the call reads and writes only on its own connection, and the plan lands with its row.
-	// A stalled call keeps its connection, so the pool closes only once the call is done; the drop ends a stalled one.
-	const one = poolAs(s, "office_control", 1);
-	const r = await Promise.race([toolServer({ pool: one, authority: null, now: () => T1, provisioning: provisioning({ ...w.cfg, pool: one }) }).call(call), new Promise<"stalled">((r) => setTimeout(() => r("stalled"), 10_000).unref())]);
+	const one = stallPool(s, "office_control", 1);
+	const r = await one.race(toolServer({ pool: one.pool, authority: null, now: () => T1, provisioning: provisioning({ ...w.cfg, pool: one.pool }) }).call(call));
 	assert.notEqual(r, "stalled", "the call waited for a second connection while its transaction held the chain heads");
 	assert.equal((r as { ok: boolean }).ok, true, JSON.stringify(r));
-	await close(one);
+	await close(one.pool);
 	assert.deepEqual(await counts(), [1, 2, 1, 1]);
 });
 

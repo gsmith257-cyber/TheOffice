@@ -14,7 +14,7 @@ import pg from "pg";
 import { type Brain, brain, type Draft } from "../brain/brain.ts";
 import { repo } from "../brain/repo.ts";
 import { fakeWorker } from "../brain/worker.ts";
-import { close, failingCommit, type Scratch, scratch, through, vectors } from "../treasury/fixture.ts";
+import { close, failingCommit, type Scratch, scratch, stallPool, through, vectors } from "../treasury/fixture.ts";
 import { toolServer, Unrecorded } from "./server.ts";
 import { type Answer, TOOL_NAMES, TOOLS } from "./tools.ts";
 
@@ -64,7 +64,6 @@ after(async () => {
 
 const draft = (path: string) => ({ path, scope: "portfolio", title: "Refunds arrive early", description: "Refunds arrive early.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: day(0), confidence: "medium", review_by: day(9), body: "Most refund requests arrive within two days of the first charge." });
 const proposed = async (path: string) => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.proposed' and payload ->> 'path' = $1", [path])).rows[0].n);
-const stalled = (ms: number) => new Promise<"stalled">((r) => setTimeout(() => r("stalled"), ms).unref());
 // office_control sessions on the scratch database that give up a lock wait after 10 s, so calls that wait on each
 // other end in an error instead of a hang.
 function controlPool(max: number): pg.Pool {
@@ -136,13 +135,13 @@ test("G-70: propose_claim's claim lands in the call's transaction, after its age
 });
 
 test("G-70: a propose_claim call reads the database only on its own connection, so it finishes on a pool of one", async () => {
-	const one = controlPool(1);
-	const srv = toolServer({ pool: one, authority: null, now, brain: brain({ pool: one, entity, dir, worker: fakeWorker(dir) }) });
+	const one = stallPool(s, "office_control", 1, "-c lock_timeout=10000");
+	const srv = toolServer({ pool: one.pool, authority: null, now, brain: brain({ pool: one.pool, entity, dir, worker: fakeWorker(dir) }) });
 	// The draft names its owner, so both of the publisher's role reads run inside the call.
-	const r = await Promise.race([srv.call({ ...runs.ceo, tool: "propose_claim", input: { ...draft("portfolio/one-connection.md"), owner: runs.ceo.role } }), stalled(10_000)]);
+	const r = await one.race(srv.call({ ...runs.ceo, tool: "propose_claim", input: { ...draft("portfolio/one-connection.md"), owner: runs.ceo.role } }));
 	assert.notEqual(r, "stalled", "the call waited for a second connection while its transaction held the chain heads");
 	assert.equal((r as Answer).ok, true, JSON.stringify(r));
-	await close(one);
+	await close(one.pool);
 });
 
 // A publisher and a tool server on one pool. The call's transaction starts another write of the same publisher once:
@@ -259,16 +258,13 @@ test("G-70: a propose_claim call whose COMMIT landed but whose answer was lost k
 });
 
 test("G-70: a propose_claim call whose COMMIT answer was lost finishes on a pool of one, with its claim", async () => {
-	const one = controlPool(1);
-	try {
-		const w = lostAnswer(one, brain({ pool: one, entity, dir, worker: fakeWorker(dir) }), null);
-		const r = await Promise.race([w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/in-doubt-one.md") }).catch((e: Error) => e), stalled(10_000)]);
-		assert.notEqual(r, "stalled", "the call's undo waited for a second connection while the call held the only one");
-		assert.ok(r instanceof Unrecorded, String(r));
-		assert.equal((await repo(dir).files(await repo(dir).head())).has("portfolio/in-doubt-one.md"), true, "the undo took off the claim of a call that committed");
-	} finally {
-		await close(one);
-	}
+	const one = stallPool(s, "office_control", 1, "-c lock_timeout=10000");
+	const w = lostAnswer(one.pool, brain({ pool: one.pool, entity, dir, worker: fakeWorker(dir) }), null);
+	const r = await one.race(w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/in-doubt-one.md") }).catch((e: Error) => e));
+	assert.notEqual(r, "stalled", "the call's undo waited for a second connection while the call held the only one");
+	assert.ok(r instanceof Unrecorded, String(r));
+	assert.equal((await repo(dir).files(await repo(dir).head())).has("portfolio/in-doubt-one.md"), true, "the undo took off the claim of a call that committed");
+	await close(one.pool);
 });
 
 test("PR-17: a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {
