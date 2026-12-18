@@ -219,6 +219,58 @@ test("G-70: a propose_claim call's claim that a reviewer verified before the cal
 	await w.end();
 });
 
+// A tool server whose call's COMMIT reaches the server and commits, after which the answer is lost, as a dropped
+// connection loses it: the call cannot tell whether it landed. With `top`, another write of the publisher lands on the
+// branch first, on the call's claim, and its event waits on the call's chain heads.
+function lostAnswer(pool: pg.Pool, pub: Brain, top: string | null) {
+	let other: Promise<unknown> = Promise.resolve();
+	const srv = toolServer({
+		pool: through(pool, async (c, sql, p) => {
+			if (sql !== "commit") return c.query(sql, p);
+			if (top) {
+				const git = repo(dir);
+				const head = await git.head();
+				other = pub.propose({ role: runs.ceo.role, draft: draft(top) as Draft, at: now() });
+				for (let i = 0; i < 400 && (await git.head()) === head; i++) await new Promise((r) => setTimeout(r, 25));
+			}
+			await c.query("commit");
+			throw new Error("fixture: the connection dropped after COMMIT");
+		}),
+		authority: null,
+		now,
+		brain: pub,
+	});
+	return { srv, other: () => other };
+}
+
+test("G-70: a propose_claim call whose COMMIT landed but whose answer was lost keeps its claim and event, alone or under another write, before and after a replay", async () => {
+	const git = repo(dir);
+	for (const [path, top] of [["portfolio/in-doubt-alone.md", null], ["portfolio/in-doubt-under.md", "portfolio/in-doubt-top.md"]] as const) {
+		const w = lostAnswer(s.control, b, top);
+		await assert.rejects(w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft(path) }), Unrecorded);
+		await w.other();
+		assert.equal(await proposed(path), 1, `${path}: the call's claim event did not commit`);
+		assert.equal((await git.files(await git.head())).has(path), true, `${path}: the undo took off the claim of a call that committed`);
+		await b.open(now());
+		assert.equal((await git.files(await git.head())).has(path), true, `${path}: the replay took off the claim of a call that committed`);
+		assert.equal(await proposed(path), 1);
+		if (top) assert.equal(await proposed(top), 1);
+	}
+});
+
+test("G-70: a propose_claim call whose COMMIT answer was lost finishes on a pool of one, with its claim", async () => {
+	const one = controlPool(1);
+	try {
+		const w = lostAnswer(one, brain({ pool: one, entity, dir, worker: fakeWorker(dir) }), null);
+		const r = await Promise.race([w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/in-doubt-one.md") }).catch((e: Error) => e), stalled(10_000)]);
+		assert.notEqual(r, "stalled", "the call's undo waited for a second connection while the call held the only one");
+		assert.ok(r instanceof Unrecorded, String(r));
+		assert.equal((await repo(dir).files(await repo(dir).head())).has("portfolio/in-doubt-one.md"), true, "the undo took off the claim of a call that committed");
+	} finally {
+		await close(one);
+	}
+});
+
 test("PR-17: a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {
 	const r = await server.call({ ...runs.ceo, tool: "delete_claims", input: {} });
 	assert.deepEqual([r.ok, (r as { refused?: string }).refused], [false, "unknown_tool"]);

@@ -272,11 +272,11 @@ test("Unit: killing control between a commit and its event is found and finished
 	const row = async () => (await s.admin.query("select type, payload, actor from event where id = $1", [write.event])).rows[0];
 	assert.equal(await row(), undefined, "control died before the event");
 
-	assert.deepEqual(await b.replay(), { events: [write.event], malformed: [] });
+	assert.deepEqual(await b.replay(T0), { events: [write.event], malformed: [] });
 	const e = await row();
 	assert.deepEqual([e.type, e.actor], ["claim.proposed", `${role.gmA}@office_control`]);
 	assert.deepEqual(e.payload, { claim: write.claim, path: d.path, scope: A, act: "propose", from: null, to: "proposed", commit: last.id });
-	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay appends nothing");
+	assert.deepEqual(await b.replay(T0), { events: [], malformed: [] }, "a second replay appends nothing");
 	// The replay finished the write, so the claim moves on as any other.
 	value(await b.transition({ role: role.directorA, claim: write.claim, act: "verify", at: T0 }));
 });
@@ -292,16 +292,16 @@ test("Unit: a write commit with damaged trailers is skipped with one alert, and 
 	const next: Write = { ...good, event: newId("event"), claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/y.md` };
 	await git.write(layout, { "junk.txt": "z" }, messageOf(next), T0);
 
-	assert.deepEqual(await b.replay(), { events: [next.event], malformed: [noType, bare, layout] });
+	assert.deepEqual(await b.replay(T0), { events: [next.event], malformed: [noType, bare, layout] });
 	const alerts = (await s.admin.query("select payload, actor from event where type = 'brain.commit_malformed' and payload ->> 'commit' = any($1) order by seq", [[noType, bare]])).rows;
 	assert.deepEqual(alerts.map((r) => [r.payload.commit, r.payload.errors.includes("Type is missing"), r.payload.errors.includes("Event is missing")]), [[noType, true, false], [bare, true, true]]);
-	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay appends nothing, and raises no alert again");
+	assert.deepEqual(await b.replay(T0), { events: [], malformed: [] }, "a second replay appends nothing, and raises no alert again");
 });
 
 test("Unit: another instance's replay that appends a write's event first leaves the writer's call ok, with one event", async () => {
 	const { dir } = await setup();
 	const other = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
-	const b = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir), afterCommit: async () => void (await other.replay()) });
+	const b = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir), afterCommit: async () => void (await other.replay(T0)) });
 	const path = `${A}/offer/replayed-first.md`;
 	const r = await b.propose({ role: role.gmA, draft: draft(path, A, "Replayed first", "Candle note three."), at: T0 }).then(reason, (e: Error) => `threw: ${e.message}`);
 	assert.equal(r, "ok");
@@ -316,7 +316,7 @@ test("Unit: two instances replaying at once append a missing event once and rais
 	const bad = (await git.write(missing, { "junk.txt": "y" }, messageOf(w).replace(/^Type: .*\n/m, ""), T0)) as string;
 	const one = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
 	const two = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) });
-	const both = await Promise.all([one.replay(), two.replay()]);
+	const both = await Promise.all([one.replay(T0), two.replay(T0)]);
 	assert.deepEqual([both.flatMap((r) => r.events), both.flatMap((r) => r.malformed)], [[w.event], [bad]], "each is appended by one replay");
 	const count = async (sql: string, v: string) => Number((await s.admin.query(sql, [v])).rows[0].count);
 	assert.equal(await count("select count(*) from event where id = $1", w.event), 1);
@@ -347,14 +347,36 @@ test("G-70: the replay takes a call's claim whose transaction ended without it o
 		c.release();
 	}
 	assert.equal((await git.files(await git.head())).has(path), true);
-	assert.deepEqual(await b.replay(), { events: [], malformed: [] });
+	assert.deepEqual(await b.replay(T0), { events: [], malformed: [] });
 	assert.equal(await proposedAt(path), 0, "the replay appended the event of a call that did not commit");
 	const files = await git.files(await git.head());
 	assert.equal(files.has(path), false, "the claim of a call that did not commit stayed on the branch");
 	const listing = (await git.blobs([files.get(`${A}/offer/README.md`) ?? ""])).get(files.get(`${A}/offer/README.md`) ?? "") ?? "";
 	assert.ok(!listing.includes("stopped-call.md"), "the directory's README still lists the removed claim");
-	assert.deepEqual(await b.replay(), { events: [], malformed: [] }, "a second replay finds nothing to do");
+	assert.deepEqual(await b.replay(T0), { events: [], malformed: [] }, "a second replay finds nothing to do");
 	assert.equal(await proposedAt(path), 0);
+});
+
+test("G-45: a removal the replay makes renders its folders' README.md at the replay's time, so a claim past its review_by is not listed", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	await publish(b, role.gmA, role.directorA, draft(`${A}/offer/holiday-cutoff.md`, A, "Holiday order cutoff", "Holiday orders close on the fifteenth.", { review_by: "2026-12-20" }));
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		// control stops after the call's claim commits on T0 and before the call commits.
+		value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/stopped-late.md`, A, "Stopped late", "Candle note from a stopped call."), at: T0 }, { db: c, onRollback: () => {} }));
+	} finally {
+		await c.query("rollback");
+		c.release();
+	}
+	// control starts again eleven days later, past the verified claim's review_by day.
+	assert.deepEqual(await b.replay(dayAfter(T0, 11)), { events: [], malformed: [] });
+	const files = await git.files(await git.head());
+	assert.equal(files.has(`${A}/offer/stopped-late.md`), false);
+	const listing = (await git.blobs([files.get(`${A}/offer/README.md`) ?? ""])).get(files.get(`${A}/offer/README.md`) ?? "") ?? "";
+	assert.match(listing, /^# ventures\/biz_/m);
+	assert.doesNotMatch(listing, /Holiday order cutoff/, "the removal's README lists a claim past its review_by");
 });
 
 test("G-70: another control instance's replay waits for an open call: it keeps the claim of a call that commits, and takes off, with no event, the claim of one that does not", async () => {
@@ -366,10 +388,10 @@ test("G-70: another control instance's replay waits for an open call: it keeps t
 		let replayed: Promise<unknown> = Promise.resolve("never started");
 		// The other instance replays after the claim's commit and before its event, while the call's transaction is open.
 		const b = brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir), afterCommit: async () => {
-			replayed = other.replay().catch((e: Error) => `threw: ${e.message}`);
+			replayed = other.replay(T0).catch((e: Error) => `threw: ${e.message}`);
 			await lockWaiter();
 		} });
-		const undo: (() => Promise<unknown>)[] = [];
+		const undo: ((inDoubt: boolean) => Promise<unknown>)[] = [];
 		const c = await s.control.connect();
 		try {
 			await c.query("begin");
@@ -378,7 +400,7 @@ test("G-70: another control instance's replay waits for an open call: it keeps t
 		} finally {
 			c.release();
 		}
-		for (const f of end === "rollback" ? undo : []) await f();
+		for (const f of end === "rollback" ? undo : []) await f(false);
 		assert.deepEqual(await replayed, { events: [], malformed: [] }, `${end}: the replay appended a call's event`);
 		assert.equal(await proposedAt(path), end === "commit" ? 1 : 0, end);
 		assert.equal((await git.files(await git.head())).has(path), end === "commit", end);
@@ -631,9 +653,9 @@ test("Unit: a commit that repeats another commit's Event trailer is malformed, a
 	const w: Write = { event: newId("event"), type: "claim.proposed", actor: role.gmA, claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/dup.md`, scope: A, business: biz.a, act: "propose", from: null, to: "proposed" };
 	const first = (await git.write(await git.head(), { "junk.txt": "1" }, messageOf(w), T0)) as string;
 	const again = (await git.write(first, { "junk.txt": "2" }, messageOf(w), T0)) as string;
-	assert.deepEqual(await b.replay(), { events: [w.event], malformed: [again] }, "both commits in one replay");
+	assert.deepEqual(await b.replay(T0), { events: [w.event], malformed: [again] }, "both commits in one replay");
 	const later = (await git.write(again, { "junk.txt": "3" }, messageOf(w), T0)) as string;
-	assert.deepEqual(await b.replay(), { events: [], malformed: [later] }, "a repeat after the event was appended");
+	assert.deepEqual(await b.replay(T0), { events: [], malformed: [later] }, "a repeat after the event was appended");
 	assert.deepEqual((await s.admin.query("select payload ->> 'commit' as c from event where id = $1", [w.event])).rows.map((r) => r.c), [first]);
 	const alerts = (await s.admin.query("select payload from event where type = 'brain.commit_malformed' and payload ->> 'commit' = any($1) order by seq", [[again, later]])).rows;
 	assert.deepEqual(alerts.map((r) => [r.payload.commit, r.payload.errors]), [[again, ["Event repeats another commit's"]], [later, ["Event repeats another commit's"]]]);
@@ -644,7 +666,7 @@ test("Unit: a commit whose Event trailer names another event type's id is malfor
 	const git = repo(dir);
 	const w = (event: string, slug: string): Write => ({ event, type: "claim.proposed", actor: role.gmA, claim: newId("memory_claim") as MemoryClaimId, path: `${A}/offer/${slug}.md`, scope: A, business: biz.a, act: "propose", from: null, to: "proposed" });
 	const bare = (await git.write(await git.head(), { "junk.txt": "0" }, "a commit with no trailers\n", T0)) as string;
-	assert.deepEqual((await b.replay()).malformed, [bare]);
+	assert.deepEqual((await b.replay(T0)).malformed, [bare]);
 	// An alert, whose payload names the commit it is about, and an event whose payload names no commit at all.
 	const alert = (await s.admin.query("select id from event where type = 'brain.commit_malformed' and payload ->> 'commit' = $1", [bare])).rows[0].id as string;
 	const other = newId("event");
@@ -653,7 +675,7 @@ test("Unit: a commit whose Event trailer names another event type's id is malfor
 	const foreign = (await git.write(forged, { "junk.txt": "2" }, messageOf(w(other, "foreign")), T0)) as string;
 	const good = w(newId("event"), "good");
 	await git.write(foreign, { "junk.txt": "3" }, messageOf(good), T0);
-	assert.deepEqual(await b.replay(), { events: [good.event], malformed: [forged, foreign] });
+	assert.deepEqual(await b.replay(T0), { events: [good.event], malformed: [forged, foreign] });
 	const typeOf = async (id: string) => (await s.admin.query("select type from event where id = $1", [id])).rows.map((r) => r.type);
 	assert.deepEqual([await typeOf(alert), await typeOf(other)], [["brain.commit_malformed"], ["watchdog.alert"]], "both events stay as they were");
 });

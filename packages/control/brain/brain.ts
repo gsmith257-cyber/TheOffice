@@ -79,10 +79,10 @@ export type Config = {
 	afterCommit?: (commit: string) => Promise<void>;
 };
 
-// A tool call's open transaction for one write: its connection, and a hook that runs an undo if it does not commit.
-// The write takes the chain heads on it before the branch moves, and the replay relies on that transaction holding
-// them until it ends.
-export type Tx = { db: pg.ClientBase; onRollback(undo: () => Promise<unknown>): void };
+// A tool call's open transaction for one write: its connection, and a hook that runs an undo if it does not commit,
+// told whether the call sent its COMMIT, which may then have landed though it failed. The write takes the chain heads
+// on it before the branch moves, and the replay relies on that transaction holding them until it ends.
+export type Tx = { db: pg.ClientBase; onRollback(undo: (inDoubt: boolean) => Promise<unknown>): void };
 
 // What a proposing role supplies. control adds the id, the status, the author and the review fields.
 export type Draft = {
@@ -126,6 +126,10 @@ const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
 // The root commit writes the layout and is the only commit with no trailers.
 const LAYOUT_MESSAGE = "brain: layout\n";
 const STALE_LOCK_MS = 60_000;
+// How far past the oldest general event still kept a commit's time must be before the replay acts on it, once the audit
+// job has purged the general chain: a day, far above any gap between control's clock, which dates a commit, and the
+// database's, which dates an event.
+const PURGE_MARGIN_MS = 86_400_000;
 // A library item's card (build plan PR-13a): `library/<kind>/<slug>/ITEM.md`, or under a venture for a business's
 // item. Its commit carries no event: control appends the item's own event with its database row and renders the card
 // from that row, so the replay passes over a card commit, which names nothing but its path.
@@ -379,8 +383,9 @@ export function brain(cfg: Config) {
 		const id = (await git.write(s.head, files, message, at)) ?? (await lost());
 		const parent = s.head;
 		// The branch moves back to where the write found it, or, when another write landed on top, a removal takes the
-		// claim off.
-		if (tx) tx.onRollback(async () => (parent !== null && (await git.unwrite(id, parent))) || (await remove(id, write, at)));
+		// claim off. After a COMMIT that failed, the claim stays if its event landed, or if that cannot be read: the replay
+		// decides then.
+		if (tx) tx.onRollback(async (inDoubt) => (inDoubt && !(await missing(write.event))) || (parent !== null && (await git.unwrite(id, parent))) || (await remove(id, write, at)));
 		await cfg.afterCommit?.(id);
 		await append(write, id, tx?.db);
 		// The index is derived: a worker that misses this sync catches up at its next sync or its nightly rebuild.
@@ -389,9 +394,10 @@ export function brain(cfg: Config) {
 		return { claim: claim.id, path: w.path, status: claim.status, commit: id, event: write.event };
 	}
 
-	// Takes a call's claim off the branch in a removal (undoMessage), whose README files are rendered as of the write it
-	// removes. It removes nothing once the file at the head holds another claim or none: another removal, or the
-	// branch's move back, came first. False when it lost the branch twice; the next replay removes the claim then.
+	// Takes a call's claim off the branch in a removal (undoMessage), dated `at` and with its README files rendered at
+	// `at`: the undo's time, or the replay's, never the removed write's, which may be days old. It removes nothing once
+	// the file at the head holds another claim or none: another removal, or the branch's move back, came first. False
+	// when it lost the branch twice; the next replay removes the claim then.
 	async function remove(commit: string, w: Write, at: Instant): Promise<boolean> {
 		const r = await retried(async () => {
 			const s = await snapshot();
@@ -474,8 +480,9 @@ export function brain(cfg: Config) {
 	// got its event comes off the branch instead, and one a removal names is passed over. A commit that is neither the
 	// layout, a card, a removal nor a well-formed write is skipped, with one brain.commit_malformed alert naming it,
 	// however many replays find it. So is a commit whose Event trailer names an event that an earlier commit names, or
-	// that was appended for another commit.
-	async function replayIn(): Promise<{ events: string[]; malformed: string[] }> {
+	// that was appended for another commit. A commit the general purge may have reached is left as it is. `at` is now.
+	async function replayIn(now: Instant): Promise<{ events: string[]; malformed: string[] }> {
+		const since = await horizon();
 		const log: { commit: string; at: Instant; r: ReturnType<typeof writeOf> }[] = [];
 		const removed = new Set<string>();
 		for (const [i, c] of (await git.log()).entries()) {
@@ -488,15 +495,19 @@ export function brain(cfg: Config) {
 		const ids = log.flatMap(({ r }) => (r.ok ? [r.value.event] : []));
 		const owner = new Map<string, string | null>((await pool.query("select id, payload ->> 'commit' as commit from event where id = any($1)", [ids])).rows.map((e) => [e.id, e.commit]));
 		const writes: { w: Write; commit: string }[] = [];
-		const calls: { w: Write; commit: string; at: Instant }[] = [];
+		const calls: { w: Write; commit: string }[] = [];
 		const bad: { commit: string; errors: string[] }[] = [];
 		for (const { commit, at, r } of log) {
-			if (!r.ok) bad.push({ commit, errors: r.errors });
-			else if (!owner.has(r.value.event)) {
+			// A commit at or before the horizon still owns the event id it names, and nothing else is done for it.
+			const old = Date.parse(at) <= since;
+			if (!r.ok) {
+				if (!old) bad.push({ commit, errors: r.errors });
+			} else if (!owner.has(r.value.event)) {
 				owner.set(r.value.event, commit);
+				if (old) continue;
 				if (!r.value.call) writes.push({ w: r.value, commit });
-				else if (!removed.has(commit)) calls.push({ w: r.value, commit, at });
-			} else if (owner.get(r.value.event) !== commit) bad.push({ commit, errors: ["Event repeats another commit's"] });
+				else if (!removed.has(commit)) calls.push({ w: r.value, commit });
+			} else if (owner.get(r.value.event) !== commit && !old) bad.push({ commit, errors: ["Event repeats another commit's"] });
 		}
 		const alerts = bad.map((x) => [alertId(x.commit), x] as const);
 		const have = new Set((await pool.query("select id from event where id = any($1)", [alerts.map(([id]) => id)])).rows.map((r) => r.id));
@@ -510,9 +521,29 @@ export function brain(cfg: Config) {
 		if (calls.length) {
 			await headsFree();
 			const landed = new Set((await pool.query("select id from event where id = any($1)", [calls.map((x) => x.w.event)])).rows.map((r) => r.id));
-			for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, x.at);
+			for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, now);
 		}
 		return { events, malformed };
+	}
+
+	// The time at or before which a commit's event, or its alert, may have been purged: the audit job deletes the general
+	// chain up to a cut (17, two chains), so its oldest event still kept came after every purged one, and a commit dated
+	// more than PURGE_MARGIN_MS past that event's time came after them too. Before any purge the chain starts at seq 1,
+	// and every commit is past the horizon.
+	async function horizon(): Promise<number> {
+		const kept = (await pool.query("select seq, at from event where chain = 'general' order by seq limit 1")).rows[0];
+		return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;
+	}
+
+	// Whether an event is missing once every transaction that held the chain heads has ended, as the replay finds it.
+	// False when that cannot be read.
+	async function missing(event: string): Promise<boolean> {
+		try {
+			await headsFree();
+			return !(await pool.query("select from event where id = $1", [event])).rowCount;
+		} catch {
+			return false;
+		}
 	}
 
 	// Waits until every transaction that held the chain heads when it began has ended, a call's among them.
@@ -533,7 +564,7 @@ export function brain(cfg: Config) {
 			serial(async () => {
 				if (!(await git.exists())) await git.init();
 				if (!(await git.head())) await git.write(null, Object.fromEntries(LAYOUT.map((d) => [readmePath(d), readme(d, [], LAYOUT.filter((x) => x && parentOf(x) === d).map((x) => under(d, x)), at)])), LAYOUT_MESSAGE, at);
-				return replayIn();
+				return replayIn(at);
 			}),
 		// An agent's propose_claim passes its call's transaction (G-70): the claim lands in it, after the call's
 		// agent.tool_called row, or not at all. That transaction holds the chain heads, so the write does not wait its
@@ -585,8 +616,9 @@ export function brain(cfg: Config) {
 					);
 				return { contested, stale };
 			}),
-		// Returns the event ids it appended and the malformed commits it raised an alert for.
-		replay: () => serial(replayIn),
+		// Returns the event ids it appended and the malformed commits it raised an alert for. A removal it makes is rendered
+		// at `at`, the time it runs.
+		replay: (at: Instant) => serial(() => replayIn(at)),
 		// A library item's card, which control renders from the item's database rows (build plan PR-13a). The scan runs on
 		// the path and the text first. The same text again commits nothing, so control can write every card again.
 		card: (c: { path: string; text: string; at: Instant }) =>

@@ -28,8 +28,9 @@ export class Unrecorded extends Error {}
 type Db = pg.PoolClient;
 // What a call does once its agent.tool_called row is written, in the call's transaction. An effect outside the
 // database, such as the brain's git commit, registers its undo with `onRollback`, which runs if the transaction does
-// not commit.
-type OnRollback = (undo: () => Promise<unknown>) => void;
+// not commit. The undo is told whether the call sent its COMMIT, which may then have landed though it failed, and runs
+// after the call's connection is back in the pool, so it may take a connection of its own.
+type OnRollback = (undo: (inDoubt: boolean) => Promise<unknown>) => void;
 type Effect = (db: Db, onRollback: OnRollback) => Promise<Answer>;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -94,18 +95,24 @@ export function toolServer(cfg: {
 
 	async function inTransaction<T>(body: (db: Db, onRollback: OnRollback) => Promise<T>): Promise<T> {
 		const db = await cfg.pool.connect();
-		const undo: (() => Promise<unknown>)[] = [];
+		const undo: ((inDoubt: boolean) => Promise<unknown>)[] = [];
+		let sent = false;
 		try {
-			await db.query("begin");
-			const value = await body(db, (f) => undo.push(f));
-			await db.query("commit").catch((e: Error) => Promise.reject(new Unrecorded(`the call did not commit: ${e.message}`)));
-			return value;
+			try {
+				await db.query("begin");
+				const value = await body(db, (f) => undo.push(f));
+				sent = true;
+				await db.query("commit").catch((e: Error) => Promise.reject(new Unrecorded(`the call did not commit: ${e.message}`)));
+				return value;
+			} catch (e) {
+				await db.query("rollback").catch(() => {});
+				throw e;
+			} finally {
+				db.release();
+			}
 		} catch (e) {
-			await db.query("rollback").catch(() => {});
-			for (const f of undo) await f().catch(() => {});
+			for (const f of undo) await f(sent).catch(() => {});
 			throw e;
-		} finally {
-			db.release();
 		}
 	}
 
