@@ -1,6 +1,7 @@
 // fakeFetch between the real HTTPS transports and the fakes: what the transport put on the wire is what the fake reads,
 // and the fake's answer or error comes back as the provider would send it.
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { stripeTransport } from "../packages/connectors/processor/transport.ts";
 import { FakeStripe } from "../packages/connectors/processor/fake.ts";
@@ -39,6 +40,22 @@ test("a fake's error answer comes back with its status and Graph's code and inne
 	await assert.rejects(f("https://graph.microsoft.com/v1.0/lost"), (e) => e instanceof TypeError && (e as Error & { cause: unknown }).cause instanceof NoResponse);
 	await assert.rejects(stripeTransport(f).send(request({})), NoResponse, "the Stripe transport reads an unrouted host as no answer");
 	assert.deepEqual(log.map((l) => l.status), [410, "lost", "unrouted"]);
+});
+
+test("the request log keeps no secret: Entra's client_secret, a JSON token or key, a bearer token and a card number lose their values, while the fake still reads them", async () => {
+	const seen: Request[] = [];
+	const log: Logged[] = [];
+	const f = fakeFetch({ "login.microsoftonline.com": { send: async (r) => (seen.push(r), { access_token: "a" }) }, "api.sendgrid.com": { send: async (r) => (seen.push(r), {}) } }, (e) => log.push(e));
+	// Made as the night makes its vault's secrets (run.ts), so no secret-shaped literal sits in the repository.
+	const secret = randomBytes(24).toString("hex");
+	await f("https://login.microsoftonline.com/t/oauth2/v2.0/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: `client_id=client-a&client_secret=${secret}&grant_type=client_credentials` });
+	await f("https://api.sendgrid.com/v3/mail/send", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${secret}` }, body: JSON.stringify({ personalizations: [{ refresh_token: secret, api_key: secret }], password: secret, note: `Bearer ${secret} card 4242 4242 4242 4242`, content: "ok" }) });
+	assert.equal((seen[0]!.body as Record<string, unknown>).client_secret, secret, "the fake reads the request as sent");
+	const text = log.map((l) => l.body).join("\n");
+	assert.doesNotMatch(text, new RegExp(secret));
+	assert.doesNotMatch(text, /4242 4242/);
+	assert.match(log[0]!.body, /^client_id=client-a&client_secret=\[redacted:secret\]&grant_type=client_credentials$/);
+	assert.equal(JSON.parse(log[1]!.body).content, "ok", "a field that names no secret is kept");
 });
 
 test("Stripe's bracketed form keys read back as nested objects and arrays", () => {

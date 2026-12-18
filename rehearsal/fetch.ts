@@ -4,6 +4,7 @@
 // node:https, not fetch, so the rehearsal hands FakeGitLab to the executor as a transport (startExecutor's `transports`).
 // A host with no fake fails as a network error would, and the log names it.
 import type { Method } from "../packages/core/connector/manifest.ts";
+import { redact } from "../packages/core/redact/redact.ts";
 import { errorStatus, NoResponse, type Request, type Transport } from "../packages/executor/connector.ts";
 
 export type Logged = { at: string; host: string; method: string; path: string; status: number | "lost" | "unrouted"; body: string };
@@ -22,6 +23,27 @@ export function unform(text: string): Record<string, unknown> {
 	return out;
 }
 
+// The request log is an artifact of the night, so a logged body keeps no secret: each JSON key or form field whose name
+// names a secret, token, password, credential or key loses its value, and core's store redactor then takes any token,
+// card or personal data left in the text. Headers, where the authorization lives, are never logged.
+const SECRET_NAME = /secret|token|passw(or)?d|credential|(^|[^a-z])(api|access|private)?_?key(\]|$)/i;
+const HIDDEN = "[redacted:secret]";
+function hide(v: unknown): unknown {
+	if (typeof v === "string") return redact(v, "store");
+	if (Array.isArray(v)) return v.map(hide);
+	if (v === null || typeof v !== "object") return v;
+	return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET_NAME.test(k) ? HIDDEN : hide(x)]));
+}
+export function redactBody(text: string, type: string): string {
+	if (type.includes("form")) return [...new URLSearchParams(text)].map(([k, v]) => `${encodeURIComponent(k)}=${SECRET_NAME.test(k) ? HIDDEN : encodeURIComponent(redact(v, "store"))}`).join("&");
+	if (type.includes("json")) {
+		try {
+			return JSON.stringify(hide(JSON.parse(text)));
+		} catch {}
+	}
+	return redact(text, "store");
+}
+
 const credentialOf = (h: Headers) => h.get("private-token") ?? h.get("authorization")?.replace(/^(Bearer|Basic)\s+/i, "") ?? "";
 
 export function fakeFetch(routes: Readonly<Record<string, Transport>>, log: (entry: Logged) => void = () => {}, now: () => number = Date.now): typeof fetch {
@@ -30,7 +52,7 @@ export function fakeFetch(routes: Readonly<Record<string, Transport>>, log: (ent
 		const headers = new Headers(init?.headers);
 		const text = typeof init?.body === "string" ? init.body : init?.body ? Buffer.from(init.body as ArrayBuffer).toString("utf8") : "";
 		const type = headers.get("content-type") ?? "";
-		const entry = { at: new Date(now()).toISOString(), host: url.host, method: init?.method ?? "GET", path: url.pathname, body: text };
+		const entry = { at: new Date(now()).toISOString(), host: url.host, method: init?.method ?? "GET", path: url.pathname, body: redactBody(text, type) };
 		const fake = routes[url.host];
 		if (!fake) {
 			log({ ...entry, status: "unrouted" });

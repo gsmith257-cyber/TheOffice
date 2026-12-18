@@ -13,6 +13,8 @@ const ROOT = join(HERE, "..");
 
 // [name, file under rehearsal/, text, replacement, the test file that must fail]
 export const PLANTS: [string, string, string, string, string][] = [
+	["fetch: the request log keeps each body as sent", "fetch.ts", "body: redactBody(text, type)", "body: text", "fetch.test.ts"],
+	["fetch: a field named for a secret keeps its value", "fetch.ts", "SECRET_NAME.test(k) ? HIDDEN : encodeURIComponent", "false ? HIDDEN : encodeURIComponent", "fetch.test.ts"],
 	["stop: any call after the stop passes", "drills/stop.ts", "calls.filter((c) => !STOP_RUNBOOK.has(c.kind))", "calls.filter(() => false)", "drills/drills.test.ts"],
 	["stop: a request with no row passes", "drills/stop.ts", "if (requests.length > runbook.length)", "if (false)", "drills/drills.test.ts"],
 	["restore: a changed row passes", "drills/restore.ts", "else if (!same(back, x))", "else if (false)", "drills/drills.test.ts"],
