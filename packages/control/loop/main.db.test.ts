@@ -367,6 +367,10 @@ test("PR-17: control's port serves the agent tools: a session's call reaches the
 		const tool = await post("/tool", { run: "run_00000000000000000000000000", key: "k", tool: "query", input: { view: "task" } });
 		assert.equal(tool.status, 200, "a tool call needs no internal key");
 		assert.deepEqual(await tool.json(), { ok: false, refused: "unknown_run", message: "no such run" }, "the tool server answers, and refuses a run that does not exist");
+		// A tool call's body may pass the internal routes' 16 KiB limit: a 20 KiB report reaches the tool server too.
+		const big = await post("/tool", { run: "run_00000000000000000000000000", key: "k", tool: "report", input: { kind: "venture.daily_report", body: { text: "a".repeat(20 * 1024) } } });
+		assert.equal(big.status, 200, "a 20 KiB tool call is read whole");
+		assert.equal(((await big.json()) as { refused?: string }).refused, "unknown_run");
 		const hook = await post("/hook", { run: "run_00000000000000000000000000", key: "k", event: "PreToolUse", tool: "Bash", input: {} });
 		assert.equal(hook.status, 403);
 		assert.deepEqual(await hook.json(), { allowed: false, reason: "unknown_run" });

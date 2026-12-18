@@ -126,10 +126,16 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 	const connector = newId("connector");
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, ent]);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	// A second venture's Stripe connector, with its own webhook secret: each endpoint verifies with its own connector's.
+	const [business2, connector2] = [newId("business"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture B')", [business2, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector2, business2]);
 	const path = vaultFile();
 	const secret = "webhook-signing-fixture-a";
+	const secret2 = "webhook-signing-fixture-b";
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
 	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-a" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
+	entries.push({ connector: connector2, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-b" }, { connector: connector2, ref: "stripe-webhook-secret", environment: "development", secret: secret2 });
 	writeFileSync(path, JSON.stringify(entries));
 	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
 	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
@@ -145,6 +151,15 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 		assert.deepEqual(await post(new FakeStripe(secret, () => T0 - 3_600_000).pay(2900, "US", "ord_c")), [400, "stale"], "a delivery past the signature's tolerance is refused");
 		assert.deepEqual(await post(sale, newId("connector")), [404, "no_connector"]);
 		assert.equal(await stored(), 1);
+		// The second connector's endpoint takes a delivery signed with its own secret, and refuses one signed with the first's.
+		assert.deepEqual(await post(new FakeStripe(secret2, () => T0).pay(2900, "US", "ord_d"), connector2), [200, null], "the second connector verifies with its own secret");
+		assert.deepEqual(await post(new FakeStripe(secret, () => T0).pay(2900, "US", "ord_e"), connector2), [400, "bad_signature"]);
+		assert.equal(Number((await s.admin.query("select count(*) as n from processor_event where connector = $1", [connector2])).rows[0].n), 1);
+		// A live connector of another provider has no Stripe endpoint.
+		const mail = newId("connector");
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [mail, business]);
+		assert.deepEqual(await post(sale, mail), [404, "no_connector"], "a live connector that is not Stripe's");
+		await s.admin.query("update connector set state = 'revoked' where id = $1", [mail]);
 	} finally {
 		await x.stop();
 	}

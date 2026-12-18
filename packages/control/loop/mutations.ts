@@ -76,6 +76,7 @@ const all: Mutation[] = [
 		"loop",
 	),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
+	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 ];
 
 function copy(): string {
