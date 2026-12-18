@@ -27,7 +27,7 @@ import { delivery } from "../delivery/delivery.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
-import { brain } from "../brain/brain.ts";
+import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
@@ -67,7 +67,8 @@ export type ControlEnv = {
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
 // executor/unsubscribe-key.
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer };
-export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }> };
+// `propose`, when present, is the process's publisher's, which the agent tool propose_claim calls.
+export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"] };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
 // which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
 export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
@@ -75,7 +76,7 @@ export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Wor
 		const publisher = brain({ pool, entity: o.entity, dir: o.dir, worker: o.worker });
 		await publisher.open(o.at());
 		const cfg = { brain: publisher, pool, entity: o.entity, dir: o.dir, worker: o.worker, bundles: o.bundles };
-		return { reverify: reverify(cfg), bundle: bundle(cfg) };
+		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose };
 	};
 }
 
@@ -243,9 +244,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			accountability: (db, at) => acc.pass(db, at),
 		});
 		const now = () => clock.now();
-		const agentTools = toolServer({ pool, authority: a, now, accountability: acc });
 		// The brain's cycles, built on this pool when deps gives a factory (the entry's brainCycles), so control opens one pool.
 		const mind = typeof deps.brain === "function" ? await deps.brain(pool) : deps.brain;
+		const proposeClaim = mind?.propose;
+		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
