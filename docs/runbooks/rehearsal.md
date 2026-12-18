@@ -65,7 +65,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 61 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 62 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -96,7 +96,7 @@ Every string in the report has been through core's redactor with the store profi
 
 | Verdict | Means |
 |---|---|
-| `pass` | The step's evidence query found its record on the event log. |
+| `pass` | The step's evidence query found its record on the event log. A step that cites no evidence fails. |
 | `fail` | The record is missing, or the act threw. The failure names what the record lacks: a cycle or port `control` reports it does not run, an owner question with its text, or "a defect" when `control` lacks none of them. |
 | `seeded` | No process in the spec produces the state this step needs yet, so the night wrote it itself. The row names the owner question it waits for, as `seeded until owner question <key>: <question>`. |
 
@@ -132,7 +132,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 1.54 | dispatch and deploy | `control`'s minute tick dispatches the approved release, and the executor deploys it | pass | the business's events in the order `ci.read`, `release.previewed`, `release.checked`, `action.requested`, `approval.decided`, `capability.issued`, `release.deployed`, `action.executed`; one claimed capability; the app's live revision `<app>--<12 hex>`; a passed `preview_check` row; `control`'s log line for the dispatch | |
 | 2 | launch | the GM launches the venture | fail: refused `no_paid_order`, since nothing writes a charge at the pilot's own Stripe connector before launch | `venture.transitioned` | `deploy-path/connector-rows`, then the launch-test record ([unkeyed](#questions-the-night-does-not-key)) |
 | 2.25 | synthetic checks | the hourly synthetic checks run on the released site | fail: quotes the day 2 failure, since the checks read only operating ventures | `synthetic.checked` | as day 2 |
-| 2.5 | memory claim | a claim is proposed through `propose_claim` and verified | pass | `claim.proposed`, `claim.transitioned` | |
+| 2.5 | memory claim | a claim is proposed through `propose_claim` and verified | pass | `claim.proposed`, and the claim's verify `claim.transitioned` | |
 | 3 | four signups, recorded | each customer's first address is recorded | fail, 4 rows | `task.created` naming the address | `first-contact` |
 | 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout | pass, 3 rows | the charge at the fake Stripe | |
 | 4 | weekly ranking | the research team's weekly ranking lands through the runner | pass | `cycle.completed` | |
@@ -146,7 +146,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 7 | a dispute | cus-c disputes the charge at the fake Stripe | pass | the dispute at the fake Stripe | |
 | 7 | the dispute, recorded | a case opens on the dispute | fail | `case.opened` naming the charge | `dispute` |
 | 9 | a payment | cus-d pays 2900 cents | pass | the charge at the fake Stripe | |
-| 9.5 | memory review | the claim expires, and the weekly re-verification and the nightly bundle run | pass | `claim.transitioned`, `cycle.completed` | |
+| 9.5 | memory review | the claim expires, and the weekly re-verification and the nightly bundle run | pass | the claim's expire `claim.transitioned`, and day 9's `brain.reverify` and `brain.bundle` `cycle.completed` | |
 | 10.25 | dashboard charge | a charge is made at the fake Stripe with no action behind it, for the unexplained-effect drill | pass | the charge at the fake Stripe | |
 | 10.5 | operational miss | the GM files cus-b's undelivered order as an S1 | pass | `ticket.transitioned` | |
 | 12 | turnaround | `control`'s daily evaluation moves the venture to watch (G-42), and its director authorizes recovery | pass | two `venture.transitioned` | |
@@ -154,10 +154,10 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 14 | commercial close | the venture closes commercially | fail: quotes the day 13 failure | `venture.transitioned` | `wind-down-task`, then the close records ([unkeyed](#questions-the-night-does-not-key)) |
 | 15 | tamper act | an anchored event is edited as the table's owner | pass | the event's chain and seq | |
 | 17 | monthly close | the Controller's close package lands, and `closeArchive` archives the closed month | fail: the package landed and no period is closed | the archive | `month-close` |
-| 18 | owner stop | the owner stops the entity | pass | the stop's hold | |
+| 18 | owner stop | the owner stops the entity | pass | the stop's hold and its `owner.stop` | |
 | 20.5 | office replay | the office map and the task table agree, and the lag is measured | pass | 57 tasks replayed in 67 ms | |
 | 21 | cycles on time | every cycle `control` ran completed by its deadline | fail: `mail.subscriptions` missed 71 (37 under the audit hold, 34 under the owner stop), `self_hosted.version_check` missed 1 under the owner stop | `cycle.completed`, `cycle.missed` | `tamper-recovery`, `stop-cycles` |
-| 21 | reconciliation | no `effect.unexplained` but the dashboard charge | pass | the drill's `effect.unexplained` | |
+| 21 + 3 h | reconciliation | the day's reconciliation ran, and no `effect.unexplained` but the dashboard charge | pass | the day's `audit.reconciled` line in `logs/audit.log`, and the drill's `effect.unexplained` | |
 
 ### Drills
 

@@ -56,14 +56,15 @@ export const OWNER_RECORDS = "close records wait for owner decisions (launch tes
 export const LAUNCH_RECORD = "the launch waits for an owner decision on the launch-test record (closeSources' launchUntested answers null)";
 
 export const LOGGED_SQL = `select chain || ':' || seq || ' ' || id as ev from event
-	where entity = $1 and type = $2 and at >= $3::timestamptz and strpos(payload::text, $4) > 0 order by chain, seq`;
+	where entity = $1 and type = $2 and at >= $3::timestamptz and (select bool_and(strpos(payload::text, r) > 0) from unnest($4::text[]) r) order by chain, seq`;
 
-// The step's record on the event log: each event of `type` naming `ref`, since `since`. With none, the step fails with
-// `why`, and quotes how often the mains' logs name the ref, which is no evidence.
-export async function onLog(q: Query, said: (ref: string) => number, x: { entity: string; type: string; ref: string; since: string }, why: string): Promise<string[]> {
-	const rows = await q(LOGGED_SQL, [x.entity, x.type, toSecond(x.since), x.ref]);
+// The step's record on the event log: each event of `type` naming `ref`, or every one of several refs, since `since`.
+// With none, the step fails with `why`, and quotes how often the mains' logs name the first ref, which is no evidence.
+export async function onLog(q: Query, said: (ref: string) => number, x: { entity: string; type: string; ref: string | readonly string[]; since: string }, why: string): Promise<string[]> {
+	const refs = typeof x.ref === "string" ? [x.ref] : [...x.ref];
+	const rows = await q(LOGGED_SQL, [x.entity, x.type, toSecond(x.since), refs]);
 	if (rows.length) return rows.map((r) => `${x.type} ${String(r.ev)}`);
-	throw new Error(`no ${x.type} naming ${x.ref} since ${x.since} (the mains' logs name it ${said(x.ref)} times, which is not evidence): ${why}`);
+	throw new Error(`no ${x.type} naming ${refs.join(" and ")} since ${x.since} (the mains' logs name it ${said(refs[0]!)} times, which is not evidence): ${why}`);
 }
 
 export const BUSINESS_EVENTS_SQL = "select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq";
@@ -135,7 +136,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const v = ventures({ pool: w.control, policy: (operating as unknown as { ventures: never }).ventures, sources: closeSources(w.control), now: w.now });
 	const policyVersion = async () => String((await w.q("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0]!.id) as PolicyVersionId;
 	const ctx = async (role: RoleId): Promise<Ctx> => ({ entity: w.entity, policyVersion: await policyVersion(), role });
-	const log = (type: string, ref: string, since: number, why: string) => onLog(w.q, w.said, { entity: w.entity, type, ref, since: w.iso(since) }, why);
+	const log = (type: string, ref: string | readonly string[], since: number, why: string) => onLog(w.q, w.said, { entity: w.entity, type, ref, since: w.iso(since) }, why);
 	// Tickets as control files them (spec 16): its delivery module over its task control, as control's main builds them.
 	const loop = (operating as unknown as { loop: { ladder: never; briefing_max_tokens: number; fan_out: { tasks_per_role_per_day: number }; wip: { open_tasks_per_role: number } } }).loop;
 	const tickets = () =>
@@ -445,12 +446,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const verified = await b.transition({ role: t.reviewer, claim, act: "verify", at });
 		if (!verified.ok) throw new Error(`the verify was refused: ${verified.reason}`);
 		await b.search({ role: w.roles.ceo!, scopes: ["portfolio"], query: "refund requests first two days", limit: 5, mode: "current", at });
-		return [...(await log("claim.proposed", claim, 0, "no claim was proposed")), ...(await log("claim.transitioned", claim, 0, "no claim was verified")), ...(await log("claim.transitioned", '"act": "verify"', 0, "no transition was a verify"))];
+		return [...(await log("claim.proposed", claim, 0, "no claim was proposed")), ...(await log("claim.transitioned", [claim, '"act": "verify"'], 0, "the claim's verify recorded nothing"))];
 	});
+	// Day 9 runs the second Sunday's brain.reverify (04:00 in the night's zone, day 9.15) and that night's brain.bundle
+	// (02:00, day 9.06): the step cites the claim's own expire and the two cycles of its day.
 	step(9.5, "memory review: the claim expires, and the weekly re-verification and nightly bundle run", async () => {
 		const c = need(claim, "claim");
-		const out = await log("claim.transitioned", '"act": "expire"', 0, "G-45's expire, which brain.reverify runs first, expired nothing");
-		for (const cycle of ["brain.reverify", "brain.bundle"]) out.push(...(await log("cycle.completed", `"cycle": "${cycle}"`, 0, `control ran no ${cycle}: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`)));
+		const out = await log("claim.transitioned", [c, '"act": "expire"'], 9 * DAY, "G-45's expire, which brain.reverify runs first, did not expire the claim");
+		for (const cycle of ["brain.reverify", "brain.bundle"]) out.push(...(await log("cycle.completed", `"cycle": "${cycle}"`, 9 * DAY, `control ran no ${cycle} on day 9: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`)));
 		return out;
 	});
 
@@ -484,7 +487,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// dated recovery experiment, which moves it to turnaround.
 	step(12, "turnaround: control's evaluation moves the venture to watch, and its director authorizes recovery", async () => {
 		const b = w.operating;
-		const watched = await w.q(LOGGED_SQL, [w.entity, "venture.transitioned", w.iso(0), '"to": "watch"']);
+		const watched = await w.q(LOGGED_SQL, [w.entity, "venture.transitioned", w.iso(0), ['"to": "watch"']]);
 		if (!watched.some(() => true)) {
 			const verdicts = await w.q("select verdict, reason, count(*)::int as n from venture_evaluation where business = $1 group by 1, 2 order by 1, 2", [b]);
 			throw new Error(`control's evaluation never moved ${b} to watch; its verdicts: ${verdicts.map((r) => `${String(r.verdict)} ${String(r.reason)} x${String(r.n)}`).join(", ") || "none"}`);

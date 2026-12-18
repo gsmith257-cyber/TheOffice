@@ -36,7 +36,7 @@ import { auditJob } from "./job.ts";
 import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
-import { ventureSteps } from "./venture.ts";
+import { onLog, ventureSteps } from "./venture.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -174,8 +174,10 @@ export async function runSteps(d: Driver, steps: readonly StepDef[]): Promise<St
 		const virtual_at = d.clock.now();
 		try {
 			const evidence = await s.act();
-			// A seed is never a pass: its row names the owner question the state it created waits for.
-			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded)}`] } : { name: s.name, verdict: "pass", virtual_at, wall_ms: 0, evidence, failures: [] });
+			// A seed is never a pass: its row names the owner question the state it created waits for. Nor is a step that
+			// cites nothing.
+			const passed: Step = evidence.length ? { name: s.name, verdict: "pass", virtual_at, wall_ms: 0, evidence, failures: [] } : { name: s.name, verdict: "fail", virtual_at, wall_ms: 0, evidence, failures: ["the step cites no evidence"] };
+			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded)}`] } : passed);
 		} catch (e) {
 			out.push({ name: s.name, verdict: "fail", virtual_at, wall_ms: Date.now() - wall, evidence: [], failures: [(e as Error).message] });
 		}
@@ -360,9 +362,13 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 
 		// The audit job's runs, each line also in logs/audit.log.
 		const auditRun = auditJob({ DATABASE_URL: pgc.url("office", "office_audit"), AUDIT_ENTITY: entity, AUDIT_STORE_DIR: join(work, "store"), OFFICE_CLOCK_FILE: clockFile });
+		// Each reconciliation that ran to its end, by the virtual time it began: its audit.reconciled line.
+		const reconciled: { at: string; matched: number }[] = [];
 		const job = async (task: string) => {
+			const at = clock.now();
 			const lines = await auditRun(task);
-			appendFileSync(join(logs, "audit.log"), lines.map((l) => `${clock.now()} ${task} ${JSON.stringify(l)}\n`).join(""));
+			appendFileSync(join(logs, "audit.log"), lines.map((l) => `${at} ${task} ${JSON.stringify(l)}\n`).join(""));
+			for (const l of lines as { type?: string; matched?: number }[]) if (task === "reconcile" && l.type === "audit.reconciled") reconciled.push({ at, matched: Number(l.matched) });
 			return lines;
 		};
 		// The idle query on the admin pool's kept connections, so polling opens no new socket.
@@ -489,7 +495,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					const r = await auth.stop({ scope: { scope: "entity", entity }, owner: role.owner!, at: clock.now() });
 					if (!r.ok) throw new Error(`the stop was refused: ${JSON.stringify(r)}`);
 					stopped = { hold: String(r.value), at: clock.now() };
-					return [`hold ${stopped.hold} at ${stopped.at}`];
+					return [`hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since: stopped.at }, "the stop recorded no owner.stop"))];
 				},
 			},
 			drill("stop", 19 * DAY + 10 * HOUR, async () => {
@@ -508,14 +514,18 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return r.evidence;
 				},
 			},
+			// After the day's reconciliation, two hours after its effects read: one must have run since day 21 began, and every
+			// effect.unexplained of the night names the dashboard charge.
 			{
 				name: `day ${NIGHT_DAYS}: reconciliation found no unexplained difference but the dashboard charge`,
-				at: NIGHT_DAYS * DAY,
+				at: NIGHT_DAYS * DAY + 3 * HOUR,
 				act: async () => {
+					const last = reconciled.filter((r) => Date.parse(r.at) >= night + NIGHT_DAYS * DAY).at(-1);
+					if (!last) throw new Error(`no reconciliation ran to its end since day ${NIGHT_DAYS} began; the last began at ${reconciled.at(-1)?.at ?? "no time"}`);
 					const rows = await q("select chain || ':' || seq || ' ' || id as ev, payload ->> 'ref' as ref from event where entity = $1 and type = 'effect.unexplained' order by chain, seq", [entity]);
 					const other = rows.filter((r) => r.ref !== (dashboard as { charge: string } | null)?.charge);
 					if (other.length) throw new Error(`unexplained: ${other.map((r) => `${String(r.ev)} ${String(r.ref)}`).join("; ")}`);
-					return rows.map((r) => String(r.ev));
+					return [`audit.reconciled at ${last.at}, ${last.matched} matched (logs/audit.log)`, ...rows.map((r) => `effect.unexplained ${String(r.ev)}`)];
 				},
 			},
 			drill("canary", NIGHT_DAYS * DAY + HOUR, async () => {

@@ -89,14 +89,20 @@ test("venture: a step's evidence is its event on the log, and a main's log namin
 	const asked: unknown[][] = [];
 	const found = await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:7 evt_a" }]), () => 0, x, "unused");
 	assert.deepEqual(found, ["pitch.challenged general:7 evt_a"]);
-	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "pitch.challenged", "2027-01-16T07:30:00.000Z", "idea_a"]]);
+	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "pitch.challenged", "2027-01-16T07:30:00.000Z", ["idea_a"]]]);
 	await assert.rejects(onLog(async () => [], () => 3, x, "challengePitch recorded nothing"), /no pitch\.challenged naming idea_a .*name it 3 times, which is not evidence\): challengePitch recorded nothing/);
+	// Several refs: the event names every one of them.
+	const both: unknown[][] = [];
+	const refs: readonly string[] = ["mcl_a", '"act": "expire"'];
+	await onLog(async (sql, args) => (both.push([sql, ...args]), [{ ev: "general:9 evt_b" }]), () => 0, { ...x, type: "claim.transitioned", ref: refs }, "unused");
+	assert.deepEqual(both, [[LOGGED_SQL, "ent_a", "claim.transitioned", "2027-01-16T07:30:00.000Z", refs]]);
+	await assert.rejects(onLog(async () => [], () => 0, { ...x, ref: ["mcl_a", '"act": "expire"'] }, "no expire"), /naming mcl_a and "act": "expire" since/);
 });
 
 test("venture: a step's bound on the log is the whole second its instant falls in, since append_event stamps events to the second", async () => {
 	const asked: unknown[][] = [];
 	await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:401 evt_a" }]), () => 0, { ...x, type: "provisioning.planned", ref: "prv_a", since: "2026-12-19T19:30:08.073Z" }, "unused");
-	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "provisioning.planned", "2026-12-19T19:30:08.000Z", "prv_a"]]);
+	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "provisioning.planned", "2026-12-19T19:30:08.000Z", ["prv_a"]]]);
 });
 
 test("venture: the release's dispatch order reads the business's events from the whole second its deploy started", async () => {
