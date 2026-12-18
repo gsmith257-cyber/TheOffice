@@ -38,6 +38,15 @@ You need Postgres 16's binaries in `/usr/lib/postgresql/16/bin`, a `postgres` sy
    COMMIT=$(git rev-parse HEAD) pnpm --filter @theoffice/rehearsal rehearse
    ```
 
+   To run the memory review on a real brain worker, as the workflow does, build its venv with Python 3.13 first and pass it to the night:
+
+   ```sh
+   python3.13 -m venv /tmp/night-venv
+   /tmp/night-venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+   ```
+
+   Then add `BRAIN_PYTHON=/tmp/night-venv/bin/python PYTHONDONTWRITEBYTECODE=1` to the command above. Without `BRAIN_PYTHON` the expire step expires nothing and fails. Delete the venv when you are done.
+
    Make `/tmp/night/pg` first, owned by `postgres`. The night needs three free ports: the cluster's, and the next two for the executor's internal port and `control`'s. It writes its keys, vault, audit store, transcripts and runner files to `/tmp/night/work/`, beside the offset file, and never into `REHEARSAL_OUT`. It exits 0 for a green night and 1 otherwise. SIGTERM stops the mains and the cluster. Delete `/tmp/night` before the next night. To use the CI image instead, build it with `docker build -t office-rehearsal-pg rehearsal/postgres`, start it idle as the workflow does, and set `REHEARSAL_PG_EXEC="docker exec -u postgres office-rehearsal-pg"` and `REHEARSAL_FAKETIME=/usr/local/lib/faketime/libfaketime.so.1`.
 5. Run the unit tests with `pnpm --filter @theoffice/rehearsal test`, and check that they catch planted defects with `node rehearsal/plants.ts`.
 
@@ -112,3 +121,16 @@ The restore drill and a real restore follow one order. The spec's rule is in [se
 - Making the gate a required step of the deploy job, and choosing who is told about a red night.
 - The first CI build of the Postgres image. Record the libfaketime sha256 it prints.
 - Seven green nights in a row before PR-18 starts.
+
+## Owner questions
+
+A step that waits on one of these fails with `owner question:` and the question's text from `QUESTIONS` in [night.ts](../../rehearsal/night.ts). Each text ends with the recommended answer.
+
+| Question | Steps it holds | Why |
+|---|---|---|
+| `first-contact` | each signup | `recordContact`'s only caller is G-23's contact change, so nothing records a customer's first address. |
+| `offer-refund-window` | each payment's `obligation.opened` | No record holds an offer's refund window and delivery date until G-49's offer registry (PR-14) stores offers. |
+| `customer-mail` | the answer and the refund | No task-type file describes `mail.inbound` work, and no agent tool reads a message ([operating loop](../spec/14-operating-loop.md)). |
+| `dispute` | the dispute | No spec rule opens a case on `charge.dispute.created`. |
+
+The night acts out no cancellation: the processor opens only one-time payment sessions ([launch gate](../spec/11-legal-compliance.md#launch-gate)).
