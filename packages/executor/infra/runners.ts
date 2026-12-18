@@ -71,8 +71,10 @@ export function runners(cfg: { gitlab: Send; arm: Send; ventures: () => readonly
 
 export type Runners = ReturnType<typeof runners>;
 
-// The provider of a venture's runner connector, the business's vault scope that holds its runner token.
-export const RUNNER_PROVIDER = "gitlab-runner";
+// The provider of a venture's runner connector, the business's vault scope that holds its runner token. packages/core
+// holds it, with the other providers that have no effects feed.
+export { RUNNER_PROVIDER } from "../../core/connector/manifest.ts";
+import { RUNNER_PROVIDER } from "../../core/connector/manifest.ts";
 
 // A venture's runner job's name: `job-` and the ULID of its business id in lower case, 30 characters. A Container Apps
 // job's name takes lower-case letters, digits and hyphens, starts with a letter and is under 32 characters, so the id's

@@ -27,6 +27,7 @@ const SUITES = {
 	effectsdb: ["packages/connectors/processor/effects.db.test.ts"],
 	processordb: ["packages/connectors/processor/processor.db.test.ts"],
 	auditdb: ["packages/audit/audit.db.test.ts"],
+	auditjobdb: ["packages/audit/job.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -79,6 +80,7 @@ const all: Mutation[] = [
 	m("reconcile explains a charge by its order alone, without the checkout row", AUDIT, "where exists (\n\t\t\tselect from event p\n\t\t\twhere p.type = 'provider.called' and p.payload ->> 'connector' = w.connector and p.payload ->> 'operation' = 'checkout'\n\t\t\tand p.payload ->> 'key' = 'checkout/' || w.ord)`", "where w.ord is not null`", "auditdb", EXPLAINED),
 	m("reconcile explains any charge", AUDIT, "return new Set([...sold.rows, ...r.rows].map((x) => x.k as string));", "return new Set([...sold.rows, ...r.rows].map((x) => x.k as string).concat(effects.filter((e) => e.kind === \"charge\").map(key)));", "auditdb", EXPLAINED),
 	m("another connector's checkout explains a sale", AUDIT, "p.payload ->> 'connector' = w.connector and ", "", "auditdb", EXPLAINED),
+	m("PR-17: the audit job lists a runner connector again", "packages/audit/job.ts", "c.state = 'live' and c.provider <> all($3)", "c.state = 'live' and $3::text[] is not null", "auditjobdb", "PR-17: reconcile leaves out a live connector whose provider has no effects feed, such as a venture's runner connector"),
 	m("the Stripe feed drops the charge's order", STRIPE, ', ...(typeof order === "string" && ORDER.test(order) ? { order } : {}) }];', " }];", "processor", "G-71: the effects feed reads the window's balance transactions to the last page, as charges, refunds and payouts named by their source"),
 	m("the Stripe feed asks for no expanded source", STRIPE, ', "expand[]": "data.source" }, body: null', " }, body: null", "effectsdb", SALE_E2E),
 	m("the executor's effects read drops the order", EXECUTOR, "else if (t >= from && t < to) effects.push({ ...e, at: new Date(t).toISOString() });", "else if (t >= from && t < to) effects.push({ kind: e.kind, ref: e.ref, at: new Date(t).toISOString(), amount_cents: e.amount_cents });", "executordb", "G-71: the window read compares effect times as instants, whatever offset the provider writes them in, stores them in UTC, and keeps each effect's order"),

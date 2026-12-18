@@ -12,6 +12,17 @@ export type Environment = (typeof ENVIRONMENTS)[number];
 // message through that connector.
 export const NEW_MESSAGE_PROVIDER = "sendgrid";
 
+// The provider of a venture's runner connector: the business's vault scope that holds its runner token for its
+// Container Apps job. The runner poll reads these rows itself (packages/executor/infra/runners.ts).
+export const RUNNER_PROVIDER = "gitlab-runner";
+
+// Providers with no effects feed, each with its reason. No call goes through such a connector, so it has no operation,
+// egress host or effects feed for a manifest to name: the executor does not load it, and the audit job's reconcile does
+// not list it. The executor's NOT_LOADED and the audit job both read this one list.
+export const NO_EFFECTS_FEED: Readonly<Record<string, string>> = {
+	[RUNNER_PROVIDER]: "a venture's runner token, read by the runner poll and its Container Apps job, with no call of its own",
+};
+
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 

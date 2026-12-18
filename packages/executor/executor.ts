@@ -21,7 +21,7 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
-import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, parseManifest } from "../core/connector/manifest.ts";
+import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, NO_EFFECTS_FEED, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -30,7 +30,6 @@ import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { credentialProblem } from "./credential.ts";
 import type { Vault } from "./vault.ts";
-import { RUNNER_PROVIDER } from "./infra/runners.ts";
 
 export type Config = {
 	pool: pg.Pool;
@@ -132,10 +131,9 @@ function within(c: pg.PoolClient): pg.Pool {
 // The live connectors the executor does not load, by provider, with why. A venture's runner connector only holds its
 // runner token in the business's vault scope, for its Container Apps job. The runner poll reads these rows itself
 // (infra/runners.ts venturesOf). It registers through the internal GitLab, a company tool, and its job is an Azure
-// resource, so no call goes through it: it has no operation, egress host or effects feed for a manifest to name.
-export const NOT_LOADED: Readonly<Record<string, string>> = {
-	[RUNNER_PROVIDER]: "a venture's runner token, read by the runner poll and its Container Apps job, with no call of its own",
-};
+// resource, so no call goes through it: it has no operation, egress host or effects feed for a manifest to name. The
+// list lives in packages/core, which the audit job's reconcile reads too.
+export const NOT_LOADED: Readonly<Record<string, string>> = NO_EFFECTS_FEED;
 
 export function executor(cfg: Config) {
 	const { pool, entity, clock } = cfg;
