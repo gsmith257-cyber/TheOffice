@@ -212,9 +212,9 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, r.message);
 				};
 			}
-			// The CEO's change of a G-18 limit is the one record submit takes so far (packages/control/ventures/limits.ts).
-			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console
-			// instead.
+			// submit takes two records: the GM's provisioning plan (packages/control/provisioning), and the CEO's change of a
+			// G-18 limit (packages/control/ventures/limits.ts). limits.setByCeo checks the run's role and task type, and
+			// refuses the owner, who signs a change in the console instead.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
 				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself.
