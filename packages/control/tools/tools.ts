@@ -4,6 +4,11 @@ export const TOOL_NAMES = ["query", "submit", "decide", "request_action", "consu
 export type ToolName = (typeof TOOL_NAMES)[number];
 export const isTool = (v: unknown): v is ToolName => TOOL_NAMES.includes(v as ToolName);
 
+// The record kinds control's submit takes (server.ts), each of which the tool's description names. Every other kind
+// answers not_built.
+export const SUBMIT_KINDS = ["provisioning.plan", "owner_capital.limit"] as const;
+export const isSubmitKind = (v: unknown): v is (typeof SUBMIT_KINDS)[number] => SUBMIT_KINDS.includes(v as (typeof SUBMIT_KINDS)[number]);
+
 type Schema = { type: "object"; properties: Record<string, unknown>; required: string[]; additionalProperties: false };
 const schema = (properties: Record<string, unknown>, required: string[]): Schema => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -11,7 +16,7 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
 	submit: {
 		description:
-			"Create a typed internal record in control. Built so far: kind owner_capital.limit, the CEO's change of a G-18 owner-capital limit, with field downside_limit_cents or concentration_limit_bps, value (whole cents, or basis points up to 10000; null clears your value) and reason. The owner's value overrides yours.",
+			"Create a typed internal record in control. Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind owner_capital.limit, the CEO's change of a G-18 owner-capital limit, with field downside_limit_cents or concentration_limit_bps, value (whole cents, or basis points up to 10000; null clears your value) and reason; the owner's value overrides yours.",
 		inputSchema: schema({ record: { type: "object" } }, ["record"]),
 	},
 	decide: {

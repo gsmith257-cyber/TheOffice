@@ -19,7 +19,7 @@ import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
-import { type Answer, isTool, type ToolName } from "./tools.ts";
+import { type Answer, isSubmitKind, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
 export type HookCall = { run: string; key: string; event: "PreToolUse" | "SubagentStart"; tool: string; input: unknown };
@@ -212,18 +212,18 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, r.message);
 				};
 			}
-			// submit takes two records: the GM's provisioning plan (packages/control/provisioning), and the CEO's change of a
-			// G-18 limit (packages/control/ventures/limits.ts). limits.setByCeo checks the run's role and task type, and
-			// refuses the owner, who signs a change in the console instead.
+			// submit takes the record kinds SUBMIT_KINDS lists, which its description names: the GM's provisioning plan
+			// (packages/control/provisioning), and the CEO's change of a G-18 limit (packages/control/ventures/limits.ts).
+			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
+				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
 				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself.
 				if (rec.kind === "provisioning.plan") {
 					if (!cfg.provisioning) return refuse("unavailable", "control serves no provisioning plans here");
 					const r = await cfg.provisioning.accept({ by: run.role, plan: rec.plan, at });
 					return r.ok ? answered({ ok: true, result: r.value }) : refuse(r.reason, `control refused the plan: ${[...(r.problems ?? []).map((p) => p.code), ...(r.errors ?? [])].join(", ") || r.reason}`);
 				}
-				if (rec.kind !== "owner_capital.limit") return refuse("not_built", "submit has no record of that kind behind it yet");
 				if (Object.keys(rec).some((k) => !["kind", "field", "value", "reason"].includes(k)) || !("value" in rec)) return refuse("bad_input", "an owner_capital.limit holds kind, field, value (null clears it) and reason");
 				const limits = cfg.limits;
 				if (!limits || limits.entity !== run.entity) return refuse("unavailable", "control serves no owner-capital limits for this entity here");

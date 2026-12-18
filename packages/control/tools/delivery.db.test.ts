@@ -11,7 +11,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { type DeliveryTools, toolServer } from "./server.ts";
-import { TOOL_NAMES } from "./tools.ts";
+import { SUBMIT_KINDS, TOOL_NAMES, TOOLS } from "./tools.ts";
 
 const now = () => new Date().toISOString() as Instant;
 const TITLES: RoleTitle[] = ["ceo", "gm", "qa"];
@@ -81,4 +81,20 @@ test("PR-17: the GM's provisioning plan with submit reaches accept as the run's 
 	assert.deepEqual(plans, [{ by: role.gm, plan: { steps: [] } }]);
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: no_teardown" });
 	assert.deepEqual(await answers("gm"), ["true", "false plan_rejected"]);
+});
+
+test("PR-17: submit's MCP description names every record kind control's submit takes, and control takes no kind it does not name", async () => {
+	// Without provisioning or limits behind it, a kind control takes is refused for what it lacks, never as not_built.
+	const bare = toolServer({ pool: s.control, authority: null, now });
+	for (const kind of SUBMIT_KINDS) {
+		assert.ok(TOOLS.submit.description.includes(`kind ${kind},`), `the description does not name ${kind}`);
+		const r = await bare.call({ ...runs.gm, tool: "submit", input: { record: { kind } } });
+		assert.notEqual((r as { refused?: string }).refused, "not_built", `control does not take ${kind}`);
+	}
+	const named = [...TOOLS.submit.description.matchAll(/\bkind ([a-z_.]+),/g)].map((m) => m[1]);
+	assert.deepEqual(named, [...SUBMIT_KINDS], "the description names a kind control does not take");
+	for (const kind of ["provisioning.planned", "owner_capital.proposal", "task", undefined]) {
+		const r = await bare.call({ ...runs.ceo, tool: "submit", input: { record: { kind, field: "downside_limit_cents", value: null, reason: "x" } } });
+		assert.equal((r as { refused?: string }).refused, "not_built", `control takes ${String(kind)}`);
+	}
 });
