@@ -321,3 +321,67 @@ test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX
 		await Promise.all([x.stop(), bare.stop()]);
 	}
 });
+
+test("PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	// A subscription due within its renewal day, and one a week out.
+	const due = newId("event");
+	await s.admin.query("insert into mail_subscription values ($1, $2, 'support@r.example.com', 'inbox', $3, $4), ($5, $2, 'support@r.example.com', 'sentitems', $6, $4)", [due, connector, new Date(T0 + 3_600_000), "a".repeat(64), newId("event"), new Date(T0 + 6 * 86_400_000)]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" }, { connector: PROCESS_SCOPE, ref: "m365/scan-client-secret", environment: "development", secret: "scan-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// Entra mints a token per client; Graph renews a subscription, lets the business's app read only its own mailbox, and
+	// lists no application permission, group or role.
+	const seen: { method: string; url: URL; auth: string; body: string }[] = [];
+	const fetchFn = (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
+		const url = new URL(String(input));
+		const body = typeof init?.body === "string" ? init.body : "";
+		seen.push({ method: init?.method ?? "GET", url, auth: new Headers(init?.headers).get("authorization") ?? "", body });
+		const json = (status: number, v: unknown) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+		if (url.host === "login.microsoftonline.com") return json(200, { token_type: "Bearer", expires_in: 3599, access_token: `tok-${new URLSearchParams(body).get("client_id")}` });
+		if (url.pathname.includes("/subscriptions/")) return json(200, { id: due, expirationDateTime: new Date(T0 + 4 * 86_400_000).toISOString() });
+		if (url.pathname.includes("/users/") && !decodeURIComponent(url.pathname).includes("support@r.example.com")) return json(403, { error: { code: "ErrorAccessDenied" } });
+		return json(200, { value: [] });
+	}) as typeof fetch;
+	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+	const mail = { M365_MAILBOX: "support@r.example.com", M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a", M365_SCAN_CLIENT_ID: "scan-a", M365_DENY: ["support@other.example.com"], M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
+	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures" }, { clock: clock(), fetchFn, adapters });
+	const bare = await startExecutor(envOf(ent, path), { clock: clock(), fetchFn, adapters });
+	const ports = executorPorts(x.internal, async () => "internal-key-a");
+	const bares = executorPorts(bare.internal, async () => "internal-key-a");
+	const at = new Date(T0).toISOString() as never;
+	try {
+		// The deployer looks the release up before it sends anything: one it never deployed is refused by name.
+		await assert.rejects(ports.rollback({ business, release: "req_unknown", check: "checkout", at }), /no release req_unknown/);
+		await assert.rejects(bares.rollback({ business, release: "req_unknown", check: "checkout", at }), /no deployer runs here/);
+		assert.equal(seen.length, 0, "no rollback sent anything");
+		assert.deepEqual(await ports.mailSubscriptions(at), { renewed: 1, created: 0 });
+		assert.deepEqual(
+			seen.filter((q) => q.url.host === "graph.microsoft.com").map((q) => `${q.method} ${q.url.pathname}`),
+			[`PATCH /v1.0/subscriptions/${due}`],
+			"only the subscription due was renewed",
+		);
+		assert.equal((await s.admin.query("select expires_at from mail_subscription where id = $1", [due])).rows[0].expires_at.getTime(), T0 + 4 * 86_400_000);
+		seen.length = 0;
+		const iso = await ports.mailIsolation(at);
+		assert.equal(iso.mailbox, "support@r.example.com");
+		const pass = Object.fromEntries(iso.checks.map((c) => [c.check, c.pass]));
+		assert.equal(pass["graph: app reads support@r.example.com"], true);
+		assert.equal(pass["graph: app is denied support@other.example.com"], true);
+		assert.equal(pass["graph: app is denied owner@example.com"], true);
+		assert.equal(iso.ok, iso.code === 0);
+		const tokens = seen.filter((q) => q.url.host === "login.microsoftonline.com").map((q) => new URLSearchParams(q.body).get("client_secret"));
+		assert.deepEqual(tokens, ["client-secret-a", "scan-secret-a"], "each app's token from its own vault secret");
+		assert.ok(seen.filter((q) => q.url.pathname.includes("/users/")).every((q) => q.auth === "Bearer tok-client-a"), "the mailbox reads carry the business app's token");
+		await assert.rejects(bares.mailIsolation(at), /the isolation test needs M365_MAILBOX/);
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
+	}
+});

@@ -1,0 +1,37 @@
+{
+	"name": "research.weekly_review",
+	"role": "research-lead",
+	"skill": "research-lead",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P3",
+	"budget": { "calls": 30, "tokens": 80000, "usage_bps": 25 },
+	"tools": ["query", "report", "propose_improvement"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"week": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "the Monday the review covers", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["week"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "research.ranking",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"week": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "description": "the Monday the review covers", "x-data-class": "business_internal", "x-money": false },
+				"ranking": { "type": "array", "maxItems": 50, "description": "the pipeline's ideas, best first", "items": { "type": "string", "pattern": "^idea_[0-9A-HJKMNP-TV-Z]{26}$", "description": "an idea", "x-data-class": "business_internal", "x-money": false } },
+				"registrations": { "type": "array", "maxItems": 10, "description": "the experiments registered this week", "items": { "type": "string", "pattern": "^exp_[0-9A-HJKMNP-TV-Z]{26}$", "description": "an experiment", "x-data-class": "business_internal", "x-money": false } },
+				"archived": { "type": "array", "maxItems": 50, "description": "the ideas archived this week", "items": { "type": "string", "pattern": "^idea_[0-9A-HJKMNP-TV-Z]{26}$", "description": "an idea", "x-data-class": "business_internal", "x-money": false } }
+			},
+			"required": ["week", "ranking", "registrations", "archived"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "research/weekly_review.eval.json",
+	"playbook": "research/weekly_review.md"
+}

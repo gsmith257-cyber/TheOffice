@@ -1,0 +1,21 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a month with one line still in suspense",
+			"input": { "period": "2026-11" },
+			"output": {
+				"period": "2026-11",
+				"package": "Trial balance agrees with the ledger. The bank reconciles to cleared cash at the month's end. One debit of $12.40 stays in suspense, owned by the Controller and due 2026-12-05.",
+				"open_items": ["8d4c1b7e6f5a4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d"]
+			},
+			"accepted": true
+		},
+		{
+			"name": "a package that leaves out the suspense list",
+			"input": { "period": "2026-11" },
+			"output": { "period": "2026-11", "package": "Closed.", "open_items": [] },
+			"accepted": false
+		}
+	]
+}

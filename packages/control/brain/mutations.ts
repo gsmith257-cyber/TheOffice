@@ -17,6 +17,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "count a historical read as a retrieval", file: "packages/control/brain/brain.ts", from: 'if (c.mode !== "historical") await retrieved([claim.id], c.at);', to: "await retrieved([claim.id], c.at);", test: CYCLES_TEST },
 	{ name: "the runner leaves its child running at stop", file: "packages/runner/main.ts", from: "\t\t\tawait inFlight.catch(() => []);\n", to: "", test: "packages/runner/main.db.test.ts" },
 	{ name: "the runner takes an answer control did not sign", file: "packages/runner/main.ts", from: "if (mac.length !== want.length || !timingSafeEqual(mac, want)) return", to: "if (mac.length < 0) return", test: "packages/runner/main.db.test.ts" },
+	{ name: "the runner starts a round for every tick a clock jump fires", file: "packages/runner/main.ts", from: "\t\tif (t - last < pollMs) return;\n", to: "", test: "packages/runner/main.db.test.ts" },
 	{ name: "the runner claims a task a run already took", file: "packages/runner/main.ts", from: 'if ((await lock.query("select from agent_run where task = $1", [req.task])).rowCount) return null;', to: "", test: "packages/runner/main.db.test.ts" },
 ];
 

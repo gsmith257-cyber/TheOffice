@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
-import type { LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
+import type { ConnectorId, LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -42,8 +42,10 @@ import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
-import { CYCLES, type Cycle, dayOf, plan } from "./cycles.ts";
+import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
+import { type AgentCycle, agentOutput, auditOutput, monthBefore, openAgentTask, reconciled } from "./elsewhere.ts";
 import { type Heartbeat, heartbeats } from "./heartbeat.ts";
+import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 
@@ -91,10 +93,14 @@ export type ControlDeps = {
 	brain?: Brain | ((pool: pg.Pool) => Brain | Promise<Brain>);
 	ventureSources?: Partial<VentureSources>;
 	fetchFn?: typeof fetch;
-	// The executor's rollback of a release whose check failed. ExecutorPorts has none yet.
+	// Replaces the rollback of a release whose check failed, which is otherwise the executor's (ports.rollback).
 	rollback?: Rollback;
 	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
 	beat?: (beat: Heartbeat, at: Instant) => Promise<void>;
+	// A cadence and deadline in minutes that replace a cycle's spec ones, for both the tick and the watchdog. Only the
+	// rehearsal's wrapper sets it, so a cycle such as runners.dispatch keeps up with the clock's hour jumps. The entry
+	// never does, and reads no variable for it.
+	cadence?: Readonly<Record<string, { everyMinutes: number; deadlineMinutes: number }>>;
 	log?: (line: string) => void;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
@@ -109,23 +115,15 @@ export class StartRefused extends Error {
 
 // Why each cycle no producer here runs has none yet.
 export const MISSING: Readonly<Record<string, string>> = {
-	"reconcile.daily": "no code runs the bank feed sync's reconciliation yet",
-	"venture.daily_review": "an agent cycle: no runner records a GM's daily report as the cycle's output yet",
-	"research.weekly_review": "an agent cycle: no runner records the Research lead's ranking yet",
-	"capital.weekly_review": "an agent cycle: no runner records the CEO's capital memo yet",
-	"close.monthly": "an agent cycle: no runner records the Controller's close package yet",
-	"scoring.monthly": "an agent cycle: no runner records the independent reviewer's scoring yet",
-	"audit.segment": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
-	"audit.verification": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
-	"transcript.purge": "the audit job runs it as office_audit (packages/audit/job.ts), and records no cycle run",
-	"mail.subscriptions": "it runs in the executor, and ExecutorPorts has no mail subscriptions port",
-	"mail.isolation_test": "it reads the tenant through the executor, and ExecutorPorts has no isolation port",
 	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
 	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 };
 
 const ROLES = ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead"] as const;
+const CLOSED = ["commercially_closed", "financially_closed"];
+// The audit job's cycles, whose runs control reads from the job's events (elsewhere.ts auditOutput).
+const AUDIT_CYCLES = ["audit.segment", "audit.verification", "transcript.purge"];
 const NEEDED = ["owner", "ceo", "controller", "compliance", "platform_lead"] as const;
 const BACK_MS = 8 * 86_400_000;
 const BODY_LIMIT = 16 * 1024;
@@ -146,6 +144,13 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const log = deps.log ?? ((line: string) => console.log(line));
 	const failed = (e: unknown) => log(`control: ${e instanceof Error ? e.message : String(e)}`);
 	const fetchFn = deps.fetchFn ?? fetch;
+	const overridden = Object.keys(deps.cadence ?? {});
+	const unknown = overridden.filter((name) => !cycleNamed(name));
+	if (unknown.length) throw new Error(`cadence override for no such cycle: ${unknown.join(", ")}`);
+	const cycles: readonly Cycle[] = CYCLES.map((c) => {
+		const o = deps.cadence?.[c.name];
+		return o ? { ...c, period: { every: "minutes" as const, minutes: o.everyMinutes }, deadline: { minutes: o.deadlineMinutes } } : c;
+	});
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
 		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map() });
@@ -197,7 +202,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open });
 		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
-		const rollback: Rollback = deps.rollback ?? (async () => Promise.reject(new Error("control has no rollback port: ExecutorPorts has none")));
+		// The executor's deployer rolls a release back (its /rollback route), unless a test gives its own.
+		const rollback: Rollback = deps.rollback ?? ((x) => deps.ports.rollback(x));
 		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
 		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
 		// replaces a source, and the four the spec names no record for answer null until the owner decides.
@@ -217,6 +223,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			pool,
 			entity,
 			tz,
+			registry: cycles,
 			live,
 			limits: limitsOf(OPERATING, treasuryPolicy.value),
 			treasuryHold: hold("treasury"),
@@ -245,7 +252,74 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			).rows.filter((x) => x.app);
 			return Promise.all(rows.map(async (x) => ({ business: String(x.business), results: (await runChecks(site(String(x.app)), get)) as CheckResult[] })));
 		};
+		// The agent cycles (14's cycle table): the task type each run opens, for the role the table names, with its input,
+		// and the cycle's output from the task's report. The scoring's second half, the Platform lead's refresh of the
+		// evaluation sets and the model registry, has no task type yet.
+		const roleOf = async (business: string | null, name: string): Promise<string | null> => (await pool.query("select min(id) as id from role where business is not distinct from $1::text and name = $2", [business, name])).rows[0]?.id ?? null;
+		const week = async (_b: string | null, p: number) => ({ week: dayOf(p, tz) });
+		const month = (key: string) => async (_b: string | null, p: number) => ({ [key]: monthBefore(dayOf(p, tz)) });
+		const asIs = (x: Record<string, unknown>) => x;
+		const agents: Record<string, AgentCycle> = {
+			"venture.daily_review": {
+				type: "gm.daily_review",
+				kind: "venture.daily_report",
+				owner: (b) => roleOf(b, "gm"),
+				input: async (b, p) => ({ business: b, day: dayOf(p, tz), state: (await pool.query("select state from business where id = $1", [b])).rows[0].state }),
+				output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned, staffing_requests: x.staffing_requests, decisions: x.decisions_requested }),
+			},
+			"research.weekly_review": { type: "research.weekly_review", kind: "research.ranking", owner: () => roleOf(null, "research_lead"), input: week, output: asIs },
+			"capital.weekly_review": {
+				type: "ceo.capital_review",
+				kind: "capital.memo",
+				owner: () => roleOf(null, "ceo"),
+				input: async (b, p) => ({ ...(await week(b, p)), treasury_review: (await pool.query("select id from event where entity = $1 and type = 'treasury.reviewed' order by at desc, seq desc limit 1", [entity])).rows[0]?.id ?? "none" }),
+				output: asIs,
+			},
+			"close.monthly": { type: "controller.monthly_close", kind: "close.package", owner: () => roleOf(null, "controller"), input: month("period"), output: asIs },
+			"scoring.monthly": { type: "reviewer.monthly_scoring", kind: "scoring.monthly", owner: () => roleOf(null, "independent_reviewer"), input: month("month"), output: asIs },
+		};
+		const elsewhere = [...Object.keys(agents), ...AUDIT_CYCLES];
+		// At the planned time: the agent's task, opened once for each business of a business cycle or once for the entity,
+		// and cycle.started. A business with no GM opens nothing, so the watchdog records its review missed.
+		const begin =
+			(name: string): Producer =>
+			async (planned) => {
+				const c = cycleNamed(name, cycles) as Cycle;
+				const p = Date.parse(planned);
+				const deadline = deadlineOf(c, p, tz);
+				const businesses = c.scope === "business" ? (await pool.query("select id from business where entity = $1 and state <> all($2) and not research order by id", [entity, CLOSED])).rows.map((x) => String(x.id)) : [null];
+				for (const b of businesses) {
+					const agent = agents[name];
+					if (agent && !(await openAgentTask(pool, entity, tasks.open, agent, b, p, deadline))) continue;
+					const started = await pool.query("select from event where entity = $1 and type = 'cycle.started' and payload ->> 'cycle' = $2 and business is not distinct from $3::text and payload ->> 'planned_at' = $4", [entity, name, b, planned]);
+					if (!started.rowCount) await l.start(name, b, planned, now());
+				}
+			};
+		// Each run started and not yet recorded: its output once the task's report or the audit job's events have landed.
+		async function collect(): Promise<void> {
+			const at = Date.parse(clock.now());
+			const open = (
+				await pool.query(
+					`select e.payload ->> 'cycle' as cycle, e.business, e.payload ->> 'planned_at' as planned, min(e.payload ->> 'at') as started from event e
+					where e.entity = $1 and e.type = 'cycle.started' and e.payload ->> 'cycle' = any($2) and e.at >= $3
+					and not exists (select from cycle_run r where r.entity = $1 and r.loop = e.payload ->> 'cycle' and r.business is not distinct from e.business and r.planned_at = (e.payload ->> 'planned_at')::timestamptz)
+					group by 1, 2, 3 order by 3, 1, 2`,
+					[entity, elsewhere, iso(at - BACK_MS)],
+				)
+			).rows;
+			for (const x of open) {
+				const p = Date.parse(x.planned);
+				const deadline = deadlineOf(cycleNamed(x.cycle, cycles) as Cycle, p, tz);
+				const agent = agents[x.cycle];
+				const out = agent ? await agentOutput(pool, agent, x.business, deadline) : await auditOutput(pool, entity, x.cycle, p, deadline, at, OPERATING.audit.transcript_retention_days);
+				if (out) await l.complete(x.cycle, x.business, x.planned, out, now(), x.started);
+			}
+		}
+
 		const table: Record<string, Producer | null> = {
+			...Object.fromEntries(elsewhere.map((name) => [name, begin(name)])),
+			// The daily reconcile: the day's matched statement lines and the suspense list, from the bank import's matching.
+			"reconcile.daily": (p) => l.run("reconcile.daily", null, p, () => reconciled(pool, entity, Date.parse(p), tz), now),
 			"treasury.weekly_review": (p, at) => l.review(p, at),
 			"money.invariants": (p, at) => l.moneyCheck(p, at),
 			"improvement.weekly_review": (p, at) => l.reviewImprovements(p, at, (x) => improvement.review(x)),
@@ -255,6 +329,25 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"processor.backfill": (p, at) => l.backfillProcessors(p, at, deps.ports.backfill),
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
+			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the hourly
+			// renewals, and the weekly isolation test, whose failed check holds every live mail connector for Compliance (G-27).
+			"mail.subscriptions": (p) => l.run("mail.subscriptions", null, p, () => deps.ports.mailSubscriptions(now()), now),
+			"mail.isolation_test": (p) =>
+				l.run(
+					"mail.isolation_test",
+					null,
+					p,
+					async () => {
+						const mail = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [entity])).rows.map((x) => x.id as ConnectorId);
+						const held = async (connector: ConnectorId) => {
+							const h = await a.placeHold({ scope: { scope: "connector", connector }, class: "compliance", by: r.compliance, at: now() });
+							if (!h.ok) throw new Error(`the hold on ${connector} was refused: ${JSON.stringify(h)}`);
+						};
+						const { code, checks } = await isolationTest(() => deps.ports.mailIsolation(now()), held, mail);
+						return { code, checks };
+					},
+					now,
+				),
 			"synthetic.hourly": env.SITES_DOMAIN ? (p, at) => l.checkSites(p, at, (t) => rel.hourly({ entity, at: t, sites })) : null,
 			// G-83: the library's update tasks, as their cycle.
 			"library.updates": (p) => l.run("library.updates", null, p, async () => lib.updates(now()), now),
@@ -282,12 +375,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				: null,
 		};
 		const findings: string[] = [];
-		for (const c of CYCLES) {
+		for (const c of cycles) {
 			const p = table[c.name];
-			if (p && c.scope === "entity") producers.set(c.name, p);
-			else findings.push(`cycle ${c.name}: ${p ? "a business cycle, which this scheduler does not plan" : (MISSING[c.name] ?? "no producer")}`);
+			// A business cycle's producer starts the run of each business itself.
+			if (p) producers.set(c.name, p);
+			else findings.push(`cycle ${c.name}: ${MISSING[c.name] ?? "no producer"}`);
 		}
-		if (!deps.rollback) findings.push("port rollback: ExecutorPorts has none, so a failed synthetic check rolls nothing back");
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
 		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
 
@@ -296,7 +389,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const first = new Map<string, number>();
 		for (const x of (await pool.query("select loop, min(planned_at) as at from cycle_run where entity = $1 group by loop", [entity])).rows) first.set(String(x.loop), (x.at as Date).getTime());
 		for (const name of producers.keys()) live[name] = iso(Math.min(first.get(name) ?? start, start));
-		const wired = CYCLES.filter((c) => producers.has(c.name));
+		const wired = cycles.filter((c) => producers.has(c.name));
 
 		// In-flight work, so a driver can wait until nothing runs (settled) and stop waits for it.
 		const inflight = new Set<Promise<unknown>>();
@@ -315,7 +408,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				for (const planned of due) {
 					try {
 						const out = await producers.get(c.name)!(iso(planned), clock.now());
-						const rec = (out as { recorded?: unknown }).recorded ?? out;
+						const rec = (out as { recorded?: unknown } | undefined)?.recorded ?? out;
 						if (rec && typeof rec === "object" && "ok" in rec && rec.ok === true && "state" in rec && rec.state === "missed") log(`control: ${c.name} at ${iso(planned)} was recorded missed`);
 					} catch (e) {
 						// Retried from this run at the next tick, while its deadline has not passed.
@@ -340,12 +433,15 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			minute = Math.floor(t / 60_000);
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
-				const all = plan(c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
+				// A business cycle is planned once a period here; its producer starts the run of each business.
+				const all = plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
 				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
 				if (due.length) void track(runDue(c, due, t));
 				else next.set(c.name, t + 1);
 			}
+			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 		}
+		let collecting: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.
 		const watchdog = { watch: (at: Instant) => (pass ??= track(l.watch(at)).finally(() => (pass = null))) };
@@ -356,18 +452,23 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if ((!handler && path !== "/runner/request") || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			let raw = "";
 			for await (const chunk of req) {
 				raw += chunk;
 				if (raw.length > BODY_LIMIT) return void res.writeHead(413).end();
 			}
-			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown };
+			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown; action?: unknown; release?: unknown };
 			let answer: unknown;
 			if (handler) {
 				if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
 				answer = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
+			} else if (path === "/releases/recheck") {
+				// G-60 at the switch, for the executor's deployer: the database's release_refusal() of the signed action for its
+				// request (holds, the owner stop and G-60's facts), or null when the release may go.
+				if (typeof body.action !== "object" || body.action === null || typeof body.release !== "string") return void res.writeHead(400).end();
+				answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };
 			} else {
 				// The runner's request for a task's run, with control's briefing, or the refusal.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();
@@ -378,7 +479,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		}
 		await new Promise<void>((resolve) => server.listen(env.PORT, resolve));
 		const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-		log(`control: started for ${entity} at ${iso(start)}, ${producers.size} of ${CYCLES.length} cycles run here, ${findings.length} findings`);
+		log(`control: started for ${entity} at ${iso(start)}, ${producers.size} of ${CYCLES.length} cycles run here, ${findings.length} findings, ${overridden.length ? `cadence set for ${overridden.join(", ")}` : "every cycle on its spec cadence"}`);
 		for (const f of findings) log(`control: finding: ${f}`);
 
 		async function settled(): Promise<void> {
