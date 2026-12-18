@@ -112,7 +112,16 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		inFlight = inFlight.then(() => (stopping ? [] : roundIn()));
 		return inFlight;
 	};
-	const cancel = deps.clock.every(setup?.pollMs ?? 60_000, () => void round().catch((e) => log(`runner round failed: ${(e as Error).message}`)));
+	// A jump of the rehearsal's clock fires one tick for each interval it skips, all at one instant, so a tick within one
+	// poll interval of the last round's start starts none.
+	const pollMs = setup?.pollMs ?? 60_000;
+	let last = Number.NEGATIVE_INFINITY;
+	const cancel = deps.clock.every(pollMs, () => {
+		const t = now();
+		if (t - last < pollMs) return;
+		last = t;
+		void round().catch((e) => log(`runner round failed: ${(e as Error).message}`));
+	});
 	return {
 		round,
 		// No new round starts; the one in flight finishes its session, so no child outlives the runner.

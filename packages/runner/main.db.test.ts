@@ -119,6 +119,30 @@ test("the runner main claims an open task and runs its scripted FAKE: session en
 	}
 });
 
+test("PR-17: a jump of the clock that fires a day of poll ticks at one instant starts one round, and the next interval one more", async () => {
+	const task = await openTask();
+	let t = Date.parse("2027-01-04T10:00:00.000Z");
+	const ticks: (() => void)[] = [];
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => (ticks.push(f), () => undefined) };
+	let asked = 0;
+	const refuse = async (x: string) => (x === task && asked++, { ok: false as const, reason: "unknown_task", message: "refused in the test" });
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: setup([], { pollMs: 2_000, request: refuse as never }), log: () => {} });
+	try {
+		// A one-day jump of a 2 s poll: 43,200 ticks, all now.
+		for (let i = 0; i < 43_200; i++) ticks[0]?.();
+		await runner.round();
+		assert.equal(asked, 2, "the jump's ticks started one round, and the explicit round one more");
+		t += 2_000;
+		ticks[0]?.();
+		ticks[0]?.();
+		await runner.round();
+		assert.equal(asked, 4, "one poll interval later, one tick starts a round again");
+	} finally {
+		await runner.stop();
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+	}
+});
+
 // Two runners: the late one reads the queue, then waits in control's request while the other runs the task to its end
 // and lets go of the lock. The late one then gets the lock, and its check of agent_run under it is all that stops a
 // second run.
