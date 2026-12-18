@@ -5,7 +5,6 @@
 // runner neither starts it while it runs nor after. A sandboxed task opens its sandbox through openSandbox first. stop()
 // ends the rounds and waits for the session in flight, whose child process exits before stop resolves.
 //   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... INTERNAL_KEY=<file> [OFFICE_CLOCK_FILE=...] node packages/runner/main.ts
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFileSync, writeFileSync, chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import type { Environment } from "../core/connector/manifest.ts";
 import type { BusinessId, LegalEntityId } from "../core/ids.ts";
+import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Clock as LoopClock } from "../control/loop/store.ts";
 import { type AccountConfig, dbLedger, passedEvaluation } from "./ledger.ts";
 import { parseRegistry } from "./registry.ts";
@@ -142,9 +142,7 @@ export function controlRequest(control: string, key: string, fetchFn: typeof fet
 	return async (task) => {
 		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ task }) });
 		const text = await r.text();
-		const mac = Buffer.from(r.headers.get("x-office-mac") ?? "");
-		const want = Buffer.from(createHmac("sha256", key).update(`${path}\n${text}`, "utf8").digest("base64url"));
-		if (mac.length !== want.length || !timingSafeEqual(mac, want)) return { ok: false, reason: "control_unsigned", message: `control's answer to ${path} does not carry the key (${r.status})` };
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) return { ok: false, reason: "control_unsigned", message: `control's answer to ${path} does not carry the key (${r.status})` };
 		return r.ok ? (JSON.parse(text) as RunRequest | Refusal) : { ok: false, reason: "control_unreachable", message: `control answered ${r.status}` };
 	};
 }

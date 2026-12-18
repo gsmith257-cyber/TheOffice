@@ -7,7 +7,7 @@
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
 //   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
-import { createHmac, createPrivateKey, createPublicKey, type KeyObject, timingSafeEqual } from "node:crypto";
+import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -16,6 +16,7 @@ import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
 import type { ConnectorId, LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
+import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -140,13 +141,6 @@ const BODY_LIMIT = 16 * 1024;
 // The tool server's own limit on a call's body (tools/server.ts).
 const TOOL_BODY_LIMIT = 400_000;
 const iso = (t: number) => new Date(t).toISOString() as Instant;
-export const MAC_HEADER = "x-office-mac";
-export const macOf = (key: string, path: string, body: string): string => createHmac("sha256", key).update(`${path}\n${body}`, "utf8").digest("base64url");
-const same = (a: string, b: string) => {
-	const x = Buffer.from(a);
-	const y = Buffer.from(b);
-	return x.length === y.length && timingSafeEqual(x, y);
-};
 
 type Producer = (planned: Instant, at: Instant) => Promise<unknown>;
 
@@ -477,14 +471,20 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const server = createServer((req, res) => void serve(req, res).catch((e) => (failed(e), res.headersSent || res.writeHead(500).end())));
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
-			// The agent tools (G-70): a session's MCP bridge (tools/mcp.ts) posts each call with its run's id and key, which
-			// the tool server checks and records before any effect, so these two paths take no internal key.
-			if ((path === "/tool" || path === "/hook") && req.method === "POST") {
+			// The body as text, or null once it passes `limit` characters.
+			const read = async (limit: number): Promise<string | null> => {
 				let raw = "";
 				for await (const chunk of req) {
 					raw += chunk;
-					if (raw.length > TOOL_BODY_LIMIT) return void res.writeHead(413).end();
+					if (raw.length > limit) return null;
 				}
+				return raw;
+			};
+			// The agent tools (G-70): a session's MCP bridge (tools/mcp.ts) posts each call with its run's id and key, which
+			// the tool server checks and records before any effect, so these two paths take no internal key.
+			if ((path === "/tool" || path === "/hook") && req.method === "POST") {
+				const raw = await read(TOOL_BODY_LIMIT);
+				if (raw === null) return void res.writeHead(413).end();
 				const call = JSON.parse(raw);
 				const [status, out] = path === "/tool" ? [200, await agentTools.call(call)] : await agentTools.hook(call).then((h) => [h.allowed ? 200 : 403, h] as const);
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
@@ -492,11 +492,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
 			if ((!handler && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
-			let raw = "";
-			for await (const chunk of req) {
-				raw += chunk;
-				if (raw.length > BODY_LIMIT) return void res.writeHead(413).end();
-			}
+			const raw = await read(BODY_LIMIT);
+			if (raw === null) return void res.writeHead(413).end();
 			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown; action?: unknown; release?: unknown };
 			let answer: unknown;
 			if (handler) {

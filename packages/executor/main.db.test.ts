@@ -22,10 +22,11 @@ import { runnerJob } from "./infra/runners.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
-import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, MAC_HEADER, macOf, UNSUBSCRIBE_KEY } from "./main.ts";
+import { MAC_HEADER, macOf } from "../core/mac.ts";
+import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { toolCalled } from "./infra/record.ts";
+import { toolCalled, toolsStopped } from "./infra/record.ts";
 import { COMPUTE, direct } from "./infra/send.ts";
 import { type FileEntry, PROCESS_SCOPE } from "./vault.ts";
 
@@ -227,6 +228,35 @@ test("G-70: the executor with the company GitLab records each tool call's provid
 		{ host: "management.azure.com", operation: "vm.instance_view", tool: "azure-compute", business: null },
 		{ host: "gitlab.office.internal", operation: "version.get", tool: "gitlab", business: null },
 	]);
+});
+
+test("PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's", async () => {
+	const [ent, other] = [await entity(), await entity()];
+	const owner = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [owner]);
+	const pool = new pg.Pool({ connectionString: execUrl });
+	const placed: string[] = [];
+	const stop = async (scope: "entity" | "portfolio", ref: string | null, released: boolean) => {
+		const id = newId("hold");
+		placed.push(id);
+		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by, released_at, released_by) values ($1, $2, $3, 'stop', 'owner', $4, $5)", [id, scope, ref, released ? new Date() : null, released ? owner : null]);
+	};
+	try {
+		const stopped = toolsStopped({ pool, entity: ent });
+		assert.equal(await stopped(), false, "no stop");
+		await stop("entity", other, false);
+		await stop("entity", ent, true);
+		await stop("portfolio", null, true);
+		assert.equal(await stopped(), false, "another entity's stop, and released stops of its own entity and of the portfolio");
+		await stop("entity", ent, false);
+		assert.equal(await stopped(), true, "its entity's stop");
+		await stop("portfolio", null, false);
+		assert.equal(await toolsStopped({ pool, entity: await entity() })(), true, "the portfolio's stop stops every entity's tools");
+	} finally {
+		// A portfolio stop would stop every later test's tools in this database.
+		await s.admin.query("delete from hold where id = any($1)", [placed]);
+		await pool.end();
+	}
 });
 
 test("PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {

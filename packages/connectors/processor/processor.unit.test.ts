@@ -194,6 +194,17 @@ test("a webhook is verified before anything is read from it, and only typed fiel
 	}
 });
 
+test("G-71: a webhook sale keeps its order only in the shape a hosted checkout writes it, and any other order reads as none", () => {
+	const fake = new FakeStripe(SECRET, () => NOW);
+	const order = (o: string) => {
+		const paid = fake.pay(4900, "US", o);
+		const v = verify(SECRET, paid.header, paid.body, NOW / 1000, "development");
+		return v.ok && v.event.type === "charge.succeeded" ? v.event.order : "refused";
+	};
+	for (const o of ["ord_1", "a-b_C9", "x".repeat(64)]) assert.equal(order(o), o);
+	for (const o of ["ord 1", "ord/1", "ord.1", "x".repeat(65), ""]) assert.equal(order(o), null, JSON.stringify(o));
+});
+
 // Expected amounts come from the launch policy and the build plan's G-14 example, not from holdback.ts.
 test("G-14: a $49 sale holds 4,900 cents, then 490 cents plus the dispute fee once the refund window closes", () => {
 	assert.deepEqual([launch.holdbacks.refund_window_share_bps, launch.holdbacks.dispute_share_bps, launch.holdbacks.dispute_days], [10_000, 1_000, 120]);

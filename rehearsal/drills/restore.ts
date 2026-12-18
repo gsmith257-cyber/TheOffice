@@ -16,7 +16,7 @@ import { migrate } from "../../packages/db/migrate.ts";
 import { offsetClock, type OffsetClock } from "../clock.ts";
 import { type AuditJob, auditJob } from "../job.ts";
 import { cluster, type Cluster } from "../postgres.ts";
-import { type DrillResult, judged, type Row } from "./drill.ts";
+import { type DrillResult, judged, ROW_COLUMNS, type Row } from "./drill.ts";
 
 export type RestoreRecord = {
 	target: string;
@@ -47,7 +47,7 @@ export function judge(r: RestoreRecord): DrillResult {
 	return judged("restore", failures, [`target ${r.target}`, ...anchoredLost.map((x) => `${key(x)} ${x.hash}`)]);
 }
 
-const COLUMNS = `id, chain, seq::int as seq, type, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at, entity, payload, hash`;
+const COLUMNS = `${ROW_COLUMNS}, hash`;
 const rowsAfter = (c: Cluster, target: string) => c.query<Row>(`select ${COLUMNS} from event where at > $1 order by chain, seq`, [target]);
 
 // The drill on a cluster whose base backup was taken earlier. `write` makes the events the recovery will lose.

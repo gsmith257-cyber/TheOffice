@@ -9,7 +9,7 @@
 // egress list from the live manifests (G-26). Every time comes from `deps.clock`.
 //   OFFICE_ENV=development DATABASE_URL=postgresql://office_executor@... ENTITY=ent_... VAULT=<file or Key Vault URL> \
 //   HOST_PORT=8080 INTERNAL_PORT=8081 PUBLIC_BASE=https://hooks.example.com [OFFICE_CLOCK_FILE=...] node packages/executor/main.ts
-import { createHmac, createPublicKey, timingSafeEqual } from "node:crypto";
+import { createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type Environment, type Manifest, parseManifest } from "../core/connector/manifest.ts";
 import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
+import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
 import { gitlab } from "../connectors/gitlab/gitlab.ts";
@@ -122,14 +123,6 @@ export class StartRefused extends Error {}
 
 // G-26: every host the live manifests may reach, once each, sorted.
 export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
-
-// The internal port's answer signature: an HMAC of the route and the body under the internal key.
-export const MAC_HEADER = "x-office-mac";
-export const macOf = (key: string, path: string, body: string): string => createHmac("sha256", key).update(`${path}\n${body}`, "utf8").digest("base64url");
-const same = (a: string, b: string): boolean => {
-	const [x, y] = [Buffer.from(a), Buffer.from(b)];
-	return x.length === y.length && timingSafeEqual(x, y);
-};
 
 export type Route = (body: Record<string, unknown>) => Promise<unknown>;
 

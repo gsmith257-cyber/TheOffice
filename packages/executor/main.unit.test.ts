@@ -10,7 +10,8 @@ import { MANIFEST as GITLAB } from "../connectors/gitlab/gitlab.ts";
 import { MANIFEST as MAIL } from "../connectors/m365-mail/mail.ts";
 import { COMPUTE, RELEASES } from "./infra/send.ts";
 import type { ConnectorId } from "../core/ids.ts";
-import { controlPort, effectsRound, egressList, executorPorts, internalServer, MAC_HEADER, macOf } from "./main.ts";
+import { MAC_HEADER, macOf } from "../core/mac.ts";
+import { controlPort, effectsRound, egressList, executorPorts, internalServer } from "./main.ts";
 
 const KEY = "internal-key-a";
 const parsed = (m: unknown) => {

@@ -19,6 +19,7 @@ const ACTION = "core/authority/action.ts";
 const AUTHORITY = "control/authority/authority.ts";
 const CONTACT = "control/tools/contact.ts";
 const SERVER = "control/tools/server.ts";
+const TOOLS = "control/tools/tools.ts";
 const all: Mutation[] = [
 	// The digest covers the new address.
 	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
@@ -44,6 +45,10 @@ const all: Mutation[] = [
 	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at })", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at })" },
 	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
 	// PR-17: `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
+	// PR-17 C2: the tool list an agent's MCP client reads, and the one control's /tool checks a call's name against.
+	{ name: "t1: a tool outside the agent tools passes as one", file: TOOLS, from: "v is ToolName => TOOL_NAMES.includes(v as ToolName);", to: 'v is ToolName => typeof v === "string";' },
+	{ name: "t2: propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
+	{ name: "t3: propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
 	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
 	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
 ];

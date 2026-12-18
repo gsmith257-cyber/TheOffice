@@ -66,6 +66,14 @@ export async function onLog(q: Query, said: (ref: string) => number, x: { entity
 	throw new Error(`no ${x.type} naming ${x.ref} since ${x.since} (the mains' logs name it ${said(x.ref)} times, which is not evidence): ${why}`);
 }
 
+export const BUSINESS_EVENTS_SQL = "select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq";
+
+// The business's event types on the log since `since`, without the agents' tool calls. The bound is the whole second,
+// like onLog's.
+export async function businessEvents(q: Query, business: string, since: string): Promise<string[]> {
+	return (await q(BUSINESS_EVENTS_SQL, [business, toSecond(since)])).map((r) => String(r.type));
+}
+
 export type Move = { ok: true; from: string; to: string } | { ok: false; reason: string };
 // The commercial close's verdict: it passes only on the move itself. Until the owner names the four records it is
 // refused record_missing, which is that owner decision; any other refusal is a defect on the close's path.
@@ -377,7 +385,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = need(pilot, "pilot venture");
 		const request = need(deploy.request ?? null, "deploy.release request");
 		const revision = need(deploy.revision ?? null, "preview");
-		const types = (await w.q("select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq", [b, toSecond(need(deploy.since ?? null, "deploy start"))])).map((r) => String(r.type));
+		const types = await businessEvents(w.q, b, need(deploy.since ?? null, "deploy start"));
 		const order = ["ci.read", "release.previewed", "release.checked", "action.requested", "approval.decided", "capability.issued", "release.deployed", "action.executed"];
 		const at = order.map((t) => types.indexOf(t));
 		const missing: string[] = [];

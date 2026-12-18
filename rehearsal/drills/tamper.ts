@@ -2,7 +2,7 @@
 // an anchored event's payload and turns it back on. The next verification must record `audit.chain_broken` at that seq,
 // and the watchdog must place the entity's `audit` hold (lane C's side; this drill only asserts it).
 import type pg from "pg";
-import { type DrillResult, judged, type Row } from "./drill.ts";
+import { type DrillResult, eventsSince, judged, type Row } from "./drill.ts";
 
 export type TamperRecord = { entity: string; chain: string; seq: number; at: string; events: Row[] };
 
@@ -34,11 +34,4 @@ export async function tamper(admin: pg.Pool, chain: string, seq: number): Promis
 }
 
 // The verdicts and holds recorded since the tamper.
-export async function recorded(db: pg.Pool, since: string): Promise<Row[]> {
-	const r = await db.query(
-		`select id, chain, seq::int as seq, type, to_char(at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as at, entity, payload from event
-		where type in ('audit.chain_broken', 'hold.placed') and at >= $1 order by chain, seq`,
-		[since],
-	);
-	return r.rows;
-}
+export const recorded = (db: pg.Pool, since: string): Promise<Row[]> => eventsSince(db, ["audit.chain_broken", "hold.placed"], since);

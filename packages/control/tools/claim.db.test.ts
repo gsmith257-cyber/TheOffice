@@ -14,7 +14,7 @@ import { brain } from "../brain/brain.ts";
 import { fakeWorker } from "../brain/worker.ts";
 import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { toolServer } from "./server.ts";
-import { TOOL_NAMES } from "./tools.ts";
+import { TOOL_NAMES, TOOLS } from "./tools.ts";
 
 const now = () => new Date().toISOString() as Instant;
 const day = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
@@ -70,4 +70,21 @@ test("PR-17: propose_claim proposes the claim through control's brain publisher,
 	assert.deepEqual([extra.ok, (extra as { refused?: string }).refused], [false, "bad_input"], "control sets the status, not the agent");
 	const none = await bare.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/none.md") });
 	assert.deepEqual([none.ok, (none as { refused?: string }).refused], [false, "unavailable"]);
+});
+
+test("PR-17: propose_claim's MCP schema is the claim control takes: its required fields alone propose a claim, and control takes each of its other fields", async () => {
+	const { properties, required } = TOOLS.propose_claim.inputSchema;
+	const full: Record<string, string> = draft("portfolio/schema-required.md");
+	const input = Object.fromEntries(required.map((k) => [k, full[k]]));
+	const r = await server.call({ ...runs.ceo, tool: "propose_claim", input });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	for (const k of Object.keys(properties).filter((k) => !required.includes(k))) {
+		const x = await server.call({ ...runs.ceo, tool: "propose_claim", input: { ...input, path: `portfolio/schema-${k.replaceAll("_", "-")}.md`, [k]: "x" } });
+		assert.ok(x.ok || x.refused !== "bad_input" || !x.message.startsWith(`${k}: `), `control refuses the schema's field ${k}: ${JSON.stringify(x)}`);
+	}
+});
+
+test("PR-17: a call to a tool outside the agent tools is refused as no tool, before any grant is read", async () => {
+	const r = await server.call({ ...runs.ceo, tool: "delete_claims", input: {} });
+	assert.deepEqual([r.ok, (r as { refused?: string }).refused], [false, "unknown_tool"]);
 });
