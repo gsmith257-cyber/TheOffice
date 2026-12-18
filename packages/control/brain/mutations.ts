@@ -52,7 +52,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "PR-17: the replay appends a call's claim event as any other", file: BRAIN, from: "if (!r.value.call) writes.push({ w: r.value, commit });\n\t\t\t\telse if (!removed.has(commit))", to: "writes.push({ w: r.value, commit });\n\t\t\t\tif (r.value.call && !removed.has(commit))", test: BRAIN_DB },
 	{ name: "PR-17: the replay does not wait for an open call", file: BRAIN, from: "\t\t\tawait headsFree();\n", to: "", test: BRAIN_DB },
 	{ name: "PR-17: the replay leaves a call's claim on the branch once the call ended without it", file: BRAIN, from: "for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, x.at);", to: "", test: BRAIN_DB },
-	{ name: "PR-17: a removal leaves its directory's README listing the claim", file: BRAIN, from: "const files = { [w.path]: null, ...(await readmes(s, { [w.path]: null }, at)) };", to: "const files = { [w.path]: null };", test: BRAIN_DB },
+	{ name: "PR-17: a removal leaves its directory's README listing the claim", file: BRAIN, from: "const files = { [w.path]: null, ...(await readmes(s, { [w.path]: null }, at)) };", to: "const files = { [w.path]: null };", test: CLAIM_TOOL },
 	{ name: "repo: unwrite leaves the branch where it is", file: REPO, from: '["update-ref", BRANCH, parent, commit]', to: '["update-ref", BRANCH, commit, commit]', test: "packages/control/tools/claim.db.test.ts" },
 	{ name: "repo: a bundle names its ref, not its commit", file: REPO, from: '.out.trim().split(" ")[0] ?? ""', to: '.out.trim().split(" ")[1] ?? ""', test: CYCLES_TEST },
 	{ name: "repo: a restore leaves the branch unset", file: REPO, from: "file, `${BRANCH}:${BRANCH}`]", to: "file, BRANCH]", test: CYCLES_TEST },

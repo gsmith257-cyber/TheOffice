@@ -53,6 +53,22 @@ export async function scratch(tag: string): Promise<Scratch> {
 	};
 }
 
+// Sessions on a scratch database as `user`, at most `max` at once.
+export const poolAs = (s: Pick<Scratch, "url">, user: string, max: number) => new pg.Pool({ connectionString: urlFor(s.url, new URL(s.url).pathname.slice(1), user), max });
+
+// `pool`, whose clients run each statement through `query`, given the client it would run on: a test fails a
+// transaction's commit this way.
+export const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
+	({
+		query: (sql: string, p?: unknown[]) => pool.query(sql, p),
+		connect: async () => {
+			const c = await pool.connect();
+			return new Proxy(c, { get: (t, k) => (k === "query" ? (sql: string, p?: unknown[]) => query(t, sql, p) : typeof (t as never)[k] === "function" ? ((t as never)[k] as (...a: unknown[]) => unknown).bind(t) : (t as never)[k]) });
+		},
+	}) as unknown as pg.Pool;
+// A pool whose transactions fail at their commit.
+export const failingCommit = (pool: pg.Pool) => through(pool, (c, sql, p) => (sql === "commit" ? Promise.reject(new Error("fixture: the commit failed")) : c.query(sql, p)));
+
 // The treasury vectors' policy, which is the launch policy.
 export const vectors = JSON.parse(readFileSync(new URL("../../../spec/treasury/vectors.json", import.meta.url), "utf8")) as { policy: unknown; scenarios: { scenario: string; steps: unknown[] }[] };
 

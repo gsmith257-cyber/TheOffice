@@ -14,7 +14,7 @@ import pg from "pg";
 import { type Brain, brain, type Draft } from "../brain/brain.ts";
 import { repo } from "../brain/repo.ts";
 import { fakeWorker } from "../brain/worker.ts";
-import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
+import { close, failingCommit, type Scratch, scratch, through, vectors } from "../treasury/fixture.ts";
 import { toolServer, Unrecorded } from "./server.ts";
 import { type Answer, TOOL_NAMES, TOOLS } from "./tools.ts";
 
@@ -24,6 +24,8 @@ let s: Scratch;
 let home: string;
 let entity: LegalEntityId;
 const runs = {} as Record<"ceo" | "gm", { run: string; key: string; role: RoleId }>;
+// The portfolio's verifier, which no run here acts as.
+let reviewer: RoleId;
 let server: ReturnType<typeof toolServer>;
 let bare: ReturnType<typeof toolServer>;
 let dir: string;
@@ -46,6 +48,8 @@ before(async () => {
 		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, role, entity, createHash("sha256").update(key).digest("hex"), TOOL_NAMES]);
 		runs[t] = { run, key, role };
 	}
+	reviewer = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'independent_reviewer')", [reviewer]);
 	home = mkdtempSync(join(tmpdir(), "claim-tool-"));
 	dir = join(home, "brain.git");
 	b = brain({ pool: s.control, entity, dir, worker: fakeWorker(dir) });
@@ -105,16 +109,6 @@ test("PR-17: propose_claim's MCP schema is the claim control takes: its required
 	}
 });
 
-// `pool`, whose transactions run each statement through `query`, given the client it would run on.
-const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
-	({
-		query: (sql: string, p?: unknown[]) => pool.query(sql, p),
-		connect: async () => {
-			const c = await pool.connect();
-			return new Proxy(c, { get: (t, k) => (k === "query" ? (sql: string, p?: unknown[]) => query(t, sql, p) : typeof (t as never)[k] === "function" ? ((t as never)[k] as (...a: unknown[]) => unknown).bind(t) : (t as never)[k]) });
-		},
-	}) as unknown as pg.Pool;
-
 test("G-70: propose_claim's claim lands in the call's transaction, after its agent.tool_called row, or not at all", async () => {
 	const git = repo(dir);
 	const head = await git.head();
@@ -129,7 +123,7 @@ test("G-70: propose_claim's claim lands in the call's transaction, after its age
 	assert.equal(await proposed("portfolio/unrecorded.md"), 0);
 	// The call's transaction takes every statement, the claim's commit lands, and then the transaction fails to commit:
 	// the branch moves back, so the replay finds no commit without its event.
-	const failing = toolServer({ pool: through(s.control, (c, sql, p) => (sql === "commit" ? Promise.reject(new Error("fixture: the commit failed")) : c.query(sql, p))), authority: null, now, brain: b });
+	const failing = toolServer({ pool: failingCommit(s.control), authority: null, now, brain: b });
 	await assert.rejects(failing.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/uncommitted.md") }), Unrecorded);
 	assert.equal(await git.head(), head, "a call that did not commit left its claim on the branch");
 	await b.open(now());
@@ -153,14 +147,16 @@ test("G-70: a propose_claim call reads the database only on its own connection, 
 
 // A publisher and a tool server on one pool. The call's transaction starts another write of the same publisher once:
 // after the call's agent.tool_called row (`called`), or in place of its commit, which then fails (`commit`).
-function withOtherWrite(at: "called" | "commit", path: string) {
+type Written = { ok: true } | { ok: false; reason: string };
+const proposing = (path: string) => (pub: Brain) => pub.propose({ role: runs.ceo.role, draft: draft(path) as Draft, at: now() });
+function withOtherWrite(at: "called" | "commit", write: (pub: Brain) => Promise<Written>) {
 	const pool = controlPool(8);
 	const pub = brain({ pool, entity, dir, worker: fakeWorker(dir) });
 	let other: Promise<string> | null = null;
 	// Another write of the same publisher, outside any call: its commit lands on the branch, then its event waits on
 	// the chain heads the call's transaction holds.
 	const start = async () => {
-		other = pub.propose({ role: runs.ceo.role, draft: draft(path) as Draft, at: now() }).then((x) => (x.ok ? "ok" : x.reason), (e: Error) => `threw: ${e.message}`);
+		other = write(pub).then((x) => (x.ok ? "ok" : x.reason), (e: Error) => `threw: ${e.message}`);
 		await lockWaiter();
 	};
 	const srv = toolServer({
@@ -181,7 +177,7 @@ function withOtherWrite(at: "called" | "commit", path: string) {
 }
 
 test("G-70: a propose_claim call does not wait behind its publisher's other write, which waits on the call's chain heads", async () => {
-	const w = withOtherWrite("called", "portfolio/queued.md");
+	const w = withOtherWrite("called", proposing("portfolio/queued.md"));
 	const r = await w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/in-call.md") });
 	assert.equal(r.ok, true, JSON.stringify(r));
 	assert.equal(await w.other(), "ok", "the other write waited on the call while the call waited on it");
@@ -190,7 +186,7 @@ test("G-70: a propose_claim call does not wait behind its publisher's other writ
 
 test("G-70: a propose_claim call that does not commit after another write landed on its claim leaves neither the claim nor its event, before or after a replay", async () => {
 	const git = repo(dir);
-	const w = withOtherWrite("commit", "portfolio/on-top.md");
+	const w = withOtherWrite("commit", proposing("portfolio/on-top.md"));
 	await assert.rejects(w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft("portfolio/under.md") }), Unrecorded);
 	assert.equal(await w.other(), "ok");
 	const files = await git.files(await git.head());
@@ -200,6 +196,26 @@ test("G-70: a propose_claim call that does not commit after another write landed
 	await w.pub.open(now());
 	assert.equal(await proposed("portfolio/under.md"), 0, "the replay appended the event of a call that did not commit");
 	assert.equal(await proposed("portfolio/on-top.md"), 1);
+	await w.end();
+});
+
+test("G-70: a propose_claim call's claim that a reviewer verified before the call failed comes off the branch and out of its folder's README", async () => {
+	const git = repo(dir);
+	const path = "portfolio/verified-under.md";
+	// The independent reviewer verifies the call's claim from the branch, so its README lists it, before the call ends.
+	const w = withOtherWrite("commit", async (pub) => {
+		const text = (await git.blobs([(await git.files(await git.head())).get(path) ?? ""])).values().next().value ?? "";
+		const claim = /^id: (\S+)$/m.exec(text)?.[1] ?? assert.fail(`no claim at ${path}`);
+		return pub.transition({ role: reviewer, claim: claim as never, act: "verify", at: now() });
+	});
+	await assert.rejects(w.srv.call({ ...runs.ceo, tool: "propose_claim", input: draft(path) }), Unrecorded);
+	assert.equal(await w.other(), "ok");
+	const files = await git.files(await git.head());
+	assert.equal(files.has(path), false, "the claim of a call that did not commit stayed on the branch");
+	const listing = (await git.blobs([files.get("portfolio/README.md") ?? ""])).get(files.get("portfolio/README.md") ?? "") ?? "";
+	assert.match(listing, /^# portfolio$/m);
+	assert.ok(!listing.includes("verified-under.md"), "the folder's README still lists the claim it took off");
+	assert.equal(await proposed(path), 0);
 	await w.end();
 });
 
