@@ -84,7 +84,7 @@ See [the refund window decision](../decisions/refund-window.md).
 
 ## Writing
 
-- Only `control`'s brain publisher writes the brain. Agents call `propose_claim`, and reviewers verify through `control`. The author can never be the verifier.
+- Only `control`'s brain publisher writes the brain. Agents call `propose_claim` with a claim's draft fields, the publisher adds its id, status and author, and reviewers verify through `control`. The author can never be the verifier.
 - Each write is one git commit. Its message names the event id and the actor, so the git history is the brain's audit trail. A commit lands only if the branch is still where the write read it. A write that loses that race to another `control` instance runs once more on the new head, and a second loss is refused as `conflict`. A branch lock held for over a minute is a writer that died mid-move, or one that stalled there and may still finish: writes are refused as `locked` until an operator stops every `control` replica and clears it, as [`infra/brain`](../../infra/brain/README.md) says. `control` appends the event after the commit lands. A commit whose event is missing, because `control` stopped between the two, is found by the replay, which appends that event with the id the message names. A commit whose message does not parse into one write, or names an event id that another commit owns, is skipped with one `brain.commit_malformed` event, and the replay goes on. Only the first commit, which lays out the folders, carries no write. The replay runs when `control` opens the brain.
 - Before each commit, a deterministic scan refuses a file, a file name or a commit message that holds an email address, a phone number, a card-like number or a key-like string. Customer personal data and secrets never enter the brain.
 - Inbound documents and mail enter as untrusted evidence. Only the publishing workflow turns evidence into a verified claim.
@@ -93,7 +93,7 @@ See [the refund window decision](../decisions/refund-window.md).
 
 - The brain is a git repository on an Azure Files share. `control` mounts it read-write, the `brain` worker mounts it read-only, and no other process mounts it.
 - The storage account accepts no shared key. Both mounts use the Container Apps environment's managed identity over SMB, so the account has Managed Identity for SMB on. Its public endpoint admits only the environment's subnet.
-- A nightly job writes a git bundle to versioned Blob storage. The restore drill in [security](07-security.md#backups-restore-and-replay) restores the brain with the database.
+- A nightly job writes a git bundle to versioned Blob storage. The restore drill in [security](07-security.md#backups-restore-and-replay) restores the brain with the database. PR-17's `control` entry writes the bundle to the directory that `BRAIN_BUNDLES` names, and runs the brain's cycles only when `BRAIN_DIR`, `BRAIN_WORKER_URL` and `BRAIN_BUNDLES` are all set. No adapter writes to the Blob container yet.
 
 ## Search
 
@@ -109,7 +109,7 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 
 ## Enforcement
 
-- The worker answers only `control`. Each request carries an Entra ID access token from `control`'s managed identity, and the worker checks its signature, issuer, audience and caller before it reads anything. Another process in the same network gets no answer.
+- The worker answers only `control`. Each request carries an Entra ID access token from `control`'s managed identity, minted for the worker's application, `BRAIN_WORKER_APP_ID`, and the worker checks its signature, issuer, audience and caller before it reads anything. Another process in the same network gets no answer. Without `BRAIN_WORKER_APP_ID`, `control` sends no token, and only a worker started with `--no-auth`, which binds only to loopback, answers.
 - A search names the scopes it wants. `control` checks that the caller may read each one, and passes only those scope directories to the worker.
 - The worker searches only the indexes of those scopes, so a vector from another scope is never scored. A vector match grants no access.
 - A proposed claim shows only to its author and the scope's verifiers. `control` tells the worker which scopes the caller verifies, and who the caller is, and the worker scores no other proposed claim, in any mode. A hidden proposal is never a hit, so a search that matches only one takes the steps of a search that matches nothing. The worker refuses a request that lacks either field, so a `control` older than the worker fails rather than gets every proposal. Browsing answers a directory whose only claims the caller may not see as one never written, and its parent does not list it.
@@ -127,7 +127,7 @@ The `brain` worker is a Python process that builds and searches the indexes. It 
 
 The claim's `kind` picks its row. The publisher refuses a `review_by` later than the window allows, counted from the day of proposal and again from the day of verification.
 
-A weekly job samples the most-retrieved claims for re-verification. A monthly job sweeps for contradictions and stale links. On a contradiction, the claim moves to `contested`, and `control` lists the decisions that cite it, assigns revalidation and notifies the affected GMs.
+A weekly job samples the most-retrieved claims for re-verification: at launch, the 10 current claims that current retrieval returned most in the 7 UTC days up to the run, most first and never by age. A claim no retrieval returned is not sampled. A monthly job sweeps for contradictions and stale links. A current claim that a current claim of its scope supersedes is contradicted, and `control` contests it. Whether two claims' texts contradict stays a reviewer's judgment, and a verifier of the scope contests such a claim. On a contradiction, the claim moves to `contested`, and `control` lists the decisions that cite it, assigns revalidation and notifies the affected GMs.
 
 ## Measuring the brain
 
