@@ -70,6 +70,8 @@ for (const k of ["segment_minutes", "verify_interval_hours", "reconcile_interval
 if (audit.accounting_retention_days > 146_000) errors.push("audit.accounting_retention_days exceeds the 146,000-day immutability maximum");
 if (!(audit.transcript_retention_days <= audit.general_retention_days && audit.general_retention_days <= audit.accounting_retention_days))
 	errors.push("audit retention must run transcripts <= general <= accounting");
+// The brain's replay passes over every commit within a day of the oldest general event kept (docs/spec/09-memory.md).
+if (!(audit.general_retention_days >= 7)) errors.push("audit.general_retention_days must be at least 7, well above the brain replay's one-day purge margin");
 if (audit.segment_minutes > audit.verify_interval_hours * 60) errors.push("audit.segment_minutes must not exceed the verify interval");
 if (!Array.isArray(audit.accounting_event_types) || !audit.accounting_event_types.length) errors.push("audit.accounting_event_types must list the event types kept as accounting records");
 else {

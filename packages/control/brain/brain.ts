@@ -395,7 +395,8 @@ export function brain(cfg: Config) {
 	}
 
 	// Takes a call's claim off the branch in a removal (undoMessage), dated `at` and with its README files rendered at
-	// `at`: the undo's time, or the replay's, never the removed write's, which may be days old. It removes nothing once
+	// `at`: the call's own time for its undo, which runs as the call ends, or the replay's, never that of a write the
+	// replay removes, which may be days old. It removes nothing once
 	// the file at the head holds another claim or none: another removal, or the branch's move back, came first. False
 	// when it lost the branch twice; the next replay removes the claim then.
 	async function remove(commit: string, w: Write, at: Instant): Promise<boolean> {
@@ -482,7 +483,6 @@ export function brain(cfg: Config) {
 	// however many replays find it. So is a commit whose Event trailer names an event that an earlier commit names, or
 	// that was appended for another commit. A commit the general purge may have reached is left as it is. `at` is now.
 	async function replayIn(now: Instant): Promise<{ events: string[]; malformed: string[] }> {
-		const since = await horizon();
 		const log: { commit: string; at: Instant; r: ReturnType<typeof writeOf> }[] = [];
 		const removed = new Set<string>();
 		for (const [i, c] of (await git.log()).entries()) {
@@ -493,24 +493,35 @@ export function brain(cfg: Config) {
 		}
 		// The commit each event id belongs to: the one its appended event names, else the first commit that names it.
 		const ids = log.flatMap(({ r }) => (r.ok ? [r.value.event] : []));
-		const owner = new Map<string, string | null>((await pool.query("select id, payload ->> 'commit' as commit from event where id = any($1)", [ids])).rows.map((e) => [e.id, e.commit]));
 		const writes: { w: Write; commit: string }[] = [];
 		const calls: { w: Write; commit: string }[] = [];
 		const bad: { commit: string; errors: string[] }[] = [];
-		for (const { commit, at, r } of log) {
-			// A commit at or before the horizon still owns the event id it names, and nothing else is done for it.
-			const old = Date.parse(at) <= since;
-			if (!r.ok) {
-				if (!old) bad.push({ commit, errors: r.errors });
-			} else if (!owner.has(r.value.event)) {
-				owner.set(r.value.event, commit);
-				if (old) continue;
-				if (!r.value.call) writes.push({ w: r.value, commit });
-				else if (!removed.has(commit)) calls.push({ w: r.value, commit });
-			} else if (owner.get(r.value.event) !== commit && !old) bad.push({ commit, errors: ["Event repeats another commit's"] });
+		let have = new Set<string>();
+		// The horizon and the events below, read in one snapshot: a purge that commits while the replay runs came either
+		// before the snapshot, so the horizon covers every event it deleted, or after it, so the snapshot still holds them.
+		const c = await pool.connect();
+		try {
+			await c.query("begin isolation level repeatable read read only");
+			const since = await horizon(c);
+			const owner = new Map<string, string | null>((await c.query("select id, payload ->> 'commit' as commit from event where id = any($1)", [ids])).rows.map((e) => [e.id, e.commit]));
+			for (const { commit, at, r } of log) {
+				// A commit at or before the horizon still owns the event id it names, and nothing else is done for it.
+				const old = Date.parse(at) <= since;
+				if (!r.ok) {
+					if (!old) bad.push({ commit, errors: r.errors });
+				} else if (!owner.has(r.value.event)) {
+					owner.set(r.value.event, commit);
+					if (old) continue;
+					if (!r.value.call) writes.push({ w: r.value, commit });
+					else if (!removed.has(commit)) calls.push({ w: r.value, commit });
+				} else if (owner.get(r.value.event) !== commit && !old) bad.push({ commit, errors: ["Event repeats another commit's"] });
+			}
+			have = new Set((await c.query("select id from event where id = any($1)", [bad.map((x) => alertId(x.commit))])).rows.map((r) => r.id));
+		} finally {
+			await c.query("rollback").catch(() => {});
+			c.release();
 		}
 		const alerts = bad.map((x) => [alertId(x.commit), x] as const);
-		const have = new Set((await pool.query("select id from event where id = any($1)", [alerts.map(([id]) => id)])).rows.map((r) => r.id));
 		const events: string[] = [];
 		const malformed: string[] = [];
 		for (const x of writes) if (await append(x.w, x.commit)) events.push(x.w.event);
@@ -530,8 +541,8 @@ export function brain(cfg: Config) {
 	// chain up to a cut (17, two chains), so its oldest event still kept came after every purged one, and a commit dated
 	// more than PURGE_MARGIN_MS past that event's time came after them too. Before any purge the chain starts at seq 1,
 	// and every commit is past the horizon.
-	async function horizon(): Promise<number> {
-		const kept = (await pool.query("select seq, at from event where chain = 'general' order by seq limit 1")).rows[0];
+	async function horizon(q: pg.ClientBase): Promise<number> {
+		const kept = (await q.query("select seq, at from event where chain = 'general' order by seq limit 1")).rows[0];
 		return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;
 	}
 

@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { type LegalEntityId, type MemoryClaimId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
+import type pg from "pg";
+import { type Scratch, scratch, through, vectors } from "../treasury/fixture.ts";
 import { brain, type Draft } from "./brain.ts";
 import { repo } from "./repo.ts";
 import { fakeWorker } from "./worker.ts";
@@ -115,6 +116,33 @@ test("spec 17: after the audit job purges the general chain, the replay keeps a 
 	const files = await git.files(head);
 	assert.deepEqual([files.has("portfolio/agent-claim.md"), files.has("portfolio/plain-claim.md")], [true, true], "the replay took a claim off");
 	assert.deepEqual([await events("portfolio/agent-claim.md"), await events("portfolio/plain-claim.md"), await alerts(junk)], [0, 0, 0]);
+});
+
+test("spec 17: a purge that commits while the replay runs, after it read the horizon, leaves a call's verified claim and a plain claim on the branch, and the replay appends no purged event", async () => {
+	const dir = join(home, "racing.git");
+	const git = repo(dir);
+	// Two days past the first test's purge cut, as in the next test, so only the purge inside the replay reaches them.
+	const t = later(48 * HOUR);
+	await publisher(dir).open(t);
+	const call = await called(dir, "portfolio/raced-agent.md", t, "commit");
+	value(await publisher(dir).transition({ role: reviewer, claim: call.claim as MemoryClaimId, act: "verify", at: t }));
+	value(await publisher(dir).propose({ role: ceo, draft: draft("portfolio/raced-plain.md", t), at: t }));
+	assert.deepEqual([await events("portfolio/raced-agent.md"), await events("portfolio/raced-plain.md")], [2, 1]);
+	// control's pool runs the audit job's purge once, as soon as the replay's read of the horizon returns.
+	let purged = -1;
+	const purgeOnce = async <T>(r: T, sql: string): Promise<T> => {
+		if (purged < 0 && sql.startsWith("select seq, at from event where chain = 'general'")) purged = await purge();
+		return r;
+	};
+	const racing = { ...through(s.control, async (c, sql, p) => purgeOnce(await c.query(sql, p), sql)), query: async (sql: string, p?: unknown[]) => purgeOnce(await s.control.query(sql, p), sql) } as unknown as pg.Pool;
+	const head = await git.head();
+	const r = await brain({ pool: racing, entity, dir, worker: fakeWorker(dir) }).open(later(72 * HOUR));
+	assert.ok(purged > 0, "the purge did not run inside the replay");
+	assert.deepEqual(r, { events: [], malformed: [] }, "the replay appended a purged event again");
+	assert.equal(await git.head(), head, "the replay wrote a commit");
+	const files = await git.files(head);
+	assert.deepEqual([files.has("portfolio/raced-agent.md"), files.has("portfolio/raced-plain.md")], [true, true], "the replay took a claim off");
+	assert.deepEqual([await events("portfolio/raced-agent.md"), await events("portfolio/raced-plain.md")], [0, 0]);
 });
 
 test("spec 17: after a purge, the replay still takes off a later call's claim whose event is missing, and appends a later write's missing event", async () => {
