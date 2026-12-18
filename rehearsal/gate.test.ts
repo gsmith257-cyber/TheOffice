@@ -8,9 +8,10 @@ import { decide } from "./gate.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
-const run = (id: number, head_sha: string, o: Partial<{ status: string; conclusion: string | null; event: string; head_branch: string }> = {}) => ({
+const run = (id: number, head_sha: string, o: Partial<{ status: string; conclusion: string | null; event: string; head_branch: string; display_title: string }> = {}) => ({
 	id,
 	name: "nightly",
+	display_title: "Nightly rehearsal",
 	head_branch: "main",
 	head_sha,
 	event: "schedule",
@@ -23,8 +24,9 @@ const answer = (...runs: object[]) => JSON.stringify({ total_count: runs.length,
 
 test("a green night on exactly the commit passes, and every other answer refuses", () => {
 	assert.deepEqual(decide(answer(run(3, A), run(2, B)), A), { pass: true, reason: `night 3 passed on ${A}`, run: 3 });
-	assert.deepEqual(decide(answer(run(3, A, { event: "workflow_dispatch" })), A).pass, true, "a dispatched night counts");
 	const cases: [string, string, string, RegExp][] = [
+		["the weekly suites' scheduled run on the commit", answer(run(4, A, { display_title: "Mutation suites" })), A, /no completed nightly rehearsal on main/],
+		["the suites' dispatched run on the commit", answer(run(4, A, { event: "workflow_dispatch", display_title: "Mutation suites" })), A, /no completed nightly rehearsal on main/],
 		["green on another commit", answer(run(3, B), run(2, A)), A, /run 3, tested b+, not a+/],
 		["red", answer(run(3, A, { conclusion: "failure" }), run(2, A)), A, /run 3, ended failure/],
 		["cancelled", answer(run(3, A, { conclusion: "cancelled" })), A, /ended cancelled/],
@@ -33,6 +35,7 @@ test("a green night on exactly the commit passes, and every other answer refuses
 		["in progress on the commit, green before it on another", answer(run(4, A, { status: "in_progress", conclusion: null }), run(3, B)), A, /run 3, tested b+/],
 		["a pull request's run", answer(run(5, A, { event: "pull_request", head_branch: "w/pr17" })), A, /no completed nightly/],
 		["a branch's dispatched run", answer(run(5, A, { event: "workflow_dispatch", head_branch: "w/pr17" })), A, /no completed nightly/],
+		["a night titled and scheduled on a branch", answer(run(5, A, { head_branch: "w/pr17" })), A, /no completed nightly/],
 		["an API error", JSON.stringify({ message: "Bad credentials", documentation_url: "https://docs.github.com/rest", status: "401" }), A, /without a list of runs/],
 		["a rate limit page", "<html>rate limited</html>", A, /not JSON/],
 		["no answer", "", A, /not JSON/],

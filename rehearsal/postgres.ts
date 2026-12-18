@@ -45,7 +45,8 @@ export function cluster(o: ClusterOptions) {
 		url,
 		query,
 		init() {
-			sh(`mkdir -p ${o.dir}/archive && rm -rf ${o.dir}/data`, "mkdir");
+			// A fresh cluster starts its WAL names again, so an earlier night's archive would refuse its first segment.
+			sh(`rm -rf ${o.dir}/data ${o.dir}/data.lost ${o.dir}/archive ${o.dir}/backup && mkdir -p ${o.dir}/archive`, "mkdir");
 			run([`${o.bin}/initdb`, "-D", `${o.dir}/data`, "-A", "trust", "-E", "UTF8", `--locale=${o.locale ?? "C"}`], "initdb");
 		},
 		start: () => start(`${o.dir}/data`),
