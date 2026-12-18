@@ -14,6 +14,7 @@ const CLAIM = "packages/control/brain/claim.ts";
 const REPO = "packages/control/brain/repo.ts";
 const BRAIN = "packages/control/brain/brain.ts";
 const BRAIN_DB = "packages/control/brain/brain.db.test.ts";
+const PURGE = "packages/control/brain/purge.db.test.ts";
 const CLAIM_TOOL = "packages/control/tools/claim.db.test.ts";
 const WORKER = "packages/control/brain/worker.ts";
 const PLANTS: readonly Plant[] = [
@@ -52,6 +53,10 @@ const PLANTS: readonly Plant[] = [
 	{ name: "PR-17: the replay appends a call's claim event as any other", file: BRAIN, from: "if (!r.value.call) writes.push({ w: r.value, commit });\n\t\t\t\telse if (!removed.has(commit))", to: "writes.push({ w: r.value, commit });\n\t\t\t\tif (r.value.call && !removed.has(commit))", test: BRAIN_DB },
 	{ name: "PR-17: the replay does not wait for an open call", file: BRAIN, from: "\t\t\tawait headsFree();\n", to: "", test: BRAIN_DB },
 	{ name: "PR-17: the replay leaves a call's claim on the branch once the call ended without it", file: BRAIN, from: "for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, x.at);", to: "", test: BRAIN_DB },
+	// PR-17 G: the replay leaves a commit the general purge may have reached as it is.
+	{ name: "spec 17: the replay acts on a commit whose event the general purge may have deleted", file: BRAIN, from: "return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;", to: "return -Infinity;", test: PURGE },
+	{ name: "spec 17: the replay's horizon leaves no margin for control's clock", file: BRAIN, from: "(kept.at as Date).getTime() + PURGE_MARGIN_MS", to: "(kept.at as Date).getTime()", test: PURGE },
+	{ name: "spec 17: the replay passes over every commit once the general chain is purged", file: BRAIN, from: "+ PURGE_MARGIN_MS : -Infinity", to: "+ Infinity : -Infinity", test: PURGE },
 	{ name: "PR-17: a removal leaves its directory's README listing the claim", file: BRAIN, from: "const files = { [w.path]: null, ...(await readmes(s, { [w.path]: null }, at)) };", to: "const files = { [w.path]: null };", test: CLAIM_TOOL },
 	{ name: "repo: unwrite leaves the branch where it is", file: REPO, from: '["update-ref", BRANCH, parent, commit]', to: '["update-ref", BRANCH, commit, commit]', test: "packages/control/tools/claim.db.test.ts" },
 	{ name: "repo: a bundle names its ref, not its commit", file: REPO, from: '.out.trim().split(" ")[0] ?? ""', to: '.out.trim().split(" ")[1] ?? ""', test: CYCLES_TEST },

@@ -126,6 +126,10 @@ const businessOf = (s: Scope) => (s.kind === "venture" ? s.business : null);
 // The root commit writes the layout and is the only commit with no trailers.
 const LAYOUT_MESSAGE = "brain: layout\n";
 const STALE_LOCK_MS = 60_000;
+// How far past the oldest general event still kept a commit's time must be before the replay acts on it, once the audit
+// job has purged the general chain: a day, far above any gap between control's clock, which dates a commit, and the
+// database's, which dates an event.
+const PURGE_MARGIN_MS = 86_400_000;
 // A library item's card (build plan PR-13a): `library/<kind>/<slug>/ITEM.md`, or under a venture for a business's
 // item. Its commit carries no event: control appends the item's own event with its database row and renders the card
 // from that row, so the replay passes over a card commit, which names nothing but its path.
@@ -474,8 +478,9 @@ export function brain(cfg: Config) {
 	// got its event comes off the branch instead, and one a removal names is passed over. A commit that is neither the
 	// layout, a card, a removal nor a well-formed write is skipped, with one brain.commit_malformed alert naming it,
 	// however many replays find it. So is a commit whose Event trailer names an event that an earlier commit names, or
-	// that was appended for another commit.
+	// that was appended for another commit. A commit the general purge may have reached is left as it is.
 	async function replayIn(): Promise<{ events: string[]; malformed: string[] }> {
+		const since = await horizon();
 		const log: { commit: string; at: Instant; r: ReturnType<typeof writeOf> }[] = [];
 		const removed = new Set<string>();
 		for (const [i, c] of (await git.log()).entries()) {
@@ -491,12 +496,16 @@ export function brain(cfg: Config) {
 		const calls: { w: Write; commit: string; at: Instant }[] = [];
 		const bad: { commit: string; errors: string[] }[] = [];
 		for (const { commit, at, r } of log) {
-			if (!r.ok) bad.push({ commit, errors: r.errors });
-			else if (!owner.has(r.value.event)) {
+			// A commit at or before the horizon still owns the event id it names, and nothing else is done for it.
+			const old = Date.parse(at) <= since;
+			if (!r.ok) {
+				if (!old) bad.push({ commit, errors: r.errors });
+			} else if (!owner.has(r.value.event)) {
 				owner.set(r.value.event, commit);
+				if (old) continue;
 				if (!r.value.call) writes.push({ w: r.value, commit });
 				else if (!removed.has(commit)) calls.push({ w: r.value, commit, at });
-			} else if (owner.get(r.value.event) !== commit) bad.push({ commit, errors: ["Event repeats another commit's"] });
+			} else if (owner.get(r.value.event) !== commit && !old) bad.push({ commit, errors: ["Event repeats another commit's"] });
 		}
 		const alerts = bad.map((x) => [alertId(x.commit), x] as const);
 		const have = new Set((await pool.query("select id from event where id = any($1)", [alerts.map(([id]) => id)])).rows.map((r) => r.id));
@@ -513,6 +522,15 @@ export function brain(cfg: Config) {
 			for (const x of calls) if (!landed.has(x.w.event)) await remove(x.commit, x.w, x.at);
 		}
 		return { events, malformed };
+	}
+
+	// The time at or before which a commit's event, or its alert, may have been purged: the audit job deletes the general
+	// chain up to a cut (17, two chains), so its oldest event still kept came after every purged one, and a commit dated
+	// more than PURGE_MARGIN_MS past that event's time came after them too. Before any purge the chain starts at seq 1,
+	// and every commit is past the horizon.
+	async function horizon(): Promise<number> {
+		const kept = (await pool.query("select seq, at from event where chain = 'general' order by seq limit 1")).rows[0];
+		return kept && Number(kept.seq) > 1 ? (kept.at as Date).getTime() + PURGE_MARGIN_MS : -Infinity;
 	}
 
 	// Waits until every transaction that held the chain heads when it began has ended, a call's among them.
