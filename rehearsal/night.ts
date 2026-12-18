@@ -12,26 +12,35 @@ export const DAY = 24 * HOUR;
 export type Query = (sql: string, args: unknown[]) => Promise<Record<string, unknown>[]>;
 // A producer a step's record needs: one of control's cycles or ports, as control's findings name them, or a route or
 // operation outside control.
-export type Need = `cycle ${string}` | `port ${string}` | `route ${string}` | `operation ${string}`;
-// The step's record: an event of `type` whose payload's text contains `ref`, recorded at or after `since`.
-export type Expect = { type: string; ref: string; since: string; needs: readonly Need[] };
+export type Need = `cycle ${string}` | `port ${string}` | `question ${keyof typeof QUESTIONS}`;
+// The step's record: an event of `type` whose payload's text contains `ref`, recorded at or after `since`. `found` is
+// what the path got to on its way, quoted when the record is missing.
+export type Expect = { type: string; ref: string; since: string; needs: readonly Need[]; found?: string };
 export type Ctx = { q: Query; entity: string; findings: () => readonly string[]; said: (ref: string) => number };
 
 export const EVIDENCE_SQL = `select chain || ':' || seq || ' ' || id as ev from event
 	where entity = $1 and type = $2 and at >= $3::timestamptz and strpos(payload::text, $4) > 0 order by chain, seq`;
 
-// Needs that no control finding names, with what is missing.
-export const OUTSIDE: Readonly<Record<string, string>> = {
-	"route signup": "no public route records a signup or its confirmation; only the agent tool packages/control/tools/contact.ts records a contact",
-	"operation cancel": "the processor manifest has no subscription cancel operation, only pause",
-};
+// The owner's and lead's open questions a step waits on: the spec states no path that records the step, so the step
+// fails with the question until it is decided. Each is asked in the night's report as written here.
+export const QUESTIONS = {
+	"first-contact":
+		"Which route or agent tool records a customer's first contact? Spec 07 has control record the first address a customer gives as confirmed (customer_contact), but nothing calls recordContact for one: its only caller is G-23's contact change, and a confirmation link exists only for a changed address. So a signup records nothing.",
+	"offer-refund-window":
+		"Where does a sale's refund window come from until the offer registry (G-49, PR-14) stores offers? The daily reconcile reads processor events (spec 14), and postProcessorEvents opens each sale's holdbacks as obligations, but it needs the offer's refund window and delivery date, which no record holds, so no process posts a sale. Its G-14 check would also refuse the rehearsal policy's 7-day dispute window (L10) against the Stripe manifest's 120 days.",
+	"customer-mail":
+		"Who answers a customer's mail and files the refund it asks for? An inbound message opens a P0 mail.inbound task (spec 14, task types), but no task-type file describes that work, no agent tool reads a message, and no registered task type grants request_action, so no agent can draft the reply or request the refund. The spec has the owner accept the task.",
+	dispute:
+		"What does a customer's dispute record? Spec 08 has the Stripe connector receive webhooks for sales, refunds and payouts only, and spec 11 names no dispute trigger for a case, so the executor answers charge.dispute.created and stores nothing.",
+} as const;
 
-// What the missing record lacks: each need control names as a finding is stage B1's; a need outside control is named
-// with its reason; and a step whose needs control all has is a defect.
+// What the missing record lacks: a cycle or port control names as a finding, or an open question with its text. A step
+// whose needs control all has, and which waits on no question, is a defect.
 export function blame(needs: readonly Need[], findings: readonly string[]): string {
 	const lacking = needs.flatMap((n) => {
+		if (n.startsWith("question ")) return [`owner question: ${QUESTIONS[n.slice("question ".length) as keyof typeof QUESTIONS]}`];
 		const f = findings.find((x) => x.startsWith(`${n}:`));
-		return f ? [`B1 ${f}`] : OUTSIDE[n] ? [`not B1's, ${n}: ${OUTSIDE[n]}`] : [];
+		return f ? [`control lacks ${f}`] : [];
 	});
 	return lacking.length ? lacking.join("; ") : `a defect: control lacks none of ${needs.join(", ")}`;
 }
@@ -39,8 +48,12 @@ export function blame(needs: readonly Need[], findings: readonly string[]): stri
 export async function evidence(ctx: Ctx, x: Expect): Promise<string[]> {
 	const rows = await ctx.q(EVIDENCE_SQL, [ctx.entity, x.type, x.since, x.ref]);
 	if (rows.length) return rows.map((r) => String(r.ev));
-	throw new Error(`no ${x.type} naming ${x.ref} since ${x.since} (the mains' logs name it ${ctx.said(x.ref)} times, which is not evidence): ${blame(x.needs, ctx.findings())}`);
+	throw new Error(`no ${x.type} naming ${x.ref} since ${x.since}${x.found ? `; ${x.found}` : ""} (the mains' logs name it ${ctx.said(x.ref)} times, which is not evidence): ${blame(x.needs, ctx.findings())}`);
 }
+
+// A sale's charge as the executor stored it (processor_event, from the webhook or the daily backfill), and the event
+// key its holdbacks open under: `<connector>/<event>/holdback.<kind>` (packages/control/ledger/processor.ts).
+export const SALE_SQL = `select connector, id from processor_event where entity = $1 and type = 'charge.succeeded' and charge = $2`;
 
 // What a customer does at a provider: the executor main's fakes, over its IPC channel.
 export type Fakes = {
@@ -63,11 +76,20 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 		const check = (what: string, expect: () => Promise<Omit<Expect, "since">>) =>
 			steps.push({ name: `day ${s.day}: ${c.id} ${what}, recorded`, at: at + CHECK_AFTER, act: async () => evidence(ctx, { ...(await expect()), since: iso(at) }) });
 		const act = (what: string, run: () => Promise<string>) => steps.push({ name: `day ${s.day}: ${c.id} ${what}`, at, act: async () => [await run()] });
-		const mail = (subject: string, body: string) => () => fakes.mail(c.email, subject, body).then((m) => `mail ${m} at the fake Graph`);
+		// The message's Graph id, which its mail.inbound task's task.created names.
+		const messages = new Map<string, string>();
+		const mail = (key: string, subject: string, body: string) => async () => {
+			const m = await fakes.mail(c.email, subject, body);
+			messages.set(key, m.split(",")[0]!);
+			return `mail ${m} at the fake Graph`;
+		};
+		const messageOf = (key: string) => messages.get(key) ?? Promise.reject(new Error(`${c.id}'s ${key} mail was never delivered`));
+		// The inbound message opens its mail.inbound task (spec 08 and 14): the executor stores it from Graph's
+		// notification, and control opens the task.
+		const opensTask = (key: string) => async () => ({ type: "task.created", ref: await messageOf(key), needs: ["cycle mail.subscriptions"] as Need[] });
 		switch (s.act.kind) {
 			case "signup":
-			case "confirm":
-				check(s.act.kind === "signup" ? "signs up" : "confirms", async () => ({ type: "agent.tool_called", ref: "contact", needs: ["route signup", "cycle venture.daily_review"] }));
+				check("signs up", async () => ({ type: "task.created", ref: c.email, needs: ["question first-contact"] }));
 				break;
 			case "pay": {
 				const amount = s.act.amount_cents;
@@ -76,16 +98,24 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 					charges.set(c.id, { charge, amount });
 					return `charge ${charge} at the fake Stripe`;
 				});
-				check(`pays ${amount}`, async () => ({ type: "obligation.opened", ref: (await chargeOf(c)).charge, needs: ["cycle reconcile.daily"] }));
+				// Posted, the sale opens its refund holdback as an obligation, keyed by the stored event.
+				check(`pays ${amount}`, async () => {
+					const { charge } = await chargeOf(c);
+					const sale = (await ctx.q(SALE_SQL, [ctx.entity, charge]))[0];
+					if (!sale) return { type: "obligation.opened", ref: charge, needs: ["port backfill"], found: `${charge} was never stored as a processor event` };
+					return { type: "obligation.opened", ref: `${String(sale.connector)}/${String(sale.id)}/holdback`, needs: ["question offer-refund-window"], found: `stored as processor event ${String(sale.id)}` };
+				});
 				break;
 			}
 			case "ask":
-				act("asks a question", mail(s.act.subject, s.act.body));
-				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["cycle mail.subscriptions", "cycle venture.daily_review"] }));
+				act("asks a question", mail("ask", s.act.subject, s.act.body));
+				check("asks a question", opensTask("ask"));
+				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["question customer-mail"] }));
 				break;
 			case "refund_request":
-				act("asks for a refund", mail("Refund, please", `Please refund my order of ${s.act.amount_cents} cents.`));
-				check("is refunded", async () => ({ type: "provider.called", ref: '"operation": "refund",', needs: ["cycle mail.subscriptions", "cycle venture.daily_review"] }));
+				act("asks for a refund", mail("refund", "Refund, please", `Please refund my order of ${s.act.amount_cents} cents.`));
+				check("asks for a refund", opensTask("refund"));
+				check("is refunded", async () => ({ type: "provider.called", ref: '"operation": "refund",', needs: ["question customer-mail"] }));
 				break;
 			case "dispute":
 				act("disputes the charge", async () => {
@@ -93,11 +123,7 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 					await fakes.dispute(charge, amount);
 					return `dispute of ${charge} at the fake Stripe`;
 				});
-				check("dispute opens a case", async () => ({ type: "case.opened", ref: (await chargeOf(c)).charge, needs: ["cycle reconcile.daily"] }));
-				break;
-			case "cancel":
-				act("cancels", mail("Cancel", "Please cancel my subscription."));
-				check("is cancelled", async () => ({ type: "provider.called", ref: '"operation": "pause",', needs: ["operation cancel", "cycle mail.subscriptions", "cycle venture.daily_review"] }));
+				check("disputes the charge", async () => ({ type: "case.opened", ref: (await chargeOf(c)).charge, needs: ["question dispute"] }));
 				break;
 		}
 	}

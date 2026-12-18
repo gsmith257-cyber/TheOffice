@@ -5,9 +5,31 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
-import type { BusinessId } from "../../core/ids.ts";
-import { dispatchPort } from "./runners.ts";
+import { readFileSync } from "node:fs";
+import { type BusinessId, newId } from "../../core/ids.ts";
+import { dispatchPort, venturesOf } from "./runners.ts";
 import { jobOf, runnerImage, world } from "./world.ts";
+
+test("PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it", async () => {
+	const template = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as { resources: { type: string; name: string }[] };
+	assert.equal(template.resources.find((r) => r.type === "Microsoft.App/jobs")?.name, "[concat('job-', toLower(last(split(parameters('ventures')[copyIndex()], '_'))))]");
+	// The template's expression as ARM evaluates it, on a business id in either case.
+	const arm = (b: string) => `job-${String(b.split("_").at(-1)).toLowerCase()}`;
+	const ids = [...Array.from({ length: 2000 }, () => newId("business")), "biz_00000000000000000000000000", "biz_7ZZZZZZZZZZZZZZZZZZZZZZZZZ"] as BusinessId[];
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const read = venturesOf({ pool: { query: async () => ({ rows: ids.map((business) => ({ business })) }) } as never, entity: "ent_a" as never, vm, gitlab: async () => ({ id: 1 }) });
+	const names = (await read()).map((v) => String(v.job.split("/").at(-1)));
+	assert.equal(names.length, ids.length);
+	for (const [i, name] of names.entries()) {
+		const b = ids[i] as BusinessId;
+		assert.equal(name, arm(b), `the template names ${b}'s job ${arm(b)}`);
+		assert.equal(name, arm(b.toLowerCase()), "the same from the id in lower case");
+		// Container Apps: lower-case letters, digits and hyphens, a letter first, a letter or digit last, no "--", under 32 characters.
+		assert.match(name, /^[a-z][a-z0-9-]*[a-z0-9]$/, name);
+		assert.ok(!name.includes("--") && name.length < 32, name);
+	}
+	assert.equal(new Set(names).size, ids.length, "no two businesses share a runner job");
+});
 
 type W = ReturnType<typeof world>;
 

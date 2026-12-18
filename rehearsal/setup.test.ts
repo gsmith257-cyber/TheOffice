@@ -14,8 +14,8 @@ test("policy.json is the launch policy with a 7-day dispute window, and nothing 
 	assert.deepEqual({ ...rehearsal, holdbacks: { ...rehearsal.holdbacks, dispute_days: launch.holdbacks.dispute_days } }, launch);
 });
 
-test("the customers sign up, pay, ask, request a refund, cancel and open one dispute, in day order", () => {
-	assert.deepEqual([...new Set(SCRIPT.map((s) => s.act.kind))].sort(), ["ask", "cancel", "confirm", "dispute", "pay", "refund_request", "signup"]);
+test("the customers sign up, pay, ask, request a refund and open one dispute, in day order", () => {
+	assert.deepEqual([...new Set(SCRIPT.map((s) => s.act.kind))].sort(), ["ask", "dispute", "pay", "refund_request", "signup"]);
 	assert.equal(SCRIPT.filter((s) => s.act.kind === "dispute").length, 1);
 	assert.deepEqual(SCRIPT.map((s) => s.day), [...SCRIPT.map((s) => s.day)].sort((a, b) => a - b));
 	for (const s of SCRIPT) assert.ok(customer(s.customer));

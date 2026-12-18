@@ -9,7 +9,7 @@ import { test } from "node:test";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { offsetClock } from "./clock.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
-import { blame, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, scriptSteps } from "./night.ts";
+import { blame, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, QUESTIONS, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
 import { advance, type Driver } from "./run.ts";
 
 const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
@@ -19,29 +19,30 @@ test("a step passes on its event-log row and fails without one, whatever the mai
 	const asked: unknown[][] = [];
 	const ctx: Ctx = { q: async (_sql, args) => (asked.push(args), rows), entity: "ent_a", findings: () => FINDINGS, said: () => 3 };
 	const x = { type: "obligation.opened", ref: "ch_a", since: "2027-01-04T00:30:00.000Z", needs: ["cycle reconcile.daily"] as const };
-	await assert.rejects(evidence(ctx, x), /no obligation\.opened naming ch_a .*name it 3 times, which is not evidence\): B1 cycle reconcile\.daily: no code runs/);
+	await assert.rejects(evidence(ctx, x), /no obligation\.opened naming ch_a .*name it 3 times, which is not evidence\): control lacks cycle reconcile\.daily: no code runs/);
 	rows.push({ ev: "accounting:7 evt_a" });
 	assert.deepEqual(await evidence(ctx, x), ["accounting:7 evt_a"]);
 	assert.deepEqual(asked[0], ["ent_a", "obligation.opened", "2027-01-04T00:30:00.000Z", "ch_a"]);
 });
 
-test("a failure names stage B1's finding, a need outside control, or a defect", () => {
-	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "B1 cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
-	assert.match(blame(["route signup", "cycle venture.daily_review"], FINDINGS), /^not B1's, route signup: no public route/);
+test("a failure names control's finding, the owner question the step waits on with its text, or a defect", () => {
+	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "control lacks cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
+	assert.equal(blame(["question dispute"], FINDINGS), `owner question: ${QUESTIONS.dispute}`);
 	assert.equal(blame(["cycle processor.backfill"], FINDINGS), "a defect: control lacks none of cycle processor.backfill");
 });
 
-test("the script acts on its day at the fakes and checks a day and ten hours later, on the charge the customer made", async () => {
+test("the script acts on its day at the fakes and checks a day and ten hours later, on the charge, its stored sale and the message", async () => {
 	const done: string[] = [];
 	const fakes = {
 		pay: async (n: number, order: string) => (done.push(`pay ${n} ${order}`), "ch_a"),
 		dispute: async (c: string) => done.push(`dispute ${c}`),
-		mail: async (from: string, subject: string) => (done.push(`mail ${from} ${subject}`), "msg-a"),
+		mail: async (from: string, subject: string) => (done.push(`mail ${from} ${subject}`), "msg-a, 1 notification"),
 	};
 	const seen: unknown[][] = [];
-	const ctx: Ctx = { q: async (_s, args) => (seen.push(args), [{ ev: "accounting:1 evt_b" }]), entity: "ent_a", findings: () => [], said: () => 0 };
+	const ctx: Ctx = { q: async (sql, args) => (seen.push(args), sql === SALE_SQL ? [{ connector: "con_a", id: "evt_s" }] : [{ ev: "accounting:1 evt_b" }]), entity: "ent_a", findings: () => [], said: () => 0 };
 	const steps = scriptSteps(ctx, fakes, (t) => new Date(t).toISOString(), [
 		{ day: 4, customer: "cus-a", act: { kind: "pay", amount_cents: 2900 } },
+		{ day: 5, customer: "cus-a", act: { kind: "ask", subject: "Where?", body: "Where is it?" } },
 		{ day: 7, customer: "cus-a", act: { kind: "dispute" } },
 	]);
 	assert.deepEqual(
@@ -49,19 +50,38 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 		[
 			["day 4: cus-a pays 2900", 96],
 			["day 4: cus-a pays 2900, recorded", 130],
+			["day 5: cus-a asks a question", 120],
+			["day 5: cus-a asks a question, recorded", 154],
+			["day 5: cus-a is answered, recorded", 154],
 			["day 7: cus-a disputes the charge", 168],
-			["day 7: cus-a dispute opens a case, recorded", 202],
+			["day 7: cus-a disputes the charge, recorded", 202],
 		],
 	);
 	for (const s of [...steps].sort((a, b) => a.at - b.at)) await s.act();
-	assert.deepEqual(done, ["pay 2900 ord-cus-a-4", "dispute ch_a"]);
+	assert.deepEqual(done, ["pay 2900 ord-cus-a-4", "mail ada@customers.example.com Where?", "dispute ch_a"]);
 	assert.deepEqual(
-		seen.map((a) => [a[1], a[2], a[3]]),
+		seen.map((a) => (a.length === 2 ? a : [a[1], a[2], a[3]])),
 		[
-			["obligation.opened", new Date(96 * HOUR).toISOString(), "ch_a"],
+			["ent_a", "ch_a"],
+			["obligation.opened", new Date(96 * HOUR).toISOString(), "con_a/evt_s/holdback"],
+			["task.created", new Date(120 * HOUR).toISOString(), "msg-a"],
+			["provider.called", new Date(120 * HOUR).toISOString(), '"operation": "draft.send"'],
 			["case.opened", new Date(168 * HOUR).toISOString(), "ch_a"],
 		],
 	);
+});
+
+test("a step that waits on an owner question fails with the question's text, and a sale never stored is a defect", async () => {
+	const ctx: Ctx = { q: async () => [], entity: "ent_a", findings: () => [], said: () => 0 };
+	const fakes = { pay: async () => "ch_a", dispute: async () => null, mail: async () => "msg-a" };
+	const steps = scriptSteps(ctx, fakes, (t) => new Date(t).toISOString(), [
+		{ day: 3, customer: "cus-a", act: { kind: "signup" } },
+		{ day: 4, customer: "cus-a", act: { kind: "pay", amount_cents: 2900 } },
+	]);
+	const step = (name: string) => steps.find((s) => s.name === name)!.act();
+	await assert.rejects(step("day 3: cus-a signs up, recorded"), (e: Error) => e.message.endsWith(`owner question: ${QUESTIONS["first-contact"]}`));
+	await step("day 4: cus-a pays 2900");
+	await assert.rejects(step("day 4: cus-a pays 2900, recorded"), /ch_a was never stored as a processor event .*a defect: control lacks none of port backfill/);
 });
 
 test("every cycle on time: completed runs are the evidence and a missed run fails the step", () => {
