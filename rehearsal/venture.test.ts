@@ -15,7 +15,7 @@ test("agents: the Research lead's session gets its script after the briefing, ra
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "research.ranking", body: { week: "2027-01-18", ranking: [idea], registrations: [], archived: [] } } },
 	]);
-	const other = { task: "tsk_b", task_type: "gm.daily_review", prompt };
+	const other = { task: "tsk_b", task_type: "ceo.review_manager", prompt };
 	assert.equal(scripted(other), other, "a task type with no script runs as control asked");
 });
 
