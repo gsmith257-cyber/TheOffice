@@ -11,7 +11,7 @@
 | `contact.ts` | `contactChange`: G-23's contact change. It registers the apply of `customer.change_contact` with authority and answers the confirmation route. Kept apart from `server.ts`, so the tool server loads without a connector package |
 | `contact.db.test.ts` | the contact change through the tools, on Postgres |
 | `claim.db.test.ts`, `delivery.db.test.ts`, `hold.db.test.ts` | `propose_claim`, QA's release check and the GM's provisioning plan, and a hold's release through `decide`, on Postgres |
-| `mutations.ts` | plants 18 defects, one at a time in a copy: 10 in the contact change, 2 in `propose_claim`, 4 in QA's release check and the GM's provisioning plan, and 2 in a hold's release. It fails unless this package's database tests catch each, after the unmutated copy passes |
+| `mutations.ts` | plants 26 defects, one at a time in a copy: 10 in the contact change, 4 in `propose_claim`, 4 in QA's release check and the GM's provisioning plan, 6 in the agent tools' list, schemas and descriptions and in the record kinds `submit` takes, and 2 in a hold's release. It fails unless this package's database tests catch each, after the unmutated copy passes |
 
 `control`'s main gives the tool server its delivery route, for QA's release check, and its provisioning route, for the GM's plan.
 
