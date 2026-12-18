@@ -30,6 +30,7 @@ import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { credentialProblem } from "./credential.ts";
 import type { Vault } from "./vault.ts";
+import { RUNNER_PROVIDER } from "./infra/runners.ts";
 
 export type Config = {
 	pool: pg.Pool;
@@ -128,6 +129,14 @@ function within(c: pg.PoolClient): pg.Pool {
 	return { query, connect: async () => ({ query, release: () => undefined }) } as unknown as pg.Pool;
 }
 
+// The live connectors the executor does not load, by provider, with why. A venture's runner connector only holds its
+// runner token in the business's vault scope, for its Container Apps job. The runner poll reads these rows itself
+// (infra/runners.ts venturesOf). It registers through the internal GitLab, a company tool, and its job is an Azure
+// resource, so no call goes through it: it has no operation, egress host or effects feed for a manifest to name.
+export const NOT_LOADED: Readonly<Record<string, string>> = {
+	[RUNNER_PROVIDER]: "a venture's runner token, read by the runner poll and its Container Apps job, with no call of its own",
+};
+
 export function executor(cfg: Config) {
 	const { pool, entity, clock } = cfg;
 	const live = new Map<ConnectorId, Live>();
@@ -136,7 +145,8 @@ export function executor(cfg: Config) {
 	// G-24: load only live connectors whose manifest is valid and may be live here, with credentials for this
 	// environment (G-26). The rest are refused, each with its reasons.
 	async function load(): Promise<{ loaded: ConnectorId[]; refused: { connector: ConnectorId; problems: string[] }[] }> {
-		const rows = (await pool.query("select c.id, c.business, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' order by c.id", [entity])).rows;
+		const sql = "select c.id, c.business, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' and c.provider <> all($2) order by c.id";
+		const rows = (await pool.query(sql, [entity, Object.keys(NOT_LOADED)])).rows;
 		const refused: { connector: ConnectorId; problems: string[] }[] = [];
 		live.clear();
 		for (const r of rows) {

@@ -13,7 +13,7 @@ The company's own GitLab, reachable only inside the company network, as [the int
 | Key Vault `kv-gitlab-<hash>` | the secrets file and the TLS key and certificate. RBAC only, purge protection on, and only the tools subnet reaches it. |
 | two role assignments | the VM's identity gets Storage Blob Data Contributor on the backup container and Key Vault Secrets Officer on the vault. |
 | Container Apps environment `cae-runners` | internal, in the runner subnet, Consumption profile. |
-| job `job-<business>` per venture | GitLab Runner with the shell executor. A manual trigger, one replica, no retry, an hour's timeout, the venture's runner token as its one secret, and no identity. `gitlab-runner run-single` takes one CI job and exits. The container runs the image's own entrypoint with those args, with no command or init container, and the template grants no role on the job or on the resource group above it (PR-12e's `checkRunnerJob`). |
+| job `job-<ulid>` per venture, `<ulid>` the business id's ULID in lower case, so the name fits Container Apps' 32 characters | GitLab Runner with the shell executor. A manual trigger, one replica, no retry, an hour's timeout, the venture's runner token as its one secret, and no identity. `gitlab-runner run-single` takes one CI job and exits. The container runs the image's own entrypoint with those args, with no command or init container, and the template grants no role on the job or on the resource group above it (PR-12e's `checkRunnerJob`). |
 | NAT gateway `nat-upgrade-egress` and its address | exist only while `upgradeEgress` is true. |
 
 ## Why these choices

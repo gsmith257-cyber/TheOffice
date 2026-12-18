@@ -26,7 +26,7 @@
 		"ventures": {
 			"type": "array",
 			"defaultValue": [],
-			"metadata": { "description": "Each venture that ships software, by its business id in lower case. Each gets one runner job, job-<id>." }
+			"metadata": { "description": "Each venture that ships software, by its business id. Each gets one runner job, job- and the id's ULID in lower case (packages/executor/infra/runners.ts runnerJob)." }
 		},
 		"runnerTokens": {
 			"type": "secureObject",
@@ -283,7 +283,7 @@
 		{
 			"type": "Microsoft.App/jobs",
 			"apiVersion": "2024-03-01",
-			"name": "[concat('job-', parameters('ventures')[copyIndex()])]",
+			"name": "[concat('job-', toLower(last(split(parameters('ventures')[copyIndex()], '_'))))]",
 			"location": "[parameters('location')]",
 			"copy": { "name": "runnerJobs", "count": "[length(parameters('ventures'))]" },
 			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments', 'cae-runners')]"],

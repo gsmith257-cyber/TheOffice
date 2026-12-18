@@ -10,12 +10,14 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
-import { type LegalEntityId, newId } from "../core/ids.ts";
+import { type BusinessId, type LegalEntityId, newId } from "../core/ids.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
 import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { withInboundWrites } from "./entry.ts";
+import { run as auditRun } from "../audit/job.ts";
+import { runnerJob } from "./infra/runners.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
@@ -226,11 +228,11 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 		delete process.env.AZURE_CLIENT_ID;
 		delete process.env.IDENTITY_ENDPOINT;
 	}
-	const of = (b: string) => sent.filter((l) => l.toLowerCase().includes(b.toLowerCase()));
+	const of = (b: string) => sent.filter((l) => l.toLowerCase().includes(b.toLowerCase()) || l.includes(`/jobs/${runnerJob(b as BusinessId)}/`));
 	assert.deepEqual(of(quiet), [], "a business whose runner connector is not live is not polled");
 	// Its project, read once by its path; its pending and running CI jobs; its runner job's executions, beside the VM.
 	const project = `GET /api/v4/projects/ventures%2F${polled.toLowerCase()}`;
-	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/job-${polled}/executions`].sort());
+	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/${runnerJob(polled as BusinessId)}/executions`].sort());
 });
 
 test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
@@ -319,6 +321,62 @@ test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX
 		assert.deepEqual(seen, [], "without the tenant and app id nothing is sent");
 	} finally {
 		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+test("G-71: two scheduled effects reads a day apart, then a reconcile, list and judge a mail sent in the seconds between the two reads' last days", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture G')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// Sent two seconds after the first read: before the start of a second read of only its last day.
+	const sentAt = new Date(T0 + 2_000).toISOString();
+	const fetchFn = (async (input: string | URL | globalThis.Request) => {
+		const url = new URL(String(input));
+		const f = /^sentDateTime ge (\S+) and sentDateTime lt (\S+)$/.exec(url.searchParams.get("$filter") ?? "");
+		const value = f && Date.parse(String(f[1])) <= Date.parse(sentAt) && Date.parse(sentAt) < Date.parse(String(f[2])) ? [{ id: "msg-g", sentDateTime: sentAt }] : [];
+		const answer = url.host === "login.microsoftonline.com" ? { token_type: "Bearer", expires_in: 3599, access_token: "tok-a" } : { value };
+		return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
+	}) as typeof fetch;
+	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+	let t = T0;
+	const timers: { ms: number; f: () => void }[] = [];
+	const c: MainClock = { now: () => t, sleep: async () => {}, every: (ms: number, f: () => void) => (timers.push({ ms, f }), () => undefined) };
+	const x = await startExecutor({ ...envOf(ent, path), M365_MAILBOX: "support@g.example.com", M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a" }, { clock: c, fetchFn, adapters });
+	const reads = async () => Number((await s.admin.query("select count(*) as n from event where entity = $1 and type = 'effects.read'", [ent])).rows[0].n);
+	const fire = async (at: number, n: number) => {
+		t = at;
+		for (const k of timers) if (k.ms === 86_400_000) k.f();
+		for (let i = 0; i < 200 && (await reads()) < n; i++) await new Promise((r) => setTimeout(r, 25));
+		assert.equal(await reads(), n, `scheduled read ${n} was stored`);
+	};
+	try {
+		assert.equal(timers.filter((k) => k.ms === 86_400_000).length, 1, "the read is scheduled once every audit.reconcile_interval_hours");
+		await fire(T0, 1);
+		// A day and five seconds on: each scheduled read starts when its timer fires.
+		await fire(T0 + 86_400_000 + 5_000, 2);
+	} finally {
+		await x.stop();
+	}
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString() });
+	try {
+		const out = (await auditRun("reconcile", { db: audit, store: {} as never, entity: ent, policy: { reconcile_interval_hours: 24 } as never, now: new Date(T0 + 86_400_000 + 60_000) })) as { type: string; connector?: string; ref?: string }[];
+		assert.deepEqual(
+			out.filter((e) => e.connector === connector).map((e) => [e.type, e.ref]),
+			[["effect.unexplained", "message:msg-g"]],
+			`the reconcile lists the mail and judges it, with no gap:\n${JSON.stringify(out)}`,
+		);
+	} finally {
+		await audit.end();
 	}
 });
 
