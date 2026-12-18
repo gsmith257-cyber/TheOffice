@@ -14,6 +14,7 @@ import type { LegalEntityId } from "../../packages/core/ids.ts";
 import { gitlab } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
 import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
+import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
 import { approvedBody } from "../../packages/connectors/m365-mail/store.ts";
 import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
@@ -24,7 +25,7 @@ import type { Adapter, Request, Transport } from "../../packages/executor/connec
 import { FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
-import { type ExecutorEnv, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { type ExecutorEnv, NOTIFY_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { executorClock, offsetClock } from "../clock.ts";
 import { fakeFetch } from "../fetch.ts";
 import { DISPUTE_DAYS } from "../policy.ts";
@@ -37,9 +38,26 @@ const requests = need("REHEARSAL_REQUESTS");
 const mailbox = e.M365_MAILBOX ?? "";
 // The fakes' own tokens. Each is a fake's, not a provider's, and none leaves this process.
 const GRAPH_TOKEN = "graph-token-rehearsal";
+const SCAN_TOKEN = "graph-scan-token-rehearsal";
 const stripe = new FakeStripe("webhook-secret-rehearsal", c.nowMs);
 const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
-const entra: Transport = { send: async () => ({ token_type: "Bearer", expires_in: 3599, access_token: GRAPH_TOKEN }) };
+// Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
+// the tenant's directory.
+const entra: Transport = { send: async (r: Request) => ({ token_type: "Bearer", expires_in: 3599, access_token: r.body?.client_id === e.M365_SCAN_CLIENT_ID ? SCAN_TOKEN : GRAPH_TOKEN }) };
+// Graph: mail goes to FakeGraph. The weekly isolation test (G-27) reads one page of the business's inbox with the
+// business app's token, which lists nothing here, and FakeGraph denies that token every other mailbox. The directory
+// the scan reads is a tenant set up by the runbook: Graph's own service principal, with no application permission
+// assigned on it, and no role-assignable group or Entra role, so every other read of it lists nothing.
+const MAIL_PATHS = /^\/v1\.0\/(users|subscriptions)(\/|$)/;
+const INBOX_READ = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/inbox\/messages$/;
+const directory = (r: Request): unknown => (r.path === "/v1.0/servicePrincipals" && r.query.$filter === `appId eq '${GRAPH_APP_ID}'` ? { value: [{ id: "sp-graph-rehearsal", appRoles: [] }] } : { value: [] });
+const graphHost: Transport = {
+	send: async (r: Request) => {
+		const box = INBOX_READ.exec(r.path)?.[1];
+		if (box !== undefined && r.credential === GRAPH_TOKEN && decodeURIComponent(box) === mailbox) return { value: [] };
+		return MAIL_PATHS.test(r.path) ? graph.send(r) : directory(r);
+	},
+};
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One ARM host: Container Apps' paths go to its fake, the rest to compute's.
@@ -57,6 +75,10 @@ const env: ExecutorEnv = {
 	...(mailbox ? { M365_MAILBOX: mailbox } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 	...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
+	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
+	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
+	...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
+	...(e.M365_OUTSIDE ? { M365_OUTSIDE: e.M365_OUTSIDE.split(",").filter(Boolean) } : {}),
 };
 
 // The repository's Microsoft 365 manifest is for production; the night's is for development, its recovery check done.
@@ -72,7 +94,7 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graph, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal") }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs),
+		fetchFn: fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal") }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs),
 		transports: { "gitlab.office.internal": new FakeGitLab({ automationToken: "gitlab-token-rehearsal" }), "management.azure.com": arm },
 		adapters: (b) => {
 			const body = approvedBody(b.pool);
@@ -91,10 +113,17 @@ try {
 		pay: async (a) => stripe.pay(Number(a.amount_cents), "US", a.order === null ? null : String(a.order)).charge,
 		dispute: async (a) => stripe.delivery("charge.dispute.created", { object: "dispute", charge: String(a.charge), amount: Number(a.amount_cents), status: "needs_response" }).body,
 		customer: async (a) => stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }).body,
+		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
+		// host, as Graph does, with the subscription's clientState. The host answers and then runs the delta round.
 		mail: async (a) => {
 			const id = `msg-${++mails}-rehearsal`;
 			graph.deliver(mailbox, { id, internetMessageId: `<${id}@customers.example.com>`, from: String(a.from), subject: String(a.subject), body: String(a.body), receivedDateTime: c.now() });
-			return id;
+			const subs = [...graph.subscriptions].filter(([, s]) => s.resource.includes(mailbox));
+			for (const [subscriptionId, s] of subs) {
+				const r = await fetch(`${x.url}${NOTIFY_PATH}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: [{ subscriptionId, clientState: s.clientState, changeType: "created", resource: s.resource }] }) });
+				if (r.status !== 202) throw new Error(`the executor's host answered ${r.status} to Graph's notification`);
+			}
+			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
 		},
 	});
 	const quit = () => void x.stop().then(() => process.exit(0));

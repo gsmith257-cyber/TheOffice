@@ -28,14 +28,23 @@ const keys: ControlKeys = {
 	unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
 };
 
+// The night jumps its clock up to an hour at a time (run.ts maxJump), and lands on every planned time except those of a
+// minute cadence. runners.dispatch's spec cadence is every minute with a 5-minute deadline, so each jump would miss it.
+// Here it runs hourly with a 90-minute deadline, longer than the largest jump, so each run starts within the jump after
+// its planned time and completes before the clock moves on. audit.segment's spec cadence is every 15 minutes, but the
+// night runs the audit job's segments as a cron every 6 hours (run.ts), so control expects one every 6 hours, with a
+// deadline 30 minutes longer: any 6-hour window holds one cron run. control's start line names both overrides.
+const CADENCE = { "runners.dispatch": { everyMinutes: 60, deadlineMinutes: 90 }, "audit.segment": { everyMinutes: 360, deadlineMinutes: 390 } } as const;
+
 try {
 	const control = await startControl(env, {
 		clock: loopClock(offsetClock(need("OFFICE_CLOCK_FILE"))),
 		keys,
+		cadence: CADENCE,
 		ports: executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch),
 		log: (line) => process.stderr.write(`${line}\n`),
 	});
-	console.log(JSON.stringify({ type: "control.started", url: control.url, findings: control.findings }));
+	console.log(JSON.stringify({ type: "control.started", url: control.url, findings: control.findings, cadence: CADENCE }));
 	answer({ settled: async () => (await control.settled(), true) });
 	const stop = () => void control.stop().then(() => process.exit(0));
 	process.once("SIGTERM", stop);

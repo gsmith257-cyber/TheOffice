@@ -169,6 +169,9 @@ const TZ = "America/Denver";
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
 const MAILBOX = "support@venture.example.com";
+// The weekly isolation test's inputs (G-27, packages/executor/main.ts): the scan app, a mailbox of another business and
+// one outside every business, which the venture's app must be denied, and a scope change a day before the night.
+const ISOLATION = (now: number) => ({ M365_SCAN_CLIENT_ID: "scan-rehearsal", M365_DENY: "support@other-venture.example.com", M365_OUTSIDE: "owner@owner.example.com", M365_SCOPE_CHANGED_AT: iso(now - DAY) });
 const NIGHT_DAYS = 21;
 
 // One night, from a fresh cluster to the report. Returns the exit code: 0 for a green night.
@@ -222,7 +225,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		await admin.query("insert into entity values ($1, 'Rehearsal LLC')", [entity]);
 		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [newId("policy_version"), entity, POLICY]);
 		const role: Record<string, RoleId> = {};
-		for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead"]) {
+		// Every role an entity cycle's task goes to (control/loop/main.ts agents): the research lead's weekly review and the
+		// independent reviewer's monthly scoring open nothing without theirs, and the watchdog records them missed.
+		for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead", "independent_reviewer"]) {
 			role[t] = newId("role") as RoleId;
 			await admin.query("insert into role values ($1, null, $2)", [role[t], t]);
 		}
@@ -255,6 +260,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
 				entry(connector.mail, "m365-mail/client-secret", secret()),
+				entry("executor", "m365/scan-client-secret", secret()),
 			]),
 		);
 		const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
@@ -268,7 +274,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()) },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 		};
@@ -469,6 +475,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		];
 		const names = new Set(schedule.filter((s) => s.name.startsWith("drill ")).map((s) => s.name));
 		steps.push(...(await runSteps(d, schedule)).filter((s) => !names.has(s.name)));
+		// The night's event log by type and by task type, beside the mains' logs, so a reader can check a verdict.
+		const counts = await q("select type, count(*)::int as n from event where entity = $1 group by 1 order by 1", [entity]);
+		const tasks = await q("select tt.name, t.state, count(*)::int as n from task t join task_type tt on tt.id = t.task_type group by 1, 2 order by 1, 2", []);
+		writeFileSync(join(logs, "events.tsv"), [...counts.map((r) => `event\t${String(r.type)}\t${String(r.n)}`), ...tasks.map((r) => `task\t${String(r.name)}\t${String(r.state)}\t${String(r.n)}`)].join("\n") + "\n");
 		await stopMains();
 	} catch (err) {
 		steps.push({ name: "the night could not start", verdict: "fail", virtual_at: clock.now(), wall_ms: 0, evidence: [], failures: [(err as Error).message] });
