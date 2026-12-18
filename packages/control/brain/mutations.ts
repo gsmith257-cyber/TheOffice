@@ -9,6 +9,10 @@ import { caught, type Failure, failsSuite, failure, judged } from "../../core/mu
 type Plant = { name: string; file: string; from: string; to: string; test: string };
 const CYCLES = "packages/control/brain/cycles.ts";
 const CYCLES_TEST = "packages/control/brain/cycles.db.test.ts";
+const BRAIN_UNIT = "packages/control/brain/brain.unit.test.ts";
+const CLAIM = "packages/control/brain/claim.ts";
+const REPO = "packages/control/brain/repo.ts";
+const WORKER = "packages/control/brain/worker.ts";
 const PLANTS: readonly Plant[] = [
 	{ name: "sample the oldest claims, not the most retrieved", file: CYCLES, from: "group by claim order by sum(retrievals) desc, claim", to: "group by claim order by claim", test: CYCLES_TEST },
 	{ name: "bundle without the latest commit", file: CYCLES, from: "x.name.endsWith(`-${b.commit}.bundle`)", to: "x.name.startsWith(prefixOf(cfg.entity))", test: CYCLES_TEST },
@@ -20,6 +24,22 @@ const PLANTS: readonly Plant[] = [
 	{ name: "the runner starts a round for every tick a clock jump fires", file: "packages/runner/main.ts", from: "\t\tif (t - last < pollMs) return;\n", to: "", test: "packages/runner/main.db.test.ts" },
 	{ name: "PR-17: the runner reads its plan usage from the signed policy version", file: "packages/runner/main.ts", from: "{ ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps }", to: "{ ...(await pool.query(\"select document from policy_version where entity = $1 order by version desc limit 1\", [env.ENTITY])).rows[0]?.document.plan_usage, p0_reserved_bps: undefined as unknown as number }", test: "packages/runner/main.db.test.ts" },
 	{ name: "the runner claims a task a run already took", file: "packages/runner/main.ts", from: 'if ((await lock.query("select from agent_run where task = $1", [req.task])).rowCount) return null;', to: "", test: "packages/runner/main.db.test.ts" },
+	// PR-17 C2: the claim rules, the repository's compare-and-swap, bundle and restore, and the worker's token.
+	{ name: "claim: a venture's role reads another venture's scope", file: CLAIM, from: '(of === "own" && s.kind === "venture" && r.business === s.business)', to: '(of === "own" && s.kind === "venture")', test: BRAIN_UNIT },
+	{ name: "claim: a GM verifies a worker claim of another business", file: CLAIM, from: '(of === "author" && author !== undefined && r.business !== null && author.business === r.business)', to: '(of === "author" && author !== undefined && r.business !== null)', test: BRAIN_UNIT },
+	{ name: "claim: a venture's worker holds a department's grant", file: CLAIM, from: '(of === "none" && r.business === null)', to: '(of === "none")', test: BRAIN_UNIT },
+	{ name: "claim: control's monthly sweep may not contest a superseded claim", file: CLAIM, from: 'contest: { from: ["verified"], to: "contested", by: ["verifier", "control"] },', to: 'contest: { from: ["verified"], to: "contested", by: ["verifier"] },', test: CYCLES_TEST },
+	{ name: "claim: a role may expire a claim", file: CLAIM, from: 'expire: { from: ["verified"], to: "expired", by: ["control"] },', to: 'expire: { from: ["verified"], to: "expired", by: ["verifier", "control"] },', test: "packages/control/brain/brain.db.test.ts" },
+	{ name: "claim: review_by may fall past its kind's window", file: CLAIM, from: "c.review_by > from && c.review_by <= addDays(from, KIND_WINDOW_DAYS[c.kind])", to: "c.review_by > from", test: BRAIN_UNIT },
+	{ name: "claim: the pre-commit scan misses a card number", file: CLAIM, from: 'RULES.filter((r) => redact(text, "store", [r]) !== text)', to: 'RULES.filter((r) => r.name !== "card-number" && redact(text, "store", [r]) !== text)', test: BRAIN_UNIT },
+	{ name: "claim: a verified claim need not name its verifier", file: CLAIM, from: "if (reviewed !== (", to: "if (false && reviewed !== (", test: BRAIN_UNIT },
+	{ name: "repo: a write moves the branch without its compare-and-swap", file: REPO, from: '["update-ref", BRANCH, commit, parent ?? "0000000000000000000000000000000000000000"]', to: '["update-ref", BRANCH, commit]', test: "packages/control/brain/brain.db.test.ts" },
+	{ name: "repo: a bundle names its ref, not its commit", file: REPO, from: '.out.trim().split(" ")[0] ?? ""', to: '.out.trim().split(" ")[1] ?? ""', test: CYCLES_TEST },
+	{ name: "repo: a restore leaves the branch unset", file: REPO, from: "file, `${BRANCH}:${BRANCH}`]", to: "file, BRANCH]", test: CYCLES_TEST },
+	{ name: "worker: control sends the worker no token", file: WORKER, from: "...(token ? { authorization: `Bearer ${await token()}` } : {})", to: "...{}", test: BRAIN_UNIT },
+	{ name: "worker: control keeps the worker's token past its expiry", file: WORKER, from: "if (cached && now() < cached.until) return cached.token;", to: "if (cached) return cached.token;", test: BRAIN_UNIT },
+	{ name: "worker: control keeps the token until it expires, not five minutes before", file: WORKER, from: "until: expires - 300_000", to: "until: expires", test: BRAIN_UNIT },
+	{ name: "worker: the identity endpoint is asked without its header", file: WORKER, from: '{ headers: { "X-IDENTITY-HEADER": header } }', to: "{ headers: {} }", test: BRAIN_UNIT },
 ];
 
 // A child `node --test` that inherits NODE_TEST_CONTEXT reports to a parent runner that is not there, runs nothing and
