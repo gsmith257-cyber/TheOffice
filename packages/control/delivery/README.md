@@ -22,7 +22,7 @@
 
 Status: [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires all three in the running control process:
 
-- QA's `decide` with a `revision` calls `checkPreview`, through control's agent tools ([the tools README](../tools/README.md)).
+- QA's `decide` with a `revision` calls `checkPreview`, through control's agent tools ([the tools README](../tools/README.md)), on the call's own transaction: the check and its tickets commit with the call's `agent.tool_called` row, or not at all.
 - The `synthetic.hourly` cycle runs `hourly` when `SITES_DOMAIN` is set, against `https://<app>.<SITES_DOMAIN>`. Without it the cycle is not scheduled. A failed check rolls the release back through the executor's `/rollback` route and files the `rollbackTickets`.
 - `releaseDispatch` runs on control's minute tick. It reserves and issues each approved `deploy.release` and sends the capability to the executor's `/execute`. A tick that finds the last dispatch still running does not start another.
 

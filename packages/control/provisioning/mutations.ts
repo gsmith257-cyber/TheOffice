@@ -15,6 +15,7 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path from the repository root.
 type Mutation = { name: string; file: string; from: string; to: string };
 const CONTROL = "packages/control/provisioning/provisioning.ts";
+const SERVER = "packages/control/tools/server.ts";
 const PLAN = "packages/core/provisioning/plan.ts";
 const SUBS = "packages/core/provisioning/subscription.ts";
 
@@ -91,7 +92,12 @@ const all: Mutation[] = [
 	{ name: "teardown leaves an open owner exception in the batch", file: CONTROL, from: 'if (!(await c.query("update owner_exception set cleared_at = $2 where id = $1 and cleared_at is null", [s.owner_exception, r.at])).rowCount) continue;', to: "continue;" },
 	{ name: "teardown never sees a purchase decided since its last run", file: CONTROL, from: "\t\tawait advance({ plan: r.plan, at: r.at });\n\t\tconst waiting", to: "\t\tconst waiting" },
 	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
-	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business))) return refuse("not_accountable");', to: "" },
+	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business, q))) return refuse("not_accountable");', to: "" },
+	// PR-17 E: the GM's plan through submit lands in the call's transaction, after its agent.tool_called row, or not at
+	// all, and reads only on the call's connection (G-70).
+	{ name: "a plan through submit commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept({ by: run.role, plan: rec.plan, at }, db);", to: "const early = await provisioning.accept({ by: run.role, plan: rec.plan, at });\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "a plan in a call commits on a connection of its own", file: CONTROL, from: "const c = db ?? (await pool.connect());", to: "db = undefined;\n\t\tconst c = await pool.connect();" },
+	{ name: "a plan in a call reads its roles through the pool", file: CONTROL, from: "const q = db ?? pool;", to: "const q = pool;" },
 	{ name: "a retried accept stores a second plan", file: CONTROL, from: 'if (stored) return stored.same ? { ok: true, value: stored.id } : refuse("label_taken");', to: 'if (stored && !stored.same) return refuse("label_taken");' },
 	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: 'if (stored) return stored.same ? { ok: true, value: stored.id } : refuse("label_taken");', to: "if (stored) return { ok: true, value: stored.id };" },
 	{ name: "any role starts a step", file: CONTROL, from: 'if (by !== s.owner_role) return refuse("not_accountable");\n\t\treturn { ok: true, value: { p, s, def } };', to: "return { ok: true, value: { p, s, def } };" },

@@ -72,13 +72,15 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 	// green, and its release.previewed event names this revision, <app>--<the commit's first 12 digits>. The database
 	// refuses the same rows. Each finding becomes a ticket by its severity, filed by QA, or keeps the open ticket a check
 	// of an earlier commit filed for the same rule and place, or the won't-fix ticket the GM closed it with, until the
-	// finding's severity rises.
-	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
+	// finding's severity rises. On a caller's open transaction, such as a tool call's (G-70: after its agent.tool_called
+	// row), the check runs in a savepoint on its connection and commits with the caller's rows, or not at all.
+	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }, db?: pg.PoolClient): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
 		if (x.findings.some(badFinding)) return { ok: false, reason: "bad_finding", message: `a finding names its rule, place and summary, and a severity of ${Object.keys(FINDING_SEVERITY).join(", ")}` };
-		const c = await pool.connect();
-		const refused = async (r: Refusal) => (await c.query("rollback"), r);
+		const c = db ?? (await pool.connect());
+		const [open, keep, undo] = db ? ["savepoint preview_check", "release savepoint preview_check", "rollback to savepoint preview_check"] : ["begin", "commit", "rollback"];
+		const refused = async (r: Refusal) => (await c.query(undo), r);
 		try {
-			await c.query("begin");
+			await c.query(open);
 			const role = (await c.query("select r.name, r.business, b.entity from role r left join business b on b.id = $2 where r.id = $1", [x.by, x.business])).rows[0];
 			if (!role || role.name !== "qa" || role.business !== x.business || role.entity !== x.entity) return await refused({ ok: false, reason: "not_qa", message: "a QA worker of the venture records its release check" });
 			const previewed = await c.query(
@@ -109,13 +111,13 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 				if (!filed.ok) return await refused(filed);
 				tickets.push(filed.ticket);
 			}
-			await c.query("commit");
+			await c.query(keep);
 			return { ok: true, preview_check: id, tickets };
 		} catch (e) {
-			await c.query("rollback").catch(() => {});
+			await c.query(undo).catch(() => {});
 			throw e;
 		} finally {
-			c.release();
+			if (!db) (c as pg.PoolClient).release();
 		}
 	}
 

@@ -47,6 +47,9 @@ const all: Mutation[] = [
 	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },
 	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at })", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at })" },
 	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
+	// PR-17 E: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
+	{ name: "d5: a release check commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await delivery.checkPreview(check, db);", to: "const early = await delivery.checkPreview(check);\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "d6: a release check in a call commits on a connection of its own", file: "control/delivery/release.ts", from: "const c = db ?? (await pool.connect());", to: "db = undefined;\n\t\tconst c = await pool.connect();" },
 	// PR-17: `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
 	// PR-17 C2: the tool list an agent's MCP client reads, and the one control's /tool checks a call's name against.
 	{ name: "t1: a tool outside the agent tools passes as one", file: TOOLS, from: "v is ToolName => TOOL_NAMES.includes(v as ToolName);", to: 'v is ToolName => typeof v === "string";' },

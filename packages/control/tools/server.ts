@@ -44,7 +44,7 @@ const MAX_BODY = 100_000;
 // docs/spec/16-objectives-and-delivery.md#releases), for its own venture only.
 // provisioning: the GM files its venture's launch provisioning plan with `submit` (provisioning.accept,
 // docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
-// Each of these commits in its own transaction before the call's, which records its answer.
+// Each of these writes on the call's own connection, after its agent.tool_called row, and commits with the call.
 export type DeliveryTools = { checkPreview: Releases["checkPreview"] };
 export function toolServer(cfg: {
 	pool: pg.Pool;
@@ -58,8 +58,6 @@ export function toolServer(cfg: {
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
-	// An answer already given, recorded by the call's transaction.
-	const answered = (answer: Answer): Effect => async () => answer;
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -174,14 +172,19 @@ export function toolServer(cfg: {
 				// A follow-up takes a typed action, which accountability parses and checks as its own act does: a comment is
 				// refused as not_an_action and records nothing.
 				const followups = cfg.accountability;
-				// A release check names the preview revision it explored, not a request. checkPreview checks the role.
+				// A release check names the preview revision it explored, not a request. checkPreview checks the role, and
+				// records the check and its tickets on the call's connection, after the agent.tool_called row (G-70).
 				if (typeof i.revision === "string") {
-					if (!cfg.delivery) return refuse("unavailable", "control serves no release checks here");
+					const delivery = cfg.delivery;
+					if (!delivery) return refuse("unavailable", "control serves no release checks here");
 					const business = await businessOf(run.role);
 					if (!business) return refuse("not_venture_role", "a release check comes from a venture's QA");
 					if (typeof i.commit !== "string" || (i.decision !== "pass" && i.decision !== "fail")) return refuse("bad_input", "a release check names its revision, commit and a decision of pass or fail");
-					const r = await cfg.delivery.checkPreview({ entity: run.entity, business, commit: i.commit, revision: i.revision, by: run.role, passed: i.decision === "pass", findings: Array.isArray(i.findings) ? i.findings : [], at });
-					return r.ok ? answered({ ok: true, result: { preview_check: r.preview_check, tickets: r.tickets } }) : refuse(r.reason, `control refused the check: ${r.message}`);
+					const check = { entity: run.entity, business, commit: i.commit, revision: i.revision, by: run.role, passed: i.decision === "pass", findings: Array.isArray(i.findings) ? i.findings : [], at };
+					return async (db) => {
+						const r = await delivery.checkPreview(check, db);
+						return r.ok ? { ok: true, result: { preview_check: r.preview_check, tickets: r.tickets } } : refuse(r.reason, `control refused the check: ${r.message}`);
+					};
 				}
 				if (typeof i.request === "string" && i.request.startsWith("fup_")) {
 					if (!followups) return refuse("unavailable", "control serves no follow-ups here");
@@ -223,11 +226,15 @@ export function toolServer(cfg: {
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
 				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
-				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself.
+				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself, and stores the plan,
+				// its steps and its owner exceptions on the call's connection, after the agent.tool_called row (G-70).
 				if (rec.kind === "provisioning.plan") {
-					if (!cfg.provisioning) return refuse("unavailable", "control serves no provisioning plans here");
-					const r = await cfg.provisioning.accept({ by: run.role, plan: rec.plan, at });
-					return r.ok ? answered({ ok: true, result: r.value }) : refuse(r.reason, `control refused the plan: ${[...(r.problems ?? []).map((p) => p.code), ...(r.errors ?? [])].join(", ") || r.reason}`);
+					const provisioning = cfg.provisioning;
+					if (!provisioning) return refuse("unavailable", "control serves no provisioning plans here");
+					return async (db) => {
+						const r = await provisioning.accept({ by: run.role, plan: rec.plan, at }, db);
+						return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the plan: ${[...(r.problems ?? []).map((p) => p.code), ...(r.errors ?? [])].join(", ") || r.reason}`);
+					};
 				}
 				if (Object.keys(rec).some((k) => !["kind", "field", "value", "reason"].includes(k)) || !("value" in rec)) return refuse("bad_input", "an owner_capital.limit holds kind, field, value (null clears it) and reason");
 				const limits = cfg.limits;

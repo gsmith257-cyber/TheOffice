@@ -1,7 +1,8 @@
 // PR-17's two tool paths, against Postgres: QA's release check of a preview revision, signed with `decide`, reaches
 // releases.checkPreview for the run's own venture, and the GM's launch provisioning plan, filed with `submit`, reaches
-// provisioning.accept as the run's role. Both are fakes here: delivery.db.test.ts and the provisioning suite test what
-// each does with the call. Each run creates its own database and drops it.
+// provisioning.accept as the run's role. Both are fakes here but for G-70's test of a release check, which runs the real
+// checkPreview: delivery.db.test.ts and the provisioning suite test what each does with the call. Each run creates its
+// own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/delivery.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
@@ -9,8 +10,9 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
-import { type DeliveryTools, toolServer } from "./server.ts";
+import { releases } from "../delivery/release.ts";
+import { close, failingCommit, poolAs, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
+import { type DeliveryTools, toolServer, Unrecorded } from "./server.ts";
 import { SUBMIT_KINDS, TOOL_NAMES, TOOLS } from "./tools.ts";
 
 const now = () => new Date().toISOString() as Instant;
@@ -73,14 +75,37 @@ test("PR-17: QA's release check with decide reaches checkPreview for its own ven
 	assert.equal((await call("ceo", "decide", { revision: REVISION, commit: COMMIT, decision: "pass" }) as { refused?: string }).refused, "not_venture_role");
 	assert.equal((await call("qa", "decide", { revision: REVISION, commit: COMMIT, decision: "approved" }) as { refused?: string }).refused, "bad_input");
 	assert.equal(checks.length, 2);
-	assert.deepEqual(await answers("qa"), ["true", "false not_previewed", "false bad_input"]);
+	// checkPreview runs after the call's row, so its refusal is the answer of an allowed call.
+	assert.deepEqual(await answers("qa"), ["true", "true", "false bad_input"]);
 });
 
 test("PR-17: the GM's provisioning plan with submit reaches accept as the run's role, and a refused plan names its problems", async () => {
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: { steps: [] } } }), { ok: true, result: { plan: "prov_fixture", committed_cents: 1200, owner_minutes: 30 } });
 	assert.deepEqual(plans, [{ by: role.gm, plan: { steps: [] } }]);
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: no_teardown" });
-	assert.deepEqual(await answers("gm"), ["true", "false plan_rejected"]);
+	assert.deepEqual(await answers("gm"), ["true", "true"]);
+});
+
+test("G-70: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all", async () => {
+	// The executor's green CI read of a commit and its preview on the app's revision, as the executor records them.
+	const commit = "fedcba9876543210fedcba9876543210fedcba98";
+	const revision = `pilot-web--${commit.slice(0, 12)}`;
+	const executor = poolAs(s, "office_executor", 1);
+	await executor.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 1, 'success', true, '[]', now())", [business, commit]);
+	await executor.query("select append_event($1, 'release.previewed', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), entity, business, { app: "pilot-web", commit, revision }]);
+	await close(executor);
+	const real = (pool: typeof s.control) => releases({ pool, delivery: { fileIn: async () => assert.fail("a check with no findings files no ticket") }, checks: [], rollback: async () => assert.fail("a release check rolls nothing back") });
+	const checked = async () => (await s.admin.query("select (select count(*)::int from preview_check where commit_sha = $1) + (select count(*)::int from event where type = 'release.checked' and payload ->> 'commit' = $1) as n", [commit])).rows[0].n;
+	const input = { revision, commit, decision: "pass", findings: [] };
+	// The check runs and then the call's transaction fails to commit: neither the check nor its event is left.
+	const calls = (await answers("qa")).length;
+	await assert.rejects(toolServer({ pool: failingCommit(s.control), authority: null, now, delivery: real(s.control) }).call({ ...runs.qa, tool: "decide", input }), Unrecorded);
+	assert.equal(await checked(), 0, "a release check committed without its call");
+	assert.equal((await answers("qa")).length, calls);
+	// The same check commits with its call, so the path above was live.
+	const r = await toolServer({ pool: s.control, authority: null, now, delivery: real(s.control) }).call({ ...runs.qa, tool: "decide", input });
+	assert.equal(r.ok, true, JSON.stringify(r));
+	assert.equal(await checked(), 2);
 });
 
 test("PR-17: submit's MCP description names every record kind control's submit takes, and control takes no kind it does not name", async () => {
