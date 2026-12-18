@@ -27,7 +27,9 @@ const SUITES = {
 	effectsdb: ["packages/connectors/processor/effects.db.test.ts"],
 	processordb: ["packages/connectors/processor/processor.db.test.ts"],
 	auditdb: ["packages/audit/audit.db.test.ts"],
+	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 };
+const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
 type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
@@ -86,12 +88,17 @@ const all: Mutation[] = [
 	// Stage B1: control's port as the executor calls it, and the executor's rollback and mail routes.
 	m("the executor takes control's unsigned answer", MAIN, 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control\'s answer to ${path} does not carry the key`);', "", "main", "PR-17: the deployer's recheck asks control's port with the key and takes only control's signed answer"),
 	m("the deployer's recheck asks control nothing", MAIN, '(await post<{ refusal: string | null }>("/releases/recheck", { action, release })).refusal', "null", "main", "PR-17: the deployer's recheck asks control's port with the key and takes only control's signed answer"),
-	m("the rollback route answers without the deployer", MAIN, "return deploy.rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) });", 'return { revision: "" };', "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
+	m("the rollback route answers without the deployer", MAIN, '"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),', '"/rollback": async () => ({ revision: "" }),', "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the mail subscriptions route keeps nothing", MAIN, "(inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 }))", "Promise.resolve({ renewed: 0, created: 0 })", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the isolation test reads with the scan app's token", MAIN, "const r = await isolationReport(get, { base: GRAPH, appToken, scanToken,", "const r = await isolationReport(get, { base: GRAPH, appToken: scanToken, scanToken,", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the scheduled effects read covers one interval, not two", MAIN, "iso(now() - 2 * RECONCILE_MS)", "iso(now() - RECONCILE_MS)", "maindb", "G-71: two scheduled effects reads a day apart, then a reconcile, list and judge a mail sent in the seconds between the two reads' last days"),
 	m("the load takes a runner connector for a provider to load", EXECUTOR, "and c.state = 'live' and c.provider <> all($2) order by c.id", "and c.state = 'live' and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
+	// PR-17 B5: the new venture's deploy path in the running executor.
+	m("a preview names a Container Apps connector that is not live", MAIN, "and c.provider = $3 and c.state = 'live' order by c.id limit 1", "and c.provider = $3 and c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
+	m("the install route drops control's license exceptions", MAIN, "const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];", "const exceptions: string[] = [];", "pilotdb", PILOT_ROUTES),
+	m("the preview route previews nothing", MAIN, '"/deploy/preview": (b) => deployed().preview(', '"/deploy/preview": async (b) => ({ ok: true, revision: String(b.app) }) ?? deployed().preview(', "pilotdb", PILOT_ROUTES),
+	m("a preview goes out with no connector", "packages/executor/deploy/deploy.ts", 'if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };', "", "pilotdb", PILOT_ROUTES),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

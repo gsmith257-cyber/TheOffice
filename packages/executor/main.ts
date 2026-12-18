@@ -33,7 +33,11 @@ import { type Check, isolationReport } from "../connectors/m365-mail/isolation.t
 import { LOGIN } from "../connectors/m365-mail/transport.ts";
 import { armTransport } from "./arm.ts";
 import type { Adapter, Clock, Transport } from "./connector.ts";
-import { CONTAINER_APPS, deployer } from "./deploy/deploy.ts";
+import type { ActionOf } from "../core/authority/action.ts";
+import type { SignedCapability } from "../core/authority/capability.ts";
+import type { BusinessId } from "../core/ids.ts";
+import { type CiStatus, installCi } from "./deploy/ci.ts";
+import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
 import { mailHost, type Page, serve } from "./host.ts";
@@ -107,6 +111,8 @@ export const DAY_MS = 86_400_000;
 // audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
 const RECONCILE_MS = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { audit: { reconcile_interval_hours: number } }).audit.reconcile_interval_hours * 3_600_000;
 const MINUTE_MS = 60_000;
+// provisioning.open_source_allowed: the licenses venture CI's license job allows with no compliance case.
+const OPEN_SOURCE_ALLOWED: readonly string[] = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { provisioning: { open_source_allowed: string[] } }).provisioning.open_source_allowed;
 
 // The process did not start: its environment or a credential was refused. The message names a reference, never a secret.
 export class StartRefused extends Error {}
@@ -174,11 +180,18 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const effects = (since: Instant, until: Instant) => post<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>("/effects", { since, until });
 	// The synthetic checks' rollback of a release whose check failed (delivery's Rollback), by the executor's deployer.
 	const rollback = (r: { business: string; release: string; check: string; at: string }) => post<{ revision: string }>("/rollback", r);
+	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, a CI read, a ticket's fix
+	// read, the CI template's install, and an approved deploy.release's capability, which the executor runs once.
+	const preview = (r: { business: string; app: string; commit: string; image: string }) => post<Deployed>("/deploy/preview", r);
+	const readCi = (r: { business: string; commit: string }) => post<CiStatus>("/deploy/ci", r);
+	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
+	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
+	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
-	return { backfill, versions, dispatch, effects, rollback, mailSubscriptions, mailIsolation };
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, execute, mailSubscriptions, mailIsolation };
 }
 
 // The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
@@ -332,16 +345,18 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// The ventures' releases (PR-12e): the deployer asks control's port for G-60's recheck right before a switch, and
 		// acts only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
 		const [appsSubscription, appsGroup] = (env.VENTURE_APPS ?? "").split("/");
+		// The ventures' CI reads and the CI template's install, which are no company tool's call.
+		const ventureGitlab = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check });
 		const deploy =
 			env.CONTROL_URL && appsSubscription && appsGroup
 				? deployer({
 						arm: direct(CONTAINER_APPS, transport, { credential: armToken, stopped }),
-						// The ventures' CI reads, which are no company tool's call.
-						gitlab: direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check }),
+						gitlab: ventureGitlab,
+						// Every venture's apps live in VENTURE_APPS's resource group; each call names its app.
 						app: () => ({ subscription: appsSubscription, group: appsGroup, app: "" }),
-						connector: (business) => {
-							throw new Error(`no preview of ${business} runs in the executor's process yet`);
-						},
+						// The venture's live Container Apps connector, a business of this entity's.
+						connector: async (business) =>
+							(await pool.query("select c.id from connector c join business b on b.id = c.business where c.business = $1 and b.entity = $2 and c.provider = $3 and c.state = 'live' order by c.id limit 1", [business, env.ENTITY, CONTAINER_APPS.provider])).rows[0]?.id ?? null,
 						controlKey,
 						now,
 						recheck: controlPort(env.CONTROL_URL, internalKey, fetchFn).recheck,
@@ -350,6 +365,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						record: deliveryRecord({ pool, entity: env.ENTITY }),
 					})
 				: null;
+		const deployed = () => {
+			if (!deploy) throw new Error("no deployer runs here: VENTURE_APPS or OFFICE_CONTROL_URL is unset");
+			return deploy;
+		};
 		if (env.GITLAB_VM) {
 			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
 			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
@@ -415,9 +434,27 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/dispatch": () => dispatch(),
 				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
 				"/egress": () => egress(),
-				"/rollback": async (b) => {
-					if (!deploy) throw new Error("no deployer runs here: VENTURE_APPS or OFFICE_CONTROL_URL is unset");
-					return deploy.rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) });
+				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),
+				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
+				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
+				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
+				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
+				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
+				// policy, and the exceptions control's decided license_exception cases allow (exceptionsOf).
+				"/deploy/install": async (b) => {
+					const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];
+					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);
+					return { installed: String(b.business), exceptions: [...exceptions].sort() };
+				},
+				// An approved action's capability. The executor runs a deploy.release through the deployer, on the action
+				// control stored for the capability's request, which the deployer checks against the signed digest.
+				"/execute": async (b) => {
+					const signed = b.capability as SignedCapability;
+					const kind = signed?.payload?.kind;
+					if (kind !== "deploy.release") throw new Error(`no handler runs a ${String(kind)} capability here`);
+					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | undefined;
+					if (!stored) return { ok: false, reason: "unknown_capability" };
+					return deployed().release(signed, stored);
 				},
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
