@@ -1,0 +1,107 @@
+{
+	"name": "controller.unexplained_effect",
+	"role": "controller",
+	"skill": "controller",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P0",
+	"budget": {
+		"calls": 40,
+		"tokens": 150000,
+		"usage_bps": 40
+	},
+	"tools": [
+		"query",
+		"report",
+		"decide",
+		"propose_improvement"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"ref": {
+				"type": "string",
+				"maxLength": 200,
+				"description": "the effect's provider reference, as effect.unexplained records it",
+				"x-data-class": "payment_reference",
+				"x-money": false
+			},
+			"connector": {
+				"type": "string",
+				"maxLength": 80,
+				"description": "the connector whose effects feed reported it",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"kind": {
+				"type": "string",
+				"maxLength": 40,
+				"description": "what the provider did, such as charge or refund",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"hold": {
+				"type": "string",
+				"maxLength": 40,
+				"description": "the entity's treasury hold placed with the effect's alert, which the last step releases with decide",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"ref",
+			"connector",
+			"kind"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "effect.explained",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"ref": {
+					"type": "string",
+					"maxLength": 200,
+					"description": "the effect the report explains",
+					"x-data-class": "payment_reference",
+					"x-money": false
+				},
+				"cause": {
+					"type": "string",
+					"maxLength": 2000,
+					"description": "who or what made the effect outside the trail, from the evidence",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"evidence": {
+					"type": "string",
+					"maxLength": 2000,
+					"description": "the ids the cause rests on: provider records, events, receipts, owner messages",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"owner_told": {
+					"type": "boolean",
+					"description": "the owner was told the cause before the hold is released",
+					"x-data-class": "business_internal"
+				}
+			},
+			"required": [
+				"ref",
+				"cause",
+				"evidence",
+				"owner_told"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "reviewer",
+		"tier": "strong"
+	},
+	"eval_set": "controller/unexplained_effect.eval.json",
+	"playbook": "controller/unexplained_effect.md"
+}

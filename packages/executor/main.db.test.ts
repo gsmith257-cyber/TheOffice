@@ -1,0 +1,521 @@
+// The executor process (build plan PR-17) against Postgres, with a file vault and fakes: it starts, answers Graph's
+// validation request on the public host, serves control's port with its key, and stops cleanly. A development
+// executor whose credential is tagged for another environment, or is a live-mode key, does not start (G-26). Each call
+// to the company's own tools commits its provider.called row before it is sent, for the operations tool_operation
+// lists (G-70, migration 0047).
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "../db/db-test.ts";
+import { type BusinessId, type LegalEntityId, newId } from "../core/ids.ts";
+import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
+import { FakeStripe } from "../connectors/processor/fake.ts";
+import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
+import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
+import { approvedBody } from "../connectors/m365-mail/store.ts";
+import { withInboundWrites } from "./entry.ts";
+import { run as auditRun } from "../audit/job.ts";
+import { runnerJob } from "./infra/runners.ts";
+import pg from "pg";
+import { type Request, requestDigest, type Transport } from "./connector.ts";
+import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
+import { MAC_HEADER, macOf } from "../core/mac.ts";
+import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { toolCalled, toolsStopped } from "./infra/record.ts";
+import { COMPUTE, direct } from "./infra/send.ts";
+import { type FileEntry, PROCESS_SCOPE } from "./vault.ts";
+
+const control = generateKeyPairSync("ed25519");
+const PUBLIC = control.publicKey.export({ type: "spki", format: "pem" }).toString();
+const T0 = Date.parse("2026-12-17T09:00:00.000Z");
+
+let s: Scratch;
+let execUrl: string;
+before(async () => {
+	s = await scratch("main");
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	execUrl = u.toString();
+});
+after(async () => {
+	await s.drop();
+});
+
+// A clock that never fires its timers in a test, so the run is decided by the calls the test makes.
+const clock = (): MainClock & { timers: number } => {
+	const c = { timers: 0, now: () => T0, sleep: async () => {}, every: () => (c.timers++, () => void c.timers--) };
+	return c;
+};
+
+function vaultFile(entries: Partial<Record<string, Partial<FileEntry>>> = {}): string {
+	const own = (ref: string, secret: string): FileEntry => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret, ...entries[ref] });
+	const path = join(mkdtempSync(join(tmpdir(), "executor-vault-")), "vault.json");
+	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, PUBLIC), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a")]));
+	return path;
+}
+
+async function entity(): Promise<LegalEntityId> {
+	const id = newId("legal_entity") as LegalEntityId;
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [id]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), id, vectors.policy]);
+	return id;
+}
+
+const envOf = (ENTITY: LegalEntityId, VAULT: string): ExecutorEnv => ({ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY, VAULT, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" });
+
+test("the executor process starts, answers Graph's validation, serves control's port with its key, and stops", async () => {
+	const c = clock();
+	const x = await startExecutor(envOf(await entity(), vaultFile()), { clock: c });
+	try {
+		assert.deepEqual([x.refused, x.failed], [[], []]);
+		assert.equal(c.timers, 1, "the daily effects read is scheduled");
+		const v = await fetch(`${x.url}/graph/notify?validationToken=${encodeURIComponent("token a+b")}`, { method: "POST" });
+		assert.equal(v.status, 200);
+		assert.equal(await v.text(), "token a+b");
+		const ports = executorPorts(x.internal, async () => "internal-key-a");
+		assert.deepEqual(await ports.effects(new Date(T0 - 86_400_000).toISOString() as never, new Date(T0).toISOString() as never), []);
+		assert.deepEqual(await ports.dispatch(), { started: [], running: false });
+		assert.deepEqual(await ports.versions(), []);
+		const anyone = await fetch(`${x.internal}/effects`, { method: "POST", body: "{}" });
+		assert.equal(anyone.status, 401);
+	} finally {
+		await x.stop();
+	}
+	assert.equal(c.timers, 0, "stop clears every timer");
+	await assert.rejects(fetch(x.url), "the public host is closed");
+});
+
+test("a development executor whose own credential is tagged for production, or is a live-mode key, does not start (G-26)", async () => {
+	const ent = await entity();
+	const tagged = startExecutor(envOf(ent, vaultFile({ [INTERNAL_KEY]: { environment: "production" } })), { clock: clock() });
+	await assert.rejects(tagged, (e: unknown) => e instanceof StartRefused && e.message.includes(INTERNAL_KEY) && !e.message.includes("internal-key-a"));
+	const live = startExecutor(envOf(ent, vaultFile({ [UNSUBSCRIBE_KEY]: { secret: "sk_live_fixture" } })), { clock: clock() });
+	await assert.rejects(live, (e: unknown) => e instanceof StartRefused && /live-mode key/.test(e.message) && !e.message.includes("sk_live_fixture"));
+	await assert.rejects(startExecutor({ ...envOf(ent, vaultFile()), OFFICE_ENV: "staging" as never }, { clock: clock() }), StartRefused);
+});
+
+test("a live connector whose credential is tagged for another environment stops the start (G-26)", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	const path = vaultFile();
+	const entries = JSON.parse((await import("node:fs")).readFileSync(path, "utf8")) as FileEntry[];
+	for (const ref of ["stripe-restricted-key", "stripe-webhook-secret"]) entries.push({ connector, ref, environment: "production", secret: `fixture-${ref}` });
+	writeFileSync(path, JSON.stringify(entries));
+	// The processor's adapter with the owner's recovery check done, so the executor reads its secrets.
+	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const adapters = () => new Map([["stripe", verified]]);
+	await assert.rejects(startExecutor(envOf(ent, path), { clock: clock(), adapters }), (e: unknown) => e instanceof StartRefused && /stripe-restricted-key is tagged for production/.test(e.message));
+	for (const e of entries) if (e.connector === connector) e.environment = "development";
+	writeFileSync(path, JSON.stringify(entries));
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters });
+	await x.stop();
+	assert.deepEqual(x.refused, [], "with its credentials tagged for development, the connector loads");
+});
+
+test("PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	// A second venture's Stripe connector, with its own webhook secret: each endpoint verifies with its own connector's.
+	const [business2, connector2] = [newId("business"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture B')", [business2, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector2, business2]);
+	const path = vaultFile();
+	const secret = "webhook-signing-fixture-a";
+	const secret2 = "webhook-signing-fixture-b";
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-a" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
+	entries.push({ connector: connector2, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-b" }, { connector: connector2, ref: "stripe-webhook-secret", environment: "development", secret: secret2 });
+	writeFileSync(path, JSON.stringify(entries));
+	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	const post = (d: { header: string; body: string }, to = connector) => fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then(async (r) => [r.status, r.headers.get("content-type") === "application/json" ? (((await r.json()) as { reason?: string }).reason ?? null) : await r.text()]);
+	const stored = async () => Number((await s.admin.query("select count(*) as n from processor_event where connector = $1", [connector])).rows[0].n);
+	try {
+		const sale = new FakeStripe(secret, () => T0).pay(2900, "US", "ord_a");
+		assert.deepEqual(await post(sale), [200, null], "a valid signature is stored");
+		assert.equal(await stored(), 1);
+		assert.deepEqual(await post(sale), [200, null], "a replayed delivery is answered");
+		assert.equal(await stored(), 1, "and stores nothing twice");
+		assert.deepEqual(await post(new FakeStripe("another-secret-a", () => T0).pay(2900, "US", "ord_b")), [400, "bad_signature"]);
+		assert.deepEqual(await post(new FakeStripe(secret, () => T0 - 3_600_000).pay(2900, "US", "ord_c")), [400, "stale"], "a delivery past the signature's tolerance is refused");
+		assert.deepEqual(await post(sale, newId("connector")), [404, "no_connector"]);
+		assert.equal(await stored(), 1);
+		// The second connector's endpoint takes a delivery signed with its own secret, and refuses one signed with the first's.
+		assert.deepEqual(await post(new FakeStripe(secret2, () => T0).pay(2900, "US", "ord_d"), connector2), [200, null], "the second connector verifies with its own secret");
+		assert.deepEqual(await post(new FakeStripe(secret, () => T0).pay(2900, "US", "ord_e"), connector2), [400, "bad_signature"]);
+		assert.equal(Number((await s.admin.query("select count(*) as n from processor_event where connector = $1", [connector2])).rows[0].n), 1);
+		// A live connector of another provider has no Stripe endpoint.
+		const mail = newId("connector");
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [mail, business]);
+		assert.deepEqual(await post(sale, mail), [404, "no_connector"], "a live connector that is not Stripe's");
+		await s.admin.query("update connector set state = 'revoked' where id = $1", [mail]);
+	} finally {
+		await x.stop();
+	}
+});
+
+// The tool's provider.called row of the request that is leaving, read as the owner, or null when none committed.
+const toolRow = async (r: Request) =>
+	(await s.admin.query("select business, payload from event where type = 'provider.called' and payload ->> 'request_sha256' = $1", [requestDigest(r)])).rows[0] ?? null;
+
+test("G-70: a company tool's call records its provider.called row only for a tool and operation that tool_operation lists, with no connector and no business", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Tool fixture')", [business, ent]);
+	const pool = new pg.Pool({ connectionString: execUrl });
+	try {
+		const sent: { tool: unknown; operation: unknown }[] = [];
+		const azure: Transport = { send: async (r) => void sent.push((await toolRow(r))?.payload) };
+		const start = { operation: "vm.start", params: { subscription: "00000000-0000-4000-8000-00000000000a", group: "rg-office-tools", vm: "vm-gitlab" }, query: {}, body: null, key: null };
+		const send = (tool: string) => direct(COMPUTE, azure, { credential: () => "arm-token-a", stopped: () => false, record: toolCalled({ pool, entity: ent, tool }) });
+		await send("azure-compute")(start);
+		assert.deepEqual(sent.map((p) => [p.tool, p.operation]), [["azure-compute", "vm.start"]], "a listed tool's call is recorded, then sent");
+		await assert.rejects(send("azure-other")(start), (e: { code?: string }) => e.code === "22023", "a tool that tool_operation does not list is refused");
+		assert.equal(sent.length, 1, "and its call is not sent");
+		const append = (b: string | null, payload: object) =>
+			pool.query("select (append_event($1, 'provider.called', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)).chain", [newId("event"), ent, b, { request_sha256: "0".repeat(64), ...payload }]);
+		assert.equal((await append(null, { tool: "gitlab-releases", operation: "releases.list" })).rows[0].chain, "general");
+		const refused: [string | null, object, string][] = [
+			[business, { tool: "azure-compute", operation: "vm.start" }, "a tool row with a business"],
+			[null, { tool: "azure-compute", operation: "vm.resize" }, "an operation the tool's list does not name"],
+			[null, { tool: "azure-compute", operation: "VM.START" }, "another spelling of a listed operation"],
+			[null, { tool: "gitlab", operation: "runners.create" }, "a GitLab write, which needs its capability"],
+			[null, { tool: "azure-compute", operation: "vm.start", connector: newId("connector") }, "a tool row that also names an unknown connector"],
+			[null, { operation: "vm.start" }, "a row that names neither a tool nor a connector"],
+		];
+		for (const [b, payload, why] of refused) await assert.rejects(append(b, payload), (e: { code?: string }) => e.code === "22023", why);
+	} finally {
+		await pool.end();
+	}
+	// Every listed operation is one its manifest names, and none is a write only a capability may make.
+	const manifests: Record<string, string> = { "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json" };
+	const ops = async (provider: string) => Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations);
+	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
+	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
+});
+
+test("G-70: the executor with the company GitLab records each tool call's provider.called row before it sends it", async () => {
+	const ent = await entity();
+	const path = vaultFile();
+	const entries = JSON.parse((await import("node:fs")).readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector: PROCESS_SCOPE, ref: GITLAB_AUTOMATION, environment: "development", secret: "glpat-automation-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// Each fake reads, as the request arrives, the row its call committed.
+	const seen: { host: string; operation: unknown; tool: unknown; business: unknown }[] = [];
+	const fake = (answer: (r: Request) => unknown): Transport => ({
+		send: async (r) => {
+			const row = await toolRow(r);
+			seen.push({ host: r.host, operation: row?.payload.operation, tool: row?.payload.tool, business: row?.business });
+			return answer(r);
+		},
+	});
+	const transports = {
+		"management.azure.com": fake(() => ({ statuses: [{ code: "ProvisioningState/succeeded" }, { code: "PowerState/running" }] })),
+		"gitlab.office.internal": fake(() => ({ version: "17.6.0" })),
+		"gitlab.com": fake(() => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }]),
+	};
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(T0 / 1000 + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" }, { clock: clock(), fetchFn: identity, transports });
+	try {
+		assert.deepEqual([x.refused, x.failed], [[], []]);
+		assert.deepEqual(await executorPorts(x.internal, async () => "internal-key-a").versions(), []);
+	} finally {
+		await x.stop();
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+	assert.deepEqual(seen, [
+		{ host: "gitlab.com", operation: "releases.list", tool: "gitlab-releases", business: null },
+		{ host: "management.azure.com", operation: "vm.instance_view", tool: "azure-compute", business: null },
+		{ host: "gitlab.office.internal", operation: "version.get", tool: "gitlab", business: null },
+	]);
+});
+
+test("PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's", async () => {
+	const [ent, other] = [await entity(), await entity()];
+	const owner = newId("role");
+	await s.admin.query("insert into role values ($1, null, 'ceo')", [owner]);
+	const pool = new pg.Pool({ connectionString: execUrl });
+	const placed: string[] = [];
+	const stop = async (scope: "entity" | "portfolio", ref: string | null, released: boolean) => {
+		const id = newId("hold");
+		placed.push(id);
+		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by, released_at, released_by) values ($1, $2, $3, 'stop', 'owner', $4, $5)", [id, scope, ref, released ? new Date() : null, released ? owner : null]);
+	};
+	try {
+		const stopped = toolsStopped({ pool, entity: ent });
+		assert.equal(await stopped(), false, "no stop");
+		await stop("entity", other, false);
+		await stop("entity", ent, true);
+		await stop("portfolio", null, true);
+		assert.equal(await stopped(), false, "another entity's stop, and released stops of its own entity and of the portfolio");
+		await stop("entity", ent, false);
+		assert.equal(await stopped(), true, "its entity's stop");
+		await stop("portfolio", null, false);
+		assert.equal(await toolsStopped({ pool, entity: await entity() })(), true, "the portfolio's stop stops every entity's tools");
+	} finally {
+		// A portfolio stop would stop every later test's tools in this database.
+		await s.admin.query("delete from hold where id = any($1)", [placed]);
+		await pool.end();
+	}
+});
+
+test("PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not", async () => {
+	const ent = await entity();
+	const [polled, quiet] = [newId("business"), newId("business")];
+	for (const b of [polled, quiet]) await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [b, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'gitlab-runner', 'live')", [newId("connector"), polled]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'gitlab-runner', 'revoked')", [newId("connector"), quiet]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector: PROCESS_SCOPE, ref: GITLAB_AUTOMATION, environment: "development", secret: "glpat-automation-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	const sent: string[] = [];
+	const transports = {
+		"management.azure.com": { send: async (r: Request) => (sent.push(`${r.method} ${r.path}`), r.path.includes("/jobs/") ? { value: [] } : { statuses: [{ code: "ProvisioningState/succeeded" }, { code: "PowerState/running" }] }) },
+		"gitlab.office.internal": { send: async (r: Request) => (sent.push(`${r.method} ${r.path}`), r.path.endsWith("/jobs") ? [] : r.path.includes("/projects/") ? { id: 77, visibility: "private" } : { version: "17.6.0" }) },
+		"gitlab.com": { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] },
+	};
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(T0 / 1000 + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" }, { clock: clock(), fetchFn: identity, transports });
+	try {
+		const ports = executorPorts(x.internal, async () => "internal-key-a");
+		await ports.versions();
+		assert.deepEqual(await ports.dispatch(), { started: [], running: true });
+	} finally {
+		await x.stop();
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+	const of = (b: string) => sent.filter((l) => l.toLowerCase().includes(b.toLowerCase()) || l.includes(`/jobs/${runnerJob(b as BusinessId)}/`));
+	assert.deepEqual(of(quiet), [], "a business whose runner connector is not live is not polled");
+	// Its project, read once by its path; its pending and running CI jobs; its runner job's executions, beside the VM.
+	const project = `GET /api/v4/projects/ventures%2F${polled.toLowerCase()}`;
+	assert.deepEqual(of(polled).sort(), [project, `${project}/jobs`, `${project}/jobs`, `GET /subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.App/jobs/${runnerJob(polled as BusinessId)}/executions`].sort());
+});
+
+test("PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused", async () => {
+	// Control's port: each forward it is asked, and its page, signed with the internal key while `sign` holds.
+	const asked: { path: string; auth: string; body: { method: string; url: string } }[] = [];
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let body = "";
+			for await (const chunk of req) body += String(chunk);
+			const path = req.url ?? "";
+			asked.push({ path, auth: req.headers.authorization ?? "", body: JSON.parse(body) });
+			const text = JSON.stringify({ status: 200, contentType: "text/html; charset=utf-8", body: `control's page for ${path}` });
+			res.writeHead(200, { "content-type": "application/json", ...(sign ? { [MAC_HEADER]: macOf("internal-key-a", path, text) } : {}) }).end(text);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	const id = await entity();
+	const x = await startExecutor({ ...envOf(id, vaultFile()), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, { clock: clock() });
+	const closed = await startExecutor(envOf(id, vaultFile()), { clock: clock() });
+	try {
+		const confirm = await fetch(`${x.url}/confirm/token-a`);
+		assert.equal(confirm.status, 200);
+		assert.equal(confirm.headers.get("content-type"), "text/html; charset=utf-8");
+		assert.equal(await confirm.text(), "control's page for /confirm");
+		const unsubscribe = await fetch(`${x.url}/unsubscribe/token-b`, { method: "POST" });
+		assert.equal(await unsubscribe.text(), "control's page for /unsubscribe");
+		assert.deepEqual(
+			asked.map((a) => [a.path, a.auth, a.body.method, new URL(a.body.url, "https://hooks.invalid").pathname]),
+			[
+				["/confirm", "Bearer internal-key-a", "GET", "/confirm/token-a"],
+				["/unsubscribe", "Bearer internal-key-a", "POST", "/unsubscribe/token-b"],
+			],
+		);
+		sign = false;
+		const refused = await fetch(`${x.url}/confirm/token-a`);
+		assert.equal(refused.status, 500, "an answer control did not sign is not served");
+		assert.doesNotMatch(await refused.text(), /control's page/);
+		assert.equal((await fetch(`${closed.url}/confirm/token-a`)).status, 503, "without control's address the route stays closed");
+	} finally {
+		await Promise.all([x.stop(), closed.stop()]);
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
+});
+
+test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX's effects through Graph, its token minted from the vault's m365-mail/client-secret, and without them Graph has no transport", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture M')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// The fake Entra and Graph: every request sent, a token for any client secret, and an empty Sent Items page.
+	const seen: { method: string; url: URL; auth: string; body: string }[] = [];
+	const fetchFn = (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
+		const url = new URL(String(input));
+		seen.push({ method: init?.method ?? "GET", url, auth: new Headers(init?.headers).get("authorization") ?? "", body: typeof init?.body === "string" ? init.body : "" });
+		const answer = url.host === "login.microsoftonline.com" ? { token_type: "Bearer", expires_in: 3599, access_token: "tok-a" } : { value: [] };
+		return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
+	}) as typeof fetch;
+	// The repository manifest is for production; this one is for development, with the owner's recovery check done.
+	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+	const env = { ...envOf(ent, path), M365_MAILBOX: "support@m.example.com" };
+	const x = await startExecutor({ ...env, M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a" }, { clock: clock(), fetchFn, adapters });
+	const bare = await startExecutor(env, { clock: clock(), fetchFn, adapters });
+	const since = new Date(T0 - 86_400_000).toISOString() as never;
+	const until = new Date(T0).toISOString() as never;
+	try {
+		assert.deepEqual(await executorPorts(x.internal, async () => "internal-key-a").effects(since, until), [{ connector, ok: true, effects: 0 }]);
+		const [token, graph, ...rest] = seen;
+		assert.deepEqual(rest, [], "one token and one Sent Items page");
+		assert.equal(`${token?.method} ${token?.url.host}${token?.url.pathname}`, "POST login.microsoftonline.com/tenant-a/oauth2/v2.0/token");
+		const form = new URLSearchParams(token?.body);
+		assert.deepEqual([form.get("client_id"), form.get("client_secret"), form.get("grant_type")], ["client-a", "client-secret-a", "client_credentials"]);
+		assert.equal(`${graph?.method} ${graph?.url.host}`, "GET graph.microsoft.com");
+		assert.match(decodeURIComponent(graph?.url.pathname ?? ""), /support@m\.example\.com.*sentitems/i);
+		assert.equal(graph?.auth, "Bearer tok-a");
+		seen.length = 0;
+		// routeByHost refuses a host with no transport as Disallowed.
+		assert.deepEqual(await executorPorts(bare.internal, async () => "internal-key-a").effects(since, until), [{ connector, ok: false, reason: "disallowed" }]);
+		assert.deepEqual(seen, [], "without the tenant and app id nothing is sent");
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+test("G-71: two scheduled effects reads a day apart, then a reconcile, list and judge a mail sent in the seconds between the two reads' last days", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture G')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// Sent two seconds after the first read: before the start of a second read of only its last day.
+	const sentAt = new Date(T0 + 2_000).toISOString();
+	const fetchFn = (async (input: string | URL | globalThis.Request) => {
+		const url = new URL(String(input));
+		const f = /^sentDateTime ge (\S+) and sentDateTime lt (\S+)$/.exec(url.searchParams.get("$filter") ?? "");
+		const value = f && Date.parse(String(f[1])) <= Date.parse(sentAt) && Date.parse(sentAt) < Date.parse(String(f[2])) ? [{ id: "msg-g", sentDateTime: sentAt }] : [];
+		const answer = url.host === "login.microsoftonline.com" ? { token_type: "Bearer", expires_in: 3599, access_token: "tok-a" } : { value };
+		return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
+	}) as typeof fetch;
+	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+	let t = T0;
+	const timers: { ms: number; f: () => void }[] = [];
+	const c: MainClock = { now: () => t, sleep: async () => {}, every: (ms: number, f: () => void) => (timers.push({ ms, f }), () => undefined) };
+	const x = await startExecutor({ ...envOf(ent, path), M365_MAILBOX: "support@g.example.com", M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a" }, { clock: c, fetchFn, adapters });
+	const reads = async () => Number((await s.admin.query("select count(*) as n from event where entity = $1 and type = 'effects.read'", [ent])).rows[0].n);
+	const fire = async (at: number, n: number) => {
+		t = at;
+		for (const k of timers) if (k.ms === 86_400_000) k.f();
+		for (let i = 0; i < 200 && (await reads()) < n; i++) await new Promise((r) => setTimeout(r, 25));
+		assert.equal(await reads(), n, `scheduled read ${n} was stored`);
+	};
+	try {
+		assert.equal(timers.filter((k) => k.ms === 86_400_000).length, 1, "the read is scheduled once every audit.reconcile_interval_hours");
+		await fire(T0, 1);
+		// A day and five seconds on: each scheduled read starts when its timer fires.
+		await fire(T0 + 86_400_000 + 5_000, 2);
+	} finally {
+		await x.stop();
+	}
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const audit = new pg.Pool({ connectionString: u.toString() });
+	try {
+		const out = (await auditRun("reconcile", { db: audit, store: {} as never, entity: ent, policy: { reconcile_interval_hours: 24 } as never, now: new Date(T0 + 86_400_000 + 60_000) })) as { type: string; connector?: string; ref?: string }[];
+		assert.deepEqual(
+			out.filter((e) => e.connector === connector).map((e) => [e.type, e.ref]),
+			[["effect.unexplained", "message:msg-g"]],
+			`the reconcile lists the mail and judges it, with no gap:\n${JSON.stringify(out)}`,
+		);
+	} finally {
+		await audit.end();
+	}
+});
+
+test("PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	// A subscription due within its renewal day, and one a week out.
+	const due = newId("event");
+	await s.admin.query("insert into mail_subscription values ($1, $2, 'support@r.example.com', 'inbox', $3, $4), ($5, $2, 'support@r.example.com', 'sentitems', $6, $4)", [due, connector, new Date(T0 + 3_600_000), "a".repeat(64), newId("event"), new Date(T0 + 6 * 86_400_000)]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" }, { connector: PROCESS_SCOPE, ref: "m365/scan-client-secret", environment: "development", secret: "scan-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// Entra mints a token per client; Graph renews a subscription, lets the business's app read only its own mailbox, and
+	// lists no application permission, group or role.
+	const seen: { method: string; url: URL; auth: string; body: string }[] = [];
+	const fetchFn = (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
+		const url = new URL(String(input));
+		const body = typeof init?.body === "string" ? init.body : "";
+		seen.push({ method: init?.method ?? "GET", url, auth: new Headers(init?.headers).get("authorization") ?? "", body });
+		const json = (status: number, v: unknown) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+		if (url.host === "login.microsoftonline.com") return json(200, { token_type: "Bearer", expires_in: 3599, access_token: `tok-${new URLSearchParams(body).get("client_id")}` });
+		if (url.pathname.includes("/subscriptions/")) return json(200, { id: due, expirationDateTime: new Date(T0 + 4 * 86_400_000).toISOString() });
+		if (url.pathname.includes("/users/") && !decodeURIComponent(url.pathname).includes("support@r.example.com")) return json(403, { error: { code: "ErrorAccessDenied" } });
+		return json(200, { value: [] });
+	}) as typeof fetch;
+	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+	const mail = { M365_MAILBOX: "support@r.example.com", M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a", M365_SCAN_CLIENT_ID: "scan-a", M365_DENY: ["support@other.example.com"], M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
+	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures" }, { clock: clock(), fetchFn, adapters });
+	const bare = await startExecutor(envOf(ent, path), { clock: clock(), fetchFn, adapters });
+	const ports = executorPorts(x.internal, async () => "internal-key-a");
+	const bares = executorPorts(bare.internal, async () => "internal-key-a");
+	const at = new Date(T0).toISOString() as never;
+	try {
+		// The deployer looks the release up before it sends anything: one it never deployed is refused by name.
+		await assert.rejects(ports.rollback({ business, release: "req_unknown", check: "checkout", at }), /no release req_unknown/);
+		await assert.rejects(bares.rollback({ business, release: "req_unknown", check: "checkout", at }), /no deployer runs here/);
+		assert.equal(seen.length, 0, "no rollback sent anything");
+		assert.deepEqual(await ports.mailSubscriptions(at), { renewed: 1, created: 0 });
+		assert.deepEqual(
+			seen.filter((q) => q.url.host === "graph.microsoft.com").map((q) => `${q.method} ${q.url.pathname}`),
+			[`PATCH /v1.0/subscriptions/${due}`],
+			"only the subscription due was renewed",
+		);
+		assert.equal((await s.admin.query("select expires_at from mail_subscription where id = $1", [due])).rows[0].expires_at.getTime(), T0 + 4 * 86_400_000);
+		seen.length = 0;
+		const iso = await ports.mailIsolation(at);
+		assert.equal(iso.mailbox, "support@r.example.com");
+		const pass = Object.fromEntries(iso.checks.map((c) => [c.check, c.pass]));
+		assert.equal(pass["graph: app reads support@r.example.com"], true);
+		assert.equal(pass["graph: app is denied support@other.example.com"], true);
+		assert.equal(pass["graph: app is denied owner@example.com"], true);
+		assert.equal(iso.ok, iso.code === 0);
+		const tokens = seen.filter((q) => q.url.host === "login.microsoftonline.com").map((q) => new URLSearchParams(q.body).get("client_secret"));
+		assert.deepEqual(tokens, ["client-secret-a", "scan-secret-a"], "each app's token from its own vault secret");
+		assert.ok(seen.filter((q) => q.url.pathname.includes("/users/")).every((q) => q.auth === "Bearer tok-client-a"), "the mailbox reads carry the business app's token");
+		await assert.rejects(bares.mailIsolation(at), /the isolation test needs M365_MAILBOX/);
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
+	}
+});

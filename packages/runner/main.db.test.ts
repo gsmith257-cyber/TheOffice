@@ -1,0 +1,216 @@
+// The runner process on Postgres (main.ts), as office_runner, with fake-cli.ts as its CLI and control's tool server for
+// its sessions' MCP bridge. No real CLI or account is used.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/runner/main.db.test.ts
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import type http from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { LegalEntityId } from "../core/ids.ts";
+import { newId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import { toolServer } from "../control/tools/server.ts";
+import { type Scratch, scratch } from "../control/treasury/fixture.ts";
+import { after, before, test } from "../db/db-test.ts";
+import { controlRequest, type RunnerSetup, startRunner } from "./main.ts";
+import { createHmac } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { parseRegistry } from "./registry.ts";
+import type { RunRequest } from "./run.ts";
+import { localStore } from "./transcript.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = join(here, "../..");
+const treasury = JSON.parse(readFileSync(join(repo, "spec/treasury/policy.launch.json"), "utf8"));
+const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
+const registry = parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) });
+const wall = { now: () => new Date().toISOString() as Instant, every: (ms: number, tick: () => void) => ((h: NodeJS.Timeout) => () => clearInterval(h))(setInterval(tick, ms)) };
+
+let s: Scratch;
+let tmp: string;
+let control: http.Server;
+let url: string;
+const w = { entity: "" as LegalEntityId, business: "", gm: "", type: "" };
+
+before(async () => {
+	s = await scratch("runner_main");
+	const u = new URL(s.url);
+	u.username = "office_runner";
+	url = u.toString();
+	tmp = mkdtempSync(join(tmpdir(), "runner-main-"));
+	w.entity = newId("legal_entity") as LegalEntityId;
+	w.business = newId("business");
+	w.gm = newId("role");
+	w.type = newId("task_type");
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [w.entity]);
+	// A signed policy version holds only the treasury keys (spec 14, G-08), as in production: the runner reads its plan
+	// usage settings from the operating policy file.
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), w.entity, treasury]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture venture', 'operating')", [w.business, w.entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [w.gm, w.business]);
+	await s.admin.query("insert into task_type values ($1, 'gm.daily_review', 'L1')", [w.type]);
+	control = await toolServer({ pool: s.control, authority: null, now: () => new Date().toISOString() as Instant }).listen(0);
+});
+after(async () => {
+	control?.close();
+	await s.drop();
+	rmSync(tmp, { recursive: true, force: true });
+});
+
+async function openTask(): Promise<string> {
+	const task = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, priority) values ($1, $2, $3, $4, now() + interval '1 day', 'P1')", [task, w.business, w.type, w.gm]);
+	return task;
+}
+// control's request for the task: a GM daily review whose fake session acts out `steps`.
+const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
+	const home = join(tmp, "accounts", "claude-a");
+	mkdirSync(home, { recursive: true });
+	mkdirSync(join(tmp, "transcripts"), { recursive: true });
+	return {
+		rolesDir: join(repo, "roles"),
+		thirdPartyRoot: join(tmp, "third"),
+		registry,
+		accounts: [{ id: "claude-a", tool: "claude-code", order: 1, home }],
+		store: localStore(join(tmp, "transcripts")),
+		mcp: (run, key) => ({ command: process.execPath, args: [join(repo, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(control.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
+		timeoutMs: 20_000,
+		passedEvaluation: async () => true,
+		pollMs: 3_600_000,
+		request: async (task): Promise<RunRequest> => ({
+			task,
+			task_type: "gm.daily_review",
+			task_type_sha256: "0".repeat(64),
+			role: w.gm,
+			identity: "gm",
+			entity: w.entity,
+			business: w.business,
+			skill: "gm",
+			tier: "strong",
+			priority: "P1",
+			estimate_bps: 20,
+			sandbox: false,
+			tools: ["report"],
+			data_classes: ["business_internal"],
+			prompt: `Run the daily venture review. FAKE:${JSON.stringify(steps)}`,
+			maxTurns: 20,
+		}),
+		...o,
+	};
+};
+const cli = join(here, "fake-cli.ts");
+const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256 from agent_run where task = $1", [task])).rows;
+const sessionsWith = (marker: string) => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker) && !l.includes("ps -eo"));
+
+test("the runner main claims an open task and runs its scripted FAKE: session end to end, once", async () => {
+	const task = await openTask();
+	const runner = await startRunner({ OFFICE_ENV: "development",DATABASE_URL: url, ENTITY: w.entity }, { clock: wall, cli, setup: setup([{ print: "reviewed" }]), log: () => {} });
+	try {
+		const ran = await runner.round();
+		const mine = ran.find((r) => r.task === task);
+		assert.deepEqual(mine && "kind" in mine.outcome ? [mine.outcome.kind, (mine.outcome as { outcome?: string }).outcome] : mine, ["finished", "succeeded"], JSON.stringify(ran));
+		const rows = await runOf(task);
+		assert.equal(rows.length, 1);
+		assert.ok(rows[0].finished_at && /^[0-9a-f]{64}$/.test(rows[0].transcript_sha256), "the run finished with its transcript stored");
+		assert.deepEqual((await runner.round()).filter((r) => r.task === task), [], "a task a run took is not claimed again");
+	} finally {
+		await runner.stop();
+	}
+});
+
+test("PR-17: a jump of the clock that fires a day of poll ticks at one instant starts one round, and the next interval one more", async () => {
+	const task = await openTask();
+	let t = Date.parse("2027-01-04T10:00:00.000Z");
+	const ticks: (() => void)[] = [];
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => (ticks.push(f), () => undefined) };
+	let asked = 0;
+	const refuse = async (x: string) => (x === task && asked++, { ok: false as const, reason: "unknown_task", message: "refused in the test" });
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: setup([], { pollMs: 2_000, request: refuse as never }), log: () => {} });
+	try {
+		// A one-day jump of a 2 s poll: 43,200 ticks, all now.
+		for (let i = 0; i < 43_200; i++) ticks[0]?.();
+		await runner.round();
+		assert.equal(asked, 2, "the jump's ticks started one round, and the explicit round one more");
+		t += 2_000;
+		ticks[0]?.();
+		ticks[0]?.();
+		await runner.round();
+		assert.equal(asked, 4, "one poll interval later, one tick starts a round again");
+	} finally {
+		await runner.stop();
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+	}
+});
+
+// Two runners: the late one reads the queue, then waits in control's request while the other runs the task to its end
+// and lets go of the lock. The late one then gets the lock, and its check of agent_run under it is all that stops a
+// second run.
+test("a runner whose queue read came before another runner's run does not run the task again", async () => {
+	const task = await openTask();
+	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
+	let release = () => {};
+	const gate = new Promise<void>((r) => (release = r));
+	let asked = () => {};
+	const reading = new Promise<void>((r) => (asked = r));
+	const base = setup([{ print: "reviewed" }]);
+	const late = await startRunner(env, { clock: wall, cli, setup: { ...base, request: async (t) => {
+				if (t === task) {
+					asked();
+					await gate;
+				}
+				return base.request(t);
+			} }, log: () => {} });
+	const first = await startRunner(env, { clock: wall, cli, setup: setup([{ print: "reviewed" }]), log: () => {} });
+	try {
+		const lateRound = late.round();
+		await reading;
+		const ran = (await first.round()).find((r) => r.task === task);
+		assert.ok(ran && "kind" in ran.outcome && ran.outcome.kind === "finished", JSON.stringify(ran));
+		release();
+		assert.deepEqual((await lateRound).filter((r) => r.task === task), [], "a runner whose queue read came before another's run does not run the task again");
+		assert.equal((await runOf(task)).length, 1, "the task has one run");
+	} finally {
+		release();
+		await late.stop();
+		await first.stop();
+	}
+});
+
+test("stop waits for the session in flight, so no CLI child outlives the runner", async () => {
+	const task = await openTask();
+	const marker = `marker-${task}`;
+	const runner = await startRunner({ OFFICE_ENV: "development",DATABASE_URL: url, ENTITY: w.entity }, { clock: wall, cli, setup: setup([{ print: marker }, { lines: 4000, size: 200 }], { pollMs: 20 }), log: () => {} });
+	const deadline = Date.now() + 15_000;
+	while (!(await runOf(task)).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+	assert.equal((await runOf(task)).length, 1, "the round started the session");
+	await runner.stop();
+	assert.deepEqual(sessionsWith(marker), [], "no session process outlives stop");
+	assert.ok((await runOf(task))[0].finished_at, "the run in flight finished before stop returned");
+});
+
+test("PR-17: the runner asks control's port for a task's run request with the internal key, and refuses an answer control did not sign", async () => {
+	const asked: { path: string; auth: string; body: string }[] = [];
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let body = "";
+			for await (const chunk of req) body += String(chunk);
+			asked.push({ path: req.url ?? "", auth: req.headers.authorization ?? "", body });
+			const text = JSON.stringify({ ok: false, reason: "unknown_task", message: "no task task_a" });
+			res.writeHead(200, sign ? { "x-office-mac": createHmac("sha256", "internal-key-a").update(`/runner/request\n${text}`).digest("base64url") } : {}).end(text);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	try {
+		const request = controlRequest(`http://127.0.0.1:${(control.address() as AddressInfo).port}`, "internal-key-a");
+		assert.deepEqual(await request("task_a"), { ok: false, reason: "unknown_task", message: "no task task_a" });
+		assert.deepEqual(asked, [{ path: "/runner/request", auth: "Bearer internal-key-a", body: JSON.stringify({ task: "task_a" }) }]);
+		sign = false;
+		assert.equal(((await request("task_a")) as { reason: string }).reason, "control_unsigned");
+	} finally {
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
+});

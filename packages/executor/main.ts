@@ -1,0 +1,525 @@
+// The deployed executor process (build plan PR-17). It reads its own secrets from the vault, refuses to start on a
+// credential problem (G-26), starts the executor and recovers every capability a crash left claimed before it takes
+// another (entry.ts start), then serves two listeners:
+//   public    the mail connectors' endpoints (host.ts): Graph's change notifications at /graph/notify, the unsubscribe
+//             route at /unsubscribe and SendGrid's confirmation route at /confirm
+//   internal  the control process's port, which answers only a request carrying the internal key and signs each
+//             answer with it, so control's client (executorPorts) refuses an answer that did not come from here
+// and runs the daily effects read over every live connector whose adapter has an effects feed (G-71). It writes the
+// egress list from the live manifests (G-26). Every time comes from `deps.clock`.
+//   OFFICE_ENV=development DATABASE_URL=postgresql://office_executor@... ENTITY=ent_... VAULT=<file or Key Vault URL> \
+//   HOST_PORT=8080 INTERNAL_PORT=8081 PUBLIC_BASE=https://hooks.example.com [OFFICE_CLOCK_FILE=...] node packages/executor/main.ts
+import { createPublicKey } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import { type Environment, type Manifest, parseManifest } from "../core/connector/manifest.ts";
+import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
+import { MAC_HEADER, macOf, same } from "../core/mac.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
+import { gitlab } from "../connectors/gitlab/gitlab.ts";
+import { gitlabTransport } from "../connectors/gitlab/transport.ts";
+import { m365Mail } from "../connectors/m365-mail/mail.ts";
+import { approvedBody } from "../connectors/m365-mail/store.ts";
+import { graphTransport } from "../connectors/m365-mail/transport.ts";
+import { type Receiver, receive } from "../connectors/processor/receive.ts";
+import { Stripe } from "../connectors/processor/stripe.ts";
+import { stripeTransport } from "../connectors/processor/transport.ts";
+import { sendgrid } from "../connectors/sendgrid/sendgrid.ts";
+import { sendgridTransport } from "../connectors/sendgrid/transport.ts";
+import { keepSubscriptions } from "../control/loop/mail.ts";
+import { type Check, isolationReport } from "../connectors/m365-mail/isolation.ts";
+import { LOGIN } from "../connectors/m365-mail/transport.ts";
+import { armTransport } from "./arm.ts";
+import type { Adapter, Clock, Transport } from "./connector.ts";
+import type { ActionOf } from "../core/authority/action.ts";
+import type { SignedCapability } from "../core/authority/capability.ts";
+import type { BusinessId } from "../core/ids.ts";
+import { type CiStatus, installCi } from "./deploy/ci.ts";
+import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
+import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
+import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
+import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
+import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
+import { power } from "./infra/power.ts";
+import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
+import { dispatchPort, runners, venturesOf } from "./infra/runners.ts";
+import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
+import { versionCheck } from "./infra/version.ts";
+import { publicRead, routeByHost } from "./route.ts";
+import { startProblems } from "./start.ts";
+import { fileVault, KEY_VAULT_RESOURCE, keyVault, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
+
+// The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
+export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
+
+export type ExecutorEnv = {
+	OFFICE_ENV: Environment;
+	DATABASE_URL: string;
+	ENTITY: LegalEntityId;
+	// A Key Vault URL (https://...), or the path of a file vault.
+	VAULT: string;
+	HOST_PORT: number;
+	INTERNAL_PORT: number;
+	PUBLIC_BASE: string;
+	// The company GitLab VM's resource id and region. Without them the GitLab ports answer that nothing ran.
+	GITLAB_VM?: string;
+	GITLAB_LOCATION?: string;
+	// The mailbox the Microsoft 365 connector reads. The mail adapter lists an effects feed only when it has one.
+	M365_MAILBOX?: string;
+	// The business's Entra tenant and app (client) id, which the Graph transport mints its token with, from the client
+	// secret the vault holds as m365-mail/client-secret. Without both, graph.microsoft.com has no transport.
+	M365_TENANT?: string;
+	M365_CLIENT_ID?: string;
+	// Control's port (the entry's OFFICE_CONTROL_URL), where the unsubscribe and confirmation routes forward and the
+	// deployer asks for its release recheck. Without it they answer 503, and no deployer runs.
+	CONTROL_URL?: string;
+	// Where the ventures' Container Apps apps live, `<subscription id>/<resource group>`. With CONTROL_URL it gives the
+	// deployer, whose rollback the /rollback route runs; without it /rollback answers that no deployer runs.
+	VENTURE_APPS?: string;
+	// The weekly mailbox isolation test's Graph checks (G-27, docs/spec/07-security.md): the scan app's client id, whose
+	// secret the vault holds as m365/scan-client-secret, the mailboxes M365_MAILBOX's app must be denied (other
+	// businesses', and outside them the owner's and the recovery mailbox), and when the app's scope last changed.
+	M365_SCAN_CLIENT_ID?: string;
+	M365_DENY?: readonly string[];
+	M365_OUTSIDE?: readonly string[];
+	M365_SCOPE_CHANGED_AT?: string;
+};
+
+export type ExecutorDeps = {
+	clock: MainClock;
+	fetchFn?: typeof fetch;
+	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
+	transports?: Readonly<Record<string, Transport>>;
+	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
+	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailbox: string | null }) => ReadonlyMap<string, Adapter>;
+};
+
+// The executor's own secrets, in PROCESS_SCOPE.
+export const INTERNAL_KEY = "executor/internal-key";
+export const CONTROL_KEY = "executor/capability-public-key";
+export const UNSUBSCRIBE_KEY = "executor/unsubscribe-key";
+export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
+export const GITLAB_CA = "platform/gitlab-ca";
+export const M365_SCAN_SECRET = "m365/scan-client-secret";
+export const M365_CLIENT_SECRET = "m365-mail/client-secret";
+const GRAPH = "https://graph.microsoft.com";
+
+export const NOTIFY_PATH = "/graph/notify";
+// Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
+export const STRIPE_PATH = "/stripe";
+export const DAY_MS = 86_400_000;
+// audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
+const RECONCILE_MS = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { audit: { reconcile_interval_hours: number } }).audit.reconcile_interval_hours * 3_600_000;
+const MINUTE_MS = 60_000;
+// provisioning.open_source_allowed: the licenses venture CI's license job allows with no compliance case.
+const OPEN_SOURCE_ALLOWED: readonly string[] = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { provisioning: { open_source_allowed: string[] } }).provisioning.open_source_allowed;
+
+// The process did not start: its environment or a credential was refused. The message names a reference, never a secret.
+export class StartRefused extends Error {}
+
+// G-26: every host the live manifests may reach, once each, sorted.
+export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
+
+export type Route = (body: Record<string, unknown>) => Promise<unknown>;
+
+async function readBody(req: IncomingMessage): Promise<string | null> {
+	let text = "";
+	for await (const chunk of req) {
+		text += String(chunk);
+		if (text.length > 1 << 20) return null;
+	}
+	return text;
+}
+
+// The control process's port. A request without the key is answered 401 with nothing else; every other answer is
+// signed with the key.
+export function internalServer(key: string, routes: Readonly<Record<string, Route>>, failed: (e: unknown) => void): Server {
+	return createServer((req, res) => {
+		const path = new URL(req.url ?? "/", "http://internal.invalid").pathname;
+		if (!same(req.headers.authorization ?? "", `Bearer ${key}`)) return void res.writeHead(401).end();
+		const answer = (status: number, value: unknown) => {
+			const text = JSON.stringify(value);
+			res.writeHead(status, { "content-type": "application/json", [MAC_HEADER]: macOf(key, path, text) }).end(text);
+		};
+		(async () => {
+			const route = req.method === "POST" && Object.hasOwn(routes, path) ? routes[path] : undefined;
+			if (!route) return answer(404, { error: "no such route" });
+			const text = await readBody(req);
+			if (text === null) return answer(413, { error: "too large" });
+			const body = text ? JSON.parse(text) : {};
+			answer(200, await route(typeof body === "object" && body !== null ? body : {}));
+		})().catch((e: unknown) => {
+			failed(e);
+			if (!res.headersSent) answer(500, { error: e instanceof Error ? e.message : String(e) });
+		});
+	});
+}
+
+// Control's client for the internal port (packages/control/loop/store.ts's ports). It sends the key and refuses an
+// answer whose signature is not the key's for that route.
+export function executorPorts(base: string, key: () => Promise<string>, fetchFn: typeof fetch = fetch) {
+	const post = async <T>(path: string, body: object = {}): Promise<T> => {
+		const k = await key();
+		const r = await fetchFn(`${base.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${k}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10 * MINUTE_MS) });
+		const text = await r.text();
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(k, path, text))) throw new Error(`the executor's answer to ${path} does not carry the key`);
+		if (!r.ok) throw new Error(`the executor answered ${path} with ${r.status}: ${text}`);
+		return JSON.parse(text) as T;
+	};
+	const backfill: ProcessorBackfill = () => post("/backfill");
+	const versions: GitLabPort = () => post("/versions");
+	const dispatch: DispatchPort = () => post("/dispatch");
+	const effects = (since: Instant, until: Instant) => post<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>("/effects", { since, until });
+	// The synthetic checks' rollback of a release whose check failed (delivery's Rollback), by the executor's deployer.
+	const rollback = (r: { business: string; release: string; check: string; at: string }) => post<{ revision: string }>("/rollback", r);
+	// The deployer's other calls, for a venture's own app: a preview of a CI-green commit, a CI read, a ticket's fix
+	// read, the CI template's install, and an approved deploy.release's capability, which the executor runs once.
+	const preview = (r: { business: string; app: string; commit: string; image: string }) => post<Deployed>("/deploy/preview", r);
+	const readCi = (r: { business: string; commit: string }) => post<CiStatus>("/deploy/ci", r);
+	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
+	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
+	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
+	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
+	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
+	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
+	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, execute, mailSubscriptions, mailIsolation };
+}
+
+// The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
+export type Isolation = { ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] };
+
+// Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
+// caller throws and acts on nothing: a forward serves no page, and the deployer switches no traffic.
+export function controlPort(control: string, key: string, fetchFn: typeof fetch = fetch) {
+	const post = async <T>(path: string, body: object): Promise<T> => {
+		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(MINUTE_MS) });
+		const text = await r.text();
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control's answer to ${path} does not carry the key`);
+		if (!r.ok) throw new Error(`control answered ${path} with ${r.status}`);
+		return JSON.parse(text) as T;
+	};
+	// G-60 at the switch: control's release_refusal() for the release's action request, or null when it may go.
+	const recheck = async (action: object, release: string): Promise<string | null> => (await post<{ refusal: string | null }>("/releases/recheck", { action, release })).refusal;
+	return { post, recheck };
+}
+
+// The public host's forward to control's port for the unsubscribe and confirmation routes: control writes what a link
+// changes and answers its page, signed with the internal key. An answer the key did not sign is refused, so the host
+// answers 500 rather than serve it.
+export function controlForward(control: string, key: string, path: string, fetchFn: typeof fetch = fetch) {
+	const port = controlPort(control, key, fetchFn);
+	return (req: { method: string; url: string }): Promise<Page> => port.post<Page>(path, { method: req.method, url: req.url });
+}
+
+// A token for Graph by the client credentials grant, for the isolation test's two apps.
+async function clientToken(fetchFn: typeof fetch, tenant: string, clientId: string, secret: string): Promise<string> {
+	const form = new URLSearchParams({ client_id: clientId, client_secret: secret, scope: `${GRAPH}/.default`, grant_type: "client_credentials" });
+	const r = await fetchFn(`https://${LOGIN}/${encodeURIComponent(tenant)}/oauth2/v2.0/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(MINUTE_MS) });
+	if (!r.ok) throw new Error(`the token for ${clientId} was refused with ${r.status}`);
+	return String(((await r.json()) as { access_token?: unknown }).access_token);
+}
+
+const listen = (server: Server, port: number): Promise<number> =>
+	new Promise((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(port, () => resolve((server.address() as AddressInfo).port));
+	});
+const close = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
+const unavailable = async (): Promise<Page> => ({ status: 503, contentType: "text/plain; charset=utf-8", body: "unavailable" });
+
+// What one daily effects round answers for a connector: how many effects it recorded, or why it read none.
+export type EffectsRead = { connector: ConnectorId; ok: true; effects: number } | { connector: ConnectorId; ok: false; reason: string };
+
+// One round of the daily effects read (G-71), each connector in turn. A read that throws, such as the Graph transport's
+// error or a Stripe error answer, counts as that connector's failure, and the round goes on with the rest.
+export async function effectsRound(connectors: readonly ConnectorId[], read: (c: ConnectorId) => Promise<{ ok: true; effects: number } | { ok: false; reason: string }>): Promise<EffectsRead[]> {
+	const out: EffectsRead[] = [];
+	for (const connector of connectors) {
+		const r = await read(connector).catch((e: unknown) => ({ ok: false as const, reason: e instanceof Error ? e.message : String(e) }));
+		out.push(r.ok ? { connector, ok: true, effects: r.effects } : { connector, ok: false, reason: r.reason });
+	}
+	return out;
+}
+
+// The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
+// passes its own. No footer or sender is on file yet, so a mail send is refused until control supplies them.
+function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
+	const body = approvedBody(base.pool);
+	return new Map<string, Adapter>([
+		["stripe", new Stripe()],
+		// The configured mailbox (M365_MAILBOX): m365Mail lists its effects feed only with one.
+		["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: base.unsubscribe, ...(base.mailbox === null ? {} : { mailbox: base.mailbox }) }))],
+		["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: base.unsubscribe, confirm: base.confirm })],
+		["gitlab", gitlab({ now })],
+	]);
+}
+
+export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
+	const problems = startProblems(env.OFFICE_ENV, []);
+	if (problems.length) throw new StartRefused(problems.join("; "));
+	const { clock } = deps;
+	const fetchFn = deps.fetchFn ?? fetch;
+	const environment = env.OFFICE_ENV;
+	const now = () => clock.now();
+	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
+	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn }), environment, fetchFn }) : fileVault(env.VAULT, environment);
+	const own = async (ref: string) => (await vault(PROCESS_SCOPE, ref)).secret;
+	const refused = (e: unknown): never => {
+		throw e instanceof VaultRefused ? new StartRefused(`executor: ${e.message}`) : e;
+	};
+	const internalKey = await own(INTERNAL_KEY).catch(refused);
+	const controlKey = createPublicKey(await own(CONTROL_KEY).catch(refused));
+	const unsubscribe = { base: `${env.PUBLIC_BASE}/unsubscribe`, key: Buffer.from(await own(UNSUBSCRIBE_KEY).catch(refused), "utf8") };
+
+	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 8 });
+	const timers: (() => void)[] = [];
+	const servers: Server[] = [];
+	const stop = async () => {
+		for (const t of timers.splice(0)) t();
+		await Promise.all(servers.splice(0).map(close));
+		await pool.end();
+	};
+	try {
+		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm`, mailbox: env.M365_MAILBOX ?? null });
+		const arm = armTransport({ fetchFn });
+		let gl: Transport | null = null;
+		const transport = routeByHost({
+			"api.stripe.com": stripeTransport(fetchFn),
+			"api.sendgrid.com": sendgridTransport({ environment, fetchFn }),
+			"management.azure.com": arm,
+			"gitlab.com": publicRead(fetchFn),
+			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
+			// Graph, whose transport fetches its token from login.microsoftonline.com itself, through fetchFn.
+			...(env.M365_TENANT && env.M365_CLIENT_ID ? { "graph.microsoft.com": graphTransport({ tenant: env.M365_TENANT, clientId: env.M365_CLIENT_ID, now, fetchFn }) } : {}),
+			...deps.transports,
+		});
+		const started = await start({ pool, entity: env.ENTITY, environment, controlKey, adapters, vault, transport, clock }).catch(refused);
+		const ex = started.executor;
+		const failed = (e: unknown) => console.error(`executor: ${e instanceof Error ? e.message : String(e)}`);
+
+		const live = async () => (await pool.query("select c.id, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' order by c.id", [env.ENTITY])).rows as { id: ConnectorId; provider: string }[];
+		const manifestOf = (provider: string): Manifest | null => {
+			const a = adapters.get(provider);
+			const p = a ? parseManifest(a.manifest) : null;
+			return p?.ok ? p.value : null;
+		};
+		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES] : [];
+		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra]);
+
+		// The scheduled effects read (G-71): each live connector whose adapter lists an effects feed, once every
+		// audit.reconcile_interval_hours, over the last two intervals. A reconcile run covers the two intervals before it
+		// from the latest read that reaches back to its start (17), so each read overlaps the last by an interval, and no
+		// effect falls between two reads however late a timer fires.
+		const effects = async (since: Instant, until: Instant) => {
+			const feeds = (await live()).filter((c) => adapters.get(c.provider)?.effects).map((c) => c.id);
+			return effectsRound(feeds, async (c) => {
+				const r = await ex.readEffects(c, since, until);
+				return r.ok ? r : { ok: false, reason: r.reason };
+			});
+		};
+		const daily = async () => {
+			for (const r of await effects(iso(now() - 2 * RECONCILE_MS), iso(now()))) if (!r.ok) failed(new Error(`effects read of ${r.connector}: ${r.reason}`));
+		};
+		timers.push(clock.every(RECONCILE_MS, () => void daily().catch(failed)));
+
+		// The processor.backfill cycle's port, through each processor connector's executor `call`.
+		// A processor connector's receiver, whose `call` is the executor's, so every read and checkout is recorded first (G-70).
+		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) });
+		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver });
+		// Stripe's signed webhooks (08): each live Stripe connector's endpoint is STRIPE_PATH/<connector>, verified with that
+		// connector's stripe-webhook-secret from the vault and stored by receive.ts, which keys on Stripe's event id, so a
+		// replayed delivery stores nothing twice and one past the signature's tolerance is refused as stale.
+		const stripeWebhook = async (req: HostRequest): Promise<Page> => {
+			const json = (status: number, body: unknown): Page => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+			if (req.method !== "POST") return json(405, { reason: "method" });
+			const connector = new URL(req.url, "https://host.invalid").pathname.slice(STRIPE_PATH.length + 1) as ConnectorId;
+			if (!(await live()).some((c) => c.id === connector && c.provider === "stripe")) return json(404, { reason: "no_connector" });
+			const r = await receive({ ...receiver(connector), webhookSecret: (await vault(connector, "stripe-webhook-secret")).secret }, req.signature ?? "", req.body);
+			return json(r.status, r);
+		};
+
+		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
+		let dispatch: DispatchPort = async () => ({ started: [], running: false });
+		let versions: GitLabPort = async () => [];
+		const stopped = toolsStopped({ pool, entity: env.ENTITY });
+		const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
+		const glAdapter = gitlab({ now });
+		const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
+		const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
+		// The ventures' releases (PR-12e): the deployer asks control's port for G-60's recheck right before a switch, and
+		// acts only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
+		const [appsSubscription, appsGroup] = (env.VENTURE_APPS ?? "").split("/");
+		// The ventures' CI reads and the CI template's install, which are no company tool's call.
+		const ventureGitlab = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check });
+		const deploy =
+			env.CONTROL_URL && appsSubscription && appsGroup
+				? deployer({
+						arm: direct(CONTAINER_APPS, transport, { credential: armToken, stopped }),
+						gitlab: ventureGitlab,
+						// Every venture's apps live in VENTURE_APPS's resource group; each call names its app.
+						app: () => ({ subscription: appsSubscription, group: appsGroup, app: "" }),
+						// The venture's live Container Apps connector, a business of this entity's.
+						connector: async (business) =>
+							(await pool.query("select c.id from connector c join business b on b.id = c.business where c.business = $1 and b.entity = $2 and c.provider = $3 and c.state = 'live' order by c.id limit 1", [business, env.ENTITY, CONTAINER_APPS.provider])).rows[0]?.id ?? null,
+						controlKey,
+						now,
+						recheck: controlPort(env.CONTROL_URL, internalKey, fetchFn).recheck,
+						deployedOf: (release) => deployedOf(pool, release),
+						called: deliveryCalled({ pool, entity: env.ENTITY }),
+						record: deliveryRecord({ pool, entity: env.ENTITY }),
+					})
+				: null;
+		const deployed = () => {
+			if (!deploy) throw new Error("no deployer runs here: VENTURE_APPS or OFFICE_CONTROL_URL is unset");
+			return deploy;
+		};
+		if (env.GITLAB_VM) {
+			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
+			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
+			const ci = runners({ gitlab: glSend, arm: armSend, ventures: venturesOf({ pool, entity: env.ENTITY, vm: env.GITLAB_VM, gitlab: glSend }) });
+			const tool = power({
+				vm: env.GITLAB_VM,
+				location: env.GITLAB_LOCATION ?? "",
+				arm: armSend,
+				gitlab: glSend,
+				clock,
+				idleMinutes: policy.self_hosted_idle_minutes_before_stop,
+				backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * MINUTE_MS },
+				record: backupRecord({ pool, entity: env.ENTITY, tool: "gitlab", vm: env.GITLAB_VM }),
+				lastBackup: await latestBackup({ pool, entity: env.ENTITY, tool: "gitlab" }),
+				busy: ci.busy,
+			});
+			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
+			dispatch = dispatchPort(ci, tool);
+			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
+			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
+			versions = versionCheck({ releases, current, policy: { max_minor_releases_behind: policy.self_hosted_max_minor_releases_behind, security_patch_days: policy.self_hosted_security_patch_days }, now });
+		}
+
+		const mail = adapters.get("m365-mail");
+		const mailManifest = mail ? manifestOf("m365-mail") : null;
+		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()), ...(env.M365_MAILBOX ? { mailbox: { entity: env.ENTITY, address: env.M365_MAILBOX } } : {}) }) : null;
+		const host = mailHost({
+			notifyPath: NOTIFY_PATH,
+			unsubscribePath: "/unsubscribe",
+			subscriptions: inbound ? inbound.subscriptions : async () => [],
+			wake: inbound ? inbound.wake : async () => undefined,
+			// Without control's address the routes answer 503: nothing here may write a suppression or a confirmation.
+			unsubscribe: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/unsubscribe", fetchFn) : unavailable,
+			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
+			stripe: { path: STRIPE_PATH, handle: stripeWebhook },
+			now: () => iso(now()),
+			failed,
+		});
+		// The weekly isolation test of M365_MAILBOX's app (G-27): Graph's checks with the business app's token and the scan
+		// app's, each minted from the vault. The Exchange RBAC rows come from the operator's PowerShell step, which no
+		// process here runs, so the report carries Graph's checks only.
+		const isolation = async (at: Instant): Promise<Isolation> => {
+			const mailbox = env.M365_MAILBOX;
+			if (!mailbox || !env.M365_TENANT || !env.M365_CLIENT_ID || !env.M365_SCAN_CLIENT_ID || !env.M365_SCOPE_CHANGED_AT) throw new Error("the isolation test needs M365_MAILBOX, M365_TENANT, M365_CLIENT_ID, M365_SCAN_CLIENT_ID and M365_SCOPE_CHANGED_AT");
+			const conn = (await live()).find((c) => c.provider === "m365-mail");
+			if (!conn) throw new Error("no live m365-mail connector to test");
+			const appToken = await clientToken(fetchFn, env.M365_TENANT, env.M365_CLIENT_ID, (await vault(conn.id, M365_CLIENT_SECRET)).secret);
+			const scanToken = await clientToken(fetchFn, env.M365_TENANT, env.M365_SCAN_CLIENT_ID, await own(M365_SCAN_SECRET));
+			const get = async (url: string, token: string) => {
+				const r = await fetchFn(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(MINUTE_MS) });
+				return { status: r.status, json: await r.json().catch(() => null) };
+			};
+			const r = await isolationReport(get, { base: GRAPH, appToken, scanToken, mailbox, deny: env.M365_DENY ?? [], outside: env.M365_OUTSIDE ?? [], lastScopeChange: env.M365_SCOPE_CHANGED_AT, now: new Date(Date.parse(at)), exchange: null });
+			return { ok: r.code === 0, mailbox, code: r.code, checks: r.checks };
+		};
+		const pub = serve(host, failed);
+		servers.push(pub);
+		const hostPort = await listen(pub, env.HOST_PORT);
+		const internal = internalServer(
+			internalKey,
+			{
+				"/backfill": () => backfill(),
+				"/versions": () => versions(),
+				"/dispatch": () => dispatch(),
+				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
+				"/egress": () => egress(),
+				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),
+				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
+				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
+				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
+				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
+				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
+				// policy, and the exceptions control's decided license_exception cases allow (exceptionsOf).
+				"/deploy/install": async (b) => {
+					const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];
+					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);
+					return { installed: String(b.business), exceptions: [...exceptions].sort() };
+				},
+				// An approved action's capability. The executor runs a deploy.release through the deployer, on the action
+				// control stored for the capability's request, which the deployer checks against the signed digest.
+				"/execute": async (b) => {
+					const signed = b.capability as SignedCapability;
+					const kind = signed?.payload?.kind;
+					if (kind !== "deploy.release") throw new Error(`no handler runs a ${String(kind)} capability here`);
+					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | undefined;
+					if (!stored) return { ok: false, reason: "unknown_capability" };
+					return deployed().release(signed, stored);
+				},
+				// Without the mail connector there is nothing to keep.
+				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
+				"/mail/isolation": (b) => isolation(String(b.at) as Instant),
+			},
+			failed,
+		);
+		servers.push(internal);
+		const internalPort = await listen(internal, env.INTERNAL_PORT);
+		return { url: `http://127.0.0.1:${hostPort}`, internal: `http://127.0.0.1:${internalPort}`, refused: started.refused, failed: started.failed, egress, receiver, stop };
+	} catch (e) {
+		await stop();
+		throw e;
+	}
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const e = process.env;
+	// The composition root's clock: the rehearsal's offset clock when OFFICE_CLOCK_FILE names its file, else the wall clock.
+	const clock: MainClock = e.OFFICE_CLOCK_FILE
+		? await import("../../rehearsal/clock.ts").then((m) => ((c) => ({ ...m.executorClock(c), every: c.every }))(m.offsetClock(e.OFFICE_CLOCK_FILE as string)))
+		: {
+				now: () => Date.now(),
+				sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+				every: (ms, tick) => {
+					const t = setInterval(tick, ms);
+					return () => clearInterval(t);
+				},
+			};
+	const env: ExecutorEnv = {
+		OFFICE_ENV: e.OFFICE_ENV as Environment,
+		DATABASE_URL: e.DATABASE_URL ?? "",
+		ENTITY: (e.ENTITY ?? "") as LegalEntityId,
+		VAULT: e.VAULT ?? "",
+		HOST_PORT: Number(e.HOST_PORT ?? 0),
+		INTERNAL_PORT: Number(e.INTERNAL_PORT ?? 0),
+		PUBLIC_BASE: e.PUBLIC_BASE ?? "",
+		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
+		...(e.M365_MAILBOX ? { M365_MAILBOX: e.M365_MAILBOX } : {}),
+		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
+		...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
+		...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+		...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
+		...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
+		...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
+		...(e.M365_OUTSIDE ? { M365_OUTSIDE: e.M365_OUTSIDE.split(",").filter(Boolean) } : {}),
+	};
+	try {
+		const x = await startExecutor(env, { clock });
+		console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
+		const quit = () => void x.stop().then(() => process.exit(0));
+		process.once("SIGTERM", quit);
+		process.once("SIGINT", quit);
+	} catch (err) {
+		console.error(err instanceof StartRefused ? err.message : `executor: ${err instanceof Error ? err.message : String(err)}`);
+		process.exit(1);
+	}
+}

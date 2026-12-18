@@ -5,21 +5,27 @@
 //   reconcile     every audit.reconcile_interval_hours, over twice that window, so a late effect is still read
 //   purge         daily: the general chain past audit.general_retention_days, then transcripts past their retention
 //   close         daily: the ledger export of each closed period not yet archived, to the accounting container
+//   restore       once, by hand, after a point-in-time restore: rebuild the lost events from the segments, verify, and
+//                 only then reopen writes (restore.ts)
 // It prints one JSON line per outcome. A broken chain also leaves a breaks/ marker blob, which the job's own alert rule
 // in infra/audit/ matches and sends to the owner through the job's action group, not through control.
-//   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
+//   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... OFFICE_ENV=production AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
 //   TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AZURE_CLIENT_ID=<audit-job client id> \
 //   node packages/audit/job.ts <task>
+// Outside production the trail lives in `fileStore` under AUDIT_STORE_DIR, and the nightly rehearsal sets
+// OFFICE_CLOCK_FILE to its offset file (rehearsal/clock.ts), so the job and its store's retention run on virtual time.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { NO_EFFECTS_FEED } from "../core/connector/manifest.ts";
 import { closeArchives } from "./close.ts";
 import { gapFeed, LAUNCH_GAPS, reconcile, storedFeed } from "./reconcile.ts";
-import { azureStore, type BlobStore } from "./store.ts";
+import { restore } from "./restore.ts";
+import { azureStore, type BlobStore, fileStore, retentionOf } from "./store.ts";
 import { purgeGeneral, verifyAll, writeSegments } from "./trail.ts";
 import { purgeTranscripts } from "./transcripts.ts";
 
-export const TASKS = ["segments", "verify", "reconcile", "purge", "close"] as const;
+export const TASKS = ["segments", "verify", "reconcile", "purge", "close", "restore"] as const;
 export type Task = (typeof TASKS)[number];
 export type AuditPolicy = {
 	segment_minutes: number;
@@ -53,9 +59,9 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 					// leaves the window.
 					const read = (
 						await deps.db.query(
-							`select c.id as c from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live'
+							`select c.id as c from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' and c.provider <> all($3)
 							union select payload ->> 'connector' from event where type = 'effects.read' and (payload ->> 'until')::timestamptz > $2 order by 1`,
-							[deps.entity, since.toISOString()],
+							[deps.entity, since.toISOString(), Object.keys(NO_EFFECTS_FEED)],
 						)
 					).rows.map((r) => storedFeed(deps.db, String(r.c), deps.policy.reconcile_interval_hours));
 					const r = await reconcile(ctx, [...Object.keys(LAUNCH_GAPS).map(gapFeed), ...read], since, deps.now);
@@ -72,6 +78,10 @@ export async function run(task: Task, deps: { db: pg.Pool; store: BlobStore; ent
 				}
 				case "close":
 					return (await closeArchives(ctx)).map((a) => ({ type: "audit.close_archived", ...a }));
+				case "restore": {
+					const r = await restore(ctx);
+					return [...r.rebuilt.map((b) => ({ type: "audit.events_rebuilt", ...b })), { type: r.verified ? "audit.restored" : "audit.restore_unverified", frozen: !r.verified }];
+				}
 			}
 		} finally {
 			await lock.query("select pg_advisory_unlock(hashtext('theoffice audit job'))");
@@ -97,20 +107,41 @@ export async function storageToken(env: Record<string, string | undefined> = pro
 	return ((await r.json()) as { access_token: string }).access_token;
 }
 
+// The job's clock: wall time, or in the rehearsal wall time plus the seconds OFFICE_CLOCK_FILE holds, in libfaketime's
+// `+<n>s` form as rehearsal/clock.ts writes it.
+export function clockOf(env: Record<string, string | undefined>): () => Date {
+	const file = env.OFFICE_CLOCK_FILE;
+	if (!file) return () => new Date();
+	return () => {
+		const m = /^\+(\d+)s?\s*$/.exec(readFileSync(file, "utf8"));
+		if (!m) throw new Error(`${file} is not an offset of the form +<n>s`);
+		return new Date(Date.now() + Number(m[1]) * 1000);
+	};
+}
+
+// Production's trail is the audit storage accounts. In development, the rehearsal included, it is `fileStore`, which
+// refuses what Azure's locked policies refuse, under AUDIT_STORE_DIR; a development job with no such folder stops rather
+// than guess. infra/audit/ does not set OFFICE_ENV yet, so an unset one is production.
+export function storeFor(env: Record<string, string | undefined>, retention: Parameters<typeof retentionOf>[0], now: () => Date): BlobStore {
+	const environment = env.OFFICE_ENV ?? "production";
+	if (environment === "production") return azureStore((url, init) => fetch(url, init), { audit: env.AUDIT_ACCOUNT_URL ?? "", transcripts: env.TRANSCRIPTS_ACCOUNT_URL ?? "" }, storageToken);
+	if (environment !== "development") throw new Error(`OFFICE_ENV must be production or development, not ${environment}`);
+	if (!env.AUDIT_STORE_DIR) throw new Error("OFFICE_ENV is development, so the audit job keeps its trail in a file store: set AUDIT_STORE_DIR");
+	return fileStore(env.AUDIT_STORE_DIR, retentionOf(retention), now);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const task = process.argv[2] as Task;
 	if (!TASKS.includes(task)) throw new Error(`usage: node packages/audit/job.ts ${TASKS.join("|")}`);
 	// The operating policy's audit section, from the file as the console and the other control jobs read their
 	// sections (G-30). A signed policy_version document holds only treasury keys, so there is no audit section to read.
-	const policy: AuditPolicy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).audit;
+	const audit = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).audit;
+	const policy: AuditPolicy = audit;
+	const now = clockOf(process.env);
+	const store = storeFor(process.env, audit, now);
 	const db = new pg.Pool(poolOptions(process.env.DATABASE_URL));
-	const store = azureStore(
-		(url, init) => fetch(url, init),
-		{ audit: process.env.AUDIT_ACCOUNT_URL ?? "", transcripts: process.env.TRANSCRIPTS_ACCOUNT_URL ?? "" },
-		storageToken,
-	);
 	try {
-		for (const line of await run(task, { db, store, entity: process.env.AUDIT_ENTITY ?? "", policy, now: new Date() })) console.log(JSON.stringify(line));
+		for (const line of await run(task, { db, store, entity: process.env.AUDIT_ENTITY ?? "", policy, now: now() })) console.log(JSON.stringify(line));
 	} finally {
 		await db.end();
 	}

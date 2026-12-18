@@ -7,7 +7,10 @@
 // once a run, and the ticket is an S1. An S1 names what it breaks: the check's own, or checkout when the check names
 // none, since the site's journeys failed with it.
 import type pg from "pg";
-import { newId } from "../../core/ids.ts";
+import type { SignedCapability } from "../../core/authority/capability.ts";
+import { type ActionRequestId, newId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { Authority } from "../authority/authority.ts";
 import { type Breaks, SEVERITIES, type Severity } from "../../core/tickets/tickets.ts";
 import type { Delivery } from "./delivery.ts";
 
@@ -69,13 +72,15 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 	// green, and its release.previewed event names this revision, <app>--<the commit's first 12 digits>. The database
 	// refuses the same rows. Each finding becomes a ticket by its severity, filed by QA, or keeps the open ticket a check
 	// of an earlier commit filed for the same rule and place, or the won't-fix ticket the GM closed it with, until the
-	// finding's severity rises.
-	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
+	// finding's severity rises. On a caller's open transaction, such as a tool call's (G-70: after its agent.tool_called
+	// row), the check runs in a savepoint on its connection and commits with the caller's rows, or not at all.
+	async function checkPreview(x: { entity: string; business: string; commit: string; revision: string; by: string; passed: boolean; findings: readonly Finding[]; at: string }, db?: pg.PoolClient): Promise<{ ok: true; preview_check: string; tickets: string[] } | Refusal> {
 		if (x.findings.some(badFinding)) return { ok: false, reason: "bad_finding", message: `a finding names its rule, place and summary, and a severity of ${Object.keys(FINDING_SEVERITY).join(", ")}` };
-		const c = await pool.connect();
-		const refused = async (r: Refusal) => (await c.query("rollback"), r);
+		const c = db ?? (await pool.connect());
+		const [open, keep, undo] = db ? ["savepoint preview_check", "release savepoint preview_check", "rollback to savepoint preview_check"] : ["begin", "commit", "rollback"];
+		const refused = async (r: Refusal) => (await c.query(undo), r);
 		try {
-			await c.query("begin");
+			await c.query(open);
 			const role = (await c.query("select r.name, r.business, b.entity from role r left join business b on b.id = $2 where r.id = $1", [x.by, x.business])).rows[0];
 			if (!role || role.name !== "qa" || role.business !== x.business || role.entity !== x.entity) return await refused({ ok: false, reason: "not_qa", message: "a QA worker of the venture records its release check" });
 			const previewed = await c.query(
@@ -106,13 +111,13 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 				if (!filed.ok) return await refused(filed);
 				tickets.push(filed.ticket);
 			}
-			await c.query("commit");
+			await c.query(keep);
 			return { ok: true, preview_check: id, tickets };
 		} catch (e) {
-			await c.query("rollback").catch(() => {});
+			await c.query(undo).catch(() => {});
 			throw e;
 		} finally {
-			c.release();
+			if (!db) (c as pg.PoolClient).release();
 		}
 	}
 
@@ -275,3 +280,37 @@ export function releases(cfg: { pool: pg.Pool; delivery: Pick<Delivery, "fileIn"
 	return { checkPreview, hourly, liveRelease, lastPass };
 }
 export type Releases = ReturnType<typeof releases>;
+
+// An approved deploy.release goes to the executor (docs/spec/03-domain-model.md, the action request's `ready` row:
+// "`control` issues a capability and the executor claims it"). Each run takes every deploy.release of the entity that
+// is approved, or ready with no claimed capability: a release has no spend, so `reserve` makes it ready at once, then
+// `issue` signs its capability, which authority refuses unless G-60 still holds, and `execute` hands it to the
+// executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so a
+// run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
+export type Dispatched = { request: string; outcome: unknown };
+export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority: Pick<Authority, "reserve" | "issue">; execute: (capability: SignedCapability) => Promise<unknown> }) {
+	return async (at: Instant): Promise<Dispatched[]> => {
+		const due = (
+			await cfg.pool.query(
+				`select q.id, q.state from action_request q where q.action ->> 'entity' = $1 and q.action ->> 'kind' = 'deploy.release'
+				and (q.state = 'approved' or (q.state = 'ready' and not exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)))
+				order by q.id`,
+				[cfg.entity],
+			)
+		).rows as { id: string; state: string }[];
+		const out: Dispatched[] = [];
+		for (const q of due) {
+			const request = q.id as ActionRequestId;
+			if (q.state === "approved") {
+				const r = await cfg.authority.reserve({ request, at });
+				if (!r.ok) {
+					out.push({ request: q.id, outcome: { ok: false, reason: r.reason } });
+					continue;
+				}
+			}
+			const issued = await cfg.authority.issue({ request, at });
+			out.push({ request: q.id, outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) : { ok: false, reason: issued.reason } });
+		}
+		return out;
+	};
+}

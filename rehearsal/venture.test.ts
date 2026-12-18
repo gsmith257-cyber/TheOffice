@@ -1,0 +1,187 @@
+// The venture lifecycle's judgments on recorded data: a step's evidence is the event log and never a main's log, the
+// close passes only on the move, and the office's map and table must show the same tasks.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { join } from "node:path";
+import { nightEvaluations } from "./agents/evaluations.ts";
+import { SCRIPTS, scripted } from "./agents/scripts.ts";
+import { loadTaskTypes } from "../packages/control/tasks/load.ts";
+import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
+import { evaluationKey } from "../packages/runner/run.ts";
+import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
+import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
+import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
+import { readFileSync } from "node:fs";
+import { read, type Seen } from "../packages/runner/stream.ts";
+import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
+import { weekReport } from "./agents/scripts.ts";
+import { SCRIPT } from "./customers.ts";
+import { DAY, HOUR, QUESTIONS } from "./night.ts";
+import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
+import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
+
+// Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, and day 4 the
+// Research lead's Monday review. The cycles run on their own schedule, so these steps hold only when the night starts on
+// a weekday that puts each cycle before its step: nightStart picks the same one whatever day the night runs.
+test("night start: a night run at any time of any weekday starts at 00:30 on a Saturday, so a brain.reverify expires the day 2.5 claim by day 9.5, day 9 runs a brain.bundle, and the research review runs by day 4", () => {
+	const reverify = cycleNamed("brain.reverify")!;
+	const bundle = cycleNamed("brain.bundle")!;
+	const research = cycleNamed("research.weekly_review")!;
+	const local = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: TZ });
+	const fails: string[] = [];
+	for (let k = 0; k < 7; k++)
+		for (const hm of ["00:10", "23:50"]) {
+			const run = zoned(addDays("2027-01-03", k), hm, TZ);
+			const start = nightStart(run);
+			const at = `a night run ${local.format(run)}`;
+			if (local.format(start) !== "Sat 00:30" || start - run < 0.5 * HOUR || start - run > 8 * DAY) fails.push(`${at} starts ${local.format(start)}, ${((start - run) / DAY).toFixed(2)} days later`);
+			const due = Date.parse(deadlineOf(claimReviewBy(new Date(start + 2.5 * DAY).toISOString()) as Day));
+			assert.ok(due > start + 2.5 * DAY, "the claim is current when it is proposed");
+			if (!plan(reverify, TZ, due, start + 9.5 * DAY).length) fails.push(`${at}: no brain.reverify from the claim's due time to day 9.5`);
+			if (plan(bundle, TZ, start + 9 * DAY, start + 9.5 * DAY).length !== 1) fails.push(`${at}: no one brain.bundle on day 9`);
+			if (!plan(research, TZ, start, start + 4 * DAY).length) fails.push(`${at}: no research review before day 4`);
+		}
+	assert.deepEqual(fails, []);
+});
+
+test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
+	const roles = join(ROOT, "roles");
+	const b = (tier: string, tool: string, model = `fake-${tier}-${tool}`) => ({ tier, tool, model, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public"] });
+	const registry = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [b(t, "claude-code"), b(t, "codex")]) };
+	const records = nightEvaluations(roles, registry, "claude-code");
+	const t = loadTaskTypes(undefined, roles).types.get("gm.daily_review")!;
+	const runner = evaluationKey(roles, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: [...t.tools].reverse() }, bindingFor(parseRegistry(registry), t.tier, "claude-code")!);
+	assert.deepEqual(records.filter((r) => r.subject === "gm.daily_review").map((r) => [r.evaluation.key, r.evaluation.stage, r.evaluation.passed]), [[runner, "replay", true], [runner, "shadow", true], [runner, "canary", true]]);
+	assert.deepEqual([...new Set(records.map((r) => r.subject))].sort(), Object.keys(SCRIPTS).sort(), "no unscripted task type is recorded");
+	const other = nightEvaluations(roles, { ...registry, bindings: registry.bindings.map((x) => ({ ...x, model: `${x.model}-b` })) }, "claude-code");
+	assert.notEqual(other[0]!.evaluation.key, records[0]!.evaluation.key, "another binding is another key, with no record");
+});
+
+test("agents: the night's binding carries every data class a scripted task type reads, so the runner's G-37 check refuses none of them", () => {
+	const types = loadTaskTypes(undefined, join(ROOT, "roles")).types;
+	const registry = parseRegistry(NIGHT_REGISTRY);
+	const beyond = Object.keys(SCRIPTS).flatMap((name) => {
+		const t = types.get(name)!;
+		const allowed = bindingFor(registry, t.tier, "claude-code")!.data_classes;
+		return t.touches.data_classes.filter((c) => !allowed.includes(c)).map((c) => `${name} reads ${c}`);
+	});
+	assert.deepEqual(beyond, []);
+	assert.ok(registry.bindings.every((b) => !b.data_classes.some((c) => ["secrets", "owner_private", "agent_transcript"].includes(c))), "no binding takes a class that never reaches a model");
+});
+
+test("agents: the Research lead's session gets its script after the briefing, ranking the ideas the briefing names", () => {
+	const idea = "idea_01MA3DWTX362WV2GGKEGGTGGA6";
+	const prompt = `playbook\n\n## Task tsk_a\n\n{"week":"2027-01-18"}\n\nthe pipeline: ${idea}, ${idea}`;
+	const monday = Date.parse("2027-01-18T16:00:00Z");
+	const r = scripted({ task: "tsk_a", task_type: "research.weekly_review", prompt }, monday);
+	const at = r.prompt.indexOf("FAKE:");
+	assert.equal(r.prompt.slice(0, at), `${prompt}\n\n`, "the briefing is kept as control built it");
+	assert.deepEqual(JSON.parse(r.prompt.slice(at + 5)), [
+		{ rate_limit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: Date.parse("2027-01-19T00:00:00Z") / 1000 } },
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "research.ranking", body: { week: "2027-01-18", ranking: [idea], registrations: [], archived: [] } } },
+	]);
+	const other = { task: "tsk_b", task_type: "ceo.review_manager", prompt };
+	assert.equal(scripted(other, monday), other, "a task type with no script runs as control asked");
+});
+
+test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {
+	const hold = "hold_01MA3Q30Q5MNYKNAA270PZ7K2G";
+	const prompt = `playbook\n\n## Task tsk_c\n\n${JSON.stringify({ ref: "stripe:ch_dash", connector: "processor", kind: "charge", hold })}`;
+	const r = scripted({ task: "tsk_c", task_type: "controller.unexplained_effect", prompt }, Date.parse("2026-12-29T10:30:00Z"));
+	const steps = JSON.parse(r.prompt.slice(r.prompt.indexOf("FAKE:") + 5)) as { tool?: string; input?: Record<string, unknown> }[];
+	assert.deepEqual(steps.map((s) => s.tool).filter(Boolean), ["query", "report", "decide"], "the release comes after the report");
+	assert.deepEqual(steps.at(-1)?.input, { request: hold, decision: { outcome: "released" } });
+});
+
+test("agents: each scripted session reports its account's seven-day week as a real session does, so the Monday research review (P3) is placed off-peak by its deadline", () => {
+	const seen: Seen = { signals: [], result: null };
+	const p3 = (JSON.parse(readFileSync(join(ROOT, "spec/policy/operating.launch.json"), "utf8")) as { plan_usage: { p3_after_week_bps: number } }).plan_usage;
+	for (const start of ["2026-12-21T16:00:00Z", "2027-01-04T16:00:00Z"]) {
+		const now = Date.parse(start);
+		read("claude-code", { type: "rate_limit_event", rate_limit_info: weekReport(now - 3 * DAY).rate_limit }, seen);
+		const usage = seen.signals.at(-1) as { kind: string; used_bps: number; week_resets_at: number };
+		assert.equal(usage.kind, "usage", "the runner reads a seven-day report");
+		const from = offPeakFrom({ reported: { used_bps: usage.used_bps, week_resets_at: usage.week_resets_at } } as unknown as Account, p3, now);
+		assert.ok(from !== null && from <= now, `research.weekly_review at ${start} may run`);
+		assert.ok(usage.week_resets_at > now && usage.week_resets_at <= now + 8 * HOUR, "the week resets after the review's 8-hour deadline starts");
+	}
+});
+
+const x = { entity: "ent_a", type: "pitch.challenged", ref: "idea_a", since: "2027-01-16T07:30:00.000Z" };
+
+test("venture: a step's evidence is its event on the log, and a main's log naming the ref is not evidence", async () => {
+	const asked: unknown[][] = [];
+	const found = await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:7 evt_a" }]), () => 0, x, "unused");
+	assert.deepEqual(found, ["pitch.challenged general:7 evt_a"]);
+	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "pitch.challenged", "2027-01-16T07:30:00.000Z", ["idea_a"]]]);
+	await assert.rejects(onLog(async () => [], () => 3, x, "challengePitch recorded nothing"), /no pitch\.challenged naming idea_a .*name it 3 times, which is not evidence\): challengePitch recorded nothing/);
+	// Several refs: the event names every one of them.
+	const both: unknown[][] = [];
+	const refs: readonly string[] = ["mcl_a", '"act": "expire"'];
+	await onLog(async (sql, args) => (both.push([sql, ...args]), [{ ev: "general:9 evt_b" }]), () => 0, { ...x, type: "claim.transitioned", ref: refs }, "unused");
+	assert.deepEqual(both, [[LOGGED_SQL, "ent_a", "claim.transitioned", "2027-01-16T07:30:00.000Z", refs]]);
+	await assert.rejects(onLog(async () => [], () => 0, { ...x, ref: ["mcl_a", '"act": "expire"'] }, "no expire"), /naming mcl_a and "act": "expire" since/);
+});
+
+test("venture: a step's bound on the log is the whole second its instant falls in, since append_event stamps events to the second", async () => {
+	const asked: unknown[][] = [];
+	await onLog(async (sql, args) => (asked.push([sql, ...args]), [{ ev: "general:401 evt_a" }]), () => 0, { ...x, type: "provisioning.planned", ref: "prv_a", since: "2026-12-19T19:30:08.073Z" }, "unused");
+	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "provisioning.planned", "2026-12-19T19:30:08.000Z", ["prv_a"]]]);
+});
+
+test("venture: the release's dispatch order reads the business's events from the whole second its deploy started", async () => {
+	const asked: unknown[][] = [];
+	const types = await businessEvents(async (sql, args) => (asked.push([sql, ...args]), [{ type: "ci.read" }, { type: "release.previewed" }]), "biz_a", "2026-12-19T19:30:08.073Z");
+	assert.deepEqual(types, ["ci.read", "release.previewed"]);
+	assert.deepEqual(asked, [[BUSINESS_EVENTS_SQL, "biz_a", "2026-12-19T19:30:08.000Z"]]);
+});
+
+test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
+	const world = { q: async () => [], control: null, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const steps = ventureSteps(world);
+	const at = (name: string) => steps.find((s) => s.name.includes(name))?.at ?? assert.fail(`no step ${name}`);
+	const lastSale = Math.max(...SCRIPT.filter((s) => s.act.kind === "pay").map((s) => s.day)) * DAY;
+	assert.ok(at("operational miss") > lastSale, "the S1 holds the venture's checkout, so no sale may follow it");
+	assert.ok(at("turnaround") - at("operational miss") >= DAY, "control's venture.evaluation runs once a day");
+});
+
+test("venture: the GM's launch plan answers to the pitch's stack budget, carries each partner once and each pitched packet unchanged but for its id, and passes spec 18's checks at the night's limits", () => {
+	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning };
+	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
+	const { id: _, ...packet } = example.steps.find((s) => s.id === "data_account")!;
+	for (const pitch of [{ ...PILOT_PITCH, packets: {} }, { ...PILOT_PITCH, partners: [...PILOT_PITCH.partners, "dataco"], packets: { dataco: packet } }]) {
+		const plan = launchPlan({ business: "biz_a", app: "pilot-web", pitch });
+		assert.deepEqual(check(plan, limits), []);
+		assert.equal(plan.stack_budget_cents, pitch.stack_budget_cents);
+		assert.ok(totals(plan, limits).committed_cents <= pitch.stack_budget_cents, "control refuses over_pitch_stack_budget");
+		for (const p of pitch.partners) assert.equal(plan.steps.filter((s) => s.id === p).length, 1, `${p} is in the plan once`);
+		for (const [p, s] of Object.entries(pitch.packets)) assert.deepEqual(plan.steps.find((x) => x.id === p), { ...s, id: p }, "control refuses pitch_packet_mismatch");
+		assert.deepEqual(LAUNCH_PLAN_ACT(plan), [{ tool: "submit", input: { record: { kind: "provisioning.plan", plan } } }]);
+	}
+});
+
+test("venture: a step that cannot act without an earlier one fails quoting that step's failure, so its row names the same owner question", async () => {
+	const q = async (sql: string) => (sql.startsWith("select state from business") ? [{ state: "turnaround" }] : []);
+	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const steps = ventureSteps(world);
+	const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
+	const question = QUESTIONS["wind-down-task"].slice(0, 60);
+	await assert.rejects(act("wind-down: the CEO's"), (e: Error) => e.message.includes(question));
+	await assert.rejects(act("close: the venture closes commercially"), (e: Error) => e.message.startsWith("the venture is turnaround, not winding_down, because the day-13 wind-down failed: ") && e.message.includes(question));
+});
+
+test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {
+	assert.deepEqual(closeOutcome({ ok: true, from: "winding_down", to: "commercially_closed" }), ["moved winding_down -> commercially_closed"]);
+	assert.throws(() => closeOutcome({ ok: false, reason: "record_missing" }), (e: Error) => e.message === OWNER_RECORDS);
+	assert.throws(() => closeOutcome({ ok: false, reason: "live_checkout" }), /refused live_checkout, before the records/);
+});
+
+test("venture: the office replay fails when its map and table disagree", () => {
+	const desk = (key: string, ids: string[]) => ({ key, tasks: ids.map((id) => ({ id })) });
+	const office = (map: string[][], table: string[]) => ({ rooms: [{ desks: map.map((ids, i) => desk(`d${i}`, ids)) }], tasks: table.map((id) => ({ id })) }) as never;
+	assert.deepEqual(officeDisagrees(office([["tsk_a"], ["tsk_b"]], ["tsk_b", "tsk_a"])), []);
+	assert.deepEqual(officeDisagrees(office([["tsk_a"]], ["tsk_a", "tsk_b"])), ["tsk_b is in the table but not on the map"]);
+	assert.deepEqual(officeDisagrees(office([["tsk_a"], ["tsk_a", "tsk_c"]], ["tsk_a"])), ["tsk_c is on the map but not in the table", "tsk_a sits at two desks"]);
+});

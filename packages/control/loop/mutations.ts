@@ -1,0 +1,156 @@
+// Plant one PR-17 defect at a time in a copy of the repository, and check that the test named for it fails: control's
+// start check, the watchdog's audit and treasury holds, the console's banner on the audit hold and the Controller's P0
+// task (G-69, G-71), the producer each
+// cycle runs through, the clock the scheduler reads, the key on control's port, and the pass's one insert of its missed
+// runs. `--check` only checks that each target text appears once. Arguments, if any, run only the mutations whose names
+// contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/loop/mutations.ts [--check] [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const SUITES = {
+	unit: ["packages/control/loop/watchdog.unit.test.ts"],
+	loop: ["packages/control/loop/loop.db.test.ts"],
+	main: ["packages/control/loop/main.db.test.ts"],
+	mail: ["packages/control/loop/mail.unit.test.ts"],
+	console: ["packages/console/audit/audit.db.test.ts"],
+};
+type Suite = keyof typeof SUITES;
+// The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
+// plant runs only those.
+type Mutation = { name: string; file: string; from: string; to: string; suites: Suite[]; only: string };
+const MAIN = "packages/control/loop/main.ts";
+const STORE = "packages/control/loop/store.ts";
+const WATCH = "packages/control/loop/watchdog.ts";
+const ELSEWHERE = "packages/control/loop/elsewhere.ts";
+const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
+const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
+
+const all: Mutation[] = [
+	m("G-31: control starts without its start check", MAIN, "const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);", "const refusals: string[] = [];", "G-31", "main"),
+	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
+	// PR-17 D: the console's audit banner says whether the audit hold the watchdog placed is in force, from its row.
+	m("G-69: the console's banner never says the audit hold is in force", CONSOLE_AUDIT, 'v.hold ? "An audit hold pauses new commitments until you release it." : ', "", "audit hold is in force", "console"),
+	m("G-69: the console's banner counts a released audit hold as in force", CONSOLE_AUDIT, "class = 'audit' and released_at is null and (scope", "class = 'audit' and (scope", "audit hold is in force", "console"),
+	// PR-17 E: the banner reads only an audit hold, on this entity or on the portfolio.
+	m("G-69: the console's banner reads another entity's audit hold", CONSOLE_AUDIT, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "audit hold is in force", "console"),
+	m("G-69: the console's banner reads a hold of any class", CONSOLE_AUDIT, "where class = 'audit' and released_at is null", "where released_at is null", "audit hold is in force", "console"),
+	m("G-69: the console's banner leaves out the portfolio's audit hold", CONSOLE_AUDIT, "(scope = 'portfolio' or scope = 'entity'", "(scope = 'entity'", "audit hold is in force", "console"),
+	m("G-71: an unexplained effect alerts without the treasury hold", WATCH, 'acts: [{ act: "treasury_hold" }, { act: "controller_task",', 'acts: [{ act: "controller_task",', "G-71", "unit", "loop"),
+	m("G-71: an unexplained effect opens no P0 task", STORE, 'for (const x of acts) if (x.act === "controller_task") await controllerTask(x.effect, at, c);', "", "G-71", "loop"),
+	m("G-71: the Controller's task names no hold to release", STORE, "input: { ...effect, hold }, deadline }", "input: effect, deadline }", "G-71", "loop"),
+	m("mail.subscriptions: a renewal Graph answers 404 fails the run", "packages/control/loop/mail.ts", "e instanceof GraphError && e.status === 404 ? true", "false ? true", "renewal Graph answers 404", "mail"),
+	m("mail.subscriptions: any refused renewal makes a new subscription", "packages/control/loop/mail.ts", "e instanceof GraphError && e.status === 404 ? true", "e instanceof GraphError ? true", "renewal Graph answers 404", "mail"),
+	m("PR-17: a cycle runs through another cycle's producer", MAIN, '"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),', '"infra.plan_expiry": (p, at) => l.reviewCases(p, at, async () => []),', "virtual Monday", "main"),
+	m("PR-17: the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
+	m("PR-17: control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),
+	m("PR-17: control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
+	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: await policyVersion() });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
+	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
+	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "{ clock, keys, ports, ...brainDep, ", "{ clock, keys, ports, ", "BRAIN_DIR", "main"),
+	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
+	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
+	// Stage B1: the cycles whose output lands from elsewhere.
+	m("PR-17: a business cycle plans no run here", MAIN, 'plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz,', "plan(c, tz,", "daily review task", "main"),
+	m("PR-17: the GM's report is recorded as the cycle's output unmapped", MAIN, "output: (x) => ({ state: x.state, metric_changes: x.metric_changes, exceptions: x.exceptions, tasks: x.tasks_planned,", "output: (x) => ({ ...x, tasks: x.tasks_planned,", "daily review task", "main"),
+	m("PR-17: the purge's run is recorded while a transcript past retention is left", ELSEWHERE, "return r.due === 0 ? { purged: r.purged, held: r.held } : null;", "return { purged: r.purged, held: r.held };", "daily review task", "main"),
+	m("PR-17: a cadence override reaches the tick but not the watchdog", MAIN, "registry: cycles,", "registry: CYCLES,", "cadence override", "main"),
+	m("PR-17: control's brain worker client sends no token", MAIN, "e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined", "undefined", "BRAIN_WORKER_APP_ID", "main"),
+	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
+	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "for (const f of await inbound.folders())", "for (const f of [] as Folder[])", "first subscription", "mail"),
+	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
+	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
+	m(
+		"PR-17: the pass inserts its missed runs one at a time",
+		STORE,
+		"const inserted = await insertMissed(c, runs, at);",
+		"const inserted = new Set<string>();\n\t\t\tfor (const r of runs) for (const id of await insertMissed(c, [r], at)) inserted.add(id);",
+		"one statement",
+		"loop",
+	),
+	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
+	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
+];
+
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "loop-mutant-"));
+	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
+	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
+	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
+	return dir;
+}
+
+// What failed, or null when every suite passes. `only` runs just the tests whose names match it.
+async function suites(dir: string, names: Suite[], only?: string): Promise<Failure | null> {
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...(only ? [`--test-name-pattern=${only}`] : []), ...names.flatMap((n) => SUITES[n])], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+function planted(x: Mutation): string {
+	const source = readFileSync(join(repo, x.file), "utf8");
+	const count = source.split(x.from).length - 1;
+	if (count !== 1) throw new Error(`the target text appears ${count} times in ${x.file}, not once`);
+	return source.replace(x.from, () => x.to);
+}
+
+async function mutant(x: Mutation): Promise<string> {
+	let source: string;
+	try {
+		source = planted(x);
+	} catch (e) {
+		return `FAIL ${x.name}: ${(e as Error).message}`;
+	}
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, x.file), source);
+		const failed = await judged(() => suites(dir, x.suites, x.only));
+		return failed ? caught(x.name, failed) : `FAIL ${x.name}: the tests still pass`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const args = process.argv.slice(2);
+const check = args.includes("--check");
+const names = args.filter((a) => a !== "--check");
+const mutations = names.length ? all.filter((x) => names.some((n) => x.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+if (check) {
+	const bad = mutations.flatMap((x) => {
+		try {
+			planted(x);
+			return [];
+		} catch (e) {
+			return [`FAIL ${x.name}: ${(e as Error).message}`];
+		}
+	});
+	console.log(bad.length ? bad.join("\n") : `all ${mutations.length} targets appear once`);
+	process.exit(bad.length ? 1 : 0);
+}
+// The baseline: every suite, whole, passes on the unmutated copy.
+const baseline = copy();
+const broken = await suites(baseline, Object.keys(SUITES) as Suite[]).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(unmutatedFails(broken));
+	process.exit(1);
+}
+console.log("ok   baseline: the unmutated copy passes every suite");
+const lines: string[] = [];
+for (const x of mutations) console.log((lines[lines.length] = await mutant(x)));
+const survived = lines.filter(failsSuite).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived or broke the copy` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

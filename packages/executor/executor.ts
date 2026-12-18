@@ -21,14 +21,15 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
-import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, parseManifest } from "../core/connector/manifest.ts";
+import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, NO_EFFECTS_FEED, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
-import { type Credential, credentialProblem } from "./credential.ts";
+import { credentialProblem } from "./credential.ts";
+import type { Vault } from "./vault.ts";
 
 export type Config = {
 	pool: pg.Pool;
@@ -38,9 +39,8 @@ export type Config = {
 	controlKey: KeyObject;
 	// One adapter per provider, from signed connector bundles.
 	adapters: ReadonlyMap<string, Adapter>;
-	// The business's vault scope, or the treasury vault scope for a `treasury/` reference. A secret stays in this
-	// process's memory.
-	vault: (connector: ConnectorId, ref: string) => Promise<Credential>;
+	// The connector's vault scope (vault.ts). A secret stays in this process's memory.
+	vault: Vault;
 	transport: Transport;
 	clock: Clock;
 	// The pause between lookups while a lost request may still land, and how many unanswered lookups after the
@@ -128,6 +128,13 @@ function within(c: pg.PoolClient): pg.Pool {
 	return { query, connect: async () => ({ query, release: () => undefined }) } as unknown as pg.Pool;
 }
 
+// The live connectors the executor does not load, by provider, with why. A venture's runner connector only holds its
+// runner token in the business's vault scope, for its Container Apps job. The runner poll reads these rows itself
+// (infra/runners.ts venturesOf). It registers through the internal GitLab, a company tool, and its job is an Azure
+// resource, so no call goes through it: it has no operation, egress host or effects feed for a manifest to name. The
+// list lives in packages/core, which the audit job's reconcile reads too.
+export const NOT_LOADED: Readonly<Record<string, string>> = NO_EFFECTS_FEED;
+
 export function executor(cfg: Config) {
 	const { pool, entity, clock } = cfg;
 	const live = new Map<ConnectorId, Live>();
@@ -136,7 +143,8 @@ export function executor(cfg: Config) {
 	// G-24: load only live connectors whose manifest is valid and may be live here, with credentials for this
 	// environment (G-26). The rest are refused, each with its reasons.
 	async function load(): Promise<{ loaded: ConnectorId[]; refused: { connector: ConnectorId; problems: string[] }[] }> {
-		const rows = (await pool.query("select c.id, c.business, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' order by c.id", [entity])).rows;
+		const sql = "select c.id, c.business, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' and c.provider <> all($2) order by c.id";
+		const rows = (await pool.query(sql, [entity, Object.keys(NOT_LOADED)])).rows;
 		const refused: { connector: ConnectorId; problems: string[] }[] = [];
 		live.clear();
 		for (const r of rows) {
@@ -405,7 +413,9 @@ export function executor(cfg: Config) {
 		const checkout = op?.checkout === true;
 		const req = request(conn, c, null);
 		await tx(async (db) => {
-			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req), ...(checkout ? { checkout: true } : {}) };
+			// A checkout row also keeps its call's key in plain, such as Stripe's `checkout/<order>`, so the audit job can
+			// explain a charge whose feed names the order by the checkout that opened it.
+			const payload = { connector: conn.id, operation: c.operation, request_sha256: requestDigest(req), ...(checkout ? { checkout: true, ...(req.key === null ? {} : { key: req.key }) } : {}) };
 			if (checkout) await db.query("savepoint checkout_hold");
 			const held = await db.query("select append_event($1, 'provider.called', $2, $3, $4, $5)", [newId("event"), entity, conn.business, await policyVersion(db), payload]).then(
 				() => false,

@@ -1,0 +1,209 @@
+// The night's executor (lead decision L23). It reads packages/executor/main.ts's environment, plus OFFICE_CLOCK_FILE
+// and REHEARSAL_REQUESTS (the file the fakes' request log is appended to), builds every provider as an in-process fake
+// and starts the executor on the offset clock:
+//   - Stripe, Graph with its token host, and SendGrid answer through fakeFetch, so the real HTTPS transports build
+//     each request as in production;
+//   - the internal GitLab and Azure (compute and Container Apps) go in through startExecutor's `transports`, since the
+//     GitLab transport is not fetch.
+// The adapters are the launch adapters, with the Microsoft 365 manifest marked for development. Its one ready line is
+// the entry's executor.started line. Over the IPC channel the driver acts as a customer, or a person at a provider's
+// dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
+// stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
+// app's live revision.
+import { appendFileSync, readFileSync } from "node:fs";
+import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
+import type { BusinessId, ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
+import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
+import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
+import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
+import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
+import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
+import { approvedBody } from "../../packages/connectors/m365-mail/store.ts";
+import pg from "pg";
+import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
+import { openCheckout } from "../../packages/connectors/processor/receive.ts";
+import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/stripe.ts";
+import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
+import { sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
+import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
+import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
+import { withInboundWrites } from "../../packages/executor/entry.ts";
+import { FakeAzure } from "../../packages/executor/infra/fake.ts";
+import { runnerJob } from "../../packages/executor/infra/runners.ts";
+import { direct } from "../../packages/executor/infra/send.ts";
+import { type ExecutorEnv, NOTIFY_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { executorClock, offsetClock } from "../clock.ts";
+import { fakeFetch, withControl } from "../fetch.ts";
+import { DISPUTE_DAYS } from "../policy.ts";
+import { answer, need } from "./ipc.ts";
+
+const e = process.env;
+const c = offsetClock(need("OFFICE_CLOCK_FILE"));
+const clock = { ...executorClock(c), every: c.every };
+const requests = need("REHEARSAL_REQUESTS");
+const mailbox = e.M365_MAILBOX ?? "";
+// The fakes' own tokens. Each is a fake's, not a provider's, and none leaves this process.
+const GRAPH_TOKEN = "graph-token-rehearsal";
+const SCAN_TOKEN = "graph-scan-token-rehearsal";
+// The fake Stripe signs its webhooks with the endpoint secret the vault holds for the connector, as Stripe signs with
+// the secret the operator copied into the vault, and sends each to the executor's public host (STRIPE_PATH).
+const HOOKS = (JSON.parse(readFileSync(need("VAULT"), "utf8")) as { connector: string; ref: string; secret: string }[]).find((x) => x.ref === "stripe-webhook-secret");
+const stripe = new FakeStripe(HOOKS?.secret ?? "webhook-secret-rehearsal", c.nowMs);
+const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
+// Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
+// the tenant's directory.
+const entra: Transport = { send: async (r: Request) => ({ token_type: "Bearer", expires_in: 3599, access_token: r.body?.client_id === e.M365_SCAN_CLIENT_ID ? SCAN_TOKEN : GRAPH_TOKEN }) };
+// Graph: mail goes to FakeGraph. The weekly isolation test (G-27) reads one page of the business's inbox with the
+// business app's token, which lists nothing here, and FakeGraph denies that token every other mailbox. The directory
+// the scan reads is a tenant set up by the runbook: Graph's own service principal, with no application permission
+// assigned on it, and no role-assignable group or Entra role, so every other read of it lists nothing.
+const MAIL_PATHS = /^\/v1\.0\/(users|subscriptions)(\/|$)/;
+const INBOX_READ = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/inbox\/messages$/;
+const directory = (r: Request): unknown => (r.path === "/v1.0/servicePrincipals" && r.query.$filter === `appId eq '${GRAPH_APP_ID}'` ? { value: [{ id: "sp-graph-rehearsal", appRoles: [] }] } : { value: [] });
+const graphHost: Transport = {
+	send: async (r: Request) => {
+		const box = INBOX_READ.exec(r.path)?.[1];
+		if (box !== undefined && r.credential === GRAPH_TOKEN && decodeURIComponent(box) === mailbox) return { value: [] };
+		return MAIL_PATHS.test(r.path) ? graph.send(r) : directory(r);
+	},
+};
+const azure = new FakeAzure(clock, "arm-token-rehearsal");
+const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
+const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal" });
+// The pilot's stack, which no process creates yet (the night's owner questions deploy-path/gitlab-project and
+// deploy-path/connector-rows): the driver's `venture` command sends GitLab's own calls with the automation token, as an
+// applied plan's step would, and each venture's runner job runs its CI jobs on ciImage with its runner's token.
+const parsedGitlab = parseManifest(GITLAB_MANIFEST);
+if (!parsedGitlab.ok) throw new Error(parsedGitlab.errors.join("; "));
+const setupGitlab = direct(parsedGitlab.value, gl, { credential: () => "gitlab-token-rehearsal", stopped: () => false, check: gitlab({ now: c.nowMs }).check });
+const runnerTokens = new Map<string, string>();
+const runCi = ciImage(gl, runnerTokens);
+// With GITLAB_VM, the internal GitLab's VM exists on the fake Azure, deallocated, and the executor's managed identity
+// answers through fakeFetch with the fake Azure's token. gitlab.com answers the version check's release list.
+const IDENTITY = "identity.rehearsal.internal";
+if (e.GITLAB_VM) {
+	azure.addVm(e.GITLAB_VM.split("/").pop()!);
+	e.AZURE_CLIENT_ID ??= "00000000-0000-4000-8000-0000000000c1";
+	e.IDENTITY_ENDPOINT ??= `http://${IDENTITY}/msi/token`;
+}
+const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
+const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
+// One ARM host: Container Apps' paths go to its fake, the rest to compute's.
+const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/") ? apps : azure).send(r) };
+
+const env: ExecutorEnv = {
+	OFFICE_ENV: need("OFFICE_ENV") as Environment,
+	DATABASE_URL: need("DATABASE_URL"),
+	ENTITY: need("ENTITY") as LegalEntityId,
+	VAULT: need("VAULT"),
+	HOST_PORT: Number(e.HOST_PORT ?? 0),
+	INTERNAL_PORT: Number(need("INTERNAL_PORT")),
+	PUBLIC_BASE: need("PUBLIC_BASE"),
+	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
+	...(mailbox ? { M365_MAILBOX: mailbox } : {}),
+	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
+	...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+	...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
+	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
+	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
+	...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
+	...(e.M365_OUTSIDE ? { M365_OUTSIDE: e.M365_OUTSIDE.split(",").filter(Boolean) } : {}),
+};
+
+// The repository's Microsoft 365 manifest is for production; the night's is for development, its recovery check done.
+const VERIFIED = "2026-12-01T00:00:00.000Z";
+const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mail/manifest.json", import.meta.url), "utf8"));
+const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
+// The fake Stripe's terms: its dispute window is the rehearsal policy's 7 days (L10), so the start check that a
+// holdback covers the window (G-14) still runs, and a venture can close inside one night.
+class NightStripe extends Stripe {
+	override readonly manifest: unknown = { ...STRIPE, environment: "development", account: { ...(STRIPE.account as object), owner_recoverable_verified_at: VERIFIED }, disputes: { ...(STRIPE.disputes as object), window_days: DISPUTE_DAYS } };
+}
+
+try {
+	const x = await startExecutor(env, {
+		clock,
+		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
+		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
+		adapters: (b) => {
+			const body = approvedBody(b.pool);
+			return new Map<string, Adapter>([
+				["stripe", new NightStripe()],
+				["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: b.unsubscribe, manifest: m365Manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))],
+				["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: b.unsubscribe, confirm: b.confirm })],
+				["gitlab", gitlab({ now: c.nowMs })],
+			]);
+		},
+	});
+	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
+	let mails = 0;
+	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
+	const stripeConnector = async (): Promise<ConnectorId> => {
+		const id = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' order by c.id limit 1", [env.ENTITY])).rows[0]?.id;
+		if (!id) throw new Error("no live Stripe connector");
+		return id;
+	};
+	// Stripe sends each event's signed webhook to the connector's endpoint on the executor's public host.
+	const signed = async <D extends { header: string; body: string }>(d: D): Promise<D> => {
+		const r = await fetch(`${x.url}${STRIPE_PATH}/${await stripeConnector()}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
+		if (r.status !== 200) throw new Error(`the executor's host answered ${r.status} to Stripe's webhook: ${await r.text()}`);
+		return d;
+	};
+	answer({
+		// A customer pays at the hosted checkout the executor opened for the order through its `call` on the business's
+		// Stripe connector (receive.ts openCheckout), so the call's provider.called row keeps `checkout/<order>` and the
+		// reconcile explains the sale. With a null order a person charges a card in Stripe's dashboard, with no checkout.
+		pay: async (a) => {
+			const amount = Number(a.amount_cents);
+			if (a.order === null) return (await signed(stripe.pay(amount, "US", null))).charge;
+			const order = String(a.order);
+			await openCheckout(x.receiver(await stripeConnector()), { order, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
+			return (await signed(stripe.pay(amount, "US", order))).charge;
+		},
+		dispute: async (a) => (await signed(stripe.delivery("charge.dispute.created", { object: "dispute", charge: String(a.charge), amount: Number(a.amount_cents), status: "needs_response" }))).body,
+		customer: async (a) => (await signed(stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }))).body,
+		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
+		// host, as Graph does, with the subscription's clientState. The host answers and then runs the delta round.
+		mail: async (a) => {
+			const id = `msg-${++mails}-rehearsal`;
+			graph.deliver(mailbox, { id, internetMessageId: `<${id}@customers.example.com>`, from: String(a.from), subject: String(a.subject), body: String(a.body), receivedDateTime: c.now() });
+			const subs = [...graph.subscriptions].filter(([, s]) => s.resource.includes(mailbox));
+			for (const [subscriptionId, s] of subs) {
+				const r = await fetch(`${x.url}${NOTIFY_PATH}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: [{ subscriptionId, clientState: s.clientState, changeType: "created", resource: s.resource }] }) });
+				if (r.status !== 202) throw new Error(`the executor's host answered ${r.status} to Graph's notification`);
+			}
+			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
+		},
+		// The venture's stack as an applied launch plan would leave it: its private project on the internal GitLab, a
+		// project runner whose token its runner job under runnerJob(business) holds, and its app on Container Apps in
+		// multiple revision mode, serving a base revision.
+		venture: async (a) => {
+			const business = String(a.business) as BusinessId;
+			const project = (await setupGitlab(calls.createProject(business, gl.group.id))) as { id: number };
+			const runner = (await setupGitlab(calls.projectRunner(project.id, `runner-${runnerJob(business)}`))) as { id: number; token: string };
+			runnerTokens.set(runnerJob(business), runner.token);
+			apps.addApp(String(a.app), String(a.image), "base");
+			return { project: project.id, runner: runner.id, job: runnerJob(business), app: String(a.app), live: apps.live(String(a.app)) };
+		},
+		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every CI
+		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status.
+		change: async (a) => {
+			const business = String(a.business) as BusinessId;
+			const path = projectPath(business);
+			const expires = new Date(c.nowMs() + 4 * 86_400_000).toISOString().slice(0, 10);
+			const token = ((await setupGitlab(calls.sandboxToken(business, `sandbox-${String(a.branch)}`, expires))) as { token: string }).token;
+			gl.push(token, path, String(a.branch), { ...gl.clone(token, path).get("main"), ...(a.files as Record<string, string>) });
+			await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) });
+			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
+			const p = gl.pipelines.at(-1)!;
+			return { commit: p.sha, status: p.status };
+		},
+		live: async (a) => apps.live(String(a.app)),
+	});
+	const quit = () => void x.stop().then(() => process.exit(0));
+	process.once("SIGTERM", quit);
+	process.once("SIGINT", quit);
+} catch (err) {
+	console.error(err instanceof StartRefused ? err.message : `executor: ${err instanceof Error ? err.message : String(err)}`);
+	process.exit(1);
+}

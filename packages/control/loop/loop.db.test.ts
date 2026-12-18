@@ -9,6 +9,8 @@ import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
 import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
+import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
+import { append as auditAppend } from "../../audit/trail.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
 import { backupRecord, latestBackup } from "../../executor/infra/record.ts";
 import { accountability } from "../accountability/accountability.ts";
@@ -20,7 +22,7 @@ import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
-import { type Clock, loop, loopStatus, type UpgradeDue, watchEvery } from "./store.ts";
+import { type Clock, loop, type LoopConfig, loopStatus, UNEXPLAINED_TASK_TYPE, type UpgradeDue, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -37,14 +39,19 @@ const LIMITS = limitsOf(operating, { bank_feed_max_age_hours: 48 });
 
 let s: Scratch;
 let consolePool: pg.Pool;
+// The audit job's role, which records verdicts and unexplained effects.
+let auditPool: pg.Pool;
 before(async () => {
 	s = await scratch("loop");
 	const u = new URL(s.url);
 	u.username = "office_console";
 	consolePool = new pg.Pool({ connectionString: u.toString(), max: 2 });
+	u.username = "office_audit";
+	auditPool = new pg.Pool({ connectionString: u.toString(), max: 2 });
 });
 after(async () => {
 	await close(consolePool);
+	await close(auditPool);
 	await s.drop();
 });
 
@@ -1046,6 +1053,36 @@ test("PR-12h: the runner dispatch runs each minute through its port and records 
 	assert.deepEqual((await w.l.watch(at(first + 23 * 60_000))).cleared, [`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`]);
 });
 
+test("PR-17: a pass records every run it finds missed in one statement: two days without the hourly checks are 48 rows and 48 events from one insert", async () => {
+	// office_control's pool, counting each statement that inserts cycle runs.
+	let inserts = 0;
+	const counted = new pg.Pool({ ...s.control.options, max: 4 });
+	counted.on("connect", (client) => {
+		const query = client.query.bind(client) as (...a: unknown[]) => unknown;
+		(client as unknown as { query: typeof query }).query = (...a: unknown[]) => {
+			const text = typeof a[0] === "string" ? a[0] : (a[0] as { text?: string } | undefined)?.text;
+			if (text?.includes("insert into cycle_run")) inserts++;
+			return query(...a);
+		};
+	});
+	try {
+		const w = await world({ "synthetic.hourly": at(NOW - 48 * H) }, true, counted);
+		inserts = 0;
+		await w.l.watch(at(NOW));
+		const missed = await runsOf(w.entity, "synthetic.hourly");
+		assert.equal(missed.length, 48);
+		assert.ok(missed.every(([, state]) => state === "missed"));
+		assert.equal((await events(w.entity, "cycle.missed")).length, 48, "one event a run");
+		assert.equal(inserts, 1, "one insert for the pass's 48 runs");
+		inserts = 0;
+		await w.l.watch(at(NOW + 1_000));
+		assert.equal((await runsOf(w.entity, "synthetic.hourly")).length, 48, "a second pass records none again");
+		assert.equal((await events(w.entity, "cycle.missed")).length, 48);
+	} finally {
+		await close(counted);
+	}
+});
+
 test("PR-12e: the hourly synthetic checks run as their cycle through delivery's port, at the run's time, and record what failed, rolled back and filed once", async () => {
 	const first = zoned("2026-12-10", "09:00", TZ);
 	const w = await world({ "synthetic.hourly": at(first) });
@@ -1085,6 +1122,10 @@ test("PR-12h: an executor outage of the every-minute runner dispatch raises one 
 // control's task opener over the registry in task-types/, for the version check's upgrade tasks, held by the world's
 // Platform lead.
 async function upgradeTasks(w: Awaited<ReturnType<typeof world>>) {
+	return { tasks: await opener(w), lead: w.role.platform_lead! };
+}
+
+async function opener(w: Awaited<ReturnType<typeof world>>) {
 	const tasks = taskControl({
 		pool: s.control,
 		registry: loadTaskTypes(),
@@ -1095,7 +1136,7 @@ async function upgradeTasks(w: Awaited<ReturnType<typeof world>>) {
 		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
 	});
 	await tasks.sync();
-	return { tasks, lead: w.role.platform_lead! };
+	return tasks;
 }
 
 test("PR-12h: the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {
@@ -1158,6 +1199,77 @@ test("G-79: an upgrade due opens one upgrade task for the Platform lead per vers
 	const outputs = (await runsOf(w.entity, "self_hosted.version_check")).map(([, state, output]) => [state, (output as { tasks: string[] }).tasks.length]);
 	assert.deepEqual(outputs, [["completed", 1], ["completed", 1], ["completed", 1], ["completed", 1], ["completed", 0]]);
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
+});
+
+// G-69 and G-71: a world whose watchdog places the audit hold through authority and opens the Controller's P0 task
+// through control's task opener, as the control main wires them. `without` leaves one port out.
+async function auditWorld(without?: "auditHold" | "controllerTasks") {
+	const w = await world();
+	const ports: Pick<LoopConfig, "auditHold" | "controllerTasks"> = {
+		auditHold: async (t, c) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "audit", by: w.role.controller as RoleId, at: t }, c),
+		controllerTasks: { tasks: await opener(w), controller: w.role.controller as RoleId },
+	};
+	if (without) delete ports[without];
+	const l = loop({ pool: s.control, entity: w.entity, tz: TZ, live: {}, limits: LIMITS, treasuryHold: async (t, c) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller as RoleId, at: t }, c), beat: async () => {}, ...ports });
+	return { ...w, l };
+}
+const auditHolds = async (entity: LegalEntityId) => (await s.admin.query("select scope, scope_ref, class, released_at from hold where scope_ref = $1 and class = 'audit' order by placed_at", [entity])).rows;
+
+test("G-69: a chain_broken verdict alerts the owner and places the audit hold on the entity once, which only the owner releases", async () => {
+	const w = await auditWorld();
+	await auditAppend(auditPool, w.entity, "audit.chain_broken", { chain: "general", seq: 7, reason: "hash_mismatch" });
+	const first = await w.l.watch(at(NOW));
+	assert.deepEqual(first.raised.map((a) => [a.key, a.to.map((r) => r.title)]), [["audit/broken/general/7/hash_mismatch", ["owner"]]]);
+	assert.deepEqual(await auditHolds(w.entity), [{ scope: "entity", scope_ref: w.entity, class: "audit", released_at: null }]);
+	assert.deepEqual(await holds(w.entity), [{ scope: "entity", scope_ref: w.entity, class: "audit" }], "the audit hold, and no treasury hold");
+	const again = await w.l.watch(at(NOW + 60_000));
+	assert.deepEqual([again.raised, (await auditHolds(w.entity)).length], [[], 1], "a later pass places no second hold");
+	const [hold] = (await s.admin.query("select id from hold where scope_ref = $1 and class = 'audit'", [w.entity])).rows.map((r) => r.id);
+	assert.deepEqual(await w.a.releaseHold({ hold, by: w.role.controller as RoleId, at: at(NOW + 2 * 60_000) }), { ok: false, reason: "not_a_releaser" }, "the Controller may not release it");
+	assert.deepEqual(await w.a.releaseHold({ hold, by: w.role.owner as RoleId, at: at(NOW + 3 * 60_000) }), { ok: true, value: null });
+	// A later break of another seq is a new finding, and holds the entity again.
+	await auditAppend(auditPool, w.entity, "audit.chain_broken", { chain: "general", seq: 9, reason: "hash_mismatch" });
+	await w.l.watch(at(NOW + 4 * 60_000));
+	assert.deepEqual((await auditHolds(w.entity)).map((h) => h.released_at === null), [false, true]);
+});
+
+test("G-69: a pass that must place the audit hold and has no port for it records nothing, so the break is not alerted without its hold", async () => {
+	const w = await auditWorld("auditHold");
+	await auditAppend(auditPool, w.entity, "audit.chain_broken", { chain: "accounting", seq: 3, reason: "segment_mismatch" });
+	await assert.rejects(w.l.watch(at(NOW)), /no auditHold port/);
+	assert.deepEqual([await events(w.entity, "watchdog.alert"), await auditHolds(w.entity)], [[], []]);
+});
+
+test("G-71: an effect.unexplained from reconciliation alerts the Controller and the owner, places a treasury hold and opens the Controller's P0 task once", async () => {
+	const w = await auditWorld();
+	const ref = `stripe:ch_dash_${w.entity.slice(-6).toLowerCase()}`;
+	const feed: FeedSource = { connector: "processor", read: async () => ({ connector: "processor", effects: [{ connector: "processor", provider: "stripe", kind: "charge", ref: ref.slice(7), at: new Date().toISOString(), amount_cents: 900 }] }) };
+	const r = await reconcile({ db: auditPool, entity: w.entity }, [feed], new Date(Date.now() - 86_400_000), new Date());
+	assert.equal(r.unexplained.length, 1);
+	const first = await w.l.watch(at(NOW));
+	assert.deepEqual(first.raised.map((a) => [a.key, a.to.map((x) => x.title)]), [[`audit/unexplained/${ref}`, ["controller", "owner"]]]);
+	assert.deepEqual(await holds(w.entity), [{ scope: "entity", scope_ref: w.entity, class: "treasury" }]);
+	const tasks = async () =>
+		(await s.admin.query("select t.id, tt.name as type, t.owner_role, t.priority, t.state, t.input, t.deadline, t.business from task t join task_type tt on tt.id = t.task_type where tt.name = $1 and t.owner_role = $2", [UNEXPLAINED_TASK_TYPE, w.role.controller])).rows;
+	const opened = await tasks();
+	// The task names the treasury hold the same pass placed, which the playbook's last step releases with `decide`.
+	const hold = (await s.admin.query("select id from hold where scope = 'entity' and scope_ref = $1 and class = 'treasury'", [w.entity])).rows[0].id;
+	assert.deepEqual(
+		opened.map((t) => [t.type, t.owner_role, t.priority, t.state, t.input, at(t.deadline.getTime()), t.business]),
+		[[UNEXPLAINED_TASK_TYPE, w.role.controller, "P0", "open", { ref, connector: "processor", kind: "charge", hold }, at(NOW + LIMITS.p0_ceo_hours * H), null]],
+	);
+	const created = await events(w.entity, "task.created");
+	assert.deepEqual(created.map((p) => [p.task, p.task_type, p.priority]), [[opened[0].id, UNEXPLAINED_TASK_TYPE, "P0"]], "the task is the entity's, by its task.created event");
+	const again = await w.l.watch(at(NOW + 60_000));
+	assert.deepEqual([again.raised, (await tasks()).length, (await holds(w.entity)).length], [[], 1, 1], "a later pass opens no second task and places no second hold");
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.controller]);
+});
+
+test("G-71: a pass that must open the Controller's task and has no port for it records nothing: no alert, no hold, no task", async () => {
+	const w = await auditWorld("controllerTasks");
+	await auditAppend(auditPool, w.entity, "effect.unexplained", { connector: "processor", provider: "stripe", kind: "refund", ref: "re_noport", at: new Date().toISOString(), amount_cents: 500 }, `stripe:re_noport_${w.entity}`);
+	await assert.rejects(w.l.watch(at(NOW)), /no controllerTasks port/);
+	assert.deepEqual([await events(w.entity, "watchdog.alert"), await holds(w.entity)], [[], []]);
 });
 
 void vectors;

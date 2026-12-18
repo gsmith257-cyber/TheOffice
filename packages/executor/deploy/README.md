@@ -28,16 +28,29 @@ Container Apps behavior is from Microsoft Learn, read 11 December 2026: revision
 
 ## Status
 
-Nothing calls this code in a running process yet. The deployer (`preview`, `release`, `rollback`, `readCi` and `readFix`), `installCi`, `setExceptions` and `exceptionsOf` are called only from tests. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) runs the executor as a deployed process, with its vault binding and HTTPS transports, and wires them then.
+The running executor (`packages/executor/main.ts`, [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal)) builds the deployer when `OFFICE_CONTROL_URL` and `VENTURE_APPS` are set, and serves it on its internal port, behind the internal key, with each answer signed:
+
+| Route | Runs |
+|---|---|
+| `/deploy/preview {business, app, commit, image}` | `preview` on the venture's app |
+| `/deploy/ci {business, commit}` | `readCi` |
+| `/deploy/fix {business, ticket, merge_request, commit}` | `readFix` |
+| `/deploy/install {business, exceptions}` | `installCi` with `provisioning.open_source_allowed` and the exceptions control's decided `license_exception` cases allow |
+| `/execute {capability}` | an approved `deploy.release` capability: `release` on the action control stored for its request. No other kind has a handler here yet |
+| `/rollback {business, release, check, at}` | `rollback`, for the hourly synthetic checks |
+
+- Every venture's apps live in `VENTURE_APPS`'s resource group, and a call names its app. Nothing yet ties an app to its venture, so a preview a venture's worker asks for could name another venture's app: an open question for the spec, since a venture may run several apps. It waits on the owner question `deploy-path/venture-apps` ([the rehearsal runbook](../../../docs/runbooks/rehearsal.md#owner-questions)).
+- A preview's rows name the venture's live `azure-containerapps` connector, read from its `connector` row. A venture with none gets no preview: `no_connector`, with no call sent.
+- `exceptionsOf` and `setExceptions` are still called only from tests.
 
 ## Live steps (operator)
 
-Builders hold no production credentials, so each of these runs on the operator's subscription. Each step from 3 on is blocked on PR-17's wiring: until then no running executor calls `installCi`, `preview`, `release` or `rollback`.
+Builders hold no production credentials, so each of these runs on the operator's subscription. Steps 3 to 6 use the routes in [Status](#status) on the running executor, which `pilot.db.test.ts` runs against the fakes, and control's minute tick sends each approved `deploy.release` to `/execute`.
 
 1. Put the venture's app in multiple revision mode with ingress on, and give the executor's managed identity Contributor on that app only.
 2. Build the runner image with pnpm and the impeccable engine 0.1.32 at the commit `roles/third-party.json` pins, and check the engine's SHA-256 against its `engine-checksums.txt` line. Copy `packages/executor/deploy/license.ts` and the rule it imports, `packages/core/provisioning/license.ts`, under `/opt/office/` at their repository paths, which the template's license job runs.
 3. Install the CI template on a fixture venture's project with `installCi`, push a commit, and check that its pipeline runs the three jobs on the venture's own runner job. Check that Settings, CI/CD, Variables shows `no_one_allowed` as the minimum role for pipeline variables, which `installCi` sets first, and that a pipeline run with `OFFICE_LICENSES_ALLOWED` overridden is refused.
-4. Preview that commit and open the `preview` label's URL. QA records the release check with `releases.checkPreview`.
+4. Preview that commit and open the `preview` label's URL. QA records the release check with `decide` and the preview's `revision`, which calls `releases.checkPreview`.
 5. Submit `deploy.release` with a rollback, have the GM approve it, and let the executor release it. Check that all traffic moved and that a second run of the same capability is refused `already_claimed`.
 6. Break the released revision's checkout, run the `synthetic.hourly` cycle, and check that traffic returns to the rollback and an S1 is open.
 
@@ -46,4 +59,4 @@ Builders hold no production credentials, so each of these runs on the operator's
 | Command | Does |
 |---|---|
 | `pnpm --filter @theoffice/executor test` | `tsc`, then `ci.unit.test.ts`: the license check, exceptions from decided cases, CI green only on the template, the runner job checks |
-| `DATABASE_URL=... pnpm --filter @theoffice/executor test:db` | `release.db.test.ts`: the Result, G-60's refusals through `control`, `release_refusal()` and a direct decision insert, the claim, the rollback and the findings tickets |
+| `DATABASE_URL=... pnpm --filter @theoffice/executor test:db` | `release.db.test.ts`: the Result, G-60's refusals through `control`, `release_refusal()` and a direct decision insert, the claim, the rollback and the findings tickets. `pilot.db.test.ts`: the executor's internal routes above on the fakes |

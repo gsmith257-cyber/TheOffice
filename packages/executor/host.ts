@@ -9,7 +9,8 @@ import type { Instant } from "../core/treasury/keys.ts";
 import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";
 
 export type Page = { status: number; contentType: string; body: string };
-export type HostRequest = { method: string; url: string; body: string };
+// `signature` is the Stripe-Signature header, the one header a route reads.
+export type HostRequest = { method: string; url: string; body: string; signature?: string };
 
 export type HostConfig<S extends Subscription> = {
 	// The path of every subscription's notification URL, such as /graph/notify.
@@ -21,6 +22,8 @@ export type HostConfig<S extends Subscription> = {
 	unsubscribe: (req: { method: string; url: string }, at: Instant) => Promise<Page>;
 	// The path of the SendGrid adapter's Config.confirm, such as /confirm, and its endpoint (sendgrid/contact.ts).
 	confirm?: { path: string; handle: (req: { method: string; url: string }, at: Instant) => Promise<Page> };
+	// The processor's signed webhooks (08's Stripe connector), at <path>/<connector>, such as /stripe.
+	stripe?: { path: string; handle: (req: HostRequest) => Promise<Page> };
 	now: () => Instant;
 	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly
 	// mail.subscriptions cycle and the next notification's delta round recover what it missed.
@@ -47,6 +50,7 @@ export function mailHost<S extends Subscription>(cfg: HostConfig<S>): (req: Host
 		}
 		if (url.pathname.startsWith(`${cfg.unsubscribePath}/`)) return { page: await cfg.unsubscribe(req, cfg.now()), after: none };
 		if (cfg.confirm && url.pathname.startsWith(`${cfg.confirm.path}/`)) return { page: await cfg.confirm.handle(req, cfg.now()), after: none };
+		if (cfg.stripe && url.pathname.startsWith(`${cfg.stripe.path}/`)) return { page: await cfg.stripe.handle(req), after: none };
 		return { page: text(404, "not found"), after: none };
 	};
 }
@@ -70,7 +74,7 @@ export function serve(handle: ReturnType<typeof mailHost>, failed: (e: unknown) 
 	return createServer((req, res) => {
 		(async () => {
 			const body = await bodyOf(req);
-			const { page, after } = body === null ? { page: text(413, "too large"), after: async () => {} } : await handle({ method: req.method ?? "GET", url: req.url ?? "/", body });
+			const { page, after } = body === null ? { page: text(413, "too large"), after: async () => {} } : await handle({ method: req.method ?? "GET", url: req.url ?? "/", body, signature: [req.headers["stripe-signature"]].flat()[0] ?? "" });
 			res.writeHead(page.status, { "content-type": page.contentType });
 			res.end(page.body);
 			await after();

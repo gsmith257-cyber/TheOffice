@@ -720,6 +720,17 @@ test("G-24: a connector with a null recovery date cannot go live, and the execut
 	assert.deepEqual((await w.start({ clock })).loaded, { loaded: [], refused: [] }, "the executor loads only live connectors");
 });
 
+test("PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
+	const w = await world();
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const [runner, other] = [newId("connector") as ConnectorId, newId("connector") as ConnectorId];
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'gitlab-runner', 'live'), ($2, $3, 'vendor-x', 'live')", [runner, other, w.business]);
+	const { loaded } = await w.start({ clock });
+	assert.equal(loaded.loaded.includes(runner), false, "the runner connector is not loaded");
+	assert.deepEqual(loaded.refused.filter((r) => r.connector === runner), [], "nor refused: the runner poll reads it, and no call goes through it");
+	assert.deepEqual(loaded.refused.filter((r) => r.connector === other), [{ connector: other, problems: ["no signed adapter for vendor-x"] }]);
+});
+
 test("G-26: the executor refuses a credential tagged for another environment, and a live-mode key in development", async () => {
 	const w = await world();
 	const clock = virtualClock(T1);
@@ -765,7 +776,7 @@ test("The owner's release by hand: after a release control allows, no purchase r
 	assert.equal(w.purchases(fake), 0, "no purchase reaches the provider after the release");
 });
 
-test("G-71: the window read compares effect times as instants, whatever offset the provider writes them in, and stores them in UTC", async () => {
+test("G-71: the window read compares effect times as instants, whatever offset the provider writes them in, stores them in UTC, and keeps each effect's order", async () => {
 	const w = await world();
 	const { cap } = await w.ready();
 	const { ex, fake, clock } = await w.start();
@@ -773,12 +784,13 @@ test("G-71: the window read compares effect times as instants, whatever offset t
 	// The same instants written five hours behind UTC: as strings they sort before the window's start.
 	const read = fake.effects.read;
 	const behind = (at: string) => new Date(Date.parse(at) - 5 * 3_600_000).toISOString().replace("Z", "-05:00");
-	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e, at: behind(e.at) })) }))(read(...a)) } });
+	Object.assign(fake, { effects: { ...fake.effects, read: (...a: Parameters<typeof read>) => ((p) => ({ ...p, effects: p.effects.map((e) => ({ ...e, at: behind(e.at), order: "ord_utc" })) }))(read(...a)) } });
 	const since = new Date(clock.now() - 60_000).toISOString() as Instant;
 	const until = new Date(clock.now() + 1_000).toISOString() as Instant;
 	assert.deepEqual(await ex.readEffects(w.connector, since, until), { ok: true, effects: 1 });
-	const stored = (await s.admin.query("select payload -> 'effects' -> 0 ->> 'at' as at from event where entity = $1 and type = 'effects.read'", [w.entity])).rows[0].at;
-	assert.equal(stored, new Date(Date.parse(stored)).toISOString(), "stored in UTC");
+	const row = (await s.admin.query("select payload -> 'effects' -> 0 ->> 'at' as at, payload -> 'effects' -> 0 ->> 'order' as order from event where entity = $1 and type = 'effects.read'", [w.entity])).rows[0];
+	assert.equal(row.at, new Date(Date.parse(row.at)).toISOString(), "stored in UTC");
+	assert.equal(row.order, "ord_utc", "the order a processor's sale names is stored with it");
 });
 
 test("G-71: the executor reads a window of the effects feed through the adapter, and the audit job explains the charge the trail holds and finds the two it does not", async () => {
@@ -828,6 +840,32 @@ test("G-71: an effect whose time does not parse is kept by the window read, and 
 		assert.deepEqual([r.matched, r.unexplained.map((e) => [e.ref, e.at])], [1, [["stray_t", "yesterday afternoon"]]]);
 	} finally {
 		await close(audit);
+	}
+});
+
+test("G-71: a hosted checkout's provider.called row keeps its call's key in plain, where the audit role reads it", async () => {
+	const w = await world();
+	const ops = vendorManifest().operations as Record<string, object>;
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const fake = new FakeVendor(clock, reliable, vendorManifest({ operations: { ...ops, checkout: { ...ops.purchase, path: "/v1/checkout", checkout: true } } }));
+	Object.assign(fake, { writesWithoutCapability: ["checkout"] });
+	const sent: Request[] = [];
+	const { ex } = await w.start({ clock, fake, transport: { send: async (r) => (sent.push(r), { url: "https://pay.example.com/a" }) } });
+	const a = await ex.call(w.connector, { operation: "checkout", params: {}, query: {}, body: { amount_cents: 1200, currency: "usd" }, key: "checkout/order-a" });
+	assert.equal(a.ok, true);
+	assert.deepEqual(sent.map((r) => r.key), ["checkout/order-a"]);
+	const u = new URL(s.url);
+	u.username = "office_audit";
+	const auditor = new pg.Client({ connectionString: u.toString() });
+	await auditor.connect();
+	try {
+		const rows = (await auditor.query("select payload from event where type = 'provider.called' and payload ->> 'connector' = $1", [w.connector])).rows;
+		assert.deepEqual(
+			rows.map((r) => [r.payload.operation, r.payload.checkout, r.payload.key]),
+			[["checkout", true, "checkout/order-a"]],
+		);
+	} finally {
+		await auditor.end();
 	}
 });
 

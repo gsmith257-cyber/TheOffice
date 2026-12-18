@@ -81,7 +81,8 @@ test("the Activity Log export targets the audit account, at the subscription, af
 // shares a minute with the segments runs.
 test("a scheduled Container Apps job runs each task as audit-job, on its policy cadence, with what job.ts reads", async () => {
 	const jobs = main.variables.jobs as { task: string; cron: string; timeout: number }[];
-	assert.deepEqual(jobs.map((j) => j.task), [...TASKS]);
+	// `restore` runs once, by hand, after a point-in-time restore, so no schedule runs it.
+	assert.deepEqual(jobs.map((j) => j.task), TASKS.filter((t) => t !== "restore"));
 	const cron = Object.fromEntries(jobs.map((j) => [j.task, j.cron.split(" ")]));
 	assert.deepEqual(cron.segments, [`*/${policy.segment_minutes}`, "*", "*", "*", "*"]);
 	const every = { verify: policy.verify_interval_hours, reconcile: policy.reconcile_interval_hours, purge: 24, close: 24 };
@@ -113,6 +114,8 @@ test("a scheduled Container Apps job runs each task as audit-job, on its policy 
 	// Every variable job.ts reads, except the two Container Apps sets for the identity endpoint, comes from the template.
 	const reads = new Set([...readFileSync(new URL("./job.ts", import.meta.url), "utf8").matchAll(/env\.([A-Z_]+)/g)].map((m) => m[1]!));
 	for (const platform of ["IDENTITY_ENDPOINT", "IDENTITY_HEADER"]) reads.delete(platform);
+	// Read only outside production: the file store and the rehearsal's clock.
+	for (const development of ["AUDIT_STORE_DIR", "OFFICE_CLOCK_FILE"]) reads.delete(development);
 	assert.deepEqual(c!.env.map((e) => e.name).sort(), [...reads].sort());
 	const env = Object.fromEntries(c!.env.map((e) => [e.name, e]));
 	assert.deepEqual(env.DATABASE_URL, { name: "DATABASE_URL", secretRef: "database-url" });
@@ -120,6 +123,8 @@ test("a scheduled Container Apps job runs each task as audit-job, on its policy 
 	assert.equal((main.parameters.databaseUrl as { type?: string }).type, "securestring");
 	assert.equal(env.AZURE_CLIENT_ID!.value, "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('identity')), '2023-01-31').clientId]");
 	assert.equal(env.AUDIT_ENTITY!.value, "[parameters('auditEntity')]");
+	// L25: the deployed job runs as production, so job.ts never takes a development store or clock.
+	assert.equal(env.OFFICE_ENV!.value, "production");
 	assert.equal(env.AUDIT_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('audit'))]");
 	assert.equal(env.TRANSCRIPTS_ACCOUNT_URL!.value, "[format('https://{0}.blob.core.windows.net', variables('transcripts'))]");
 });

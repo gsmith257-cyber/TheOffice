@@ -197,9 +197,23 @@ async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 	return { status: 200, stored: stored.rowCount === 1 };
 }
 
+// A checkout the venture's state refuses, by name: a venture winding down or closed takes no new sale (G-43), so
+// its close never waits on a checkout opened after the wind-down began.
+export class CheckoutRefused extends Error {
+	readonly reason: "venture_winding_down" | "venture_closed";
+	constructor(reason: CheckoutRefused["reason"]) {
+		super(`stripe: no checkout opens for a venture that is ${reason === "venture_closed" ? "closed" : "winding down"}`);
+		this.reason = reason;
+	}
+}
+const CLOSING: Readonly<Record<string, CheckoutRefused["reason"]>> = { winding_down: "venture_winding_down", commercially_closed: "venture_closed", financially_closed: "venture_closed" };
+
 // Hosted checkout for one order: the session's page on Stripe, where the customer pays. Nothing is stored until the
 // sale's webhook arrives. Launch-gate passes (G-49, PR-14) decide whether an offer may open one.
 export async function openCheckout(r: Receiver, o: Offer): Promise<string> {
+	const state = (await r.pool.query("select b.state from connector c join business b on b.id = c.business where c.id = $1", [r.connector])).rows[0]?.state;
+	const refused = Object.hasOwn(CLOSING, state) ? CLOSING[state] : undefined;
+	if (refused) throw new CheckoutRefused(refused);
 	const answer = (await send(r, checkoutCall(o, `checkout/${o.order}`))) as { url?: unknown };
 	if (typeof answer.url !== "string" || !answer.url.startsWith("https://checkout.stripe.com/")) throw new Error("stripe: the checkout session has no Stripe-hosted page");
 	return answer.url;

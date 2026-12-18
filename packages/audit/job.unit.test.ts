@@ -1,0 +1,44 @@
+// The audit job's entry choices: its store by environment, and its clock from the rehearsal's offset file.
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { clockOf, storeFor } from "./job.ts";
+import { Refused } from "./store.ts";
+
+const RETENTION = { accounting_retention_days: 2557, general_retention_days: 365, transcript_retention_days: 30 };
+
+test("outside production the trail is a file store that refuses an overwrite, and production keeps the Azure store", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "audit-store-"));
+	const store = storeFor({ OFFICE_ENV: "development", AUDIT_STORE_DIR: dir }, RETENTION, () => new Date());
+	await store.create("general", "segments/general/a.json", Buffer.from("{}"));
+	await assert.rejects(store.create("general", "segments/general/a.json", Buffer.from("{}")), (e) => e instanceof Refused && e.code === "exists");
+	assert.throws(() => storeFor({ OFFICE_ENV: "development" }, RETENTION, () => new Date()), /AUDIT_STORE_DIR/);
+	assert.throws(() => storeFor({ OFFICE_ENV: "staging", AUDIT_STORE_DIR: dir }, RETENTION, () => new Date()), /production or development/);
+	// The Azure store makes no call until it is used, so choosing it needs no account.
+	for (const env of [{ OFFICE_ENV: "production", AUDIT_STORE_DIR: dir }, {}]) {
+		let called = "";
+		const real = globalThis.fetch;
+		globalThis.fetch = (async (url: string) => {
+			called = String(url);
+			throw new Error("no network in this test");
+		}) as typeof fetch;
+		try {
+			await assert.rejects(storeFor(env, RETENTION, () => new Date()).get("general", "segments/general/a.json"));
+		} finally {
+			globalThis.fetch = real;
+		}
+		assert.ok(!called.startsWith(dir), `production never reads the file store, got ${called}`);
+	}
+});
+
+test("the job's clock runs the offset file's seconds ahead of the wall", () => {
+	const file = join(mkdtempSync(join(tmpdir(), "audit-clock-")), "offset");
+	writeFileSync(file, "+86400s\n");
+	const ahead = clockOf({ OFFICE_CLOCK_FILE: file })().getTime() - Date.now();
+	assert.ok(ahead > 86_399_000 && ahead <= 86_400_000, `ahead by ${ahead} ms`);
+	assert.ok(Math.abs(clockOf({})().getTime() - Date.now()) < 1000);
+	writeFileSync(file, "tomorrow");
+	assert.throws(() => clockOf({ OFFICE_CLOCK_FILE: file })(), /not an offset/);
+});

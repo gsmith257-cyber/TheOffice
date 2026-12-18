@@ -3,7 +3,7 @@
 // and only control's managed identity; its one outbound call fetches Entra's public signing keys. It has no database.
 import type { RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { isCurrent, parseClaim, parseClaimPath } from "./claim.ts";
+import { isCurrent, parseClaim, parseClaimPath, scopeName } from "./claim.ts";
 import { repo } from "./repo.ts";
 
 // `proposed` holds the scopes whose proposed claims the caller sees, those it verifies; elsewhere it sees only the proposed
@@ -64,8 +64,8 @@ export function managedIdentityToken(resource: string, env: Readonly<Record<stri
 }
 
 // A stand-in with the worker's contract: it reads only the scopes it is given, from the repository at its head, returns a
-// proposed claim only as the request allows, and ranks claims by how many of the query's words they hold. `asked`
-// records the scopes of each search.
+// proposed claim only as the request allows, and ranks claims by how many of the query's words they hold. Its rebuild
+// counts one chunk per claim file of each scope and takes no time. `asked` records the scopes of each search.
 export function fakeWorker(dir: string): Worker & { asked: string[][] } {
 	const git = repo(dir);
 	const asked: string[][] = [];
@@ -73,7 +73,15 @@ export function fakeWorker(dir: string): Worker & { asked: string[][] } {
 	return {
 		asked,
 		sync: async () => {},
-		rebuild: async () => ({ commit: await git.head(), scopes: {} }),
+		async rebuild() {
+			const head = await git.head();
+			const scopes: Record<string, { chunks: number; seconds: number }> = {};
+			for (const path of (await git.files(head)).keys()) {
+				const p = parseClaimPath(path);
+				if (p) (scopes[scopeName(p.scope)] ??= { chunks: 0, seconds: 0 }).chunks++;
+			}
+			return { commit: head, scopes };
+		},
 		async search(q) {
 			asked.push([...q.scopes]);
 			const head = await git.head();

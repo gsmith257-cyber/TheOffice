@@ -19,6 +19,7 @@
 | `perf.ts` | the Perf item: overhead per tool call |
 | `scheduler/schedule.ts` | PR-12b's scheduler round: the queue by priority class and deadline, each item placed by `usage.ts`, P3 only late in an account's week |
 | `scheduler/perf.ts` | PR-12b's Perf item: usage per accepted GM daily review with and without the briefing cap, on the fake CLI's stated usage model |
+| `main.ts` | the runner process of [PR-17](../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal). Each round it reads the entity's open tasks that no run has taken, asks `control` for each one's run request, orders them with the scheduler's round, and runs each it may as one session. An advisory lock and the task's `agent_run` row keep a second runner from starting the same task. It reads `plan_usage` and `p0_reserved_bps` from `spec/policy/operating.launch.json`, since a signed policy version holds only the treasury keys. `main.db.test.ts` runs it on Postgres with `fake-cli.ts` and `control`'s tool server. |
 | `simulation/` | PR-15c's simulation runner: each research simulation in a sandbox with no network and no file writes, under its CPU cap. See its [README](simulation/README.md). |
 
 ## One run

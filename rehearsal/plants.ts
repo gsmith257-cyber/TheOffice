@@ -1,0 +1,134 @@
+// The rehearsal's plants: break one assertion at a time in a temporary copy of rehearsal/ and check that its tests fail,
+// naming a test. A drill whose assertion can break without a failing test would let a bad night pass.
+//   node rehearsal/plants.ts [name ...]
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { caught, failsSuite, failure, judged } from "../packages/core/mutants.ts";
+
+const HERE = fileURLToPath(new URL(".", import.meta.url));
+const ROOT = join(HERE, "..");
+
+// [name, file under rehearsal/, text, replacement, the test file that must fail]
+export const PLANTS: [string, string, string, string, string][] = [
+	["agents: the night records no canary for its scripted task types", "agents/evaluations.ts", "return STAGES.map((stage) =>", "return STAGES.slice(0, 2).map((stage) =>", "venture.test.ts"],
+	["agents: the night records an unscripted task type's evaluation", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return [...Object.keys(SCRIPTS), "ceo.review_manager"].flatMap((name) => {', "venture.test.ts"],
+	["fetch: the request log keeps each body as sent", "fetch.ts", "body: redactBody(text, type)", "body: text", "fetch.test.ts"],
+	["fetch: the executor's call to control goes to the fakes", "fetch.ts", "origin !== null && new URL(", "false && new URL(", "fetch.test.ts"],
+	["fetch: every loopback port reaches the network", "fetch.ts", ".origin === origin ? fetch(input, init)", '.hostname === "127.0.0.1" ? fetch(input, init)', "fetch.test.ts"],
+	["seeded: a seeded step passes", "run.ts", "out.push(s.seeded ? {", "out.push(false ? {", "run.test.ts"],
+	["driver: a step that cites nothing passes", "run.ts", 'evidence.length ? { name: s.name, verdict: "pass"', 'true ? { name: s.name, verdict: "pass"', "run.test.ts"],
+	["seeded: a grouped question reads as nothing", "night.ts", 'return typeof q === "string" ? q : q[name ?? ""]!;', 'return typeof q === "string" ? q : "";', "run.test.ts"],
+	["fetch: a field named for a secret keeps its value", "fetch.ts", "SECRET_NAME.test(k) ? HIDDEN : encodeURIComponent", "false ? HIDDEN : encodeURIComponent", "fetch.test.ts"],
+	["stop: any call after the stop passes", "drills/stop.ts", "calls.filter((c) => !STOP_RUNBOOK.has(c.kind))", "calls.filter(() => false)", "drills/drills.test.ts"],
+	["stop: a request with no row passes", "drills/stop.ts", "if (requests.length > runbook.length)", "if (false)", "drills/drills.test.ts"],
+	["restore: a changed row passes", "drills/restore.ts", "else if (!same(back, x))", "else if (false)", "drills/drills.test.ts"],
+	["restore: frozen writes pass", "drills/restore.ts", "if (r.frozen) failures.push", "if (false) failures.push", "drills/drills.test.ts"],
+	["tamper: no hold passes", "drills/tamper.ts", "if (broken && !hold)", "if (false)", "drills/drills.test.ts"],
+	["tamper: a break anywhere passes", "drills/tamper.ts", " && Number(e.payload.seq) === r.seq", "", "drills/drills.test.ts"],
+	["effect.unexplained: a late record passes", "drills/unexplained.ts", "> DAY", "> 30 * DAY", "drills/drills.test.ts"],
+	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
+	["canary: a hit passes", "drills/canary.ts", "hits.map((h) => `the ${h.canary}", "hits.filter(() => false).map((h) => `the ${h.canary}", "drills/drills.test.ts"],
+	["canary: a dump's hit names no table", "drills/canary.ts", "...(tables[i] ? { table: tables[i] } : {})", "", "drills/drills.test.ts"],
+	["canary: a sender's address in mail_message asks no owner question", "drills/canary.ts", "...asked.map((s) => `owner question: ${QUESTIONS[s.question]}`)", "", "drills/drills.test.ts"],
+	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
+	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
+	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],
+	["report: a failed drill leaves the night green", "report.ts", "[...n.steps, ...n.drills].every(", "[...n.steps].every(", "report.test.ts"],
+	["report: evidence skips the redactor", "report.ts", 'if (typeof v === "string") return redact(v, "store") as T;', 'if (typeof v === "string") return v as T;', "report.test.ts"],
+	["gate: a night on another commit passes", "gate.ts", "if (night.head_sha !== commit) return", "if (false) return", "gate.test.ts"],
+	["gate: a red night passes", "gate.ts", 'if (night.conclusion !== "success") return', "if (false) return", "gate.test.ts"],
+	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
+	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
+	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
+	["night: a step judged by a main's log", "night.ts", "if (rows.length) return rows.map", "if (rows.length || ctx.said(x.ref) > 0) return rows.map", "night.test.ts"],
+	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait o.settled();\n", "", "night.test.ts"],
+	["night: the mains start before the post-restore reconciliation passes", "night.ts", "\tconst reconciled = record.frozen", "\tawait s.startMains();\n\tconst reconciled = record.frozen", "night.test.ts"],
+	["driver: a cron runs first at its cadence, not its offset", "run.ts", "start + (c.first ?? c.every)", "start + c.every", "run.test.ts"],
+	["driver: the clock jumps past a stop", "run.ts", "const next = Math.min(target, d.clock.nowMs() + d.maxJump, stop,", "const next = Math.min(target, d.clock.nowMs() + d.maxJump,", "run.test.ts"],
+	// Stage B3b: the venture lifecycle (venture.ts) and the night's agent scripts (agents/).
+	["venture: a step judged by a main's log", "venture.ts", "if (rows.length) return rows.map((r) => `${x.type}", "if (rows.length || said(x.ref) > 0) return rows.map((r) => `${x.type}", "venture.test.ts"],
+	["venture: a close step passes on record_missing", "venture.ts", "if (m.ok) return [`moved ${m.from} -> ${m.to}`];", 'if (m.ok || m.reason === "record_missing") return ["closed"];', "venture.test.ts"],
+	["venture: the S1 is filed before the night's last sale", "venture.ts", 'step(10.5, "operational miss', 'step(8.5, "operational miss', "venture.test.ts"],
+	["venture: no daily evaluation runs between the S1 and the turnaround", "venture.ts", 'step(10.5, "operational miss', 'step(11.5, "operational miss', "venture.test.ts"],
+	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
+	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
+	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request)])", "JSON.stringify(script(x as Request))", "venture.test.ts"],
+	["agents: the seven-day report names a reset already past", "agents/scripts.ts", "Math.ceil((now + 1 - RESET_ANCHOR) / WEEK_MS)", "Math.floor((now + 1 - RESET_ANCHOR) / WEEK_MS)", "venture.test.ts"],
+	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
+	["cycles: a run missed under a hold names no hold", "night.ts", 'if (r.held === "stop" || r.held === "audit")', "if (false)", "night.test.ts"],
+	["cycles: a run missed under a hold passes the step", "night.ts", "const failures = [...missed].map(", "const failures = [...missed].filter(([, m]) => m.held.size === 0).map(", "night.test.ts"],
+	["agents: the Controller's session never releases the treasury hold", "agents/scripts.ts", '		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },\n', "", "venture.test.ts"],
+	["agents: the script replaces the briefing", "agents/scripts.ts", "prompt: `${x.prompt}\\n\\nFAKE:", "prompt: `FAKE:", "venture.test.ts"],
+	// Stage B3b round 2: the driver's jump to a sleep a main parked on the clock (the GitLab VM stall).
+	["driver: work parked on the clock never lets the clock jump", "run.ts", "else if (Date.now() - park.since >= (d.parkMs ?? 1000)) return due;", "else if (false) return due;", "night.test.ts"],
+	["driver: the clock jumps whenever a cycle is in flight, though work runs", "run.ts", "const due = (await d.parked?.()) ?? null;", "const due = d.clock.nowMs() + 60_000;", "night.test.ts"],
+	["clock: a repeating timer counts as work parked on the clock", "clock.ts", "const due = timers.find((t) => t.period === null)?.due ?? null;", "const due = timers[0]?.due ?? null;", "clock.test.ts"],
+	// Stage B8: the GM's launch plan, built from the pitch's bill of materials and submitted through control's /tool.
+	["launch: the plan answers to its own figure, not the pitch's", "agents/launch.ts", "stack_budget_cents: x.pitch.stack_budget_cents,", "stack_budget_cents: 100_000,", "venture.test.ts"],
+	["launch: a pitched packet becomes a setup step", "agents/launch.ts", "if (packet) return { ...packet, id: p };", "if (false && packet) return { ...packet, id: p };", "venture.test.ts"],
+	["launch: the app's monthly charge has no cancellation path", "agents/launch.ts", 'monthly_cents: 300, cancellation: "api",', "monthly_cents: 300,", "venture.test.ts"],
+	["launch: the GM's session submits another record", "agents/launch.ts", 'record: { kind: "provisioning.plan", plan }', 'record: { kind: "owner_capital.limit", plan }', "venture.test.ts"],
+	["night: a step's bound keeps its milliseconds", "night.ts", "[ctx.entity, x.type, toSecond(x.since), x.ref]", "[ctx.entity, x.type, x.since, x.ref]", "night.test.ts"],
+	["venture: a step's bound keeps its milliseconds", "venture.ts", "[x.entity, x.type, toSecond(x.since), refs]", "[x.entity, x.type, x.since, refs]", "venture.test.ts"],
+	["night: the second-bound rounds up", "night.ts", "Math.floor(Date.parse(iso) / 1000)", "Math.ceil(Date.parse(iso) / 1000)", "night.test.ts"],
+	["venture: a failed step's reason is not kept", "venture.ts", "failed.set(name, (e as Error).message);", "", "venture.test.ts"],
+	["venture: the close names no wind-down failure", "venture.ts", "because the day-13 wind-down failed: ${after(WIND_DOWN)}", "and its failure is that step's", "venture.test.ts"],
+	// Stage C2: the release's dispatch order, and the one verdict rule every drill shares.
+	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
+	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
+	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
+];
+
+// A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
+	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
+	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks"]) symlinkSync(join(ROOT, n), join(dir, n));
+	return dir;
+}
+
+function run(dir: string, test: string) {
+	const env = { ...process.env };
+	delete env.NODE_TEST_CONTEXT;
+	const r = spawnSync(process.execPath, ["--test", "--experimental-test-isolation=none", test], { cwd: join(dir, "rehearsal"), encoding: "utf8", timeout: 120_000, env });
+	return r.status === 0 && !r.signal ? null : failure({ stdout: r.stdout, stderr: r.stderr, signal: r.signal, code: r.status });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const only = new Set(process.argv.slice(2));
+	const dir = copy();
+	const lines: string[] = [];
+	try {
+		for (const test of new Set(PLANTS.map((p) => p[4]))) {
+			const base = run(dir, test);
+			if (base) throw new Error(`the unplanted ${test} fails: ${base.text}`);
+		}
+		for (const [name, file, from, to, test] of PLANTS) {
+			if (only.size && !only.has(name)) continue;
+			const path = join(dir, "rehearsal", file);
+			const source = readFileSync(path, "utf8");
+			const n = source.split(from).length - 1;
+			if (n !== 1) {
+				lines.push(`BROKEN ${name}: its text is in ${file} ${n} times`);
+				continue;
+			}
+			writeFileSync(path, source.replace(from, to));
+			try {
+				const f = await judged(async () => run(dir, test));
+				lines.push(f ? caught(name, f) : `FAIL ${name}: ${test} still passes`);
+			} finally {
+				writeFileSync(path, source);
+			}
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+	for (const l of lines) console.log(l);
+	const bad = lines.filter(failsSuite).length;
+	console.log(`${lines.length - bad} of ${lines.length} plants fail the tests`);
+	process.exitCode = bad ? 1 : 0;
+}

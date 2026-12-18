@@ -15,28 +15,21 @@
 //     (https://learn.microsoft.com/graph/api/message-send).
 //   - a $filter on singleValueExtendedProperties finds a message by an extended property's value
 //     (https://learn.microsoft.com/graph/api/singlevaluelegacyextendedproperty-get).
+//   - Sent Items lists a window by `$filter=sentDateTime ge <t> and sentDateTime lt <t>`, a page at a time by $top,
+//     and continues by an @odata.nextLink that carries $skip and the request's other query options
+//     (https://learn.microsoft.com/graph/api/mailfolder-list-messages, https://learn.microsoft.com/graph/paging, read
+//     17 December 2026).
+import { randomUUID } from "node:crypto";
 import type { Request, Transport } from "../../executor/connector.ts";
 import { NoResponse, urlOf } from "../../executor/connector.ts";
+import { GraphError } from "./transport.ts";
 
+export { GraphError };
 export const GRAPH = "graph.microsoft.com";
 
-// An error answer as Graph sends it: the HTTP status, the body's `error.code`, and its `error.innererror`, which can
-// nest more specific codes (https://learn.microsoft.com/graph/errors#code-property).
-export class GraphError extends Error {
-	readonly status: number;
-	readonly code: string;
-	readonly innererror: unknown;
-	constructor(status: number, code: string, innererror?: unknown) {
-		super(`${status} ${code}`);
-		this.status = status;
-		this.code = code;
-		this.innererror = innererror;
-	}
-}
-
 export type FakeMessage = { id: string; internetMessageId: string; from: string; replyTo?: string; subject: string; body: string; receivedDateTime?: string };
-// A message the tenant sent: every address it reached, and its extended properties.
-export type Sent = { mailbox: string; id: string; inReplyTo: string; to: string[]; cc: string[]; bcc: string[]; content: string; props: Record<string, string> };
+// A message the tenant sent: every address it reached, its extended properties, and when it was sent.
+export type Sent = { mailbox: string; id: string; inReplyTo: string; to: string[]; cc: string[]; bcc: string[]; content: string; props: Record<string, string>; sentDateTime?: string };
 type Draft = { mailbox: string; id: string; inReplyTo: string; to: string[]; cc: string[]; bcc: string[]; content: string; props: Record<string, string> };
 type Recipients = { emailAddress: { address: string } }[];
 
@@ -72,9 +65,15 @@ export class FakeGraph implements Transport {
 	tokenGone: Error | null = null;
 	private readonly landing = new Map<Sent, number>();
 
+	// Messages a Sent Items window lists to a page.
+	sentPageSize = 2;
+
 	private readonly scopes: ReadonlyMap<string, readonly string[]>;
-	constructor(scopes: ReadonlyMap<string, readonly string[]>) {
+	private readonly now: () => number;
+	// now: the tenant's clock in milliseconds, which stamps each sent message.
+	constructor(scopes: ReadonlyMap<string, readonly string[]>, now: () => number = Date.now) {
 		this.scopes = scopes;
+		this.now = now;
 	}
 
 	deliver(mailbox: string, m: FakeMessage): void {
@@ -101,8 +100,9 @@ export class FakeGraph implements Transport {
 		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/(reply|createReply)$/.exec(path))) return this.reply(m[1] as string, m[2] as string, m[3] as "reply" | "createReply", r.body);
 		if (r.method === "PATCH" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)$/.exec(path))) return this.update(m[1] as string, m[2] as string, r.body);
 		if (r.method === "POST" && (m = /^\/v1\.0\/users\/([^/]+)\/messages\/([^/]+)\/send$/.exec(path))) return this.sendDraft(m[1] as string, m[2] as string);
+		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/sentitems\/messages$/.exec(path)) && r.query.$filter?.startsWith("sentDateTime ")) return this.sentWindow(m[1] as string, r.query);
 		if (r.method === "GET" && (m = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/(sentitems|drafts)\/messages$/.exec(path))) {
-			const f = /^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
+			const f =/^singleValueExtendedProperties\/Any\(ep: ep\/id eq '([^']*)' and ep\/value eq '([^']*)'\)$/.exec(r.query.$filter ?? "");
 			if (!f) throw new GraphError(400, "BadRequest");
 			const has = (s: Sent) => s.mailbox === m?.[1] && s.props[f[1] as string] === f[2];
 			// $expand=singleValueExtendedProperties($filter=id eq '<id>') returns that property with each message.
@@ -121,7 +121,8 @@ export class FakeGraph implements Transport {
 			const b = r.body as { resource: string; expirationDateTime: string; clientState: string };
 			const target = /^users\/([^/]+)\//.exec(b.resource)?.[1];
 			if (!target || !allowed.includes(target)) throw new GraphError(403, "ExtensionError");
-			const id = `sub-${this.subscriptions.size + 1}`;
+			// A GUID, as Graph gives, so a fake made again (the night restarts its mains) never repeats an id it gave before.
+			const id = randomUUID();
 			this.subscriptions.set(id, { resource: b.resource, expirationDateTime: b.expirationDateTime, clientState: b.clientState });
 			return { id, expirationDateTime: b.expirationDateTime };
 		}
@@ -164,6 +165,28 @@ export class FakeGraph implements Transport {
 		const done = this.hostileDeltaLink ?? `${base}?$deltatoken=${end}`;
 		this.hostileDeltaLink = null;
 		return { value, "@odata.deltaLink": done };
+	}
+
+	// The Sent Items window: messages sent in [ge, lt), oldest first, sentPageSize to a page, each page's nextLink
+	// carrying the request's query and the next $skip. A message still landing is not listed yet.
+	private sentWindow(mailbox: string, q: Readonly<Record<string, string>>): unknown {
+		const f = /^sentDateTime ge (\S+) and sentDateTime lt (\S+)$/.exec(q.$filter ?? "");
+		const [ge, lt] = [Date.parse(f?.[1] ?? ""), Date.parse(f?.[2] ?? "")];
+		if (!f || Number.isNaN(ge) || Number.isNaN(lt)) throw new GraphError(400, "BadRequest", { code: "ErrorInvalidUrlQueryFilter" });
+		const expand = /^singleValueExtendedProperties\(\$filter=id eq '([^']*)'\)$/.exec(q.$expand ?? "")?.[1];
+		const all = this.sent
+			.filter((s) => s.mailbox === mailbox && s.sentDateTime !== undefined && Date.parse(s.sentDateTime) >= ge && Date.parse(s.sentDateTime) < lt && this.landed(s))
+			.sort((a, b) => Date.parse(a.sentDateTime ?? "") - Date.parse(b.sentDateTime ?? ""));
+		const from = Number(q.$skip ?? 0);
+		const value = all.slice(from, from + this.sentPageSize).map((s) => ({
+			id: s.id,
+			sentDateTime: s.sentDateTime,
+			...(expand && Object.hasOwn(s.props, expand) ? { singleValueExtendedProperties: [{ id: expand, value: s.props[expand] }] } : {}),
+		}));
+		const end = from + this.sentPageSize;
+		if (end >= all.length) return { value };
+		const next = Object.entries({ ...q, $skip: String(end) }).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`);
+		return { value, "@odata.nextLink": `https://${GRAPH}/v1.0/users/${encodeURIComponent(mailbox)}/mailFolders/sentitems/messages?${next.join("&")}` };
 	}
 
 	// reply sends at once; createReply makes a draft. Both address the original's Reply-To, else its sender, and add any
@@ -217,8 +240,9 @@ export class FakeGraph implements Transport {
 		const d = this.drafts.get(id);
 		if (!d || d.mailbox !== mailbox) throw new GraphError(404, "ErrorItemNotFound");
 		this.drafts.delete(id);
-		this.sent.push(d);
-		if (this.landAfterLookups) this.landing.set(d, this.landAfterLookups);
+		const s: Sent = { ...d, sentDateTime: new Date(this.now()).toISOString() };
+		this.sent.push(s);
+		if (this.landAfterLookups) this.landing.set(s, this.landAfterLookups);
 		this.landAfterLookups = 0;
 		this.lose("send");
 		return undefined;

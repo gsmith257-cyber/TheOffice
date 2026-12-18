@@ -1032,7 +1032,7 @@ test("item cards: each item's ITEM.md in the brain's library/ directory follows 
 		assert.deepEqual(await w.lib.approve({ role: w.role("gm@biz_b"), item: r.value.item, version: "1.0.0", at: AT }), { ok: false, reason: "not_reviewer" });
 		assert.ok((await w.lib.approve({ role: w.role("gm@biz_a"), item: r.value.item, version: "1.0.0", at: AT })).ok);
 		assert.match((await w.brain!.cardText(path)) ?? "", /\nstatus: "approved"\n[\s\S]*\| 1\.0\.0 \| approved \|/);
-		assert.deepEqual(await w.brain!.replay(), { events: [], malformed: [] });
+		assert.deepEqual(await w.brain!.replay(AT), { events: [], malformed: [] });
 		assert.ok(await w.brain!.cardText(path));
 		const before = (await s.admin.query("select count(*)::int as n from library_version")).rows[0].n;
 		const leak = await w.lib.submit({ ...brand, slug: "leaky", description: "Ask jane.doe@example.com for the files." });

@@ -1,0 +1,113 @@
+# Nightly rehearsal
+
+The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) runs a synthetic venture's whole life on a compressed clock, build plan PR-17. [The runbook](../docs/runbooks/rehearsal.md) says how to run a night, read its report, rerun a red one and what the deploy gate means.
+
+## Files
+
+| File | Does |
+|---|---|
+| `run.ts` | the driver and one night's wiring: the cluster, the entity, the keys made at run time, the mains in order, the audit job's crons, the script and the drills' live halves, then the report. It jumps the clock only when nothing is in flight, and lands on each cycle's planned time. |
+| `night.ts` | the night's composition: `QUESTIONS`, the owner questions a step waits on; each script step's act and its evidence query on the event log; what a failure lacks (a cycle or port `control` reports it does not run, an owner question, or a defect); the wait that lets the clock jump; and the restore order |
+| `venture.ts` | the venture's life: the research memo, the competing recommendation and the pilot through its deploy path, then turnaround, wind-down and close, the memory review and the office replay. Each step acts through the package entry the spec names, as the role that owns the act, and a seeded step names its owner question. |
+| `agents/` | the night's agent sessions: `scripts.ts`, what the runner's fake CLI acts out for each task type a step needs; `launch.ts`, the GM's launch plan; `release.ts`, the release acts of QA, the developer and the GM; and `evaluations.ts`, the passing evaluations each scripted task type needs (G-36) |
+| `mains/` | the night's executor, `control` and runner: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `ipc.ts` answers the driver's commands. |
+| `clock.ts` | the offset clock every process and Postgres share, below |
+| `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
+| `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
+| `job.ts` | runs one task of the audit job against the night's database, file store and clock |
+| `fetch.ts` | `fakeFetch`, the night's network: sends each provider host's requests to its in-process fake through the real transports, logs each request, and fails a host with no fake as a network error. `withControl` lets only `control`'s own origin through to the real network. The request log drops the value of every field named for a secret, token, password, credential or key, and runs core's store redactor over the rest. |
+| `customers.ts` | the four synthetic customers and their script by virtual day |
+| `policy.ts`, `policy.json` | the rehearsal's operating policy: the launch policy with a 7-day dispute window. `node rehearsal/policy.ts --write` regenerates the JSON. |
+| `drills/` | the stop, restore, tamper, unexplained-effect, write-once and canary drills, each a pure `judge` over its evidence plus the steps that gather it |
+| `report.ts` | writes `report.json` and `report.md`, every string redacted first |
+| `gate.ts` | the deploy gate: passes only for a green night on `main` that tested the commit being deployed |
+| `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
+| `checks/` | PR-12e's hourly synthetic checks and the fixture site the night serves, with [their own README](checks/README.md) |
+| `test/stub-main.ts` | a stand-in process for the driver's tests |
+| `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them |
+
+The night serves each venture's site from `checks/site/` under `SITES_DOMAIN` (`sites.rehearsal.example.com` unless set), and runs the internal GitLab's VM on the fake Azure. With `BRAIN_PYTHON`, a Python 3.13 venv with `packages/brain/requirements.txt`, `control`'s main starts the brain worker on loopback with `--no-auth` and runs the brain cycles. Without it the brain cycles do not run. [The runbook](../docs/runbooks/rehearsal.md#locally) has the whole command, and [what the night changes from production](../docs/runbooks/rehearsal.md#what-the-night-changes-from-production), such as its two cadence overrides.
+
+## The clock
+
+`clock.ts` is the night's clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows.
+
+## How it works
+
+The offset lives in one file, in libfaketime's relative form, such as `+86400s`.
+
+- Postgres runs with the file preloaded through libfaketime, so `now()`, `clock_timestamp()`, triggers and the commit timestamps in WAL all read virtual time.
+- Each Node process calls `offsetClock(file)`. `nowMs()` reads the file on every call, so every process agrees with Postgres and with each other.
+- The driver calls `advanceTo(t)` to jump. It writes the larger offset with a rename, then wakes this process's sleepers and `every` timers due by `t`, earliest first. Other processes watch the file's folder and wake their own.
+- `loopClock(c)` and `executorClock(c)` adapt the clock to the loop's and the executor's clock types.
+
+Start Postgres with these variables. Do not restart it to jump.
+
+```sh
+LD_PRELOAD=/usr/local/lib/faketime/libfaketime.so.1
+FAKETIME_TIMESTAMP_FILE=/path/to/offset
+FAKETIME_NO_CACHE=1
+DONT_FAKE_MONOTONIC=1
+```
+
+## Seeded rows
+
+Some state the night needs has no producer in the spec yet. The night creates that state itself and shows it in the report as a row with the verdict `seeded`. The row names the owner question the state waits for, from `QUESTIONS` in `night.ts`. A seeded row is never a pass, so a night with one fails.
+
+The pilot's deploy path has these seeded rows, all at venture day 1.5. Each waits on a question in the `deploy-path` group:
+
+| Seeded row | What the night does | Owner question |
+|---|---|---|
+| the GM's Incubate run | inserts a task for the GM and a run on it, as admin, for the launch plan's session | `deploy-path/release-tasks` |
+| the venture's live azure-containerapps connector | inserts the connector row as admin | `deploy-path/connector-rows` |
+| the venture's GitLab project, runner and Container Apps app | the executor main's `venture` command makes them at the fakes | `deploy-path/gitlab-project` |
+| the CI template | calls the executor's `/deploy/install` | `deploy-path/install-ci` |
+| the green commit's preview | calls the executor's `/deploy/preview` | `deploy-path/preview` |
+| the QA, developer and GM runs of the release acts | inserts the venture's QA and developer roles, a task for each of the three roles and a run on each task, as admin | `deploy-path/release-tasks` |
+
+Everything after a seed runs through production paths:
+
+- The developer's change runs its CI on the venture's runner.
+- QA's `decide`, the developer's `request_action` of `deploy.release` and the GM's `decide` each run in a fake CLI session (`agents/release.ts`) through the run's MCP bridge to `control`'s `/tool`.
+- `control`'s minute tick dispatches the approved release, and the executor deploys it.
+
+The step "control's minute tick dispatches the release" passes only on this evidence:
+
+- the business's events in order;
+- one claimed capability;
+- the app's live revision `<app>--<12 hex>`;
+- a passed `preview_check` row;
+- `control`'s log line for the dispatch.
+
+When the owner answers a question, the night replaces its seeded row with the production path the answer names.
+
+## libfaketime must be built without its sleep wrappers
+
+Use libfaketime 0.9.10, built from Debian's `faketime_0.9.10.orig.tar.gz` (sha256 `729ad33b9c750a50d9c68e97b90499680a74afd1568d859c574c0fe56fe7947f`) with `make -C src FAKETIME_COMPILE_CFLAGS=-UFAKE_SLEEP`.
+
+Do not use the packaged library from Ubuntu or Debian. It wraps `epoll_wait` and turns faking off for the length of the call. Postgres's `SIGALRM` handler runs during that call, reads real time, and re-arms the next alarm about one offset away. So `lock_timeout` and `statement_timeout` never fire while a backend waits on a lock. On 17 December 2026 both timeouts fired at 5.01 s under the source build and with no preload, but not under the package.
+
+The CI image builds the library in a stage `FROM` the pinned `postgres:16.15` image of `.github/workflows/ci.yml`, checks the tarball's sha256, and copies `libfaketime.so.1` into the final image.
+
+## Measured limits
+
+Measured on 17 December 2026 on Postgres 16 in the builder container.
+
+| Check | Result |
+|---|---|
+| Open session after a jump | `now()` and `clock_timestamp()` follow within 10 ms. No restart, same backend. `now()` stays at its transaction's start, as usual. |
+| Jumps of 1 and 30 days | Checkpoints, autovacuum and WAL archiving go on with no error. Migrations apply. |
+| `append_event` across jumps | `seq`, `prev_hash` and `hash` stay valid per chain, and `at` follows virtual time. |
+| A trigger reading `now()` | Sees virtual time. |
+| `pg_basebackup` and recovery | A base backup at virtual time, then recovery with a virtual `recovery_target_time`, stops at the target and promotes. |
+| Cost | A faked time call takes about 1.8 µs. 1,000 `append_event` calls take 331 ms. A jump and the next read take 14 ms. |
+
+Limits:
+
+- Jump only when no statement is running. A `lock_timeout` or `statement_timeout` armed before a jump fires at the backend's next alarm after it: at 1.03 s instead of 5 s in the test.
+- Restore under the same offset file. `restore_events()` refuses an event stamped after `clock_timestamp()`, and events stamped in virtual time are in the real future.
+- Real timers in other processes keep their real delays until the folder watch wakes them. A process without `offsetClock` sleeps in real time.
+
+## Tests
+
+`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `night.test.ts` checks that a step passes only on its event-log row, that the clock never jumps while `control` has a cycle in flight, and that the mains restart only after the reconciliation that follows a restore passes. `run.test.ts` checks that a step citing no evidence fails. `node rehearsal/plants.ts` plants 63 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.

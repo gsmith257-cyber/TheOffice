@@ -4,6 +4,11 @@ export const TOOL_NAMES = ["query", "submit", "decide", "request_action", "consu
 export type ToolName = (typeof TOOL_NAMES)[number];
 export const isTool = (v: unknown): v is ToolName => TOOL_NAMES.includes(v as ToolName);
 
+// The record kinds control's submit takes (server.ts), each of which the tool's description names. Every other kind
+// answers not_built.
+export const SUBMIT_KINDS = ["provisioning.plan", "owner_capital.limit"] as const;
+export const isSubmitKind = (v: unknown): v is (typeof SUBMIT_KINDS)[number] => SUBMIT_KINDS.includes(v as (typeof SUBMIT_KINDS)[number]);
+
 type Schema = { type: "object"; properties: Record<string, unknown>; required: string[]; additionalProperties: false };
 const schema = (properties: Record<string, unknown>, required: string[]): Schema => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -11,20 +16,43 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
 	submit: {
 		description:
-			"Create a typed internal record in control. Built so far: kind owner_capital.limit, the CEO's change of a G-18 owner-capital limit, with field downside_limit_cents or concentration_limit_bps, value (whole cents, or basis points up to 10000; null clears your value) and reason. The owner's value overrides yours.",
+			"Create a typed internal record in control. Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind owner_capital.limit, the CEO's change of a G-18 owner-capital limit, with field downside_limit_cents or concentration_limit_bps, value (whole cents, or basis points up to 10000; null clears your value) and reason; the owner's value overrides yours.",
 		inputSchema: schema({ record: { type: "object" } }, ["record"]),
 	},
 	decide: {
 		description:
-			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action.",
+			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action. On a hold (a hold_ id) your role may release, the decision is { outcome: released }.",
 		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
 	},
 	request_action: {
-		description: "Submit a typed action request for an external effect. A mail.send carries the drafted body; control stores it and the request names its SHA-256. A new message to a customer starts its body with the subject line, then a blank line.",
+		description:
+			"Submit a typed action request for an external effect. A mail.send carries the drafted body; control stores it and the request names its SHA-256. A new message to a customer starts its body with the subject line, then a blank line. A mail.send with no body to a customer whose new contact is pending sends that change's confirmation link to the old address. Compliance alone requests customer.change_contact, naming the customer and the new address.",
 		inputSchema: schema({ draft: { type: "object" }, body: { type: "string" } }, ["draft"]),
 	},
 	consult: { description: "Ask a specialist role a question, or add a question to an open compliance case.", inputSchema: schema({ to: { type: "string" }, question: { type: "string" } }, ["to", "question"]) },
-	propose_claim: { description: "Propose a memory claim with its source.", inputSchema: schema({ claim: { type: "string" }, source: { type: "string" } }, ["claim", "source"]) },
+	propose_claim: {
+		description:
+			"Propose a memory claim with its source (docs/spec/09-memory.md). path is <scope>/<slug>.md, or a venture's <scope>/<subdirectory>/<slug>.md, in a scope your role may write. control sets the id, the status, you as the author, and the review fields; another role verifies it.",
+		inputSchema: schema(
+			{
+				path: { type: "string" },
+				scope: { type: "string" },
+				title: { type: "string" },
+				description: { type: "string" },
+				kind: { type: "string" },
+				data_class: { type: "string" },
+				source: { type: "string" },
+				observed_at: { type: "string" },
+				confidence: { type: "string" },
+				jurisdiction: { type: "string" },
+				review_by: { type: "string" },
+				supersedes: { type: "string" },
+				owner: { type: "string" },
+				body: { type: "string" },
+			},
+			["path", "scope", "title", "description", "kind", "data_class", "source", "observed_at", "confidence", "review_by", "body"],
+		),
+	},
 	propose_improvement: {
 		description: "File an item in the improvement backlog: the problem, the evidence as ids of tasks, runs or events, the proposed change, and the registered metric it should move. The item is all it writes.",
 		inputSchema: schema({ problem: { type: "string" }, evidence: { type: "array", items: { type: "string" } }, proposed_change: { type: "string" }, metric: { type: "string" } }, ["problem", "evidence", "proposed_change", "metric"]),

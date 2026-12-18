@@ -1,0 +1,129 @@
+// Plant one defect at a time in G-23's contact change (the action kind, its resolution, who may request it, the apply
+// that records it, the confirmation mail and the confirm route) in a copy of the packages, and check that this
+// package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
+// Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/tools/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+type Mutation = { name: string; file: string; from: string; to: string };
+
+const ACTION = "core/authority/action.ts";
+const AUTHORITY = "control/authority/authority.ts";
+const CONTACT = "control/tools/contact.ts";
+const SERVER = "control/tools/server.ts";
+const TOOLS = "control/tools/tools.ts";
+const all: Mutation[] = [
+	// The digest covers the new address.
+	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
+	{ name: "c2: the resolved action drops the new address", file: AUTHORITY, from: "return { ...d, previous: String(confirmed.address), in_pattern: true };", to: 'return { ...d, address: "", previous: String(confirmed.address), in_pattern: true };' },
+	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "previous: String(confirmed.address)", to: "previous: String(now.address)" },
+	// Only the role the spec names starts it.
+	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
+	{ name: "c5: authority asks nobody's title before a request", file: AUTHORITY, from: 'if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };', to: "" },
+	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === d.address) return refuse("no_change");', to: "" },
+	// The approval reaches recordContact, and lands only with it.
+	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];', to: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];' },
+	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address: a.address, at: d.at });", to: "const contact = { address: a.address, state: \"pending\", confirmation_sha256: \"\" };" },
+	// The confirmation mail is the pending contact's own body.
+	{ name: "c9: a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
+	// Only confirmEndpoint confirms.
+	{ name: "c10: the confirm route answers without confirmEndpoint", file: CONTACT, from: "confirmEndpoint(cfg.pool, cfg.linkKey, req, at)", to: 'Promise.resolve({ status: 200, contentType: "text/plain; charset=utf-8", body: "confirmed" })' },
+	// PR-17: propose_claim goes through the brain publisher as the run's role, which sets the status; the agent cannot.
+	{ name: "p1: propose_claim takes fields a claim does not hold", file: "control/tools/server.ts", from: "const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings", to: "const bad = strings" },
+	{ name: "p2: propose_claim proposes as the CEO whatever role calls", file: "control/tools/server.ts", from: "brain.propose({ role: run.role, draft: i as unknown as Draft, at }, { db, onRollback })", to: "brain.propose({ role: (await db.query(\"select id from role where name = 'ceo'\")).rows[0].id, draft: i as unknown as Draft, at }, { db, onRollback })" },
+	// PR-17 D: the claim lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
+	{ name: "p3: propose_claim's claim commits before the call's record", file: SERVER, from: "return async (db, onRollback) => {\n\t\t\t\t\tconst r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at }, { db, onRollback });", to: "const early = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });\n\t\t\t\treturn async () => {\n\t\t\t\t\tconst r = early;" },
+	{ name: "p4: a call that does not commit undoes nothing outside the database", file: SERVER, from: "for (const f of undo) await f(sent).catch(() => {});", to: "" },
+	// PR-17 G: a call whose COMMIT failed may have committed, so its undo is told, and looks on a connection of its own.
+	{ name: "p5: an undo after a failed COMMIT is told the call never sent it", file: SERVER, from: "await f(sent).catch(", to: "await f(false).catch(" },
+	{ name: "p6: a call holds its connection while its undos run after its COMMIT", file: SERVER, from: "\t\t\t} finally {\n\t\t\t\tdb.release();\n\t\t\t}\n\t\t} catch (e) {\n\t\t\tfor (const f of undo) await f(sent).catch(() => {});\n\t\t\tthrow e;\n\t\t}", to: "\t\t\t} finally {\n\t\t\t\tif (!sent) db.release();\n\t\t\t}\n\t\t} catch (e) {\n\t\t\tfor (const f of undo) await f(sent).catch(() => {});\n\t\t\tthrow e;\n\t\t} finally {\n\t\t\tif (sent) db.release();\n\t\t}" },
+	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
+	{ name: "d1: a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
+	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },
+	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at }, db)", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at }, db)" },
+	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
+	// PR-17 E: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
+	{ name: "d5: a release check commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await delivery.checkPreview(check, db);", to: "const early = await delivery.checkPreview(check);\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "d6: a release check in a call commits on a connection of its own", file: "control/delivery/release.ts", from: "const c = db ?? (await pool.connect());", to: "db = undefined;\n\t\tconst c = await pool.connect();" },
+	// PR-17: `decide` on a hold's id releases it as the run's role (spec 06), so the Controller's playbook can end.
+	// PR-17 C2: the tool list an agent's MCP client reads, and the one control's /tool checks a call's name against.
+	{ name: "t1: a tool outside the agent tools passes as one", file: TOOLS, from: "v is ToolName => TOOL_NAMES.includes(v as ToolName);", to: 'v is ToolName => typeof v === "string";' },
+	{ name: "t2: propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
+	{ name: "t3: propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
+	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
+	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind owner_capital.limit", to: "Built so far: kind owner_capital.limit" },
+	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
+	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: 'SUBMIT_KINDS = ["provisioning.plan", "owner_capital.limit"] as const;', to: 'SUBMIT_KINDS = ["provisioning.plan", "owner_capital.limit", "task"] as const;' },
+	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
+	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
+];
+
+// Every package with each package's node_modules linked to the original, and the files the tests read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-tools-mutant-"));
+	cpSync(join(repo, "packages"), join(dir, "packages"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<Failure | null> {
+	const cwd = join(dir, "packages/control/tools");
+	try {
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26, timeout: 600_000 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	const source = readFileSync(join(repo, "packages", m.file), "utf8");
+	const count = source.split(m.from).length - 1;
+	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
+		const failed = await judged(() => suite(dir));
+		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+if (!process.env.DATABASE_URL) {
+	console.error("DATABASE_URL is not set");
+	process.exit(2);
+}
+const base = copy();
+try {
+	const f = await suite(base);
+	if (f) {
+		console.log(`FAIL the unmutated copy fails: ${f.text}`);
+		process.exit(1);
+	}
+} finally {
+	rmSync(base, { recursive: true, force: true });
+}
+const only = process.argv.slice(2);
+const chosen = only.length ? all.filter((m) => only.some((o) => m.name.includes(o))) : all;
+let failed = 0;
+for (const m of chosen) {
+	const line = await mutant(m);
+	console.log(line);
+	if (failsSuite(line)) failed++;
+}
+console.log(failed ? `${failed} of ${chosen.length} mutations survived or broke the copy` : `ok: ${chosen.length} mutations caught`);
+process.exit(failed ? 1 : 0);

@@ -3,7 +3,7 @@
 // half-written: a crash before the ref moves leaves only unreachable objects, and a crash after it leaves a commit whose
 // event the replay appends.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,7 +12,7 @@ const IDENTITY = { GIT_AUTHOR_NAME: "brain-publisher", GIT_AUTHOR_EMAIL: "brain-
 // git's messages in English whatever the host's locale, for the one that write() reads.
 const ENV = { GIT_CONFIG_NOSYSTEM: "1", LC_ALL: "C" };
 
-export type Commit = { id: string; message: string };
+export type Commit = { id: string; message: string; at: string };
 
 export function repo(dir: string) {
 	function git(args: readonly string[], opts: { input?: string; env?: Record<string, string>; allow?: number[] } = {}): Promise<{ code: number; out: string; err: string }> {
@@ -90,14 +90,20 @@ export function repo(dir: string) {
 			}
 			return out;
 		},
-		// A commit on `parent` that writes `files`, and moves the branch to it only if the branch is still at `parent`. Null
-		// when another writer moved the branch first: the commit is left unreachable and nothing changes.
-		async write(parent: string | null, files: Readonly<Record<string, string>>, message: string, at: string): Promise<string | null> {
+		// A commit on `parent` that writes `files`, a null text removing its file, and moves the branch to it only if the
+		// branch is still at `parent`. Null when another writer moved the branch first: the commit is left unreachable and
+		// nothing changes.
+		async write(parent: string | null, files: Readonly<Record<string, string | null>>, message: string, at: string): Promise<string | null> {
 			const tmp = mkdtempSync(join(tmpdir(), "brain-index-"));
 			const env = { GIT_INDEX_FILE: join(tmp, "index"), GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at };
 			try {
 				if (parent) await git(["read-tree", parent], { env });
 				for (const [path, text] of Object.entries(files)) {
+					// A bare repository has no work tree for --force-remove: mode 0 in --index-info removes the entry.
+					if (text === null) {
+						await git(["update-index", "--index-info"], { input: `0 ${"0".repeat(40)}\t${path}\n`, env });
+						continue;
+					}
 					const blob = (await git(["hash-object", "-w", "--stdin"], { input: text, env })).out.trim();
 					await git(["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], { env });
 				}
@@ -115,15 +121,48 @@ export function repo(dir: string) {
 				rmSync(tmp, { recursive: true, force: true });
 			}
 		},
-		// Every commit on the branch, oldest first.
+		// Moves the branch from `commit` back to `parent`, only if it is still at `commit`: the write's transaction did not
+		// commit. False when another writer's commit landed on top of it, which stays.
+		async unwrite(commit: string, parent: string): Promise<boolean> {
+			return (await git(["update-ref", BRANCH, parent, commit], { allow: [1, 128] })).code === 0;
+		},
+		// A git bundle of the branch with every object it reaches, and the commit it holds as the branch's tip.
+		async bundle(): Promise<{ commit: string; body: Buffer }> {
+			const tmp = mkdtempSync(join(tmpdir(), "brain-bundle-"));
+			const file = join(tmp, "brain.bundle");
+			try {
+				await git(["bundle", "create", "--quiet", file, BRANCH]);
+				const tip = (await git(["bundle", "list-heads", file, BRANCH])).out.trim().split(" ")[0] ?? "";
+				return { commit: tip, body: readFileSync(file) };
+			} finally {
+				rmSync(tmp, { recursive: true, force: true });
+			}
+		},
+		// A new bare repository here whose branch is the bundle's: the brain half of the restore drill (07, backups).
+		async unbundle(body: Buffer): Promise<string | null> {
+			const tmp = mkdtempSync(join(tmpdir(), "brain-bundle-"));
+			const file = join(tmp, "brain.bundle");
+			try {
+				writeFileSync(file, body);
+				await this.init();
+				await git(["fetch", "--quiet", file, `${BRANCH}:${BRANCH}`]);
+				return this.head();
+			} finally {
+				rmSync(tmp, { recursive: true, force: true });
+			}
+		},
+		// Every commit on the branch, oldest first, with the time its write gave it.
 		async log(): Promise<Commit[]> {
 			if (!(await this.head())) return [];
-			const out = (await git(["log", "--reverse", "--format=%H%x00%B%x01", BRANCH])).out;
+			const out = (await git(["log", "--reverse", "--format=%H%x00%cI%x00%B%x01", BRANCH])).out;
 			return out
 				.split("\x01")
 				.map((e) => e.replace(/^\n/, ""))
 				.filter(Boolean)
-				.map((e) => ({ id: e.slice(0, e.indexOf("\0")), message: e.slice(e.indexOf("\0") + 1) }));
+				.map((e) => {
+					const [id = "", at = "", ...message] = e.split("\0");
+					return { id, at: new Date(at).toISOString(), message: message.join("\0") };
+				});
 		},
 	};
 }

@@ -20,9 +20,15 @@
 - `hourly` runs every operating venture's synthetic checks, once per venture a run. The release it judges is the venture's live release when the run began: its latest `release.deployed` by record order, up to the general chain's last `seq` when the run began (each chain counts its own `seq`), that no `release.rolled_back` up to that `seq` rolled back, so an overlapping run's rollback during this run's checks leaves this run judging the release it checked. When a check fails, the run rolls that release back through the executor's port if the database stamped its event within the hour before the run began, by the database's clock, or it is unchecked, which means no recorded run names it in `synthetic_run.release`. The run files or keeps each failure's ticket first, the rollback's S1 from the recorded `release.rolled_back`. Then it records all of its rows, `synthetic_run` and `synthetic.checked`, in one transaction, so a run that stops before then leaves its release unchecked for the next run. The loop runs it as the `synthetic.hourly` cycle.
 - G-60's four checks are `releaseGate` in `packages/core/authority/release.ts`, which authority applies at submission, at the decision and before it issues the capability. Migration 0038's `release_refusal()` and its `decision_release_gate` trigger hold the same rule for a decision written by any path.
 
-Status: `checkPreview`, `hourly` and `rollbackTickets` run only in tests. The `synthetic.hourly` cycle's `releases.hourly` port and its `Sites` port are unwired in the running control process, so nothing schedules `rollbackTickets`, and no QA worker tool calls `checkPreview` yet. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires them with the executor's deployer.
+Status: [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires all three in the running control process:
 
-Live steps, the operator's, blocked on PR-17's wiring: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists.
+- QA's `decide` with a `revision` calls `checkPreview`, through control's agent tools ([the tools README](../tools/README.md)), on the call's own transaction: the check and its tickets commit with the call's `agent.tool_called` row, or not at all.
+- The `synthetic.hourly` cycle runs `hourly` when `SITES_DOMAIN` is set, against `https://<app>.<SITES_DOMAIN>`. Without it the cycle is not scheduled. A failed check rolls the release back through the executor's `/rollback` route and files the `rollbackTickets`.
+- `releaseDispatch` runs on control's minute tick. It reserves and issues each approved `deploy.release` and sends the capability to the executor's `/execute`. A tick that finds the last dispatch still running does not start another.
+
+The nightly rehearsal runs these on fakes. Its QA release check and release steps are seeded until the owner answers `deploy-path/release-tasks` ([the rehearsal runbook](../../../docs/runbooks/rehearsal.md#owner-questions)).
+
+Live steps, the operator's: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists.
 
 ## Decisions where the spec is silent
 

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "./mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "./mutants.ts";
 
 const run = promisify(execFile);
 // A nested run must not inherit this run's test-child context, or it reports to its parent instead of printing TAP.
@@ -112,6 +112,20 @@ test("a broken line names a file that keeps the run's whole output, not only its
 		assert.ok(whole.length > 4000);
 	} finally {
 		rmSync(join(file, ".."), { recursive: true, force: true });
+	}
+});
+
+test("a suite whose unmutated copy fails says why: the line keeps the end of the run's output", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "mutants-test-"));
+	try {
+		writeFileSync(join(dir, "a.test.ts"), `${header}import "./missing.ts";\ntest("a", () => {});\n`);
+		const err = await run(process.execPath, ["--test", "a.test.ts"], { cwd: dir, env }).then(() => assert.fail("the copy passed"), (e: unknown) => e);
+		const line = unmutatedFails(failure(err));
+		assert.match(line, /^FAIL the unmutated copy fails: a\.test\.ts did not load\n/);
+		assert.match(line, /ERR_MODULE_NOT_FOUND/);
+		assert.equal(failsSuite(line), true);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

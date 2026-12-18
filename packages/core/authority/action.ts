@@ -57,6 +57,8 @@ export type Drafts = {
 	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
 	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
 	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; image: string; rollback: string | null; fixes: readonly string[] };
+	// G-23: the customer's new address, the one raw value a request names, since no registry holds it yet.
+	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; address: string };
 };
 
 // A call that puts back what a stop runbook write changed, as the write's provider.called row recorded it. `expect`:
@@ -103,6 +105,9 @@ export type Resolved = {
 	"staffing.request": { terms: StaffingTerms };
 	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
 	"deploy.release": { revision: string; pipeline: number; preview_check: string };
+	// The latest confirmed contact, where the change's confirmation link goes. The change sends nothing itself, so it
+	// stays in pattern and the venture's GM approves it.
+	"customer.change_contact": { previous: string; in_pattern: true };
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
@@ -134,6 +139,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 	"staffing.request": ["staffing", "expires_at"],
 	"deploy.release": ["commit", "app", "image", "rollback", "fixes", "expires_at"],
+	"customer.change_contact": ["customer", "address", "expires_at"],
 };
 export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
 
@@ -154,6 +160,10 @@ const cents: Parser<unknown> = (raw, path) => {
 const sha256: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? ok(raw) : fail(path, "a SHA-256 in lowercase hex"));
 const account: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9]{4}$/.test(raw) ? ok(raw) : fail(path, "a four-digit ledger account"));
 const domain: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(raw) ? ok(raw) : fail(path, "a lowercase domain name"));
+// One mail address in lowercase ASCII, as the digest covers it and as recordContact stores it, whatever the locale's
+// lower(). It is within what m365-mail's ADDRESS takes, which recordContact checks again.
+const address: Parser<unknown> = (raw, path) =>
+	typeof raw === "string" && raw.length <= 254 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/.test(raw) ? ok(raw) : fail(path, "one mail address in lowercase");
 export const object = (spec: Spec): Parser<unknown> => (raw, path) => {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object");
 	const r = raw as Record<string, unknown>;
@@ -198,6 +208,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },
 	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), image: text, rollback: nullable(text), fixes: listOf(id("ticket")) },
+	"customer.change_contact": { ...business, customer: text, address },
 };
 
 export function parseDraft(raw: unknown): Parsed<Draft> {

@@ -1,0 +1,577 @@
+// The night's venture lifecycle (build plan PR-17; the planner's script): one idea from the research team's memo through
+// its competing recommendation and pilot, and the night's operating venture through turnaround, wind-down and close,
+// then the memory review and the office replay. Each step acts through the package entry the spec names, as the role
+// that owns the act, on the night's database and clock, and its evidence is a query on the event log. A main's log is
+// never evidence. Where a step's path stops at a record the owner has still to name, the step fails with that reason.
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import pg from "pg";
+import { newId, type BusinessId, type IdeaId, type LegalEntityId, type MemoryClaimId, type PolicyVersionId, type RoleId, type TaskId } from "../packages/core/ids.ts";
+import type { Instant } from "../packages/core/treasury/keys.ts";
+import type { Authority } from "../packages/control/authority/authority.ts";
+import { brain } from "../packages/control/brain/brain.ts";
+import { fakeWorker } from "../packages/control/brain/worker.ts";
+import { runLaunchGate } from "../packages/control/compliance/gate.ts";
+import { delivery } from "../packages/control/delivery/delivery.ts";
+import { loadPlaybooks } from "../packages/control/compliance/playbook.ts";
+import type { Venture as Offered } from "../packages/control/compliance/venture.ts";
+import { draftCapitalMemo, fileCapitalMemo } from "../packages/control/research/capital.ts";
+import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf } from "../packages/control/research/incubate.ts";
+import { costRecord, type Ctx, importMemo, moveIdea, registerExperiment } from "../packages/control/research/research.ts";
+import { digestModel, operating, simulate } from "../packages/control/research/team-fixture.ts";
+import { fileModelRecord, gradeExperiment, overrideBudget } from "../packages/control/research/team.ts";
+import { loadTaskTypes } from "../packages/control/tasks/load.ts";
+import { taskControl } from "../packages/control/tasks/tasks.ts";
+import { closeSources } from "../packages/control/ventures/sources.ts";
+import { ventures } from "../packages/control/ventures/ventures.ts";
+import { treasury } from "../packages/control/treasury/treasury.ts";
+import { officeFeed } from "../packages/console/office/read.ts";
+import type { Office } from "../packages/console/office/project.ts";
+import type { executorPorts } from "../packages/executor/main.ts";
+import { TOOL_NAMES } from "../packages/control/tools/tools.ts";
+import { revisionOf } from "../packages/core/authority/release.ts";
+import { LAUNCH_PLAN_ACT, launchPlan, type Pitched } from "./agents/launch.ts";
+import { type Answer, RELEASE_ACTS, session } from "./agents/release.ts";
+import { DAY, HOUR, type Query, QUESTIONS, type QuestionKey, questionText, toSecond } from "./night.ts";
+import type { StepDef } from "./run.ts";
+
+const ROOT = new URL("..", import.meta.url);
+const POLICY = operating as IncubatePolicy;
+const MEMO = readFileSync(new URL("packages/control/research/fixtures/data-digest.md", ROOT), "utf8");
+const SOURCE = "research/rehearsal-digest.md";
+const manifest = (name: string) => JSON.parse(readFileSync(new URL(`packages/connectors/${name}/manifest.json`, ROOT), "utf8"));
+// The partners' manifests with the owner's recovery date set, as the owner command sets it.
+const recoverable = (m: { account: object }) => ({ ...m, account: { ...m.account, owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } });
+const MANIFESTS: Record<string, unknown> = { stripe: recoverable(manifest("processor")), sendgrid: recoverable(manifest("sendgrid")) };
+const manifestOf: ManifestOf = (p) => MANIFESTS[p];
+// $300 of owner cash: a $200 limit basis, so the $80 tranche is material and the pitch needs its challenge (G-28).
+const FUNDING_CENTS = 30_000;
+const TRANCHE_CENTS = 8_000;
+// The pilot's pitch: a $10 stack at the known partners' company accounts, so it carries no onboarding packet.
+export const PILOT_PITCH = { name: "Rehearsal digest", stack_budget_cents: 1_000, offer_kind: "digital", partners: ["stripe", "sendgrid"], owner_minutes: 0 } as const;
+
+// The close stops here until the owner names a record for each of these (closeSources answers null for them).
+export const OWNER_RECORDS = "close records wait for owner decisions (launch tests, campaigns, notice receipts, unrelated paying customers)";
+export const LAUNCH_RECORD = "the launch waits for an owner decision on the launch-test record (closeSources' launchUntested answers null)";
+
+export const LOGGED_SQL = `select chain || ':' || seq || ' ' || id as ev from event
+	where entity = $1 and type = $2 and at >= $3::timestamptz and (select bool_and(strpos(payload::text, r) > 0) from unnest($4::text[]) r) order by chain, seq`;
+
+// The step's record on the event log: each event of `type` naming `ref`, or every one of several refs, since `since`.
+// With none, the step fails with `why`, and quotes how often the mains' logs name the first ref, which is no evidence.
+export async function onLog(q: Query, said: (ref: string) => number, x: { entity: string; type: string; ref: string | readonly string[]; since: string }, why: string): Promise<string[]> {
+	const refs = typeof x.ref === "string" ? [x.ref] : [...x.ref];
+	const rows = await q(LOGGED_SQL, [x.entity, x.type, toSecond(x.since), refs]);
+	if (rows.length) return rows.map((r) => `${x.type} ${String(r.ev)}`);
+	throw new Error(`no ${x.type} naming ${refs.join(" and ")} since ${x.since} (the mains' logs name it ${said(refs[0]!)} times, which is not evidence): ${why}`);
+}
+
+// The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
+// at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. A night
+// starts on a Saturday (nightStart in run.ts), so that run is on day 8.15 (venture.test.ts).
+export const claimReviewBy = (proposedAt: string): string => new Date(Date.parse(proposedAt) + DAY).toISOString().slice(0, 10);
+
+export const BUSINESS_EVENTS_SQL = "select type from event where business = $1 and at >= $2::timestamptz and type not like 'agent.tool_%' order by chain, seq";
+
+// The business's event types on the log since `since`, without the agents' tool calls. The bound is the whole second,
+// like onLog's.
+export async function businessEvents(q: Query, business: string, since: string): Promise<string[]> {
+	return (await q(BUSINESS_EVENTS_SQL, [business, toSecond(since)])).map((r) => String(r.type));
+}
+
+export type Move = { ok: true; from: string; to: string } | { ok: false; reason: string };
+// The commercial close's verdict: it passes only on the move itself. Until the owner names the four records it is
+// refused record_missing, which is that owner decision; any other refusal is a defect on the close's path.
+export function closeOutcome(m: Move): string[] {
+	if (m.ok) return [`moved ${m.from} -> ${m.to}`];
+	throw new Error(m.reason === "record_missing" ? OWNER_RECORDS : `the close was refused ${m.reason}, before the records the owner has to name`);
+}
+
+// The office's map and table show the same tasks: each task at one desk of one room, and each in the table once.
+export function officeDisagrees(o: Pick<Office, "rooms" | "tasks">): string[] {
+	const map = o.rooms.flatMap((r) => r.desks.flatMap((d) => d.tasks.map((t) => t.id as string)));
+	const table = o.tasks.map((t) => t.id as string);
+	const twice = (xs: string[]) => xs.filter((x, i) => xs.indexOf(x) !== i);
+	return [
+		...map.filter((t) => !table.includes(t)).map((t) => `${t} is on the map but not in the table`),
+		...table.filter((t) => !map.includes(t)).map((t) => `${t} is in the table but not on the map`),
+		...twice(map).map((t) => `${t} sits at two desks`),
+		...twice(table).map((t) => `${t} is in the table twice`),
+	];
+}
+
+// The brain's bare repository, its bundles and the worker's index, under the night's work folder beside the clock file.
+export const brainPaths = (clockFile: string) => {
+	const at = join(dirname(clockFile), "work", "brain");
+	return { dir: join(at, "brain.git"), bundles: join(at, "bundles"), index: join(at, "index") };
+};
+
+export type VentureWorld = {
+	q: Query;
+	// The superuser: only for rows a process the night does not run would write, each named where it is used.
+	admin: pg.Pool;
+	control: pg.Pool;
+	url(user: string): string;
+	entity: LegalEntityId;
+	roles: Readonly<Record<string, RoleId>>;
+	// The night's operating venture, the customers' (run.ts).
+	operating: string;
+	auth: Authority;
+	now(): Instant;
+	said(ref: string): number;
+	clockFile: string;
+	job(task: string): Promise<Record<string, unknown>[]>;
+	iso(t: number): string;
+	// The pilot's deploy path: the executor main's fakes over IPC (mains/executor.ts), the executor's internal port,
+	// control's address for the agents' sessions, and the owner's signature on a delegation.
+	executor(cmd: string, args: Record<string, unknown>): Promise<unknown>;
+	ports: Pick<ReturnType<typeof executorPorts>, "installCi" | "preview">;
+	controlUrl: string;
+	ownerSign(doc: Record<string, unknown>): string;
+};
+
+const one = async <T>(r: Promise<{ ok: true; value: T } | { ok: false; reason: string; field?: string | null }>, what: string): Promise<T> => {
+	const x = await r;
+	if (x.ok) return x.value;
+	throw new Error(`${what} was refused: ${x.reason}${x.field ? ` (${x.field})` : ""}`);
+};
+
+export function ventureSteps(w: VentureWorld): StepDef[] {
+	const v = ventures({ pool: w.control, policy: (operating as unknown as { ventures: never }).ventures, sources: closeSources(w.control), now: w.now });
+	const policyVersion = async () => String((await w.q("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0]!.id) as PolicyVersionId;
+	const ctx = async (role: RoleId): Promise<Ctx> => ({ entity: w.entity, policyVersion: await policyVersion(), role });
+	const log = (type: string, ref: string | readonly string[], since: number, why: string) => onLog(w.q, w.said, { entity: w.entity, type, ref, since: w.iso(since) }, why);
+	// Tickets as control files them (spec 16): its delivery module over its task control, as control's main builds them.
+	const loop = (operating as unknown as { loop: { ladder: never; briefing_max_tokens: number; fan_out: { tasks_per_role_per_day: number }; wip: { open_tasks_per_role: number } } }).loop;
+	const tickets = () =>
+		delivery({
+			pool: w.control,
+			policy: operating as never,
+			tasks: taskControl({
+				pool: w.control,
+				registry: loadTaskTypes(),
+				policy: loop.ladder,
+				briefingCap: loop.briefing_max_tokens,
+				review: async () => {
+					throw new Error("the night reviews no run");
+				},
+				tz: "UTC",
+				caps: { tasks_per_role_per_day: loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: loop.wip.open_tasks_per_role },
+				now: () => Date.parse(w.now()),
+			}),
+		});
+	// The research team and the independent reviewer: hired as the staffing tables hold them, as team-fixture.ts does,
+	// since no staffing decision in the night hires them.
+	const hired: Partial<Record<"lead" | "reviewer" | "quant" | "sims", RoleId>> = {};
+	const hire = async (): Promise<Record<"lead" | "reviewer" | "quant" | "sims", RoleId>> => {
+		if (hired.lead) return hired as Record<"lead" | "reviewer" | "quant" | "sims", RoleId>;
+		const role = async (title: string) => {
+			const id = newId("role") as RoleId;
+			await w.admin.query("insert into role values ($1, null, $2)", [id, title]);
+			return id;
+		};
+		hired.lead = await role("research_lead");
+		hired.reviewer = await role("independent_reviewer");
+		const route = "research-a";
+		await w.admin.query("insert into plan_account (id, tool, route_order) values ($1, 'claude-code', 900) on conflict do nothing", [route]);
+		await w.admin.query("insert into staffing_allowance (entity, route, holder, department, amount_bps, set_by, set_at) values ($1, $2, 'department', 'research', 10000, $3, now())", [w.entity, route, w.roles.ceo]);
+		const request = newId("staffing_request");
+		await w.admin.query("insert into staffing_request (id, business, requester) values ($1, null, $2)", [request, hired.lead]);
+		for (const [k, type, skill] of [["quant", "research.model_record", "quant-analyst"], ["sims", "research.simulation_report", "simulation-analyst"]] as const) {
+			hired[k] = await role("worker");
+			await w.admin.query(
+				`insert into worker (role, entity, department, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
+				values ($1, $2, 'research', $3, $4, 'strong', $5, 1, 'active', $6, $7, now())`,
+				[hired[k], w.entity, skill, [type], route, hired.lead, request],
+			);
+		}
+		return hired as Record<"lead" | "reviewer" | "quant" | "sims", RoleId>;
+	};
+
+	let idea: IdeaId | null = null;
+	let memoEvent: string | null = null;
+	let pilot: BusinessId | null = null;
+	let gm: RoleId | null = null;
+	let claim: MemoryClaimId | null = null;
+	const need = <T>(x: T | null, what: string): T => {
+		if (x === null) throw new Error(`no ${what}: an earlier step failed`);
+		return x;
+	};
+	const steps: StepDef[] = [];
+	// Each failed step's reason, by its name: a later step that cannot act without it fails quoting it, so that row names
+	// the same owner question.
+	const failed = new Map<string, string>();
+	const after = (name: string) => failed.get(name) ?? `"${name}" recorded no failure, a defect`;
+	const step = (day: number, name: string, act: () => Promise<string[]>) =>
+		steps.push({
+			name: `venture day ${Number(day.toFixed(2))}: ${name}`,
+			at: day * DAY,
+			act: async () => {
+				try {
+					return await act();
+				} catch (e) {
+					failed.set(name, (e as Error).message);
+					throw e;
+				}
+			},
+		});
+	const LAUNCH = "pilot: the GM launches the venture";
+	const WIND_DOWN = "wind-down: the CEO's venture.wind_down, after its challenge";
+
+	// Research memo: the owner funds the entity, then the Research lead imports the research team's R-01 memo, which
+	// parseMemo reads and files as an idea in Screen with its forecast.
+	step(0.25, "research memo: the Research lead imports the team's memo", async () => {
+		const t = await hire();
+		const at = w.now();
+		const funds = treasury(w.control, w.entity);
+		for (const e of [
+			{ type: "feed.synced", id: `${w.entity}/venture-feed`, at },
+			{ type: "deposit.cleared", id: `${w.entity}/venture-deposit`, amount: FUNDING_CENTS, at },
+			{ type: "treasury.reviewed", id: `${w.entity}/venture-review`, at },
+		]) {
+			const o = await funds.post(e as never);
+			if (o.kind !== "applied") throw new Error(`the owner's funding ${e.type} was ${JSON.stringify(o)}`);
+		}
+		idea = (await one(importMemo(w.control, await ctx(t.lead), operating, { source: SOURCE, markdown: MEMO, at }), "importMemo")).idea;
+		return log("idea.filed", SOURCE, 0, "importMemo filed no idea");
+	});
+
+	// Competing recommendation: spec 10's independent challenge of the pitch (G-28), which the planner mapped to
+	// recordChallenge on the capital memo. The idea goes through Model, Simulate and its registered test into Pitch first.
+	step(0.5, "competing recommendation: the independent reviewer challenges the pitch", async () => {
+		const t = await hire();
+		const id = need(idea, "idea");
+		const at = w.now();
+		const s = { admin: w.admin, control: w.control } as never;
+		const ceo = await ctx(w.roles.ceo!);
+		const lead = await ctx(t.lead);
+		const raise = async () => {
+			const record = await costRecord(w.control, (await w.q("select id, stage, card_key from idea where id = $1", [id]))[0] as never);
+			if (record) await one(overrideBudget(w.control, ceo, { idea: id, record, up_to_cents: 100_000_000, reason: "the rehearsal's pilot" }, at), "the CEO's budget override");
+		};
+		await raise();
+		await one(moveIdea(w.control, lead, operating, { idea: id, to: "model" }), "the move to Model");
+		const facts = (await w.q("select facts from idea where id = $1", [id]))[0]!.facts as { model: { good_cac_cents: number; bad_cac_cents: number } };
+		const model = await one(fileModelRecord(w.control, await ctx(t.quant), digestModel(id, (m) => Object.assign(m.test, { good_cac_cents: facts.model.good_cac_cents, bad_cac_cents: facts.model.bad_cac_cents })), at), "the model record");
+		await raise();
+		await one(moveIdea(w.control, lead, operating, { idea: id, to: "simulate" }), "the move to Simulate");
+		// The runner main runs no simulation: team-fixture's simulate records each run's result as the runner would.
+		if (!(await simulate(s, { sims: await ctx(t.sims) } as never, id, model as never, at))) throw new Error("the simulation report did not pass");
+		const experiment = newId("experiment");
+		await one(registerExperiment(w.control, lead, operating, { experiment, idea: id }, at), "the registration");
+		await one(gradeExperiment(w.control, await ctx(t.reviewer), { experiment: experiment as never, paid_orders: 6, spend_cents: 28_000, notes: "six paid orders" }, at), "the grade");
+		await one(moveIdea(w.control, lead, operating, { idea: id, to: "pitch" }), "the move to Pitch");
+		await one(filePitch(w.control, lead, { idea: id, ...PILOT_PITCH }, at), "the pitch");
+		const options = [{ subject: id, commitment_cents: TRANCHE_CENTS, cases: { low: { cash_cents: -TRANCHE_CENTS, probability_bps: 3000 }, base: { cash_cents: TRANCHE_CENTS, probability_bps: 5000 }, high: { cash_cents: 3 * TRANCHE_CENTS, probability_bps: 2000 } }, max_cash_at_risk_cents: TRANCHE_CENTS, next_evidence_days: 30 }];
+		const draft = await one(draftCapitalMemo(w.control, w.entity, operating, options, at), "the capital memo's draft");
+		memoEvent = (await one(fileCapitalMemo(w.control, ceo, operating, { options, ranking: draft.ranking.map((o) => o.subject), review: draft.review?.event ?? null }, at), "the capital memo")).event;
+		await one(challengePitch(w.control, await ctx(t.reviewer), { idea: id, evidence_at: w.iso(0.4 * DAY), conclusion_at: at, challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false }, at), "the challenge");
+		return [...(await log("pitch.filed", id, 0, "the Research lead filed no pitch")), ...(await log("pitch.challenged", id, 0, "challengePitch recorded nothing"))];
+	});
+
+	// Pilot: the CEO's funding decision names the challenge, and incubate opens the venture on the lifecycle's funded row.
+	step(0.75, "pilot: the CEO funds the challenged pitch and the venture enters Incubate", async () => {
+		const t = await hire();
+		const id = need(idea, "idea");
+		const at = w.now();
+		const ceo = await ctx(w.roles.ceo!);
+		await one(decideFunding(w.control, ceo, POLICY, { idea: id, outcome: "fund", memo: need(memoEvent, "capital memo"), reason: "the best use of the pilot envelope", challenger: t.reviewer }, at), "the funding decision");
+		pilot = (await one(incubate(w.control, ceo, POLICY, { idea: id }, manifestOf, at), "incubate")).business;
+		// Its GM, as a staffing hire would add it.
+		gm = newId("role") as RoleId;
+		await w.admin.query("insert into role values ($1, $2, 'gm')", [gm, pilot]);
+		return [...(await log("funding.decided", id, 0, "decideFunding recorded nothing")), ...(await log("venture.transitioned", pilot, 0, "incubate opened no venture"))];
+	});
+
+	// Pilot: the launch gate, which runs only in the rehearsal environment (spec 11), on the standard digital offer.
+	step(1, "pilot: the launch gate runs in the rehearsal environment", async () => {
+		const b = need(pilot, "pilot venture");
+		const base = loadPlaybooks().bases.digital as Offered;
+		const offer = { ...base, offer: { ...base.offer, business: b } } as Offered;
+		const run = await runLaunchGate(w.control, { ...(await ctx(w.roles.compliance!)), tz: "UTC" } as never, { environment: "development" } as never, offer, `night-${w.iso(0)}`, w.now());
+		if (!run.passed) throw new Error(`the gate blocked the offer: ${run.failures.map((f) => `${f.check} ${f.reason}`).join("; ")}`);
+		return log("case.decided", run.case, 0, "the gate decided no case");
+	});
+
+	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. The state the spec names no producer for yet is
+	// created here, each on its own seeded row with the owner question it waits for; every act after a seed goes through
+	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
+	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act, seeded: question });
+	const P = { app: "pilot-web", base: "registry.office.internal/pilot:base", image: "registry.office.internal/pilot:launch" };
+	const deploy: { commit?: string; revision?: string; request?: string; since?: string; runs?: Record<keyof typeof RELEASE_ACTS, { run: string; key: string }> } = {};
+	// A release act's session: control's answer to its one call, or the step fails with control's refusal.
+	const call = async (who: string, r: { run: string; key: string }, steps: Parameters<typeof session>[0]["steps"]): Promise<Answer> => {
+		const [answer] = await session({ control: w.controlUrl, ...r, steps });
+		if (!answer?.ok) throw new Error(`${who}'s ${steps[0]!.tool} was refused: ${JSON.stringify(answer ?? null)}`);
+		return answer;
+	};
+	const act = (who: keyof typeof RELEASE_ACTS, steps: Parameters<typeof session>[0]["steps"]) => call(who, need(deploy.runs ?? null, "release runs")[who], steps);
+	// A run on an adhoc task of the role in the venture, granted every tool, as the runner would start it from the task type
+	// the owner question deploy-path/release-tasks asks for.
+	const seedRun = async (b: BusinessId, role: RoleId): Promise<{ run: string; key: string }> => {
+		const task = newId("task");
+		await w.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, $4 from task_type where name = 'adhoc'", [task, b, role, w.iso(30 * DAY)]);
+		const run = { run: newId("agent_run"), key: randomBytes(16).toString("hex") };
+		await w.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run.run, task, role, w.entity, createHash("sha256").update(run.key).digest("hex"), TOOL_NAMES]);
+		return run;
+	};
+	// Incubate: the GM turns the pitch's bill of materials into the launch plan and submits it (roles/gm, spec 18). Applying
+	// the plan is the seeded rows that follow (deploy-path/connector-rows, gitlab-project and install-ci).
+	let incubateRun: { run: string; key: string } | null = null;
+	seed(1.5, "pilot: the GM's Incubate run, written as admin", "deploy-path/release-tasks", async () => {
+		incubateRun = await seedRun(need(pilot, "pilot venture"), need(gm, "GM"));
+		return [`gm run ${incubateRun.run}`];
+	});
+	step(1.5, "pilot: the GM submits the launch plan built from the pitch's bill of materials, in a session on control's /tool", async () => {
+		const b = need(pilot, "pilot venture");
+		const pitch = (await w.q("select p.stack_budget_cents, p.partners, p.packets from pitch p join idea i on i.id = p.idea where i.business = $1 order by p.id desc limit 1", [b]))[0];
+		if (!pitch) throw new Error(`${b}'s idea has no pitch`);
+		const plan = launchPlan({ business: b, app: P.app, pitch: { stack_budget_cents: Number(pitch.stack_budget_cents), partners: pitch.partners as string[], packets: (pitch.packets ?? {}) as Pitched["packets"] } });
+		const since = w.now();
+		const r = (await call("gm", need(incubateRun, "the GM's Incubate run"), LAUNCH_PLAN_ACT(plan))).result as { plan: string };
+		// control's answer is no evidence: the step passes on the provisioning.planned its accept appended.
+		return [`submitted ${plan.steps.map((s) => s.id).join(", ")} against the pitch's ${plan.stack_budget_cents} cents`, ...(await onLog(w.q, w.said, { entity: w.entity, type: "provisioning.planned", ref: r.plan, since }, "control's accept recorded no provisioning.planned"))];
+	});
+	seed(1.5, "pilot: the venture's live azure-containerapps connector, written as admin", "deploy-path/connector-rows", async () => {
+		const b = need(pilot, "pilot venture");
+		deploy.since = w.now();
+		const id = newId("connector");
+		await w.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'live')", [id, b]);
+		return [`connector ${id} azure-containerapps live for ${b}`];
+	});
+	seed(1.5, "pilot: the venture's GitLab project, runner and Container Apps app, made at the executor's fakes", "deploy-path/gitlab-project", async () => {
+		const r = (await w.executor("venture", { business: need(pilot, "pilot venture"), app: P.app, image: P.base })) as Record<string, unknown>;
+		return [`project ${String(r.project)}`, `runner ${String(r.runner)} for job ${String(r.job)}`, `app ${String(r.app)} serving ${String(r.live)}`];
+	});
+	seed(1.5, "pilot: the CI template installed through the executor's /deploy/install", "deploy-path/install-ci", async () => {
+		const r = await w.ports.installCi({ business: need(pilot, "pilot venture"), exceptions: [] });
+		return [`installed for ${String(r.installed)}, exceptions ${JSON.stringify(r.exceptions)}`];
+	});
+	step(1.5, "pilot: a developer's change and its green CI on the venture's runner", async () => {
+		const r = (await w.executor("change", { business: need(pilot, "pilot venture"), branch: "pilot-launch", title: "Pilot launch", files: { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }), "index.html": "<p>Pilot</p>" } })) as { commit: string; status: string };
+		if (r.status !== "success") throw new Error(`the pipeline of ${r.commit} ended ${r.status}`);
+		deploy.commit = r.commit;
+		return [`commit ${r.commit}: pipeline ${r.status} on the venture's runner`];
+	});
+	seed(1.5, "pilot: the green commit's preview through the executor's /deploy/preview", "deploy-path/preview", async () => {
+		const b = need(pilot, "pilot venture");
+		const commit = need(deploy.commit ?? null, "green commit");
+		const p = await w.ports.preview({ business: b, app: P.app, commit, image: P.image });
+		if (!p.ok) throw new Error(`the preview was refused ${p.reason}`);
+		deploy.revision = p.revision;
+		return [`revision ${p.revision}`, ...(await log("ci.read", commit, 1.5 * DAY, "the preview read no CI")), ...(await log("release.previewed", p.revision, 1.5 * DAY, "the preview recorded nothing"))];
+	});
+	seed(1.5, "pilot: the venture's QA and developer, and the QA, developer and GM runs of the release acts, written as admin", "deploy-path/release-tasks", async () => {
+		const b = need(pilot, "pilot venture");
+		const role = { qa: newId("role") as RoleId, developer: newId("role") as RoleId, gm: need(gm, "GM") };
+		await w.admin.query("insert into role values ($1, $3, 'qa'), ($2, $3, 'worker')", [role.qa, role.developer, b]);
+		const runs = {} as Record<keyof typeof RELEASE_ACTS, { run: string; key: string }>;
+		for (const who of ["qa", "developer", "gm"] as const) runs[who] = await seedRun(b, role[who]);
+		deploy.runs = runs;
+		return Object.entries(runs).map(([who, r]) => `${who} run ${r.run}`);
+	});
+	step(1.5, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session on control's /tool", async () => {
+		const b = need(pilot, "pilot venture");
+		const [commit, revision] = [need(deploy.commit ?? null, "green commit"), need(deploy.revision ?? null, "preview")];
+		// The owner's delegations to the venture's GM, as B5's process test signs them.
+		for (const kind of ["infra", "data", "scope"]) await one(w.auth.delegate(w.ownerSign({ role: need(gm, "GM"), kind, scope: { entity: w.entity }, limits: {}, version: 1, revoked: false })) as never, `the GM's ${kind} delegation`);
+		const check = await act("qa", RELEASE_ACTS.qa({ revision, commit }));
+		const expires_at = new Date(Date.parse(w.now()) + 7 * DAY).toISOString();
+		const draft = { kind: "deploy.release", entity: w.entity, business: b, app: P.app, commit, image: P.image, rollback: `${P.app}--base`, fixes: [], expires_at };
+		const requested = await act("developer", RELEASE_ACTS.developer({ draft }));
+		deploy.request = String(requested.result?.request);
+		await act("gm", RELEASE_ACTS.gm({ request: deploy.request, expires_at }));
+		if (revision !== revisionOf(P.app, commit)) throw new Error(`the preview ${revision} is not the commit's revision`);
+		return [`preview_check ${String(check.result?.preview_check)}`, ...(await log("release.checked", revision, 1.5 * DAY, "QA's decide recorded no check")), ...(await log("approval.decided", deploy.request, 1.5 * DAY, "the GM's decide recorded no approval"))];
+	});
+	// The release itself: control's next minute tick reserves the approved request, issues its capability and sends it to
+	// the executor, which rechecks through control, reads CI again and switches traffic.
+	step(1.5 + 1 / 24, "pilot: control's minute tick dispatches the release, and the executor deploys it", async () => {
+		const b = need(pilot, "pilot venture");
+		const request = need(deploy.request ?? null, "deploy.release request");
+		const revision = need(deploy.revision ?? null, "preview");
+		const types = await businessEvents(w.q, b, need(deploy.since ?? null, "deploy start"));
+		const order = ["ci.read", "release.previewed", "release.checked", "action.requested", "approval.decided", "capability.issued", "release.deployed", "action.executed"];
+		const at = order.map((t) => types.indexOf(t));
+		const missing: string[] = [];
+		if (at.some((i, k) => i < 0 || (k > 0 && i < at[k - 1]!))) missing.push(`the business's events are not in the order ${order.join(", ")}: ${types.join(", ")}`);
+		const claimed = Number((await w.q("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [request]))[0]!.n);
+		if (claimed !== 1) missing.push(`${claimed} claimed capabilities for ${request}, not 1`);
+		const live = String(await w.executor("live", { app: P.app }));
+		if (live !== revision) missing.push(`the app serves ${live}, not ${revision}`);
+		const passed = await w.q("select id from preview_check where business = $1 and revision = $2 and passed", [b, revision]);
+		if (!passed.length) missing.push(`no passed preview_check of ${revision}`);
+		const lines = w.said(`deploy.release ${request}:`);
+		if (!lines) missing.push(`control's log has no "control: deploy.release ${request}:" line`);
+		if (missing.length) throw new Error(missing.join("; "));
+		return [`events ${order.join(" < ")}`, `1 claimed capability for ${request}`, `${P.app} serves ${live}`, `preview_check ${String(passed[0]!.id)} passed`, `control's log names the dispatch ${lines} times`, ...(await log("release.deployed", revision, 1.5 * DAY, "the executor recorded no release"))];
+	});
+
+	// Pilot: the GM's launch, verified by the venture's director. Its launch-test record is one the owner has to name.
+	step(2, LAUNCH, async () => {
+		const b = need(pilot, "pilot venture");
+		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
+		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
+		if (r.reason === "no_paid_order") throw new Error(`the launch was refused no_paid_order: a paid order is a charge at the pilot's own Stripe connector, and nothing writes one before launch (owner question deploy-path/connector-rows: ${questionText("deploy-path/connector-rows")})`);
+		throw new Error(r.reason === "record_missing" ? LAUNCH_RECORD : `the launch was refused ${r.reason}`);
+	});
+
+	// Pilot: control's hourly synthetic checks of the released site (spec 14's cycle table), each a synthetic.checked event
+	// of the business. They read only operating ventures, so the pilot's site is checked once its launch has passed.
+	step(2.25, "pilot: the hourly synthetic checks run on the released site", async () => {
+		const b = need(pilot, "pilot venture");
+		const state = String((await w.q("select state from business where id = $1", [b]))[0]!.state);
+		const rows = await w.q("select chain || ':' || seq || ' ' || id as ev from event where business = $1 and type = 'synthetic.checked' order by chain, seq", [b]);
+		if (rows.length) return rows.map((r) => `synthetic.checked ${String(r.ev)}`);
+		throw new Error(state === "operating" ? `no synthetic.checked for ${b} while it operates: a defect` : `no synthetic.checked for ${b}: the checks read only operating ventures, and the pilot is ${state} because the day-2 launch failed: ${after(LAUNCH)}`);
+	});
+
+	// The research team through the runner: control opens the Research lead's weekly review, the runner runs it on the
+	// fake CLI with rehearsal/agents' script, and the ranking lands as the cycle's output.
+	step(4, "research memo: the research team's weekly ranking lands through the runner", async () => {
+		await hire();
+		return log("cycle.completed", '"cycle": "research.weekly_review"', 0, "the Research lead's weekly review produced no ranking: control opens its task, and the runner's session reports the ranking through control's /tool");
+	});
+
+	// Memory review: the CEO proposes a portfolio lesson, the independent reviewer verifies it, it expires at its review
+	// date, and a current search counts its retrieval for the weekly sample. control's brain cycles run on the worker.
+	step(2.5, "memory review: a claim is proposed and verified", async () => {
+		const t = await hire();
+		const paths = brainPaths(w.clockFile);
+		const b = brain({ pool: w.control, entity: w.entity, dir: paths.dir, worker: fakeWorker(paths.dir) });
+		const at = w.now();
+		await b.open(at);
+		// Due early enough that a brain.reverify before day 9.5 expires it (claimReviewBy): the restore drill on day 12 stops
+		// the mains, and they stay stopped while its reconciliation finds an unexplained effect.
+		const reviewBy = claimReviewBy(at);
+		const p = await b.propose({ role: w.roles.ceo!, draft: { path: "portfolio/rehearsal-refunds-early.md", scope: "portfolio", title: "Refunds arrive early", description: "Refunds arrive early.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: at.slice(0, 10), confidence: "medium", review_by: reviewBy, body: "Most refund requests arrive within two days of the first charge." }, at });
+		if (!p.ok) throw new Error(`the claim was refused: ${p.reason}`);
+		claim = p.value.claim as MemoryClaimId;
+		const verified = await b.transition({ role: t.reviewer, claim, act: "verify", at });
+		if (!verified.ok) throw new Error(`the verify was refused: ${verified.reason}`);
+		await b.search({ role: w.roles.ceo!, scopes: ["portfolio"], query: "refund requests first two days", limit: 5, mode: "current", at });
+		return [...(await log("claim.proposed", claim, 0, "no claim was proposed")), ...(await log("claim.transitioned", [claim, '"act": "verify"'], 0, "the claim's verify recorded nothing"))];
+	});
+	// The claim's expire comes from the first Sunday's brain.reverify (04:00 in the night's zone) after its review_by, on
+	// day 8.15 of a night that starts on a Saturday: the step cites the expire, the reverify that completed at or after it,
+	// and day 9's brain.bundle (02:00, day 9.06).
+	step(9.5, "memory review: the claim expires, and the weekly re-verification and nightly bundle run", async () => {
+		const c = need(claim, "claim");
+		const why = (cycle: string) => `control ran no ${cycle}: it needs BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES, and the brain worker`;
+		const out = await log("claim.transitioned", [c, '"act": "expire"'], 2.5 * DAY, "G-45's expire, which brain.reverify runs first, did not expire the claim");
+		const [expired] = await w.q("select at from event where entity = $1 and type = 'claim.transitioned' and strpos(payload::text, $2) > 0 and strpos(payload::text, $3) > 0 order by at limit 1", [w.entity, c, '"act": "expire"']);
+		const since = new Date(expired!.at as string | Date).toISOString();
+		out.push(...(await onLog(w.q, w.said, { entity: w.entity, type: "cycle.completed", ref: '"cycle": "brain.reverify"', since }, `${why("brain.reverify")} after the claim's expire`)));
+		out.push(...(await log("cycle.completed", '"cycle": "brain.bundle"', 9 * DAY, `${why("brain.bundle")} on day 9`)));
+		return out;
+	});
+
+	// The operational miss the turnaround starts from. A 21-day night closes no 30-day window, so G-42's contribution and
+	// refund-rate triggers cannot fire, and spec 10 counts "an S1 ticket filed in the window" as a material operational
+	// miss: the GM files cus-b's day-5 mail, a paid order with no download link, as an S1 that breaks checkout. It comes
+	// after the night's last sale, since the S1 holds the venture's checkout until its fix ships.
+	step(10.5, "operational miss: the GM files cus-b's undelivered order as an S1", async () => {
+		const b = w.operating;
+		const gm = (await w.q("select min(id) as id from role where business = $1 and name = 'gm'", [b]))[0]?.id as RoleId;
+		const asked = (await w.q("select graph_id from mail_message where business = $1 order by received_at limit 1", [b]))[0]?.graph_id;
+		const filed = await tickets().file({
+			entity: w.entity,
+			business: b,
+			by: gm,
+			kind: "bug",
+			severity: "S1",
+			breaks: ["checkout"],
+			summary: "A paid order sent no download link",
+			source: "support_case",
+			found_by: "cus-b's mail of day 5",
+			evidence: { mail: asked ?? null, customer: "cus-b" },
+			key_result: null,
+			at: w.now(),
+		});
+		if (!filed.ok) throw new Error(`the S1 was refused: ${JSON.stringify(filed)}`);
+		return log("ticket.transitioned", filed.ticket, 0, "the S1 recorded no ticket.transitioned");
+	});
+
+	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a
+	// dated recovery experiment, which moves it to turnaround.
+	step(12, "turnaround: control's evaluation moves the venture to watch, and its director authorizes recovery", async () => {
+		const b = w.operating;
+		const watched = await w.q(LOGGED_SQL, [w.entity, "venture.transitioned", w.iso(0), ['"to": "watch"']]);
+		if (!watched.some(() => true)) {
+			const verdicts = await w.q("select verdict, reason, count(*)::int as n from venture_evaluation where business = $1 group by 1, 2 order by 1, 2", [b]);
+			throw new Error(`control's evaluation never moved ${b} to watch; its verdicts: ${verdicts.map((r) => `${String(r.verdict)} ${String(r.reason)} x${String(r.n)}`).join(", ") || "none"}`);
+		}
+		const at = w.now();
+		const r = await v.authorizeRecovery({ entity: w.entity, business: b as never, by: w.roles.ceo!, hypothesis: "a clearer download page cuts the refund requests", deadline: w.iso(15 * DAY) as Instant, spend_ceiling_cents: 2_000, exit_contribution_cents: 0, exit_refund_rate_bps: 1_000, at } as never);
+		if (!(r as { ok: boolean }).ok) throw new Error(`the recovery was refused: ${JSON.stringify(r)}`);
+		return [...watched.map((x) => `venture.transitioned ${String(x.ev)}`), ...(await log("venture.transitioned", '"to": "turnaround"', 0, "the recovery recorded no move"))];
+	});
+
+	// Wind-down: the CEO requests venture.wind_down from its capital review task, the independent reviewer challenges
+	// it, the CEO approves, and the CEO's move to winding_down cites the approved request.
+	step(13, WIND_DOWN, async () => {
+		const t = await hire();
+		const b = w.operating;
+		const at = w.now();
+		// authority takes a request only from a task in the request's business (authority.ts, wrong_business).
+		const task = (await w.q("select id from task where owner_role = $1 and business = $2 order by deadline desc limit 1", [w.roles.ceo, b]))[0]?.id as TaskId | undefined;
+		if (!task) throw new Error(`the CEO holds no task in ${b} to request the wind-down from: owner question: ${QUESTIONS["wind-down-task"]}`);
+		const sub = await w.auth.submit({ requester: w.roles.ceo!, task, draft: { kind: "venture.wind_down", entity: w.entity, business: b, reason: "the recovery did not move the refund rate", expires_at: w.iso(16 * DAY) }, at });
+		if (!sub.ok) throw new Error(`the wind-down request was refused: ${JSON.stringify(sub)}`);
+		const request = sub.value.request;
+		const ch = await w.auth.recordChallenge({ request, challenge: { challenger: t.reviewer, evidence_at: w.iso(12.9 * DAY) as Instant, conclusion_at: at, challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false } });
+		if (!ch.ok) throw new Error(`the challenge was refused: ${JSON.stringify(ch)}`);
+		const d = await w.auth.decide({ request, approver: w.roles.ceo!, outcome: { outcome: "approved", expires_at: w.iso(20 * DAY) as Instant }, challenger: t.reviewer, at });
+		if (!d.ok) throw new Error(`the CEO's approval was refused: ${JSON.stringify(d)}`);
+		const state = String((await w.q("select state from business where id = $1", [b]))[0]!.state);
+		const event = state === "turnaround" ? "turnaround_failed" : state === "watch" ? "no_testable_cause" : "thesis_falsified";
+		const m = await v.move({ entity: w.entity, business: b as never, event: event as never, by: w.roles.ceo!, request, at: w.now() });
+		if (!m.ok) throw new Error(`the move to winding_down was refused: ${m.reason}`);
+		return [...(await log("challenge.recorded", request, 0, "no challenge was recorded")), ...(await log("venture.transitioned", '"to": "winding_down"', 0, "no move to winding_down"))];
+	});
+
+	// Close: the GM's commercial close, verified by the director, then the Controller's monthly close and its archive.
+	step(14, "close: the venture closes commercially", async () => {
+		const b = w.operating;
+		const state = String((await w.q("select state from business where id = $1", [b]))[0]?.state);
+		if (state !== "winding_down") throw new Error(`the venture is ${state}, not winding_down, because the day-13 wind-down failed: ${after(WIND_DOWN)}`);
+		const gmOf = (await w.q("select min(id) as id from role where business = $1 and name = 'gm'", [b]))[0]?.id as RoleId;
+		return closeOutcome((await v.move({ entity: w.entity, business: b as never, event: "commercially_closed", by: gmOf, verifiedBy: w.roles.ceo!, at: w.now() })) as Move);
+	});
+	step(17, "close: the Controller's monthly close, and its archive", async () => {
+		// close.monthly runs on the month's first business day (2027-01-04 in a night that starts mid-December), and its
+		// package is the Controller's agent session's report, whose script the agent-cycle stage writes.
+		const started = (await w.q("select count(*)::int as n from event where entity = $1 and type = 'cycle.started' and payload ->> 'cycle' = 'close.monthly'", [w.entity]))[0]?.n as number;
+		const out = await log(
+			"cycle.completed",
+			'"cycle": "close.monthly"',
+			0,
+			started
+				? `close.monthly started ${started} time(s), and its close.package waits on the Controller's agent session, whose script the agent-cycle stage writes`
+				: "control started no close.monthly: it runs on the month's first business day, and control runs then only when the mains are up after the restore drill",
+		);
+		const archived = (await w.job("close")).filter((l) => l.type === "audit.close_archived");
+		if (!archived.length) throw new Error(`closeArchive archived nothing: no period of the entity is closed, though the Controller's close package landed (${out.join(", ")}): owner question: ${QUESTIONS["month-close"]}`);
+		return [...out, ...archived.map((a) => `${String(a.blob)} ${String(a.sha256)}`)];
+	});
+
+	// Office replay: the console's projection over every event of the night, as office_console reads it.
+	step(20.5, "office replay: the map and the table agree, and the lag is measured", async () => {
+		const pool = new pg.Pool({ connectionString: w.url("office_console"), max: 2 });
+		try {
+			const feed = officeFeed(pool, w.entity);
+			const head = await w.q("select chain, max(seq)::int as seq, max(at) as at from event where entity = $1 group by chain", [w.entity]);
+			const started = Date.now();
+			await feed.refresh();
+			const lag = Date.now() - started;
+			const { office } = feed.office(null, w.now());
+			const bad = officeDisagrees(office);
+			if (bad.length) throw new Error(`the map and the table disagree: ${bad.join("; ")}`);
+			return [`replayed to g${office.cursor.general}.a${office.cursor.accounting} in ${lag} ms of wall time`, ...head.map((h) => `${String(h.chain)} head ${String(h.seq)}`), `${office.tasks.length} tasks on the map and in the table`];
+		} finally {
+			await pool.end();
+		}
+	});
+	return steps;
+}

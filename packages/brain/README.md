@@ -42,3 +42,7 @@ nice -n 10 .venv/bin/python packages/brain/bench.py ivf       # 200,000 chunks, 
 ```
 
 e-means ships in Faiss 1.16.0 as `faiss.contrib.e_means.NumpyEmeans`, not as an option of `faiss.Kmeans`. The benchmark runs it at its default of 5 epochs (`nepochs`) and k-means at 20 iterations (`niter`), so its training time is not a like-for-like count of passes. The results and the machine they ran on are in [the brain](../../docs/spec/09-memory.md#search).
+
+## Not here yet
+
+- A scope whose last claim a removal commit takes off keeps its old index. `sync` rebuilds only the scopes that `repo.claims` returns, and it returns no entry for a scope with no files left, so a search of that scope still finds the removed claim until the worker restarts.

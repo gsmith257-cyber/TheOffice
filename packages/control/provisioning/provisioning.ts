@@ -71,19 +71,22 @@ export function provisioning(cfg: Config) {
 	const { pool, entity, tz } = cfg;
 	const day = (at: Instant) => dayOf(Date.parse(at), tz);
 
-	async function tx<T>(body: (c: pg.PoolClient) => Promise<T>): Promise<T> {
-		const c = await pool.connect();
+	// The body under the chain heads, in its own transaction, or in a savepoint of a caller's open one, such as a tool
+	// call's (G-70: after its agent.tool_called row), whose rows it then commits with, or not at all.
+	async function tx<T>(body: (c: pg.ClientBase) => Promise<T>, db?: pg.ClientBase): Promise<T> {
+		const c = db ?? (await pool.connect());
+		const [open, keep, undo] = db ? ["savepoint provisioning", "release savepoint provisioning", "rollback to savepoint provisioning"] : ["begin", "commit", "rollback"];
 		try {
-			await c.query("begin");
+			await c.query(open);
 			await c.query("select lock_chain_heads()");
 			const v = await body(c);
-			await c.query("commit");
+			await c.query(keep);
 			return v;
 		} catch (e) {
-			await c.query("rollback");
+			await c.query(undo);
 			throw e;
 		} finally {
-			c.release();
+			if (!db) (c as pg.PoolClient).release();
 		}
 	}
 
@@ -103,25 +106,27 @@ export function provisioning(cfg: Config) {
 
 	// Whether `by` answers for a plan: its business's GM, or the Platform lead for a company plan. Company roles name no
 	// entity, so the caller's own title decides, never a role looked up by title.
-	const answersFor = async (by: RoleId, business: BusinessId | null): Promise<boolean> =>
-		Boolean((await pool.query("select from role where id = $1 and name = $2 and business is not distinct from $3", [by, business ? "gm" : "platform_lead", business])).rowCount);
+	const answersFor = async (by: RoleId, business: BusinessId | null, q: pg.Pool | pg.ClientBase = pool): Promise<boolean> =>
+		Boolean((await q.query("select from role where id = $1 and name = $2 and business is not distinct from $3", [by, business ? "gm" : "platform_lead", business])).rowCount);
 
 	// G-74: a plan is stored only when it parses, every check passes, its business's GM sends it (the Platform lead for a
 	// company plan), and every step's role exists for the plan's business. Its owner exceptions then open at once if
 	// nothing holds them. A plan is unique by its business and label: a retry of the same plan returns the stored one.
-	async function accept(r: { by: RoleId; plan: unknown; at: Instant }): Promise<Outcome<{ plan: ProvisioningPlanId; committed_cents: number; owner_minutes: number }>> {
+	// On a caller's open transaction, such as the GM's `submit` call's, it reads and writes only on that connection.
+	async function accept(r: { by: RoleId; plan: unknown; at: Instant }, db?: pg.ClientBase): Promise<Outcome<{ plan: ProvisioningPlanId; committed_cents: number; owner_minutes: number }>> {
+		const q = db ?? pool;
 		const parsed = parsePlan(r.plan);
 		if (!parsed.ok) return refuse("invalid_plan", { errors: parsed.errors });
 		const body = parsed.value;
 		const problems = check(body, cfg.limits);
 		if (problems.length) return refuse(problems[0]!.code, { problems });
 		const business = body.business === "company" ? null : (body.business as BusinessId);
-		if (business && !(await pool.query("select from business where id = $1 and entity = $2", [business, entity])).rowCount) return refuse("unknown_business");
-		if (!(await answersFor(r.by, business))) return refuse("not_accountable");
+		if (business && !(await q.query("select from business where id = $1 and entity = $2", [business, entity])).rowCount) return refuse("unknown_business");
+		if (!(await answersFor(r.by, business, q))) return refuse("not_accountable");
 		const roles = new Map<string, RoleId>();
 		for (const title of new Set(body.steps.map((s) => s.owner_role.replaceAll("-", "_")))) {
 			if (!ROLE_TITLES.includes(title as RoleTitle)) return refuse("unknown_role");
-			const role = (await pool.query("select id from role where name = $1 and (business = $2 or business is null) order by business nulls last, id limit 1", [title, business])).rows[0]?.id;
+			const role = (await q.query("select id from role where name = $1 and (business = $2 or business is null) order by business nulls last, id limit 1", [title, business])).rows[0]?.id;
 			if (!role) return refuse("unknown_role");
 			roles.set(title, role);
 		}
@@ -170,11 +175,11 @@ export function provisioning(cfg: Config) {
 			for (const s of body.steps) await c.query("insert into provisioning_step (plan, step, kind, owner_role) values ($1, $2, $3, $4)", [id, s.id, s.kind, roles.get(s.owner_role.replaceAll("-", "_"))]);
 			await append(c, "provisioning.planned", business, { plan: id, label: body.id, by: r.by, committed_cents: t.committed_cents, monthly_cents: t.monthly_cents, owner_minutes: t.owner_minutes, owner_exceptions: t.owner_exceptions });
 			return { ok: true, value: id };
-		});
+		}, db);
 		if (!accepted.ok) return accepted;
 		const id = accepted.value;
 		// On a retry this opens only what a crash before it left unopened.
-		await advance({ plan: id, at: r.at });
+		await advance({ plan: id, at: r.at }, db);
 		return { ok: true, value: { plan: id, committed_cents: t.committed_cents, owner_minutes: t.owner_minutes } };
 	}
 
@@ -224,12 +229,13 @@ export function provisioning(cfg: Config) {
 	// Moves every started step on from its path's record, blocks what a failure stops, and opens the owner exceptions
 	// once all of them are ready, together, in one transaction (G-74: one sitting). Safe to run again at any time: it
 	// changes only what its records say changed. Returns each step's state and the steps ready for their role.
-	async function advance(r: { plan: ProvisioningPlanId; at: Instant }): Promise<Outcome<{ states: Record<string, StepState>; ready: string[] }>> {
-		const before = await load(pool, r.plan);
+	async function advance(r: { plan: ProvisioningPlanId; at: Instant }, db?: pg.ClientBase): Promise<Outcome<{ states: Record<string, StepState>; ready: string[] }>> {
+		const before = await load(db ?? pool, r.plan);
 		if (!before) return refuse("unknown_plan");
-		// An account the owner made is verified at the provider before any lock is taken: the port may write too.
+		// An account the owner made is verified at the provider before any lock is taken: the port may write too. A
+		// caller's transaction already holds the chain heads, so there the next advance verifies it.
 		const verified = new Set<string>();
-		for (const s of before.steps.values())
+		for (const s of db ? [] : before.steps.values())
 			if (s.kind === "owner_exception" && s.state === "started" && (await pool.query("select from owner_exception where id = $1 and cleared_at is not null", [s.owner_exception])).rowCount)
 				if (await cfg.verify({ plan: r.plan, step: s.step, packet: stepOf(before, s.step)?.packet })) verified.add(s.step);
 		return tx(async (c) => {
@@ -254,7 +260,7 @@ export function provisioning(cfg: Config) {
 			for (const id of next.blocked) await finish(c, p, p.steps.get(id)!, "blocked", `a step it needs failed: ${stepOf(p, id)!.needs.filter((n) => ["failed", "blocked"].includes(p.steps.get(n)!.state)).join(", ")}`);
 			if (p.state === "running") for (const id of next.exceptions) await openException(c, p, p.steps.get(id)!, r.at);
 			return { ok: true as const, value: { states: Object.fromEntries(states(p)), ready: nextSteps(p.body, states(p)).ready } };
-		});
+		}, db);
 	}
 
 	// One owner exception with its onboarding packet. advance opens a plan's exceptions in one transaction.

@@ -12,6 +12,17 @@ export type Environment = (typeof ENVIRONMENTS)[number];
 // message through that connector.
 export const NEW_MESSAGE_PROVIDER = "sendgrid";
 
+// The provider of a venture's runner connector: the business's vault scope that holds its runner token for its
+// Container Apps job. The runner poll reads these rows itself (packages/executor/infra/runners.ts).
+export const RUNNER_PROVIDER = "gitlab-runner";
+
+// Providers with no effects feed, each with its reason. No call goes through such a connector, so it has no operation,
+// egress host or effects feed for a manifest to name: the executor does not load it, and the audit job's reconcile does
+// not list it. The executor's NOT_LOADED and the audit job both read this one list.
+export const NO_EFFECTS_FEED: Readonly<Record<string, string>> = {
+	[RUNNER_PROVIDER]: "a venture's runner token, read by the runner poll and its Container Apps job, with no call of its own",
+};
+
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 
@@ -126,9 +137,10 @@ export const bankAllows = (method: string, path: string): boolean => method === 
 const OPERATION_PATH = /^(\/([A-Za-z0-9_-][A-Za-z0-9_.-]*|\{\w+\}))+\/?$/;
 // A query key, and a fixed value: unreserved characters only, so each has one spelling. A bracketed key passes only
 // when named here: Stripe's `created[gte]`, the inclusive lower bound of a list's creation time
-// (docs.stripe.com/api/events/list, read 6 December 2026).
+// (docs.stripe.com/api/events/list, read 6 December 2026), and Stripe's `expand[]`, which returns a related object in
+// place of its id, `data.` first on a list (docs.stripe.com/api/expanding_objects, read 17 December 2026).
 const QUERY_KEY = /^[A-Za-z$][A-Za-z0-9_.$-]{0,63}$/;
-const BRACKETED_KEYS = new Set(["created[gte]"]);
+const BRACKETED_KEYS = new Set(["created[gte]", "expand[]"]);
 const QUERY_VALUE = /^[A-Za-z0-9._~-]{1,128}$/;
 
 const ok = <T>(value: T): Parsed<T> => ({ ok: true, value });
@@ -179,7 +191,7 @@ const query: Parser<Record<string, string | null>> = (raw, path) => {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object of query keys");
 	const errors: string[] = [];
 	for (const [k, v] of Object.entries(raw)) {
-		if (!QUERY_KEY.test(k) && !BRACKETED_KEYS.has(k)) errors.push(`${path} key ${JSON.stringify(k)} must be a letter or $, then up to 63 letters, digits, _ . $ or -, or created[gte]`);
+		if (!QUERY_KEY.test(k) && !BRACKETED_KEYS.has(k)) errors.push(`${path} key ${JSON.stringify(k)} must be a letter or $, then up to 63 letters, digits, _ . $ or -, or created[gte] or expand[]`);
 		if (v !== null && !(typeof v === "string" && QUERY_VALUE.test(v))) errors.push(`${path}.${k} must be null or a fixed value of 1 to 128 unreserved characters`);
 	}
 	return errors.length ? { ok: false, errors } : ok({ ...(raw as Record<string, string | null>) });

@@ -54,7 +54,7 @@ test("Result: the console shows each chain's head, last segment and last verific
 	assert.match(page, /<code>stripe:ch_console_a<\/code><\/th><td data-label="Connector">processor<\/td><td data-label="Effect">charge<\/td><td data-label="Reported">/, "the open unexplained effect, each cell naming its column for the narrow layout");
 });
 
-test("a broken chain's banner says the owner was alerted and that no hold is placed yet, and each run's cells name their columns", async () => {
+test("a broken chain's banner says the owner was alerted and whether the entity's audit hold is in force, and each run's cells name their columns", async () => {
 	const ctx = { db: job, store: fileStore(dir, { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }), entity: w.entity };
 	await writeSegments(ctx);
 	const first = Number((await w.s.admin.query("select min(seq) as m from event where chain = 'general'")).rows[0].m);
@@ -72,10 +72,34 @@ test("a broken chain's banner says the owner was alerted and that no hold is pla
 	await w.s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, (select id from role limit 1), $2, now(), $3)", [run, w.entity, "a".repeat(64)]);
 	const c = client(w.base);
 	await c.signIn();
+	const banner = (text: string) => new RegExp(`<p class="banner refused" role="alert">The general chain is broken at seq ${first}\\. You were alerted\\. ${text}</p>`);
+	const none = banner("No audit hold is in force\\.");
+	const held = banner("An audit hold pauses new commitments until you release it\\.");
 	const page = (await c.get("/audit")).html;
-	assert.match(page, new RegExp(`<p class="banner refused" role="alert">The general chain is broken at seq ${first}\\. You were alerted\\. No hold is placed yet, so new commitments are not paused\\.</p>`));
-	assert.doesNotMatch(page, /wait for your release/, "the banner claims no hold");
+	assert.match(page, none, "before the watchdog's pass, no hold");
 	assert.match(page, new RegExp(`<code>${run}</code></th><td data-label="Finished">`), "the run's cells name their columns");
+	// Another entity's audit hold and this entity's treasury hold are no audit hold on this entity.
+	const other = newId("legal_entity");
+	await w.s.admin.query("insert into entity values ($1, 'Other LLC')", [other]);
+	const hold = async (scope: string, ref: string | null, cls: string) => {
+		const id = newId("hold");
+		await w.s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, $2, $3, $4, 'fixture')", [id, scope, ref, cls]);
+		return id;
+	};
+	const release = (id: unknown) => w.s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [id, w.role.owner]);
+	const others = [await hold("entity", other, "audit"), await hold("entity", w.entity, "treasury")];
+	assert.match((await c.get("/audit")).html, none, "another entity's audit hold, or a hold of another class");
+	for (const id of others) await release(id);
+	// The watchdog's pass places the audit hold on the entity, as control's main does (G-69), and the banner reads it.
+	const placed = await w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "audit", by: w.role.controller, at: new Date().toISOString() as never });
+	assert.ok(placed.ok, JSON.stringify(placed));
+	assert.match((await c.get("/audit")).html, held, "the hold in force");
+	await release(placed.ok && placed.value);
+	assert.match((await c.get("/audit")).html, none, "once released, no hold");
+	// An audit hold on the portfolio pauses this entity's commitments too.
+	const portfolio = await hold("portfolio", null, "audit");
+	assert.match((await c.get("/audit")).html, held, "the portfolio's hold in force");
+	await release(portfolio);
 });
 
 test("a transcript read from the console records transcript.viewed first, and a refused read shows and records nothing", async () => {

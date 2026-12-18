@@ -9,22 +9,29 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
-import { type ActionRequestId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
+import type { Brain, Draft } from "../brain/brain.ts";
 import { propose } from "../improvement/improvement.ts";
 import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
-import { type Answer, isTool, type ToolName } from "./tools.ts";
+import type { Releases } from "../delivery/release.ts";
+import type { Provisioning } from "../provisioning/provisioning.ts";
+import { type Answer, isSubmitKind, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
 export type HookCall = { run: string; key: string; event: "PreToolUse" | "SubagentStart"; tool: string; input: unknown };
 export class Unrecorded extends Error {}
 
 type Db = pg.PoolClient;
-// What a call does once its agent.tool_called row is written, in the call's transaction.
-type Effect = (db: Db) => Promise<Answer>;
+// What a call does once its agent.tool_called row is written, in the call's transaction. An effect outside the
+// database, such as the brain's git commit, registers its undo with `onRollback`, which runs if the transaction does
+// not commit. The undo is told whether the call sent its COMMIT, which may then have landed though it failed, and runs
+// after the call's connection is back in the pool, so it may take a connection of its own.
+type OnRollback = (undo: (inDoubt: boolean) => Promise<unknown>) => void;
+type Effect = (db: Db, onRollback: OnRollback) => Promise<Answer>;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const digest = (v: unknown) => sha256(JSON.stringify(v ?? null));
@@ -34,7 +41,24 @@ const MAX_BODY = 100_000;
 // accountability: the entity's follow-ups (packages/control/accountability), whose typed actions roles record with
 // `decide` on a fup_ id, as their skills say.
 // limits: the entity's G-18 owner-capital limits (packages/control/ventures/limits.ts), which the CEO changes with `submit`.
-export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; now: () => Instant; accountability?: Pick<Accountability, "act"> | null; limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null }) {
+// delivery: QA signs its release check of one preview revision with `decide` (releases.checkPreview,
+// docs/spec/16-objectives-and-delivery.md#releases), for its own venture only.
+// provisioning: the GM files its venture's launch provisioning plan with `submit` (provisioning.accept,
+// docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
+// Each of these writes on the call's own connection, after its agent.tool_called row, and commits with the call.
+export type DeliveryTools = { checkPreview: Releases["checkPreview"] };
+export function toolServer(cfg: {
+	pool: pg.Pool;
+	authority: Authority | null;
+	now: () => Instant;
+	accountability?: Pick<Accountability, "act"> | null;
+	limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null;
+	delivery?: DeliveryTools | null;
+	provisioning?: Pick<Provisioning, "accept"> | null;
+	brain?: Pick<Brain, "propose"> | null;
+}) {
+	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
+	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -69,18 +93,26 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 		return (await db.query("select finished_at is null as open from agent_run where id = $1", [run])).rows[0].open;
 	}
 
-	async function inTransaction<T>(body: (db: Db) => Promise<T>): Promise<T> {
+	async function inTransaction<T>(body: (db: Db, onRollback: OnRollback) => Promise<T>): Promise<T> {
 		const db = await cfg.pool.connect();
+		const undo: ((inDoubt: boolean) => Promise<unknown>)[] = [];
+		let sent = false;
 		try {
-			await db.query("begin");
-			const value = await body(db);
-			await db.query("commit").catch((e: Error) => Promise.reject(new Unrecorded(`the call did not commit: ${e.message}`)));
-			return value;
+			try {
+				await db.query("begin");
+				const value = await body(db, (f) => undo.push(f));
+				sent = true;
+				await db.query("commit").catch((e: Error) => Promise.reject(new Unrecorded(`the call did not commit: ${e.message}`)));
+				return value;
+			} catch (e) {
+				await db.query("rollback").catch(() => {});
+				throw e;
+			} finally {
+				db.release();
+			}
 		} catch (e) {
-			await db.query("rollback").catch(() => {});
+			for (const f of undo) await f(sent).catch(() => {});
 			throw e;
-		} finally {
-			db.release();
 		}
 	}
 
@@ -122,7 +154,14 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 				// The drafted body of a mail.send goes into PR-11's mail_body store, keyed by its SHA-256, and the request
 				// names the hash, so the approval covers exactly this body and the adapter sends exactly it.
 				let mail: { body: string; hash: string } | null = null;
-				if (draft.kind === "mail.send") {
+				const to = draft.to as { customer?: unknown } | undefined;
+				if (draft.kind === "mail.send" && i.body === undefined && draft.body_sha256 === undefined && typeof to?.customer === "string") {
+					// G-23: a customer whose latest contact is pending gets only its confirmation body, which recordContact
+					// stored, so a mail.send with no body names that body. Any other mail.send carries its drafted body.
+					const latest = (await cfg.pool.query("select state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 order by recorded_at desc, seq desc limit 1", [draft.business, to.customer])).rows[0];
+					if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");
+					draft = { ...draft, body_sha256: latest.confirmation_sha256 };
+				} else if (draft.kind === "mail.send") {
 					if (typeof i.body !== "string" || !i.body || i.body.length > MAX_BODY) return refuse("bad_input", "a mail.send carries its drafted body");
 					mail = { body: i.body, hash: sha256(i.body) };
 					if (draft.body_sha256 !== undefined && draft.body_sha256 !== mail.hash) return refuse("body_mismatch", "the draft names another body's hash");
@@ -140,6 +179,20 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 				// A follow-up takes a typed action, which accountability parses and checks as its own act does: a comment is
 				// refused as not_an_action and records nothing.
 				const followups = cfg.accountability;
+				// A release check names the preview revision it explored, not a request. checkPreview checks the role, and
+				// records the check and its tickets on the call's connection, after the agent.tool_called row (G-70).
+				if (typeof i.revision === "string") {
+					const delivery = cfg.delivery;
+					if (!delivery) return refuse("unavailable", "control serves no release checks here");
+					const business = await businessOf(run.role);
+					if (!business) return refuse("not_venture_role", "a release check comes from a venture's QA");
+					if (typeof i.commit !== "string" || (i.decision !== "pass" && i.decision !== "fail")) return refuse("bad_input", "a release check names its revision, commit and a decision of pass or fail");
+					const check = { entity: run.entity, business, commit: i.commit, revision: i.revision, by: run.role, passed: i.decision === "pass", findings: Array.isArray(i.findings) ? i.findings : [], at };
+					return async (db) => {
+						const r = await delivery.checkPreview(check, db);
+						return r.ok ? { ok: true, result: { preview_check: r.preview_check, tickets: r.tickets } } : refuse(r.reason, `control refused the check: ${r.message}`);
+					};
+				}
 				if (typeof i.request === "string" && i.request.startsWith("fup_")) {
 					if (!followups) return refuse("unavailable", "control serves no follow-ups here");
 					return async (db) => {
@@ -148,6 +201,16 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					};
 				}
 				if (!authority) return refuse("unavailable", "control serves no decisions here");
+				// A hold's id (`hold_`) takes a release, as the run's role, through authority's releaseHold (spec 06 `decide`,
+				// "a hold release"; spec 04 `hold.release`): the Controller's unexplained-effect playbook ends this way.
+				if (typeof i.request === "string" && i.request.startsWith("hold_")) {
+					const d = i.decision as Record<string, unknown> | null;
+					if (typeof d !== "object" || d === null || d.outcome !== "released" || Object.keys(d).length !== 1) return refuse("bad_input", 'a hold takes the decision { "outcome": "released" }');
+					return async (db) => {
+						const r = await authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db);
+						return r.ok ? { ok: true, result: { hold: i.request, released: true } } : refuse(r.reason, `control refused the release: ${r.reason}`);
+					};
+				}
 				return async (db) => {
 					// authority answers wrong_state for an id it cannot load, which would tell the agent the request exists.
 					if (typeof i.request !== "string" || !(await db.query("select from action_request where id = $1", [i.request])).rowCount) return refuse("unknown_request", "no action request has that id");
@@ -164,12 +227,22 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, r.message);
 				};
 			}
-			// The CEO's change of a G-18 limit is the one record submit takes so far (packages/control/ventures/limits.ts).
-			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console
-			// instead.
+			// submit takes the record kinds SUBMIT_KINDS lists, which its description names: the GM's provisioning plan
+			// (packages/control/provisioning), and the CEO's change of a G-18 limit (packages/control/ventures/limits.ts).
+			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
-				if (rec.kind !== "owner_capital.limit") return refuse("not_built", "submit has no record of that kind behind it yet");
+				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
+				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself, and stores the plan,
+				// its steps and its owner exceptions on the call's connection, after the agent.tool_called row (G-70).
+				if (rec.kind === "provisioning.plan") {
+					const provisioning = cfg.provisioning;
+					if (!provisioning) return refuse("unavailable", "control serves no provisioning plans here");
+					return async (db) => {
+						const r = await provisioning.accept({ by: run.role, plan: rec.plan, at }, db);
+						return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the plan: ${[...(r.problems ?? []).map((p) => p.code), ...(r.errors ?? [])].join(", ") || r.reason}`);
+					};
+				}
 				if (Object.keys(rec).some((k) => !["kind", "field", "value", "reason"].includes(k)) || !("value" in rec)) return refuse("bad_input", "an owner_capital.limit holds kind, field, value (null clears it) and reason");
 				const limits = cfg.limits;
 				if (!limits || limits.entity !== run.entity) return refuse("unavailable", "control serves no owner-capital limits for this entity here");
@@ -179,9 +252,25 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 					return s.ok ? { ok: true, result: { setting: s.value } } : refuse(s.reason, `control refused the change: ${s.reason}`);
 				};
 			}
-			// Their records come with later build plan entries: consults with PR-12c, claims with PR-13.
+			// A claim goes through control's brain publisher as the run's role (docs/spec/09-memory.md#writing): the
+			// publisher sets the id, the status and the author, checks the scope and scans the file, and commits it.
+			case "propose_claim": {
+				const brain = cfg.brain;
+				if (!brain) return refuse("unavailable", "control serves no brain here");
+				const strings = ["path", "scope", "title", "description", "kind", "data_class", "source", "observed_at", "confidence", "review_by", "body"];
+				const optional = ["jurisdiction", "supersedes", "owner"];
+				const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings.find((k) => typeof i[k] !== "string") ?? optional.find((k) => k in i && typeof i[k] !== "string");
+				if (bad) return refuse("bad_input", `${bad}: a claim holds ${strings.join(", ")}, and may hold ${optional.join(", ")}, each a string`);
+				// The publisher's write is a git commit and its claim event. It runs in this call's transaction, after the
+				// agent.tool_called row (G-70): the event goes on the transaction's connection, which holds the chain heads,
+				// and the branch moves back if the transaction does not commit.
+				return async (db, onRollback) => {
+					const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at }, { db, onRollback });
+					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
+				};
+			}
+			// Consults come with a later build plan entry, PR-12c.
 			case "consult":
-			case "propose_claim":
 				return refuse("not_built", `${tool} has no record behind it yet`);
 		}
 	}
@@ -192,11 +281,11 @@ export function toolServer(cfg: { pool: pg.Pool; authority: Authority | null; no
 		// A wrong key or a finished run is refused, and the refusal is recorded against the run it named.
 		const { run: row, refused } = named;
 		const planned = refused ? refuse(refused, "this key opens no live run") : await plan(row, c.tool, c.input);
-		return inTransaction(async (db) => {
+		return inTransaction(async (db, onRollback) => {
 			const todo = typeof planned === "function" && !(await stillOpen(db, row.id)) ? refuse("run_finished", "this key opens no live run") : planned;
 			const allowed = typeof todo === "function";
 			const called = await append(db, row, "agent.tool_called", { run: row.id, tool: String(c.tool).slice(0, 64), via: "mcp", input_sha256: digest(c.input), allowed, ...(allowed ? {} : { reason: (todo as { refused: string }).refused }) });
-			const answer = allowed ? await todo(db) : todo;
+			const answer = allowed ? await todo(db, onRollback) : todo;
 			await append(db, row, "agent.tool_answered", { run: row.id, call: called, result_sha256: digest(answer) });
 			return answer;
 		});

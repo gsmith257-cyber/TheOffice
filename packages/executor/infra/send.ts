@@ -2,7 +2,9 @@
 // either `direct`, below, or a connector's recorded `call` on the executor. `direct` is the executor's own request path,
 // as executor.ts's request() builds every request: the owner stop first, checked again before each call
 // (docs/spec/07-security.md), then requestFor on the manifest (only its operations, its endpoints, its fixed query keys,
-// never a money route), then the adapter's check, then the transport, once.
+// never a money route), then the adapter's check, then `record`, which commits the call's provider.called row, as the
+// executor's graph() records a call before it sends it (G-70), then the transport, once. A call the stop refuses has
+// no row, and one whose record fails is not sent.
 import { readFileSync } from "node:fs";
 import type { Action } from "../../core/authority/action.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
@@ -20,6 +22,9 @@ export type Direct = {
 	// Whether an owner stop over the company's own tools is in force now.
 	stopped: () => boolean | Promise<boolean>;
 	check?: ((r: Request, action: Action | null, ref?: string | null) => void) | undefined;
+	// Commits the call's provider.called row (record.ts toolCalled). The deployed executor always passes it; tests that
+	// check only a request's shape leave it out.
+	record?: ((r: Request, c: Call) => Promise<void>) | undefined;
 };
 
 export function direct(m: Manifest, transport: Transport, o: Direct): Send {
@@ -29,6 +34,7 @@ export function direct(m: Manifest, transport: Transport, o: Direct): Send {
 		const { secret, ref } = typeof cred === "string" ? { secret: cred, ref: null } : cred;
 		const r = requestFor(m, c, secret);
 		o.check?.(r, null, ref);
+		await o.record?.(r, c);
 		return transport.send(r);
 	};
 }

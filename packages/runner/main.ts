@@ -1,0 +1,187 @@
+// The runner process (build plan PR-12, PR-12e, PR-17). Each round it reads the entity's open tasks that no run has
+// taken, asks control for each one's run request (control builds the briefing, tasks.ts `request`), orders them with the
+// scheduler's round (scheduler/schedule.ts), and runs each it may as one agent session through runAgent, with the CLI it
+// is given. A task is claimed by a session-level advisory lock held for its run and by its agent_run row, so a second
+// runner neither starts it while it runs nor after. A sandboxed task opens its sandbox through openSandbox first. stop()
+// ends the rounds and waits for the session in flight, whose child process exits before stop resolves.
+//   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... INTERNAL_KEY=<file> [OFFICE_CLOCK_FILE=...] node packages/runner/main.ts
+import { readFileSync, writeFileSync, chmodSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+import type { Environment } from "../core/connector/manifest.ts";
+import type { BusinessId, LegalEntityId } from "../core/ids.ts";
+import { MAC_HEADER, macOf, same } from "../core/mac.ts";
+import type { Clock as LoopClock } from "../control/loop/store.ts";
+import { type AccountConfig, dbLedger, passedEvaluation } from "./ledger.ts";
+import { parseRegistry } from "./registry.ts";
+import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
+import { openSandbox, SANDBOX_KINDS, type SandboxKind, type SandboxToken } from "./sandbox/sandbox.ts";
+import { schedule } from "./scheduler/schedule.ts";
+import { localStore } from "./transcript.ts";
+import type { PlanUsagePolicy } from "./usage.ts";
+
+const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const OPERATING = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
+export type RunnerEnv = { OFFICE_ENV: Environment; DATABASE_URL: string; ENTITY: LegalEntityId };
+export type Refusal = { ok: false; reason: string; message: string };
+// What a host configures beyond the contract. Without it the runner claims nothing, and says so when it starts.
+export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" | "accounts" | "store" | "mcp" | "timeoutMs"> & {
+	// control's run request for a task, with its briefing.
+	request(task: string): Promise<RunRequest | Refusal>;
+	// The executor's project token for a sandboxed task's venture (PR-12e); a sandboxed task waits without it.
+	mint?: (business: BusinessId) => Promise<SandboxToken>;
+	passedEvaluation?: Deps["passedEvaluation"];
+	pollMs?: number;
+};
+export type Ran = { task: string; outcome: RunOutcome | Refusal };
+
+const QUEUE = `select t.id, t.priority, t.deadline from task t
+	where t.state = 'open' and t.priority is not null and not exists (select from agent_run r where r.task = t.id)
+	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
+const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
+
+export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<{ stop(): Promise<void>; round(): Promise<Ran[]> }> {
+	const log = deps.log ?? ((l: string) => process.stderr.write(`${l}\n`));
+	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
+	const setup = deps.setup;
+	const now = () => Date.parse(deps.clock.now());
+	const scratch = mkdtempSync(join(tmpdir(), "runner-"));
+	// The plan usage settings are the owner's operating policy (G-30), as control reads them; a signed policy version
+	// holds only the treasury keys (spec 14, G-08).
+	const policy: PlanUsagePolicy = { ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps };
+	const d: Deps | null = setup
+		? {
+				...setup,
+				scratch,
+				policy,
+				bins: { "claude-code": executable(deps.cli, scratch), codex: executable(deps.cli, scratch) },
+				host: process.env,
+				ledger: await dbLedger(pool, setup.accounts),
+				passedEvaluation: setup.passedEvaluation ?? passedEvaluation(pool),
+				now,
+			}
+		: null;
+	if (!d) log(`runner ${env.OFFICE_ENV}: no run setup, so no task is claimed`);
+
+	async function claimAndRun(req: RunRequest, run: Deps): Promise<RunOutcome | Refusal | null> {
+		const lock = await pool.connect();
+		try {
+			if (!(await lock.query(`select pg_try_advisory_lock(${LOCK}) as got`, [req.task])).rows[0].got) return null;
+			try {
+				if ((await lock.query("select from agent_run where task = $1", [req.task])).rowCount) return null;
+				if (req.sandbox) {
+					const kind = SANDBOX_KINDS.find((k) => k === req.skill) as SandboxKind | undefined;
+					if (!kind || !req.business || !setup?.mint) return { ok: false, reason: "no_sandbox", message: `${req.task} needs a ${req.skill} sandbox for ${req.business}, which this runner cannot open` };
+					await openSandbox(setup.mint, { kind, business: req.business as BusinessId }, now);
+				}
+				return await runAgent(req, run);
+			} finally {
+				await lock.query(`select pg_advisory_unlock(${LOCK})`, [req.task]);
+			}
+		} finally {
+			lock.release();
+		}
+	}
+
+	// One round: the queue, each task's request, the scheduler's order, then each run it decides, one at a time.
+	async function roundIn(): Promise<Ran[]> {
+		if (!d || !setup) return [];
+		const queue = (await pool.query(QUEUE, [env.ENTITY])).rows;
+		const requests = new Map<string, RunRequest>();
+		const ran: Ran[] = [];
+		for (const t of queue) {
+			const r = await setup.request(t.id);
+			if ("ok" in r) ran.push({ task: t.id, outcome: r });
+			else requests.set(t.id, r);
+		}
+		const items = queue.filter((t) => requests.has(t.id)).map((t) => ({ task: t.id as string, priority: t.priority, deadline: t.deadline.getTime(), estimate_bps: requests.get(t.id)!.estimate_bps, tools: ["claude-code", "codex"] as const }));
+		for (const decision of schedule(items, await d.ledger.accounts(now()), policy, now())) {
+			if (stopping) break;
+			if (decision.kind !== "run") continue;
+			const outcome = await claimAndRun(requests.get(decision.task)!, d);
+			if (outcome) ran.push({ task: decision.task, outcome });
+		}
+		for (const r of ran) log(`runner: ${r.task} ${"kind" in r.outcome ? r.outcome.kind : "refused"} ${"reason" in r.outcome ? (r.outcome.reason ?? "") : ""}`);
+		return ran;
+	}
+
+	let stopping = false;
+	let inFlight: Promise<Ran[]> = Promise.resolve([]);
+	const round = (): Promise<Ran[]> => {
+		inFlight = inFlight.then(() => (stopping ? [] : roundIn()));
+		return inFlight;
+	};
+	// A jump of the rehearsal's clock fires one tick for each interval it skips, all at one instant, so a tick within one
+	// poll interval of the last round's start starts none.
+	const pollMs = setup?.pollMs ?? 60_000;
+	let last = Number.NEGATIVE_INFINITY;
+	const cancel = deps.clock.every(pollMs, () => {
+		const t = now();
+		if (t - last < pollMs) return;
+		last = t;
+		void round().catch((e) => log(`runner round failed: ${(e as Error).message}`));
+	});
+	return {
+		round,
+		// No new round starts; the one in flight finishes its session, so no child outlives the runner.
+		async stop() {
+			stopping = true;
+			cancel();
+			await inFlight.catch(() => []);
+			await pool.end();
+		},
+	};
+}
+
+// control's run request for a task, from control's port (POST /runner/request). It sends the internal key, and refuses
+// an answer whose x-office-mac is not the key's HMAC of the route and body, so only control's briefing reaches a session.
+export function controlRequest(control: string, key: string, fetchFn: typeof fetch = fetch): RunnerSetup["request"] {
+	const path = "/runner/request";
+	return async (task) => {
+		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ task }) });
+		const text = await r.text();
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) return { ok: false, reason: "control_unsigned", message: `control's answer to ${path} does not carry the key (${r.status})` };
+		return r.ok ? (JSON.parse(text) as RunRequest | Refusal) : { ok: false, reason: "control_unreachable", message: `control answered ${r.status}` };
+	};
+}
+
+// The CLI as a command: a TypeScript file, such as fake-cli.ts, runs through this Node.
+function executable(cli: string, dir: string): string {
+	if (!cli.endsWith(".ts")) return cli;
+	const bin = join(dir, "bin", "cli");
+	mkdirSync(dirname(bin), { recursive: true });
+	writeFileSync(bin, `#!/bin/sh\nexec "${process.execPath}" "${cli}" "$@"\n`);
+	chmodSync(bin, 0o755);
+	return bin;
+}
+
+// The entry: the environment, a setup file, control's address for the requests and the MCP bridge, and the clock, the
+// rehearsal's offset clock when OFFICE_CLOCK_FILE names one.
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+	const e = process.env;
+	const need = (k: string) => e[k] ?? (process.stderr.write(`main.ts needs ${k}\n`), process.exit(2));
+	const control = e.OFFICE_CONTROL_URL;
+	const file = e.RUNNER_SETUP ? (JSON.parse(readFileSync(e.RUNNER_SETUP, "utf8")) as { rolesDir?: string; thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number }) : null;
+	const setup: RunnerSetup | undefined =
+		file && control
+			? {
+					rolesDir: file.rolesDir ?? join(REPO, "roles"),
+					thirdPartyRoot: file.thirdPartyRoot,
+					registry: parseRegistry(JSON.parse(readFileSync(file.registry, "utf8"))),
+					accounts: file.accounts,
+					store: localStore(file.transcripts),
+					mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: control, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
+					timeoutMs: file.timeoutMs ?? 30 * 60_000,
+					...(file.pollMs ? { pollMs: file.pollMs } : {}),
+					request: controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
+				}
+			: undefined;
+	const clock: LoopClock = e.OFFICE_CLOCK_FILE
+		? await import("../../rehearsal/clock.ts").then((m) => m.loopClock(m.offsetClock(e.OFFICE_CLOCK_FILE as string)))
+		: { now: () => new Date().toISOString() as ReturnType<LoopClock["now"]>, every: (ms, tick) => ((h) => () => clearInterval(h))(setInterval(tick, ms)) };
+	const runner = await startRunner({ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId }, { clock, cli: need("RUNNER_CLI"), ...(setup ? { setup } : {}) });
+	console.log(JSON.stringify({ type: "runner.started", entity: e.ENTITY, control: setup ? control : null }));
+	for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => void runner.stop().then(() => process.exit(0)));
+}

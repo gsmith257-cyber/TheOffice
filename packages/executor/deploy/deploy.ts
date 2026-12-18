@@ -50,7 +50,8 @@ export type Called = { business: BusinessId; app: string; operation: string; cal
 	| { request: string; claim: { capability: string; nonce: string } | null; check?: string }
 	| { preview: string; connector: string; run: string }
 );
-export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | ClaimRefusal;
+// `no_connector`: the venture has no live Container Apps connector for a preview's rows to name, so nothing is sent.
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | "no_connector" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
 export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null; rollback_called: boolean };
@@ -60,9 +61,10 @@ const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringi
 export function deployer(cfg: {
 	arm: Send;
 	gitlab: Send;
-	// Where each venture's app lives, and the venture's Container Apps connector, which a preview's rows name.
+	// Where each venture's app lives, and the venture's live Container Apps connector, which a preview's rows name, or
+	// null when it has none.
 	app: (business: BusinessId) => AppRef;
-	connector: (business: BusinessId) => string;
+	connector: (business: BusinessId) => string | null | Promise<string | null>;
 	controlKey: KeyObject;
 	now: () => number;
 	// control's recheck right before the switch: authority's blockers and G-60's facts for the release's request, or null
@@ -131,6 +133,8 @@ export function deployer(cfg: {
 	}
 
 	async function preview(x: { business: BusinessId; app: string; commit: string; image: string }): Promise<Deployed> {
+		const connector = await cfg.connector(x.business);
+		if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };
 		if (!(await readCi(x.business, x.commit)).green) return { ok: false, reason: "ci_not_green" };
 		const r = ref(x.business, x.app);
 		const revision = revisionOf(x.app, x.commit);
@@ -145,7 +149,7 @@ export function deployer(cfg: {
 		// is settled.
 		const write = async (call: Call, noEffect: () => Promise<boolean>): Promise<ClaimRefusal | null> => {
 			const call_sha256 = callDigest(call);
-			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector: cfg.connector(x.business), run, operation: call.operation, call_sha256 });
+			const refused = await cfg.called({ business: x.business, app: x.app, preview: revision, connector, run, operation: call.operation, call_sha256 });
 			if (refused) return refused;
 			try {
 				await cfg.arm(call);
