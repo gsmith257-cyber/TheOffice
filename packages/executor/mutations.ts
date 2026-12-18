@@ -30,6 +30,7 @@ const SUITES = {
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 };
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
+const PILOT_PATH = "PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes";
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
 type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
@@ -99,6 +100,12 @@ const all: Mutation[] = [
 	m("the install route drops control's license exceptions", MAIN, "const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];", "const exceptions: string[] = [];", "pilotdb", PILOT_ROUTES),
 	m("the preview route previews nothing", MAIN, '"/deploy/preview": (b) => deployed().preview(', '"/deploy/preview": async (b) => ({ ok: true, revision: String(b.app) }) ?? deployed().preview(', "pilotdb", PILOT_ROUTES),
 	m("a preview goes out with no connector", "packages/executor/deploy/deploy.ts", 'if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };', "", "pilotdb", PILOT_ROUTES),
+	// Control's dispatch of an approved deploy.release, run from its tick, and QA's check through decide (PR-17's path).
+	m("control's tick sends no approved release", "packages/control/loop/main.ts", "releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));", "", "pilotdb", PILOT_PATH),
+	m("an approved release is issued without its reservation", "packages/control/delivery/release.ts", 'if (q.state === "approved") {', 'if (q.state === "none") {', "pilotdb", PILOT_PATH),
+	m("the dispatch looks for another entity's releases", "packages/control/delivery/release.ts", "where q.action ->> 'entity' = $1 and", "where q.action ->> 'entity' <> $1 and", "pilotdb", PILOT_PATH),
+	m("the executor's capability never reaches it", "packages/control/delivery/release.ts", "outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) :", "outcome: issued.ok ? { ok: true } :", "pilotdb", PILOT_PATH),
+	m("QA's decide on a preview reaches no check", "packages/control/tools/server.ts", "const r = await cfg.delivery.checkPreview({", "const r = await (async (_: unknown) => ({ ok: true as const, preview_check: \"0\", tickets: [] }))({", "pilotdb", PILOT_PATH),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

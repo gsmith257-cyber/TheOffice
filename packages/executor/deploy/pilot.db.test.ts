@@ -4,14 +4,28 @@
 // own app and its live Container Apps connector.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/deploy/pilot.db.test.ts
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { calls, projectPath } from "../../connectors/gitlab/gitlab.ts";
+import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { revisionOf } from "../../core/authority/release.ts";
-import { type BusinessId, type LegalEntityId, newId } from "../../core/ids.ts";
-import { type Scratch, scratch, vectors } from "../../control/treasury/fixture.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { authority } from "../../control/authority/authority.ts";
+import { delivery } from "../../control/delivery/delivery.ts";
+import { releases } from "../../control/delivery/release.ts";
+import { loadTaskTypes } from "../../control/tasks/load.ts";
+import { taskControl } from "../../control/tasks/tasks.ts";
+import { toolServer } from "../../control/tools/server.ts";
+import { TOOL_NAMES } from "../../control/tools/tools.ts";
+import { type Scratch, scratch, world as treasuryWorld, vectors } from "../../control/treasury/fixture.ts";
+import { CHECKS } from "../../../rehearsal/checks/run.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { runnerJob } from "../infra/runners.ts";
@@ -152,3 +166,108 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 	}));
 
 const reasonOf = (d: { ok: boolean; reason?: string }) => (d.ok ? "ok" : d.reason);
+
+// The whole path with control's real entry as a child process and the executor's beside it, on the fakes: the venture's
+// stack as its applied launch plan leaves it (its project, runner, app and live connector), CI installed and green, a
+// preview, QA's pass through the tool server's decide, the developer's deploy.release and the GM's approval, then
+// control's tick reserves, issues and sends the capability, and the executor releases it.
+test("PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes", () =>
+	withIdentity(async () => {
+		const u = new URL(s.url);
+		u.username = "office_control";
+		const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+		const owner = generateKeyPairSync("ed25519");
+		// A startable entity: its treasury, the company's roles and every owner decision signed.
+		const { entity } = await treasuryWorld(s);
+		for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead", "independent_reviewer"]) await s.admin.query("insert into role values ($1, null, $2)", [newId("role"), t]);
+		const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		assert.ok((await a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: "2026-11-30T00:00:00.000Z", decisions }, owner.privateKey))).ok);
+		const v = await ventureWorld(entity);
+		const at = () => new Date(v.w.clock.now()).toISOString() as Instant;
+		const role = { gm: newId("role") as RoleId, qa: newId("role") as RoleId, dev: newId("role") as RoleId };
+		await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'qa'), ($3, $4, 'worker')", [role.gm, role.qa, role.dev, v.business]);
+		for (const k of ["infra", "data", "scope"]) assert.ok((await a.delegate(signDocument({ role: role.gm, kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok);
+		const tty = newId("task_type");
+		const task = newId("task") as TaskId;
+		await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, v.business, tty, role.dev]);
+		const qaRun = { run: newId("agent_run"), key: "qa-key-pilot-a" };
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [qaRun.run, task, role.qa, entity, createHash("sha256").update(qaRun.key).digest("hex"), TOOL_NAMES]);
+		const tasks = taskControl({
+			pool: s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review: async () => ({ reviewer: role.qa, accepted: true, reason: null }), tz: "UTC",
+			caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+		});
+		await tasks.sync();
+		const rel = releases({ pool: s.control, delivery: delivery({ pool: s.control, tasks, policy: operating }), checks: CHECKS, rollback: async () => ({ revision: "" }) });
+		const tools = toolServer({ pool: s.control, authority: a, now: at, delivery: { checkPreview: rel.checkPreview } });
+		// Control's port, chosen before either starts: the executor rechecks a release there.
+		const controlPort = await new Promise<number>((resolve) => {
+			const probe = createServer().listen(0, "127.0.0.1", () => {
+				const { port } = probe.address() as { port: number };
+				probe.close(() => resolve(port));
+			});
+		});
+		const fetchFn: typeof fetch = (url, init) => (String(url).startsWith("http://identity.local") ? v.identity(url, init) : fetch(url, init));
+		const x = await startExecutor(
+			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: `http://127.0.0.1:${controlPort}`, VENTURE_APPS: APPS },
+			{ clock: quiet(v.w.clock.now), fetchFn, transports: v.transports },
+		);
+		const ports = executorPorts(x.internal, async () => INTERNAL);
+		let control: { lines: string[]; stop: () => Promise<void> } | null = null;
+		try {
+			await ports.installCi({ business: v.business, exceptions: [] });
+			const commit = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
+			const image = "registry.office.internal/pilot:launch";
+			const revision = revisionOf(v.app, commit);
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit, image }), { ok: true, revision });
+			// QA passes the preview with decide, through the tool server, as its run.
+			const check = await tools.call({ ...qaRun, tool: "decide", input: { revision, commit, decision: "pass", findings: [] } });
+			assert.equal(check.ok, true, JSON.stringify(check));
+			const sub = await a.submit({ requester: role.dev, task, draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, image, rollback: `${v.app}--base`, fixes: [], expires_at: new Date(v.w.clock.now() + 7 * 86_400_000).toISOString() }, at: at() });
+			assert.ok(sub.ok, JSON.stringify(sub));
+			const decided = await a.decide({ request: sub.value.request, approver: role.gm, outcome: { outcome: "approved", expires_at: new Date(v.w.clock.now() + 7 * 86_400_000).toISOString() as Instant } as never, at: at() });
+			assert.ok(decided.ok, JSON.stringify(decided));
+			// Control's first tick sends the approved release.
+			control = controlEntry(entity, u.toString(), owner.publicKey, { PORT: String(controlPort), EXECUTOR_INTERNAL: x.internal });
+			const deployed = async () => (await s.admin.query("select 1 from event where business = $1 and type = 'release.deployed'", [v.business])).rowCount === 1;
+			for (const end = Date.now() + 15_000; Date.now() < end && !(await deployed()); ) await new Promise((r) => setTimeout(r, 200));
+			assert.ok(await deployed(), `no release.deployed: ${control.lines.join("\n")}`);
+			assert.equal(v.apps.live(v.app), revision, "the released revision serves");
+			const rows = (await s.admin.query("select seq, type, payload from event where business = $1 and type not in ('agent.tool_called', 'agent.tool_answered') order by seq", [v.business])).rows;
+			console.log(rows.map((r) => `${r.seq} ${r.type} ${JSON.stringify(r.payload)}`).join("\n"));
+			const types = rows.map((r) => r.type);
+			assert.ok(types.indexOf("release.previewed") < types.indexOf("release.deployed"));
+			assert.ok(control.lines.some((l) => l.includes(`deploy.release ${sub.value.request}:`)), control.lines.join("\n"));
+			assert.equal((await s.admin.query("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [sub.value.request])).rows[0].n, 1, "the executor claimed the capability once");
+		} finally {
+			await control?.stop();
+			await x.stop();
+		}
+	}));
+
+// Control's entry as a development child process on the given database, signing with the key the executor's vault
+// names as control's.
+function controlEntry(entity: LegalEntityId, url: string, ownerKey: KeyObject, more: Readonly<Record<string, string>>) {
+	const dir = mkdtempSync(join(tmpdir(), "pilot-control-"));
+	const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+	const child = spawn(process.execPath, [fileURLToPath(new URL("../../control/loop/main.ts", import.meta.url))], {
+		env: {
+			PATH: process.env.PATH,
+			OFFICE_ENV: "development",
+			DATABASE_URL: url,
+			ENTITY: entity,
+			ENTITY_TZ: "UTC",
+			OWNER_PUBLIC_KEY: file("owner.pem", ownerKey.export({ type: "spki", format: "pem" }).toString()),
+			SIGNING_KEY: file("signing.pem", signing.privateKey.export({ type: "pkcs8", format: "pem" }).toString()),
+			INTERNAL_KEY: file("internal", INTERNAL),
+			UNSUBSCRIBE_KEY: file("unsubscribe", "unsubscribe-key-a"),
+			...more,
+		},
+	});
+	const lines: string[] = [];
+	child.stdout.on("data", (d) => void lines.push(...String(d).split("\n").filter(Boolean)));
+	child.stderr.on("data", (d) => void lines.push(`stderr: ${String(d)}`));
+	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+	return { lines, stop: () => (child.kill("SIGTERM"), exited) };
+}
