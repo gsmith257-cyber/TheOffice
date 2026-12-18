@@ -9,7 +9,9 @@ import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
 import { ROOT } from "./run.ts";
-import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog } from "./venture.ts";
+import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, type VentureWorld, ventureSteps } from "./venture.ts";
+import { SCRIPT } from "./customers.ts";
+import { DAY } from "./night.ts";
 
 test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
 	const roles = join(ROOT, "roles");
@@ -46,6 +48,15 @@ test("venture: a step's evidence is its event on the log, and a main's log namin
 	assert.deepEqual(found, ["pitch.challenged general:7 evt_a"]);
 	assert.deepEqual(asked, [[LOGGED_SQL, "ent_a", "pitch.challenged", "2027-01-16T07:30:00.000Z", "idea_a"]]);
 	await assert.rejects(onLog(async () => [], () => 3, x, "challengePitch recorded nothing"), /no pitch\.challenged naming idea_a .*name it 3 times, which is not evidence\): challengePitch recorded nothing/);
+});
+
+test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
+	const world = { q: async () => [], control: null, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const steps = ventureSteps(world);
+	const at = (name: string) => steps.find((s) => s.name.includes(name))?.at ?? assert.fail(`no step ${name}`);
+	const lastSale = Math.max(...SCRIPT.filter((s) => s.act.kind === "pay").map((s) => s.day)) * DAY;
+	assert.ok(at("operational miss") > lastSale, "the S1 holds the venture's checkout, so no sale may follow it");
+	assert.ok(at("turnaround") - at("operational miss") >= DAY, "control's venture.evaluation runs once a day");
 });
 
 test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {
