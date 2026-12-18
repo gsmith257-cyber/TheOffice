@@ -18,6 +18,7 @@ type Mutation = { name: string; file: string; from: string; to: string };
 const ACTION = "core/authority/action.ts";
 const AUTHORITY = "control/authority/authority.ts";
 const CONTACT = "control/tools/contact.ts";
+const SERVER = "control/tools/server.ts";
 const all: Mutation[] = [
 	// The digest covers the new address.
 	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
@@ -37,6 +38,11 @@ const all: Mutation[] = [
 	// PR-17: propose_claim goes through the brain publisher as the run's role, which sets the status; the agent cannot.
 	{ name: "p1: propose_claim takes fields a claim does not hold", file: "control/tools/server.ts", from: "const bad = Object.keys(i).find((k) => !strings.includes(k) && !optional.includes(k)) ?? strings", to: "const bad = strings" },
 	{ name: "p2: propose_claim proposes as the CEO whatever role calls", file: "control/tools/server.ts", from: "const r = await brain.propose({ role: run.role, draft: i as unknown as Draft, at });\n\t\t\t\tconst answer", to: "const r = await brain.propose({ role: (await cfg.pool.query(\"select id from role where title = 'ceo'\")).rows[0].id, draft: i as unknown as Draft, at });\n\t\t\t\tconst answer" },
+	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
+	{ name: "d1: a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
+	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },
+	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at })", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at })" },
+	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

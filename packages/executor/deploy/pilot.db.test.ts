@@ -1,0 +1,273 @@
+// Build plan PR-17: a new venture's deploy path in the running executor, against Postgres, the fake GitLab and the
+// fake Container Apps. The executor's internal port previews a CI-green commit on the venture's own app, reads CI and a
+// fix, installs the CI template, and runs an approved deploy.release capability; each answers only for the venture's
+// own app and its live Container Apps connector.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/deploy/pilot.db.test.ts
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { calls, projectPath } from "../../connectors/gitlab/gitlab.ts";
+import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
+import { revisionOf } from "../../core/authority/release.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { authority } from "../../control/authority/authority.ts";
+import { delivery } from "../../control/delivery/delivery.ts";
+import { releases } from "../../control/delivery/release.ts";
+import { loadTaskTypes } from "../../control/tasks/load.ts";
+import { taskControl } from "../../control/tasks/tasks.ts";
+import { toolServer } from "../../control/tools/server.ts";
+import { TOOL_NAMES } from "../../control/tools/tools.ts";
+import { type Scratch, scratch, world as treasuryWorld, vectors } from "../../control/treasury/fixture.ts";
+import { CHECKS } from "../../../rehearsal/checks/run.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
+import { runnerJob } from "../infra/runners.ts";
+import { CONTROL_KEY, executorPorts, GITLAB_AUTOMATION, INTERNAL_KEY, type MainClock, startExecutor, UNSUBSCRIBE_KEY } from "../main.ts";
+import { PROCESS_SCOPE } from "../vault.ts";
+import { ciImage, FakeContainerApps } from "./fake.ts";
+
+const signing = generateKeyPairSync("ed25519");
+const INTERNAL = "internal-key-pilot-a";
+const APPS = "00000000-0000-4000-8000-000000000001/rg-ventures";
+
+let s: Scratch;
+let execUrl: string;
+before(async () => {
+	s = await scratch("pilot");
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	execUrl = u.toString();
+});
+after(async () => {
+	await s.drop();
+});
+
+// A clock that never fires its timers, so each test is decided by the calls it makes.
+const quiet = (now: () => number): MainClock => ({ now, sleep: async () => {}, every: () => () => {} });
+
+// The executor's file vault: its own keys, control's capability key and the company GitLab's automation token.
+function vaultFile(): string {
+	const own = (ref: string, secret: string) => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret });
+	const path = join(mkdtempSync(join(tmpdir(), "pilot-vault-")), "vault.json");
+	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, INTERNAL), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(GITLAB_AUTOMATION, AUTOMATION)]));
+	return path;
+}
+
+// A venture with its business row, its project on the internal GitLab with its runner, its app on Container Apps in
+// multiple revision mode serving a base revision, and, unless `connector` is false, its live Container Apps connector.
+// `change` pushes files on a merge request and runs its pipeline to its end through the venture's runner job.
+export async function ventureWorld(entity: LegalEntityId, o: { connector?: boolean; state?: string } = {}) {
+	const w = world({ vm: "running" });
+	w.clock.advance(Math.max(0, Date.now() - w.clock.now()) + GITLAB_BOOT_MS);
+	const business = w.newVenture() as BusinessId;
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Pilot Venture', $3)", [business, entity, o.state ?? "incubating"]);
+	const connector = newId("connector");
+	if (o.connector !== false) await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'live')", [connector, business]);
+	const tokens = new Map<string, string>();
+	await w.tool.use("setup-a", async () => {
+		await w.glSend(calls.createProject(business, w.gl.group.id));
+		const r = await w.ci.register(business, `runner-${runnerJob(business)}`);
+		tokens.set(runnerJob(business), r.token);
+		w.ventures.push({ business, project: r.project, job: jobOf(runnerJob(business)) });
+	});
+	w.azure.onExecution = ciImage(w.gl, tokens);
+	const path = projectPath(business);
+	const token = ((await w.glSend(calls.sandboxToken(business, "sandbox-dev-a", new Date(w.clock.now() + 4 * 86_400_000).toISOString().slice(0, 10)))) as { token: string }).token;
+	let n = 0;
+	const change = async (files: Record<string, string>): Promise<string> => {
+		const branch = `change-${++n}`;
+		w.gl.push(token, path, branch, { ...w.gl.clone(token, path).get("main"), ...files });
+		await w.gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: branch, target_branch: "main", title: `Change ${n}` });
+		for (let i = 0; i < 10 && w.gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) {
+			await w.tool.use("ci-a", () => w.ci.dispatch());
+			await new Promise((r) => setImmediate(r));
+		}
+		return w.gl.pipelines.at(-1)!.sha!;
+	};
+	const app = "pilot-web";
+	const apps = new FakeContainerApps(ARM_TOKEN, w.clock.now);
+	apps.addApp(app, "registry.office.internal/pilot:base", "base");
+	// The managed identity's token for Resource Manager, which the fake Container Apps takes.
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: ARM_TOKEN, expires_on: String(Math.floor(w.clock.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	return { w, business, connector, app, apps, change, identity, transports: { "gitlab.office.internal": w.gl, "management.azure.com": apps } };
+}
+
+async function entityRow(): Promise<LegalEntityId> {
+	const id = newId("legal_entity") as LegalEntityId;
+	await s.admin.query("insert into entity values ($1, 'Pilot LLC')", [id]);
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), id, vectors.policy]);
+	return id;
+}
+
+function withIdentity<T>(body: () => Promise<T>): Promise<T> {
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	return body().finally(() => {
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	});
+}
+
+const regression = { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }) };
+
+test("PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector", () =>
+	withIdentity(async () => {
+		const entity = await entityRow();
+		const v = await ventureWorld(entity);
+		// A venture of the entity with no live Container Apps connector.
+		const bare = newId("business") as BusinessId;
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Pilot Bare')", [bare, entity]);
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'revoked')", [newId("connector"), bare]);
+		const x = await startExecutor(
+			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: APPS },
+			{ clock: quiet(v.w.clock.now), fetchFn: v.identity, transports: v.transports },
+		);
+		const ports = executorPorts(x.internal, async () => INTERNAL);
+		try {
+			// The CI template goes in through the executor, with the policy's licenses and control's exceptions.
+			assert.deepEqual(await ports.installCi({ business: v.business, exceptions: ["readline-gpl@2.0.0"] }), { installed: v.business, exceptions: ["readline-gpl@2.0.0"] });
+			const project = [...v.w.gl.projects.values()].find((p) => p.path === projectPath(v.business).split("/").at(-1));
+			assert.deepEqual([project?.pipelineVariables, project?.restrictVariables, JSON.parse(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS") ?? "null")], ["no_one_allowed", true, ["readline-gpl@2.0.0"]]);
+			const red = await v.change({ ...regression, "index.html": "<p>nothing</p>" });
+			const green = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
+			assert.deepEqual([(await ports.readCi({ business: v.business, commit: red })).green, (await ports.readCi({ business: v.business, commit: green })).green], [false, true]);
+			assert.equal((await s.admin.query("select count(*)::int as n from ci_result where business = $1", [v.business])).rows[0].n, 2, "each CI read is recorded");
+			// A preview only of a green commit, on the venture's own app, with no traffic and the preview label.
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: red, image: "registry.office.internal/pilot:red" }), { ok: false, reason: "ci_not_green" });
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit: green, image: "registry.office.internal/pilot:green" }), { ok: true, revision: revisionOf(v.app, green) });
+			assert.equal(v.apps.live(v.app), `${v.app}--base`, "a preview takes no traffic");
+			assert.equal(v.apps.apps.get(v.app)?.labels.get("preview"), revisionOf(v.app, green));
+			const rows = (await s.admin.query("select type, payload from event where business = $1 and type in ('provider.called', 'release.previewed') order by seq", [v.business])).rows;
+			assert.deepEqual(rows.map((r) => [r.type, r.payload.connector ?? null, r.payload.app]), [["provider.called", v.connector, v.app], ["provider.called", v.connector, v.app], ["release.previewed", null, v.app]]);
+			// A venture with no live Container Apps connector gets no preview, and nothing is written to its app.
+			const sent = v.apps.received.length;
+			assert.equal(reasonOf(await ports.preview({ business: bare, app: v.app, commit: green, image: "registry.office.internal/pilot:bare" })), "no_connector");
+			assert.equal(v.apps.received.length, sent, "no call reached Container Apps");
+			// A fix read: a merge request that is not merged fixes nothing, and is recorded.
+			const gm = newId("role");
+			const ticket = newId("ticket");
+			await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, v.business]);
+			await s.admin.query("insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'a minor bug')", [ticket, v.business, gm]);
+			assert.deepEqual(await ports.readFix({ business: v.business, ticket, merge_request: 2, commit: green }), { fixed: false, merge_commit: null });
+			assert.equal((await s.admin.query("select count(*)::int as n from event where business = $1 and type = 'fix.read'", [v.business])).rows[0].n, 1);
+			// Only a deploy.release capability has a handler, and only for a request control stored.
+			await assert.rejects(ports.execute({ payload: { kind: "refund" } as never, signature: "" }), /no handler runs a refund capability/);
+			assert.deepEqual(await ports.execute({ payload: { kind: "deploy.release", request: "req_none" } as never, signature: "" }), { ok: false, reason: "unknown_capability" });
+		} finally {
+			await x.stop();
+		}
+	}));
+
+const reasonOf = (d: { ok: boolean; reason?: string }) => (d.ok ? "ok" : d.reason);
+
+// The whole path with control's real entry as a child process and the executor's beside it, on the fakes: the venture's
+// stack as its applied launch plan leaves it (its project, runner, app and live connector), CI installed and green, a
+// preview, QA's pass through the tool server's decide, the developer's deploy.release and the GM's approval, then
+// control's tick reserves, issues and sends the capability, and the executor releases it.
+test("PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes", () =>
+	withIdentity(async () => {
+		const u = new URL(s.url);
+		u.username = "office_control";
+		const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+		const owner = generateKeyPairSync("ed25519");
+		// A startable entity: its treasury, the company's roles and every owner decision signed.
+		const { entity } = await treasuryWorld(s);
+		for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead", "independent_reviewer"]) await s.admin.query("insert into role values ($1, null, $2)", [newId("role"), t]);
+		const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+		const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
+		assert.ok((await a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: "2026-11-30T00:00:00.000Z", decisions }, owner.privateKey))).ok);
+		const v = await ventureWorld(entity);
+		const at = () => new Date(v.w.clock.now()).toISOString() as Instant;
+		const role = { gm: newId("role") as RoleId, qa: newId("role") as RoleId, dev: newId("role") as RoleId };
+		await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'qa'), ($3, $4, 'worker')", [role.gm, role.qa, role.dev, v.business]);
+		for (const k of ["infra", "data", "scope"]) assert.ok((await a.delegate(signDocument({ role: role.gm, kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok);
+		const tty = newId("task_type");
+		const task = newId("task") as TaskId;
+		await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, v.business, tty, role.dev]);
+		const qaRun = { run: newId("agent_run"), key: "qa-key-pilot-a" };
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [qaRun.run, task, role.qa, entity, createHash("sha256").update(qaRun.key).digest("hex"), TOOL_NAMES]);
+		const tasks = taskControl({
+			pool: s.control, registry: loadTaskTypes(), policy: operating.loop.ladder, briefingCap: operating.loop.briefing_max_tokens, review: async () => ({ reviewer: role.qa, accepted: true, reason: null }), tz: "UTC",
+			caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+		});
+		await tasks.sync();
+		const rel = releases({ pool: s.control, delivery: delivery({ pool: s.control, tasks, policy: operating }), checks: CHECKS, rollback: async () => ({ revision: "" }) });
+		const tools = toolServer({ pool: s.control, authority: a, now: at, delivery: { checkPreview: rel.checkPreview } });
+		// Control's port, chosen before either starts: the executor rechecks a release there.
+		const controlPort = await new Promise<number>((resolve) => {
+			const probe = createServer().listen(0, "127.0.0.1", () => {
+				const { port } = probe.address() as { port: number };
+				probe.close(() => resolve(port));
+			});
+		});
+		const fetchFn: typeof fetch = (url, init) => (String(url).startsWith("http://identity.local") ? v.identity(url, init) : fetch(url, init));
+		const x = await startExecutor(
+			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: entity, VAULT: vaultFile(), HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com", CONTROL_URL: `http://127.0.0.1:${controlPort}`, VENTURE_APPS: APPS },
+			{ clock: quiet(v.w.clock.now), fetchFn, transports: v.transports },
+		);
+		const ports = executorPorts(x.internal, async () => INTERNAL);
+		let control: { lines: string[]; stop: () => Promise<void> } | null = null;
+		try {
+			await ports.installCi({ business: v.business, exceptions: [] });
+			const commit = await v.change({ ...regression, "index.html": "<p>Pilot</p>" });
+			const image = "registry.office.internal/pilot:launch";
+			const revision = revisionOf(v.app, commit);
+			assert.deepEqual(await ports.preview({ business: v.business, app: v.app, commit, image }), { ok: true, revision });
+			// QA passes the preview with decide, through the tool server, as its run.
+			const check = await tools.call({ ...qaRun, tool: "decide", input: { revision, commit, decision: "pass", findings: [] } });
+			assert.equal(check.ok, true, JSON.stringify(check));
+			const sub = await a.submit({ requester: role.dev, task, draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, image, rollback: `${v.app}--base`, fixes: [], expires_at: new Date(v.w.clock.now() + 7 * 86_400_000).toISOString() }, at: at() });
+			assert.ok(sub.ok, JSON.stringify(sub));
+			const decided = await a.decide({ request: sub.value.request, approver: role.gm, outcome: { outcome: "approved", expires_at: new Date(v.w.clock.now() + 7 * 86_400_000).toISOString() as Instant } as never, at: at() });
+			assert.ok(decided.ok, JSON.stringify(decided));
+			// Control's first tick sends the approved release.
+			control = controlEntry(entity, u.toString(), owner.publicKey, { PORT: String(controlPort), EXECUTOR_INTERNAL: x.internal });
+			const deployed = async () => (await s.admin.query("select 1 from event where business = $1 and type = 'release.deployed'", [v.business])).rowCount === 1;
+			for (const end = Date.now() + 15_000; Date.now() < end && !(await deployed()); ) await new Promise((r) => setTimeout(r, 200));
+			assert.ok(await deployed(), `no release.deployed: ${control.lines.join("\n")}`);
+			assert.equal(v.apps.live(v.app), revision, "the released revision serves");
+			const rows = (await s.admin.query("select seq, type, payload from event where business = $1 and type not in ('agent.tool_called', 'agent.tool_answered') order by seq", [v.business])).rows;
+			console.log(rows.map((r) => `${r.seq} ${r.type} ${JSON.stringify(r.payload)}`).join("\n"));
+			const types = rows.map((r) => r.type);
+			assert.ok(types.indexOf("release.previewed") < types.indexOf("release.deployed"));
+			assert.ok(control.lines.some((l) => l.includes(`deploy.release ${sub.value.request}:`)), control.lines.join("\n"));
+			assert.equal((await s.admin.query("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [sub.value.request])).rows[0].n, 1, "the executor claimed the capability once");
+		} finally {
+			await control?.stop();
+			await x.stop();
+		}
+	}));
+
+// Control's entry as a development child process on the given database, signing with the key the executor's vault
+// names as control's.
+function controlEntry(entity: LegalEntityId, url: string, ownerKey: KeyObject, more: Readonly<Record<string, string>>) {
+	const dir = mkdtempSync(join(tmpdir(), "pilot-control-"));
+	const file = (name: string, text: string) => (writeFileSync(join(dir, name), text), join(dir, name));
+	const child = spawn(process.execPath, [fileURLToPath(new URL("../../control/loop/main.ts", import.meta.url))], {
+		env: {
+			PATH: process.env.PATH,
+			OFFICE_ENV: "development",
+			DATABASE_URL: url,
+			ENTITY: entity,
+			ENTITY_TZ: "UTC",
+			OWNER_PUBLIC_KEY: file("owner.pem", ownerKey.export({ type: "spki", format: "pem" }).toString()),
+			SIGNING_KEY: file("signing.pem", signing.privateKey.export({ type: "pkcs8", format: "pem" }).toString()),
+			INTERNAL_KEY: file("internal", INTERNAL),
+			UNSUBSCRIBE_KEY: file("unsubscribe", "unsubscribe-key-a"),
+			...more,
+		},
+	});
+	const lines: string[] = [];
+	child.stdout.on("data", (d) => void lines.push(...String(d).split("\n").filter(Boolean)));
+	child.stderr.on("data", (d) => void lines.push(`stderr: ${String(d)}`));
+	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+	return { lines, stop: () => (child.kill("SIGTERM"), exited) };
+}

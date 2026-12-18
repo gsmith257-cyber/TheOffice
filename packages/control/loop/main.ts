@@ -23,7 +23,7 @@ import { parsePolicy as parseTreasury } from "../../core/treasury/policy.ts";
 import { openTasks } from "../../connectors/m365-mail/store.ts";
 import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
 import { confirmEndpoint } from "../../connectors/sendgrid/contact.ts";
-import { type CheckResult, releases, type Rollback, type Sites } from "../delivery/release.ts";
+import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
@@ -457,9 +457,15 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
+			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
 		}
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
+		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
+		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
+		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
+		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: deploy.release ${d.request}: ${JSON.stringify(d.outcome)}`));
+		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.
 		const watchdog = { watch: (at: Instant) => (pass ??= track(l.watch(at)).finally(() => (pass = null))) };

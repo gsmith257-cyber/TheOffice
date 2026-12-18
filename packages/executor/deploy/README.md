@@ -28,7 +28,20 @@ Container Apps behavior is from Microsoft Learn, read 11 December 2026: revision
 
 ## Status
 
-Nothing calls this code in a running process yet. The deployer (`preview`, `release`, `rollback`, `readCi` and `readFix`), `installCi`, `setExceptions` and `exceptionsOf` are called only from tests. [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) runs the executor as a deployed process, with its vault binding and HTTPS transports, and wires them then.
+The running executor (`packages/executor/main.ts`, [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal)) builds the deployer when `OFFICE_CONTROL_URL` and `VENTURE_APPS` are set, and serves it on its internal port, behind the internal key, with each answer signed:
+
+| Route | Runs |
+|---|---|
+| `/deploy/preview {business, app, commit, image}` | `preview` on the venture's app |
+| `/deploy/ci {business, commit}` | `readCi` |
+| `/deploy/fix {business, ticket, merge_request, commit}` | `readFix` |
+| `/deploy/install {business, exceptions}` | `installCi` with `provisioning.open_source_allowed` and the exceptions control's decided `license_exception` cases allow |
+| `/execute {capability}` | an approved `deploy.release` capability: `release` on the action control stored for its request. No other kind has a handler here yet |
+| `/rollback {business, release, check, at}` | `rollback`, for the hourly synthetic checks |
+
+- Every venture's apps live in `VENTURE_APPS`'s resource group, and a call names its app. Nothing yet ties an app to its venture, so a preview a venture's worker asks for could name another venture's app: an open question for the spec, since a venture may run several apps.
+- A preview's rows name the venture's live `azure-containerapps` connector, read from its `connector` row. A venture with none gets no preview: `no_connector`, with no call sent.
+- `exceptionsOf` and `setExceptions` are still called only from tests.
 
 ## Live steps (operator)
 
@@ -46,4 +59,4 @@ Builders hold no production credentials, so each of these runs on the operator's
 | Command | Does |
 |---|---|
 | `pnpm --filter @theoffice/executor test` | `tsc`, then `ci.unit.test.ts`: the license check, exceptions from decided cases, CI green only on the template, the runner job checks |
-| `DATABASE_URL=... pnpm --filter @theoffice/executor test:db` | `release.db.test.ts`: the Result, G-60's refusals through `control`, `release_refusal()` and a direct decision insert, the claim, the rollback and the findings tickets |
+| `DATABASE_URL=... pnpm --filter @theoffice/executor test:db` | `release.db.test.ts`: the Result, G-60's refusals through `control`, `release_refusal()` and a direct decision insert, the claim, the rollback and the findings tickets. `pilot.db.test.ts`: the executor's internal routes above on the fakes |
