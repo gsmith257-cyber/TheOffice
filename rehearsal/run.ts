@@ -29,6 +29,7 @@ import { called, judge as stopJudge } from "./drills/stop.ts";
 import { recorded as tamperRecorded, tamper, judge as tamperJudge } from "./drills/tamper.ts";
 import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./drills/unexplained.ts";
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
+import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
 import { auditJob } from "./job.ts";
 import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
@@ -291,7 +292,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			]),
 		);
 		const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${tier}-${tool}`, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public", "business_internal", "customer_personal"] });
-		writeFileSync(join(work, "runner", "registry.json"), JSON.stringify({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) }));
+		const runnerRegistry = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
+		writeFileSync(join(work, "runner", "registry.json"), JSON.stringify(runnerRegistry));
+		// G-36: the passing evaluation records of each task type the night scripts, on its one account's tool.
+		await recordEvaluations(asControl, nightEvaluations(join(ROOT, "roles"), runnerRegistry, "claude-code"));
 		const setup = join(work, "runner", "setup.json");
 		writeFileSync(setup, JSON.stringify({ thirdPartyRoot: join(work, "runner", "third"), registry: join(work, "runner", "registry.json"), accounts: [{ id: "claude-a", tool: "claude-code", order: 1, home: join(work, "runner", "home") }], transcripts: join(work, "transcripts"), timeoutMs: 20_000 }));
 		pgc.basebackup();

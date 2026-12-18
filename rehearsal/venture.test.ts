@@ -2,8 +2,27 @@
 // close passes only on the move, and the office's map and table must show the same tasks.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { scripted } from "./agents/scripts.ts";
+import { join } from "node:path";
+import { nightEvaluations } from "./agents/evaluations.ts";
+import { SCRIPTS, scripted } from "./agents/scripts.ts";
+import { loadTaskTypes } from "../packages/control/tasks/load.ts";
+import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
+import { evaluationKey } from "../packages/runner/run.ts";
+import { ROOT } from "./run.ts";
 import { closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog } from "./venture.ts";
+
+test("agents: each scripted task type, and only those, gets passing replay, shadow and canary under the key the runner computes for control's request on the night's binding (G-36)", () => {
+	const roles = join(ROOT, "roles");
+	const b = (tier: string, tool: string, model = `fake-${tier}-${tool}`) => ({ tier, tool, model, agent_model: `fake-${tier}`, effort: "high", prices: { input_per_mtok_cents: 0, output_per_mtok_cents: 0, checked_on: "2026-12-07" }, context_tokens: 200_000, data_classes: ["public"] });
+	const registry = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [b(t, "claude-code"), b(t, "codex")]) };
+	const records = nightEvaluations(roles, registry, "claude-code");
+	const t = loadTaskTypes(undefined, roles).types.get("gm.daily_review")!;
+	const runner = evaluationKey(roles, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: [...t.tools].reverse() }, bindingFor(parseRegistry(registry), t.tier, "claude-code")!);
+	assert.deepEqual(records.filter((r) => r.subject === "gm.daily_review").map((r) => [r.evaluation.key, r.evaluation.stage, r.evaluation.passed]), [[runner, "replay", true], [runner, "shadow", true], [runner, "canary", true]]);
+	assert.deepEqual([...new Set(records.map((r) => r.subject))].sort(), Object.keys(SCRIPTS).sort(), "no unscripted task type is recorded");
+	const other = nightEvaluations(roles, { ...registry, bindings: registry.bindings.map((x) => ({ ...x, model: `${x.model}-b` })) }, "claude-code");
+	assert.notEqual(other[0]!.evaluation.key, records[0]!.evaluation.key, "another binding is another key, with no record");
+});
 
 test("agents: the Research lead's session gets its script after the briefing, ranking the ideas the briefing names", () => {
 	const idea = "idea_01MA3DWTX362WV2GGKEGGTGGA6";
