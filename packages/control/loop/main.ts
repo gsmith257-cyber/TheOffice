@@ -20,6 +20,7 @@ import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { parsePolicy as parseTreasury } from "../../core/treasury/policy.ts";
+import { openTasks } from "../../connectors/m365-mail/store.ts";
 import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
 import { confirmEndpoint } from "../../connectors/sendgrid/contact.ts";
 import { type CheckResult, releases, type Rollback, type Sites } from "../delivery/release.ts";
@@ -453,8 +454,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				else next.set(c.name, t + 1);
 			}
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
+			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
+			// types), within the minute; the executor only stores mail.
+			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
 		}
 		let collecting: Promise<unknown> | null = null;
+		let inbox: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.
 		const watchdog = { watch: (at: Instant) => (pass ??= track(l.watch(at)).finally(() => (pass = null))) };

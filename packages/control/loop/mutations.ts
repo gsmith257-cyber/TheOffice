@@ -50,6 +50,7 @@ const all: Mutation[] = [
 	m("PR-17: a cadence override reaches the tick but not the watchdog", MAIN, "registry: cycles,", "registry: CYCLES,", "cadence override", "main"),
 	m("PR-17: control's brain worker client sends no token", MAIN, "e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined", "undefined", "BRAIN_WORKER_APP_ID", "main"),
 	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
+	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
 	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
 		"PR-17: the pass inserts its missed runs one at a time",

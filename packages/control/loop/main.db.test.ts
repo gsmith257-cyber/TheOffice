@@ -275,6 +275,47 @@ test("PR-17: a cadence override moves when control plans a cycle and when the wa
 	await assert.rejects(startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, cadence: { "runners.dispatchx": { everyMinutes: 60, deadlineMinutes: 120 } }, log: () => undefined }), /runners\.dispatchx/);
 });
 
+test("PR-17: each inbound message the executor stored opens its mail.inbound task for the business's GM on control's next tick, once", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture M', 'operating')", [business, entity]);
+	const gm = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	const stored = (graphId: string, received: string) =>
+		s.admin.query(
+			`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+			values ($1, $2, 'support@m.example.com', 'inbox', $3, $4, 'ada@customers.example.com', '{}', 'Where?', 'Where is it?', $5, $6)`,
+			[connector, business, graphId, `<${graphId}@customers.example.com>`, "f".repeat(64), received],
+		);
+	let t = zoned("2026-12-14", "10:00", TZ) + 30_000;
+	const ticks: (() => void)[] = [];
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) }, keys, ports: fakePorts, log: () => undefined });
+	const tasks = async () =>
+		(
+			await s.admin.query(
+				"select m.graph_id, t.owner_role, tt.name, e.payload -> 'mail' ->> 'graph_id' as named from mail_message m join task t on t.id = m.task join task_type tt on tt.id = t.task_type join event e on e.type = 'task.created' and e.payload ->> 'task' = t.id where m.business = $1 order by m.graph_id",
+				[business],
+			)
+		).rows.map((r) => [r.graph_id, r.owner_role, r.name, r.named]);
+	try {
+		await c.settled();
+		await stored("msg-a", at(t));
+		t += 60_000;
+		ticks[0]?.();
+		await c.settled();
+		assert.deepEqual(await tasks(), [["msg-a", gm, "mail.inbound", "msg-a"]], "the stored message opens its task within the minute");
+		await stored("msg-b", at(t));
+		t += 60_000;
+		ticks[0]?.();
+		await c.settled();
+		assert.deepEqual(await tasks(), [["msg-a", gm, "mail.inbound", "msg-a"], ["msg-b", gm, "mail.inbound", "msg-b"]], "the next message opens its own, and the first opens no second");
+	} finally {
+		await c.stop();
+	}
+});
+
 test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {
 	const entity = await world();
 	const t = Date.parse("2026-12-09T15:00:00.000Z");
