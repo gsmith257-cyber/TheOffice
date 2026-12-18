@@ -1,5 +1,5 @@
-// Plant one research defect at a time in a copy of packages/core, packages/db and packages/control, and check that this
-// package's unit or database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
+// Plant one research defect at a time in a copy of the packages this package's tests load, and check that its unit or
+// database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts [name ...]
 import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -19,6 +19,8 @@ const C = "control/research/capital.ts";
 const M = "control/research/memo.ts";
 const SQL = "db/migrations/0026_research.sql";
 const P = "control/research/power.ts";
+const T = "control/research/team.ts";
+const RT = "db/migrations/0034_research_team.sql";
 // The memo file's size check, which plants remove or move after the scan.
 const FILE_CAP = '\tif (markdown.length > MAX_FILE_BYTES || Buffer.byteLength(markdown) > MAX_FILE_BYTES) return { reason: "memo_too_large" };\n';
 // The tail sum before PR-15's fix: it starts from exp(-mean), so a mean above about 745 reads as P(sales < k) = 0. The
@@ -68,7 +70,7 @@ const all: Mutation[] = [
 	{ name: "the port sums the tail from exp(-mean), which underflows", file: P, from: "function poissonBelow(k: number, mean: number): number {\n", to: FROM_EXP },
 	{ name: "the spec script sums the tail from exp(-mean), which underflows", file: "../spec/research/power.ts", from: "function poissonBelow(k: number, mean: number): number {\n", to: FROM_EXP },
 	{ name: "a pass rule past 10,000 sales is registered", file: R, from: 'if ((r.pass_at_least as number) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "pass_at_least" };', to: "" },
-	{ name: "a spend that expects more than 10,000 sales is registered", file: R, from: 'if (expectedSales(design) > MAX_SALES) return { ok: false, reason: "design_out_of_range", field: "spend_ceiling_cents" };', to: "" },
+	{ name: "a spend that expects more than 10,000 sales is registered", file: T, from: 'if (expectedSales(testDesign(m.test)) > MAX_SALES) throw new Refusal("design_out_of_range", "test.spend_ceiling_cents");', to: "" },
 	{
 		name: "a memo past the largest design is imported",
 		file: M,
@@ -96,7 +98,7 @@ const all: Mutation[] = [
 		},
 	},
 	{ name: "Test's limit counts ideas, not experiments", file: R, from: "test: \"select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'\",", to: "test: \"select count(*)::int as n from idea where entity = $1 and stage = 'test'\"," },
-	{ name: "a move may name Test, or any key", file: R, from: 'if (r.to !== "model" && r.to !== "archived") return { ok: false, reason: "invalid_field", field: "to" };', to: "" },
+	{ name: "a move may name Test, or any key", file: R, from: 'if (!MOVABLE.includes(r.to)) return { ok: false, reason: "invalid_field", field: "to" };', to: "" },
 	// The first verification's plants, V1 to V14. V2 is above.
 	{ name: "V1 research transactions skip lock_chain_heads", file: R, from: '\t\t\tawait c.query("select lock_chain_heads()");\n', to: "" },
 	{ name: "V3 the memo cites the oldest treasury review", file: C, from: "type = 'treasury.reviewed' order by seq desc limit 1", to: "type = 'treasury.reviewed' order by seq asc limit 1" },
@@ -105,11 +107,11 @@ const all: Mutation[] = [
 	{ name: "V6 the live-pilot flag applies to expansions", file: C, from: 'if (r.subject.startsWith("idea_") && pilots <= 0)', to: "if (pilots <= 0)" },
 	{ name: "V7 an archived import needs room in Screen", file: R, from: 'if (!archived) await room(c, ctx.entity, "screen", policy);', to: 'await room(c, ctx.entity, "screen", policy);' },
 	{ name: "V8 a registration may be half-written", file: SQL, from: "num_nulls(idea, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) in (0, 6)", to: "true" },
-	{ name: "V9 control may rewrite an idea's facts", file: "db/grants.sql", from: "grant select, insert, update (stage, archived_reason) on table idea to office_control;", to: "grant select, insert, update on table idea to office_control;" },
+	{ name: "V9 control may rewrite an idea's facts", file: "db/grants.sql", from: "grant select, insert, update (stage, archived_reason, owner_minutes_override) on table idea to office_control;", to: "grant select, insert, update on table idea to office_control;" },
 	{ name: "V10 owner minutes at the limit are refused", file: R, from: "m.owner_minutes_per_month > policy.loop.owner_minutes_per_idea_per_month", to: "m.owner_minutes_per_month >= policy.loop.owner_minutes_per_idea_per_month" },
 	{ name: "V11 a rate of exactly the limit is refused", file: R, from: "if (rates.false_pass_bps > policy.experiments.max_false_pass_bps)", to: "if (rates.false_pass_bps >= policy.experiments.max_false_pass_bps)" },
 	{ name: "V12 rates round down", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.floor(x * 10_000)" },
-	{ name: "V13 Model's limit is not checked", file: R, from: 'model: { from: ["screen"], wip: "model", guard: screened },', to: 'model: { from: ["screen"], wip: null, guard: screened },' },
+	{ name: "V13 Model's limit is not checked", file: R, from: '{ from: ["screen"], wip: "model", guard: leavesScreen },', to: '{ from: ["screen"], wip: null, guard: leavesScreen },' },
 	{ name: "V14 the research lead may file the capital memo", file: C, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
 	// The fixes after the re-verification, one plant per rule.
 	{ name: "a memo file over 256 kB is scanned", file: M, from: FILE_CAP, to: "" },
@@ -139,7 +141,7 @@ const all: Mutation[] = [
 	{ name: "R3 a backtick fence may carry backticks in its info string", file: M, from: '(fence[2]!.startsWith("`") && fence[3]!.includes("`"))', to: "false" },
 	{ name: "R4 the 64 kB cap counts characters, not bytes", file: M, from: "Buffer.byteLength(json) > MAX_BLOCK_BYTES", to: "json.length > MAX_BLOCK_BYTES" },
 	{ name: "R5 a pass rule of exactly 10,000 sales is refused", file: R, from: "(r.pass_at_least as number) > MAX_SALES", to: "(r.pass_at_least as number) >= MAX_SALES" },
-	{ name: "R6 a move may lock another entity's idea", file: R, from: '"select id, stage, facts from idea where id = $1 and entity = $2 for update", [id, entity]', to: '"select id, stage, facts from idea where id = $1 for update", [id]' },
+	{ name: "R6 a move may lock another entity's idea", file: R, from: "from idea where id = $1 and entity = $2 for update\", [id, entity]", to: "from idea where id = $1 for update\", [id]" },
 	{ name: "R7 a memo source may leave research/", file: R, from: "const SOURCE = /^research\\/[A-Za-z0-9][A-Za-z0-9._-]*\\.md$/;", to: "const SOURCE = /^research\\/.+\\.md$/;" },
 	{ name: "R8 Test's limit counts every entity's experiments", file: R, from: "join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'", to: "join idea i on i.id = x.idea where $1::text is not null and i.stage = 'test'" },
 	{ name: "R9 rates round to the nearest point, understating by up to half", file: P, from: "Math.ceil(x * 10_000 - 1e-9)", to: "Math.round(x * 10_000)" },
@@ -235,17 +237,84 @@ const all: Mutation[] = [
 	{ name: "rv3-6 a ranking one longer than the options and holding cash passes the early check", file: C, from: "m.ranking.length > options.value.length + 1 ||", to: "m.ranking.length > options.value.length + 2 ||" },
 	{ name: "rv3-7 case probabilities may sum below 100%", file: C, from: '!== 10_000) return bad("cases");', to: '> 10_000) return bad("cases");' },
 	{ name: "rv3-8 the archived capital forecast has no expected cash", file: C, from: "{ ...o, expected_cents: cents(expected(o)) }", to: "{ ...o }" },
+	// PR-15c, the research team: one plant per rule of G-40's research stages, G-64, G-65, G-66 and the Simulate rule.
+	{ name: "G-64 the database takes a pattern card without its data item", file: RT, from: "\n\t\tand jsonb_typeof(card #> '{not_copied,data}') = 'string' and card #>> '{not_copied,data}' ~ '\\S',", to: "," },
+	{ name: "G-64 the schema takes a pattern card without its data item", file: "../task-types/research/pattern_card.json", from: '"required": ["names", "trademarks", "logos", "text", "images", "designs", "data"]', to: '"required": ["names", "trademarks", "logos", "text", "images", "designs"]' },
+	{ name: "G-64 filing a pattern card opens no compliance case", file: T, from: '\t\tawait openCase(c, { ...ctx, tz: "UTC" }, await researchBusiness(c, ctx), review, at);\n', to: "" },
+	{ name: "G-64 an open case counts as a review", file: R, from: " and k.state = 'decided'", to: "" },
+	{ name: "G-64 a blocked case counts as a review", file: R, from: "order by d.seq desc limit 1) <> 'block'", to: "order by d.seq desc limit 1) is not null" },
+	{ name: "G-64 a card merged past Screen is never reviewed", file: R, from: 'forward && idea.stage !== "source" ? await', to: 'forward && idea.stage === "screen" ? await' },
+	{ name: "G-64 a move drops the review's conditions", file: R, from: ", ...(conditions.length ? { conditions } : {}) });", to: " });" },
+	{ name: "G-64 a second registration in Test skips the review", file: R, from: '\t\tif (idea.stage === "test") await patternCardsReviewed(c, idea.id);\n', to: "" },
+	{ name: "G-65 a rerun gets a fresh seed", file: T, from: "rerun_of: of.id, seed: of.seed,", to: "rerun_of: of.id, seed: String(seedOf())," },
+	{ name: "G-65 a sensitivity run gets a fresh seed", file: T, from: "rerun_of: null, seed: base.seed,", to: "rerun_of: null, seed: String(seedOf())," },
+	{ name: "G-65 a base run's CPU cap is not the policy's", file: T, from: "cpu_seconds_max: sim.cpu_seconds_max, holdbacks };", to: "cpu_seconds_max: sim.cpu_seconds_max + 1, holdbacks };" },
+	{ name: "G-65 a model record takes a second base run", file: T, from: '\t\t\tif (live) throw new Refusal("base_run_exists", live.id);\n', to: "" },
+	{ name: "G-65 a failed base run blocks its retry", file: T, from: "and ${BASE_RUN} and state <> 'failed'`", to: "and ${BASE_RUN}`" },
+	{ name: "G-65 the database takes a second base run", file: RT, from: "create unique index simulation_run_one_base on simulation_run (model) where", to: "create index simulation_run_one_base on simulation_run (model) where" },
+	{ name: "G-65 a report takes a rerun with another result", file: T, from: " || !isDeepStrictEqual(rerun.result, base.result)", to: "" },
+	{ name: "G-65 a report takes a rerun under another code version", file: T, from: " || rerun.code_version !== base.code_version", to: "" },
+	{ name: "G-65 a report takes a rerun on another seed", file: T, from: "rerun.seed !== base.seed || ", to: "" },
+	{ name: "G-65 a report takes a run that has not succeeded", file: T, from: '\tif (r.state !== "succeeded") throw new Refusal("run_not_succeeded", r.id);\n', to: "" },
+	{ name: "G-65 a finished run may change", file: RT, from: "\tif old.state <> 'submitted' then", to: "\tif false then" },
+	{ name: "G-66 an idea's author may advance it", file: R, from: "\tif (forward) await notAuthor(c, ctx, idea.id);\n", to: "" },
+	{ name: "G-66 an idea's author may register its test", file: R, from: "\t\tawait notAuthor(c, ctx, idea.id);\n", to: "" },
+	{ name: "G-66 a merged card's filer may advance the idea", file: R, from: '"select from idea_card where idea = $1 and author = $2"', to: '"select from idea_card where idea = $1 and author = $2 and not merged"' },
+	{ name: "G-66 an idea's author may not archive it", file: R, from: "if (forward) await notAuthor", to: "if (true) await notAuthor" },
+	{ name: "G-66 the Research lead may file an idea card", file: T, from: "if (!r.rows[0].hired) throw", to: 'if (!r.rows[0].hired && taskType !== "research.idea_card") throw' },
+	{ name: "Simulate a report that failed the rule registers", file: R, from: '\tif (!passes) throw new Refusal("simulate_rule_failed", idea.id);\n', to: "" },
+	{ name: "Simulate an expected loss over the cap passes", file: T, from: "passes: expected_loss_cents <= lossCapCents && signal_chance_bps >= minSignalBps", to: "passes: signal_chance_bps >= minSignalBps" },
+	{ name: "Simulate a signal chance under the minimum passes", file: T, from: "passes: expected_loss_cents <= lossCapCents && signal_chance_bps >= minSignalBps", to: "passes: expected_loss_cents <= lossCapCents" },
+	{ name: "Simulate the expected loss rounds down", file: T, from: "Math.ceil(-result.expected_loss * 100 - 1e-9)", to: "Math.floor(-result.expected_loss * 100)" },
+	{ name: "Simulate the signal minimum is a literal 40%, not the policy's", file: T, from: "policy.research_team.simulation.min_signal_chance_bps);", to: "4_000);" },
+	{ name: "Simulate the loss cap is not the test's spend ceiling", file: T, from: "test.spend_ceiling_cents, policy.research_team", to: "test.spend_ceiling_cents * 100, policy.research_team" },
+	{ name: "Simulate the report stores the error rates swapped", file: T, from: "rates.false_fail_bps, rates.false_pass_bps, at]", to: "rates.false_pass_bps, rates.false_fail_bps, at]" },
+	{ name: "Simulate a registration may change the record's test", file: R, from: '\tif (changed) return { ok: false, reason: "test_changed", field: changed };\n', to: "" },
+	{ name: "Simulate a registration's own pass rule is registered", file: R, from: "\t\tpass_at_least: test.pass_at_least,\n", to: "\t\tpass_at_least: given.pass_at_least ?? test.pass_at_least,\n", also: { from: '\tif (changed) return { ok: false, reason: "test_changed", field: changed };\n', to: "" } },
+	{ name: "Simulate the database does not hold a report to the rule", file: RT, from: "\tcheck (passes = (expected_loss_cents <= loss_cap_cents and signal_chance_bps >= min_signal_chance_bps))", to: "\tcheck (true)" },
+	{ name: "Simulate a simulated record goes back into Simulate", file: R, from: '\tif (m.passes !== null) throw new Refusal("model_already_simulated", m.id);\n', to: "" },
+	{ name: "Simulate an idea goes back to Model with no report", file: R, from: '{ from: ["simulate"], wip: "model", guard: reported }', to: '{ from: ["simulate"], wip: "model", guard: none }' },
+	{ name: "Simulate a record with no simulation code enters Simulate", file: R, from: '\tif (m.record.shape !== "subscription") throw new Refusal("no_simulation_code", m.record.shape);\n', to: "" },
+	{ name: "G-40 an open operability line leaves Screen", file: R, from: 'if (answer !== "yes")', to: 'if (answer === "no")' },
+	{ name: "G-40 an excluded category leaves Screen", file: R, from: '\tif (pack.launch_constraints.excluded_category !== "none") throw new Refusal("excluded_category", pack.launch_constraints.excluded_category);\n', to: "" },
+	{ name: "G-40 the first evidence pack decides, not the latest", file: R, from: "order by e.seq desc limit 1\", [idea.id]", to: "order by e.seq asc limit 1\", [idea.id]" },
+	{ name: "G-40 the CEO's override is ignored", file: R, from: "\tif (override) return;\n", to: "" },
+	{ name: "G-40 the Research lead may override the owner's minutes", file: T, from: 'await actingAs(c, ctx, ["ceo"]);', to: 'await actingAs(c, ctx, ["ceo", "research_lead"]);' },
+	{ name: "G-40 Pitch needs no passing grade", file: R, from: 'pitch: [{ from: ["test"], wip: null, guard: graded }]', to: 'pitch: [{ from: ["test"], wip: null, guard: none }]' },
+	{ name: "G-40 any paid order passes a grade", file: T, from: "const passed = g.paid_orders >= x.registration.pass_at_least;", to: "const passed = g.paid_orders > 0;" },
+	{ name: "G-40 an experiment is graded twice", file: T, from: '\t\tif (x.graded_by) throw new Refusal("already_graded", g.experiment);\n', to: "" },
+	{ name: "G-40 a grade may change in the database", file: RT, from: "when (old.graded_by is not null and", to: "when (false and" },
+	{ name: "G-40 a filer need not be hired for the task type", file: T, from: " and $3 = any(task_types)", to: "" },
+	{ name: "G-40 a retired worker may file", file: T, from: " and state = 'active'", to: "" },
+	{ name: "duplicates are not merged", file: T, from: "const live = (await c.query(\"select id from idea where entity = $1 and card_key = $2 and stage <> 'archived' for update\", [ctx.entity, key])).rows[0];", to: "const live = undefined;" },
+	{ name: "duplicates compare case by case", file: T, from: 's.normalize("NFKC").toLowerCase()', to: 's.normalize("NFKC")' },
+	{ name: "duplicates merge into an archived idea", file: T, from: " and stage <> 'archived' for update", to: " for update" },
+	{ name: "a model record need not name the one it replaces", file: T, from: "\t\t\tif ((m.replaces ?? null) !== (latest?.id ?? null))", to: "\t\t\tif (false)" },
+	{ name: "a month may expect more than 700 sales", file: T, from: "/ m.simulation.cac_cents.low > MAX_MONTHLY_SALES)", to: "/ m.simulation.cac_cents.low > MAX_MONTHLY_SALES + 100)" },
+	{ name: "Simulate takes a record that simulates more spend than its test's ceiling", file: T, from: "m.simulation.monthly_spend_cents > m.test.spend_ceiling_cents)", to: "m.simulation.monthly_spend_cents > 2 * m.test.spend_ceiling_cents)" },
+	{ name: "Simulate takes a record that simulates past its test's window", file: T, from: "m.simulation.months * MONTH_DAYS > m.test.window_days)", to: "(m.simulation.months - 1) * MONTH_DAYS > m.test.window_days)" },
+	{ name: "a test that expects exactly 10,000 sales is refused", file: T, from: "expectedSales(testDesign(m.test)) > MAX_SALES)", to: "expectedSales(testDesign(m.test)) >= MAX_SALES)" },
+	{
+		name: "a registration's own hypothesis and refund policy replace the test's",
+		file: R,
+		from: "const changed = FROM_TEST.find((k) => given[k] !== undefined && given[k] !== test[k]);",
+		to: 'const changed = FROM_TEST.find((k) => k !== "hypothesis" && k !== "refund_policy" && given[k] !== undefined && given[k] !== test[k]);',
+		also: { from: "\t\trefund_policy: test.refund_policy,\n\t};", to: "\t\trefund_policy: test.refund_policy,\n\t\t...given,\n\t};" },
+	},
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
+// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type and
+// playbook files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
-	for (const p of ["core", "db", "control"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
+	// model record's check reads the simulation code's month.
+	for (const p of ["core", "db", "control", "connectors", "executor", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", "executor", "runner", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
+	for (const d of ["spec", "task-types", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 

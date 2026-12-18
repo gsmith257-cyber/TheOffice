@@ -33,22 +33,29 @@ The launch team is two creatives with different lenses and one of each other spe
 
 Ideas move through the team in pipeline order:
 
-1. **Source.** Creatives and pattern analysts file idea cards. Code merges duplicates by buyer and problem, and the work-in-progress limits apply.
+1. **Source.** Creatives and pattern analysts file idea cards. The Research lead files none, since an author can never move the idea forward and the launch has one lead. Code merges duplicates by buyer and problem, and the work-in-progress limits apply. Two cards are duplicates when their buyers and their problems match after Unicode normalization (NFKC) and lower-casing, with each run of characters other than letters and digits read as one space. A card merges only into an idea that is not archived. Any other card files a new idea in Source, and the Research lead moves it into Screen when Screen has room.
 2. **Screen.** A market researcher builds the evidence pack, and the agent-operability test runs.
 3. **Model.** A quant analyst builds the model record.
 4. **Simulate.** A simulation analyst submits a simulation run, and the simulation runner runs it, with `spec/research/power.ts` on the test the model record proposes. An idea whose expected loss exceeds the loss cap of the test its model record proposes, or whose chance of reaching its signal is below `research_team.simulation.min_signal_chance_bps`, 50% at launch, goes back to the quant analyst with the report, or is archived. The Research lead decides which. Simulate has no work-in-progress limit, because the simulation is code and costs no plan usage.
+   - The test's loss cap is its spend ceiling, and its signal is its pass rule. The model record states each once, in its test, and the registration takes that test. `control` computes the test's false-fail and false-pass rates when the report is filed, and the report holds them.
+   - The signal and the loss cap are the test's, so the simulation spends at most the test's spend ceiling within the test's window. A model record whose months times its monthly spend exceed the spend ceiling, or whose months of 30 days exceed the window, is refused. Simulating less is allowed, since it only lowers the chance of reaching the signal.
+   - The expected loss is measured on the cash path with the treasury's [holdbacks](05-treasury.md#receipts-and-holdbacks) taken out, rounded up to the cent. The signal chance is rounded down to the basis point.
+   - A model record may expect at most 700 sales a month at its lowest acquisition cost, because the reference model's sampler is exact only up to there.
+   - An idea from an R-01 memo passes Simulate too. Its registration takes the test, with its good and bad acquisition costs, from its latest model record.
 5. **Test and pitch** run as the stage table above describes.
 
 `node spec/research/simulate.ts --example` runs the $49 digest example: $140 a month of acquisition for three months, an acquisition cost between $30 and $120 with $60 most likely, 25% monthly churn and 10% first-month refunds. It prints a mean result of -$24, a 40% chance of breaking even within the three months, a 72% chance of reaching five sales, and an expected loss of $97. Twenty thousand runs take a fraction of a second, so the team can simulate every idea at no usage cost. `simulate.ts` is the reference model: it reads a JSON file of inputs and leaves holdbacks out of the cash path. The simulation runner in build plan PR-15c reads the model record by id, records the code version, enforces the CPU cap and adds holdbacks, each with exact checks.
 
 Four rules hold. They are gates G-64 to G-66 in the [gate register](15-gates.md):
 
-- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card in a compliance case before its idea leaves Screen.
-- **Simulations are reproducible code.** A simulation reads its inputs from the quant model record by id, never retyped. It uses a recorded seed, stays under the CPU cap per run, and reproduces exactly when rerun.
+- **Copy the model, never the expression.** A pattern analyst copies how a business makes money: its offer shape, pricing structure, channel and fulfillment. It never copies names, trademarks, logos, copyrighted text or images, site designs or proprietary data. Each pattern card lists what is not copied, and Compliance reviews the card in a compliance case before its idea leaves Screen. A card that merges into an idea already past Screen holds the idea's next forward move and any registration until its review. A decision of allow with conditions lets the idea move, and the move records the conditions. Code does not check that they are met, so the Research lead carries them into the model and the test. Filing the card opens the case, on the entity's [research business](../../packages/control/research/README.md#the-research-business), since an idea has no business before Incubate.
+- **Simulations are reproducible code.** A simulation reads its inputs from the quant model record by id, never retyped. It uses a recorded seed, stays under the CPU cap per run, and reproduces exactly when rerun. A model record has one base run, so an analyst cannot draw new seeds until a marginal result passes. Only a base run that failed, such as one the host's sandbox refused, may be run again.
 - **New simulation shapes ship with exact checks.** A simulation for a business shape other than a subscription is new code. It comes through the improvement loop with exact-answer cases, as `simulate.ts --check` has.
-- **Nobody grades their own idea.** The author of an idea card can never move it to the next stage. The evidence, the model and the simulation decide.
+- **Nobody grades their own idea.** The author of an idea card can never move it to the next stage. The evidence, the model and the simulation decide. Anyone who filed a card for the idea, a merged duplicate included, is refused any forward move and the experiment's registration. Archiving the idea or sending it back to Model is not advancing it, so the author may do either.
 
 Until the `runner` exists, the owner can run each specialty as its own session, with the same output templates in `research/`.
+
+Build plan PR-15c builds the team. The five specialties' task types and output schemas are in [`task-types/research/`](../../task-types/research/), and `control` files each record against its schema in [`packages/control/research/`](../../packages/control/research/README.md). The simulation runner is [`packages/runner/simulation/`](../../packages/runner/simulation/README.md). It runs each simulation in a sandbox with no IP network, no file writes, no other process in reach and no Unix socket outside its own read-only folders, and fails a run closed when the host cannot make that sandbox.
 
 ## The agent-operability test
 
@@ -89,11 +96,15 @@ Compliance reviews the plan with counsel, and the Controller reviews it with the
 - the spend ceiling, the time window and the refund policy
 - the false-fail rate (a good offer fails the test) and the false-pass rate (a bad offer passes it), computed with `node spec/research/power.ts`. `control` computes both when the registration is submitted, so no agent types them.
 
+The hypothesis, the metric, the good and bad values, the pass rule, the spend ceiling, the window and the refund policy are the test of the idea's latest model record, the one Simulate evaluated. The refund policy belongs to the test because it shapes the cash path that Simulate ran. `control` takes them from that record. A registration may leave them out, and one that gives any of them with another value is refused as `test_changed`.
+
 The launch rule: registration fails when either rate is above `experiments.max_false_fail_bps` or `experiments.max_false_pass_bps`, 20% each at launch. A test that cannot tell good from bad at its spend ceiling is not worth its spend. Change the ceiling, the threshold, the channel or the offer first.
 
-`control` computes the rates only for a design of at most 10,000 sales: a pass rule of at most 10,000 sales, and at most 10,000 sales expected at the better acquisition cost, which is the spend ceiling over that cost. It refuses a larger design as `design_out_of_range`, in a registration and in an imported memo. The rate is a sum with one step per sale the pass rule needs, so the bound keeps each computation under a millisecond. The sum runs in log space, because e to the minus mean is 0 in floating point above a mean of about 745. `node spec/research/power.ts --check` compares it with exact sums up to the bound. A launch test, paid from the research and pilot envelopes, needs a few dozen sales.
+`control` computes the rates only for a design of at most 10,000 sales: a pass rule of at most 10,000 sales, and at most 10,000 sales expected at the better acquisition cost, which is the spend ceiling over that cost. It refuses a larger design as `design_out_of_range`, in a model record's test, in a registration's pass rule and in an imported memo. The rate is a sum with one step per sale the pass rule needs, so the bound keeps each computation under a millisecond. The sum runs in log space, because e to the minus mean is 0 in floating point above a mean of about 745. `node spec/research/power.ts --check` compares it with exact sums up to the bound. A launch test, paid from the research and pilot envelopes, needs a few dozen sales.
 
 The research envelope and the pilot envelope pay for tests. The experiment's loss cap is a ceiling in [treasury](05-treasury.md), so a new cash event never resets it.
+
+A `watch` venture's recovery experiment is exempt from this registration and its error rates. It tests an operating venture's exit thresholds, its contribution and its refund rate, over a dated window, and the power designs in `node spec/research/power.ts` cover acquisition only. The venture's director authorizes it with a hypothesis, a deadline, a spend ceiling and the exit thresholds. `control` archives its forecast in the same transaction, with the exit thresholds as its pass rule, so every experiment still has its forecast (G-41). Its loss cap is a treasury ceiling, as above.
 
 ## Example: a $49 a month data digest
 
@@ -123,6 +134,16 @@ Automatic venture triggers compare a window of results with its target. At launc
 - A window that reaches 90 days with fewer than 30 orders goes to the GM's review as "low volume". It never triggers `watch` on contribution alone.
 - The `watch` trigger needs two consecutive sufficiently sampled windows below target. A refund-rate trigger needs at least 10 orders in the window. An operational miss, such as an undelivered order, triggers `watch` at once.
 - A stale or missing payment feed is a data incident, not a drop in sales. The GM checks freshness before any trigger is evaluated.
+
+The `ventures` section of `spec/policy/operating.launch.json` holds these numbers, and [`packages/core/ventures`](../../packages/core/ventures/triggers.ts) applies them, with golden vectors in `spec/ventures/`. The payment feed is as fresh as the entity's last completed `processor.backfill` cycle and is stale after `payment_feed_max_age_hours`. A material operational miss is an S1 ticket filed in the window. Three values are launch defaults awaiting the owner's decision, and the policy keeps them until the owner decides:
+
+| Key | Launch default |
+|---|---|
+| `payment_feed_max_age_hours` | 24, the bank feed's |
+| `refund_rate_max_bps` | 1000, a refund threshold of 10% |
+| `contribution_target_cents` | 0 per window, so a window below break-even is below target |
+
+`spec/ventures/vectors.ts` runs inside `packages/core`'s test, because the CI workflow does not list it.
 
 ## Limits on work in progress
 
@@ -154,6 +175,8 @@ The CEO may propose more owner cash when all of these hold:
 - a concrete use for the next tranche, with its stop condition
 
 The 60-day, 30-order test replaces the source plan's "two consecutive 30-day periods". Under the delivery reviewer's assumed cost model, two 30-day periods let a venture losing $40 a month pass within six months about one time in five. The 60-day, 30-order values are launch defaults chosen without a simulation. At launch volume, 30 orders may take several months, renewals included. Revisit the values before the first capital request.
+
+`mayProposeOwnerCapital` in [`packages/core/ventures`](../../packages/core/ventures/capital.ts) checks these conditions from the venture's records (G-18). The downside and concentration limits are the owner's values, and no policy holds them yet. Until `ventures.owner_capital` in the operating policy holds them, the predicate refuses every proposal with `no_downside_limit` and `no_concentration_limit`. The downside limit, `downside_limit_cents`, bounds the proposal's loss in the low case of its option in the capital memo: the low case's incremental cash, negated, when it is negative. The concentration limit, `concentration_limit_bps`, bounds the venture's share of the portfolio's committed capital after the proposal: the capital committed to the venture plus the proposal, over the capital committed to every venture plus the proposal. No record yet links a proposal to its memo option or holds the capital committed to each venture, so while either limit is set the predicate also refuses with `limit_unchecked`. Setting the values therefore opens nothing: the comparison lands with those records.
 
 ## Intervention and shutdown
 

@@ -1,15 +1,18 @@
 # Research in control
 
 Build plan PR-15: the import of R-01 memos, idea stage moves, experiment registration with its forecast and loss cap,
-and the capital review memo, from [research and ventures](../../../docs/spec/10-research-and-ventures.md). Migration
-`0026_research.sql` holds the rows.
+and the capital review memo, from [research and ventures](../../../docs/spec/10-research-and-ventures.md). Build plan
+PR-15c: the [research team](#the-research-team)'s records and the Simulate stage. Migrations `0026_research.sql` and
+`0034_research_team.sql` hold the rows.
 
 | File | Holds |
 |---|---|
 | `power.ts` | the power function of each metric design (G-41): `paid_acquisition` ports `spec/research/power.ts` |
 | `memo.ts` | the memo format: its required fields, the parser, and Screen's archive reason |
-| `research.ts` | on Postgres: `importMemo`, `moveIdea` and `registerExperiment` |
+| `research.ts` | on Postgres: `importMemo`, the stage table with `moveIdea`, and `registerExperiment` |
+| `team.ts` | on Postgres: the team's records, simulation runs, the Simulate rule, the CEO's override and the reviewer's grade |
 | `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18) |
+| `team-fixture.ts` | the team and its hires for database tests, and a helper that takes an idea through Simulate |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
 
 ```sh
@@ -88,31 +91,56 @@ again changes nothing and returns the same records, and a changed file at an imp
 
 | Rule | Enforced by |
 |---|---|
-| The error rates come from code (G-41) | `registerExperiment` computes both from the idea's model-stage values. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. It computes them before it takes the chain heads, so no other write waits on the sum, and refuses the registration (`memo_changed`) if the idea's facts differ once it holds the idea. |
-| A design needs and expects at most 10,000 sales | `parseRegistration` refuses a pass rule above 10,000 sales, and `registerExperiment` a spend ceiling that expects more than 10,000 at the idea's better acquisition cost, both as `design_out_of_range`. `parseMemo` refuses either in a memo. The sum takes one step per sale needed, and `node spec/research/power.ts --check` checks it against exact sums up to this size. |
+| The error rates come from code (G-41) | `registerExperiment` computes both from the test of the idea's latest model record. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. It computes them before it takes the chain heads, so no other write waits on the sum, and refuses the registration (`memo_changed`) if the idea's facts differ once it holds the idea. |
+| The registration is the model record's test | `registerExperiment` takes the hypothesis, metric, pass rule, spend ceiling, window and refund policy from the test of the idea's latest model record, which Simulate evaluated. A registration may leave them out, and one that gives any of them with another value is refused (`test_changed`). |
+| A design needs and expects at most 10,000 sales | `parseRegistration` refuses a pass rule above 10,000 sales, and `fileModelRecord` a test whose spend ceiling expects more than 10,000 at its good acquisition cost, both as `design_out_of_range`. The model record's schema caps its pass rule at 10,000. `parseMemo` refuses either in a memo. The sum takes one step per sale needed, and `node spec/research/power.ts --check` checks it against exact sums up to this size. |
 | A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given |
 | Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
 | An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
 | Nothing edits an archived forecast | the database: no role holds UPDATE or DELETE on `forecast`, and a trigger refuses both even for the owner. control has no edit path: a different registration under a registered id is refused (`already_registered`), an id the treasury already holds for an experiment with no registration is refused (`experiment_id_taken`), and so is a changed memo. |
-| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: Screen to Model needs the owner's minutes within `loop.owner_minutes_per_idea_per_month`. Test is entered only by registering an experiment: `moveIdea` refuses a move to anything but Model or archived (`invalid_field`). An archive needs a reason (`reason_required`), and a null reason is none. A reason that is blank, not text, longer than 2,000 characters, or holds a NUL or a lone surrogate is refused (`invalid_field`), as memo text is. A reason, and the import's archive reason, is kept to its first 500 characters, counted by code point so that a cut never splits a surrogate pair. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
+| Stage moves and work-in-progress limits (G-40) | `moveIdea` and `registerExperiment`: The stage table `MOVES` in `research.ts` names each move's sources, its stage limit and its guard. A memo idea leaves Screen with the owner's minutes within `loop.owner_minutes_per_idea_per_month` or the CEO's override, and a card idea as [the research team](#the-research-team) says. Test is entered only by registering an experiment: `moveIdea` refuses a move to Test, or to a stage the table does not name (`invalid_field`). An archive needs a reason (`reason_required`), and a null reason is none. A reason that is blank, not text, longer than 2,000 characters, or holds a NUL or a lone surrogate is refused (`invalid_field`), as memo text is. A reason, and the import's archive reason, is kept to its first 500 characters, counted by code point so that a cut never splits a surrogate pair. Screen and Model hold at most their `loop.wip` limit of ideas. Test holds at most `loop.wip.test` experiments registered for ideas in Test, checked on every registration. Nothing records a result yet, so an experiment counts until its idea leaves Test. |
 | The forecast archive is the Controller's | control archives each forecast on the Controller's behalf in the transaction that files it: a memo's at import, an experiment's at registration, each option's when the CEO files the capital memo. Each row names the role that made it. Grading uses a subject's earliest forecast. |
 | The capital memo's order and holding cash (G-18) | `fileCapitalMemo` drafts the memo again inside its own transaction, after it takes the chain heads, and refuses a ranking without holding cash, one out of the computed order, compared subject by subject and in length, and one that cites any treasury review but the latest |
 
 ## The research business
 
-An experiment's row and its loss-cap ceiling each need a business, and an idea has none until Incubate creates the
-venture's. So an experiment registered for an idea runs under its entity's research business: one `business` row per
-entity, with `research` set.
+An experiment's row and its loss-cap ceiling each need a business, and so does a compliance case, and an idea has none
+until Incubate creates the venture's. So an experiment registered for an idea, and the compliance case of each pattern
+card, sit under the entity's research business: one `business` row per entity, with `research` set.
 
-- **Found or created.** `registerExperiment` looks it up by entity. At the entity's first registration it opens it in
-  the same transaction, named `Research`, and appends `research.business_opened`. A unique index allows one per entity.
-- **Who creates it.** Only `control`, inside a registration. No role names a business in a registration or creates
-  the research business: a registration with a `business` field is refused (`unknown_field`).
+- **Found or created.** `registerExperiment` and `filePatternCard` look it up by entity. At the entity's first
+  registration or pattern card, control opens it in the same transaction, named `Research`, and appends
+  `research.business_opened`. A unique index allows one per entity.
+- **Who creates it.** Only `control`, inside a registration or a pattern card's filing. No role names a business in
+  a registration or creates the research business: a registration with a `business` field is refused (`unknown_field`).
 - **Not a venture.** A check keeps its state at `incubating`, and no lifecycle moves it. The capital memo leaves it out
   of the ventures, the live-pilot count and the options.
 - **No treasury rule changes.** The research and pilot envelopes still pay for tests, and each experiment's loss cap is
   its own `experiment_loss` ceiling on this business, set through the treasury's `within` like any other ceiling.
+
+## The research team
+
+Build plan PR-15c. Each specialty files one record, whose shape is its task type's output schema in
+[`task-types/research/`](../../../task-types/research/): `team.ts` reads each schema and validates against it, so the
+schema is the one source, and adds the rules a schema cannot state. Filing needs an active research worker whose hire
+names the task type ([hiring workers](../../../docs/spec/06-agents-and-models.md#hiring-workers)).
+
+| Rule | Enforced by |
+|---|---|
+| Duplicates merge | `fileIdeaCard` and `filePatternCard` key a card by its buyer and problem after NFKC normalization and lower-casing, with each run of characters other than letters and digits read as one space. A card with the key of an idea that is not archived merges into it (`idea.card_merged`). Any other card files a new idea in Source. The database allows one live idea per entity and key. |
+| A pattern card states what it does not copy (G-64) | the output schema requires all seven items as text that is not blank, and a database check refuses a card without them |
+| Compliance reviews each pattern card (G-64) | `filePatternCard` opens the card's compliance case with the compliance module's `openCase`, on the [research business](#the-research-business), with reason `pattern_card`. No reviewed case playbook decides one yet, so Compliance refers it and the owner records the human decision. Every forward move out of Screen or a later stage, and every registration, needs each of the idea's pattern cards in a decided case on that business whose latest decision is not `block`, since a card can merge into an idea at any live stage. A reopened case counts again only once it is decided. A move past a decision of `allow_with_conditions` records the conditions in its `idea.moved` event. Code does not check that they are met. |
+| Screen's exit for a card idea (G-40) | the latest evidence pack, by its filing event, in no excluded category, passing the launch constraints, with every operability line `yes` with evidence. Then the owner's minutes within policy, or the CEO's override filed while the idea is in Screen (`overrideOwnerMinutes`). |
+| Model records never change | each new record names the one it replaces in `replaces`, and the database keeps each idea's records one chain. The latest is the one nothing replaces. |
+| A run is reproducible (G-65) | `submitSimulation` gives a base run a fresh seed and the policy's run count and CPU cap. A model record has one base run: another is refused while one is submitted or succeeded (`base_run_exists`), and a unique index holds it, so a marginal result is not drawn again on new seeds until it passes. A failed base run may be retried. A rerun copies its run's variant, seed, run count, CPU cap and holdbacks, and a sensitivity run moves one assumption on a base run's seed. `fileSimulationReport` needs the base run and a rerun of it to have succeeded with the same code version, inputs and result. |
+| The Simulate rule (G-66) | `simulateRule` computes the expected loss, rounded up to the cent, against the loss cap of the model record's test, which is its spend ceiling, and the chance of reaching the test's pass rule, rounded down to the basis point, against `research_team.simulation.min_signal_chance_bps`. The runner takes the signal from that pass rule, and the record states neither number twice. So the simulation spends at most the test's spend ceiling within the test's window: `fileModelRecord` refuses a record whose months times its monthly spend exceed the spend ceiling, or whose months of 30 days exceed the window, as `design_out_of_range`. Simulating less is allowed, since it only lowers the chance of reaching the signal. `fileSimulationReport` stores the test's error rates beside the rule. A database check holds a report's `passes` to its stored numbers. Registration refuses a failed report (`simulate_rule_failed`), and the Research lead sends the idea back to Model for a new record or archives it. |
+| Nobody advances their own idea (G-66) | `move` refuses any forward move by anyone who filed a card for the idea, merged cards included (`own_idea`), and `registerExperiment` refuses the registration. Archiving and sending back are not forward moves. Only a creative or a pattern analyst hired for the task type files an idea card: the Research lead, the one role that moves ideas, is refused (`not_permitted`), so no idea of the launch's one lead is stuck. |
+| The reviewer's grade (G-40) | `gradeExperiment`, by the independent reviewer, once, while the idea is in Test. `passed` is the registered pass rule applied to the observed paid orders, and a trigger keeps the grade final. Pitch needs an experiment graded passed. |
+
+Memo ideas pass Simulate too: `registerExperiment` takes the test, with its good and bad acquisition costs, from the
+idea's latest model record, so a memo idea goes from Model through Simulate like a card idea. The memo's own model numbers stay in
+its archived forecast.
 
 ## The capital memo
 

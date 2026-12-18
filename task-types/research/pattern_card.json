@@ -1,0 +1,94 @@
+{
+	"name": "research.pattern_card",
+	"role": "worker",
+	"skill": "pattern-analyst",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P3",
+	"budget": { "calls": 40, "tokens": 200000, "usage_bps": 40 },
+	"tools": ["query", "report", "propose_claim", "submit", "consult"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"focus": { "type": "string", "maxLength": 500, "pattern": "\\S", "description": "where to look for a model that already makes money", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["focus"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "research.pattern_card",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"pattern_card": {
+					"type": "object",
+					"properties": {
+						"pattern": {
+							"type": "object",
+							"description": "the four parts a pattern may copy",
+							"properties": {
+								"offer_shape": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"pricing": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"channel": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"fulfillment": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
+							},
+							"required": ["offer_shape", "pricing", "channel", "fulfillment"],
+							"additionalProperties": false
+						},
+						"evidence": {
+							"type": "array",
+							"maxItems": 20,
+							"description": "claim ids, from independent sources, showing the model makes money",
+							"items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+						},
+						"copy": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what the agents' version keeps", "x-data-class": "business_internal", "x-money": false },
+						"differ": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what the agents' version changes", "x-data-class": "business_internal", "x-money": false },
+						"fit": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "its fit to the launch constraints and each operability line", "x-data-class": "business_internal", "x-money": false },
+						"not_copied": {
+							"type": "object",
+							"description": "G-64: what is not copied, stated for this pattern, for each kind of expression",
+							"properties": {
+								"names": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"trademarks": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"logos": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"text": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"images": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"designs": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false },
+								"data": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
+							},
+							"required": ["names", "trademarks", "logos", "text", "images", "designs", "data"],
+							"additionalProperties": false
+						}
+					},
+					"required": ["pattern", "evidence", "copy", "differ", "fit", "not_copied"],
+					"additionalProperties": false
+				},
+				"idea_card": {
+					"type": "object",
+					"properties": {
+						"buyer": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "who pays, named specifically enough to find", "x-data-class": "business_internal", "x-money": false },
+						"problem": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what the buyer has to get done or wants to stop", "x-data-class": "business_internal", "x-money": false },
+						"offer": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what the agents would sell and deliver", "x-data-class": "business_internal", "x-money": false },
+						"why_now": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "what changed, with inference marked", "x-data-class": "business_internal", "x-money": false },
+						"evidence": {
+							"type": "array",
+							"maxItems": 20,
+							"description": "the evidence ids behind the demand signal, at least one",
+							"items": { "type": "string", "maxLength": 100, "pattern": "^[A-Za-z0-9_.:/-]+$", "x-data-class": "business_internal", "x-money": false }
+						},
+						"lens": { "type": "string", "maxLength": 200, "pattern": "\\S", "description": "the lens the card came from: the creative's, or the pattern for a pattern analyst", "x-data-class": "business_internal", "x-money": false }
+					},
+					"required": ["buyer", "problem", "offer", "why_now", "evidence", "lens"],
+					"additionalProperties": false
+				}
+			},
+			"required": ["pattern_card", "idea_card"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "research/pattern_card.eval.json",
+	"playbook": "research/pattern_card.md"
+}

@@ -15,6 +15,18 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/audit:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/connectors/gitlab: {}
+
   packages/connectors/m365-mail:
     dependencies:
       pg:
@@ -52,6 +64,16 @@ importers:
         version: 8.23.1
 
   packages/console:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/accountability:
     dependencies:
       pg:
         specifier: 8.23.1
@@ -103,6 +125,16 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
+  packages/control/improvement:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
   packages/control/infra:
     dependencies:
       pg:
@@ -130,6 +162,16 @@ importers:
         version: 8.23.1
 
   packages/control/loop:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/provisioning:
     dependencies:
       pg:
         specifier: 8.23.1
@@ -180,6 +222,16 @@ importers:
         version: 8.23.1
 
   packages/control/treasury:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
+
+  packages/control/ventures:
     dependencies:
       pg:
         specifier: 8.23.1

@@ -4,9 +4,10 @@
 // refuse the same changes when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
+import { metricNamed, readMetric, syncRegistry } from "../../core/metrics/registry.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
-import type { taskControl } from "../tasks/tasks.ts";
+import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
 const refuse = (reason: string, message: string): Refusal => ({ ok: false, reason, message });
@@ -59,22 +60,25 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (r.entity !== entity) throw new Refused(refuse("entity_mismatch", `business ${business} belongs to another entity`));
 	}
 
-	// PR-15b's metric registry replaces this: until it lands, a metric is registered by name.
-	async function registerMetric(x: { name: string; description: string }): Promise<{ ok: true } | Refusal> {
+	// A metric of PR-15b's registry (G-44), with its definition, in the `metric` table that key results name.
+	async function registerMetric(x: { name: string }): Promise<{ ok: true } | Refusal> {
+		if (!metricNamed(x.name)) return refuse("unregistered_metric", `no registered metric ${x.name}`);
 		return tx(async (c) => {
-			await c.query("insert into metric (name, description) values ($1, $2) on conflict (name) do nothing", [x.name, x.description]);
+			await syncRegistry(c, [x.name]);
 			return { ok: true as const };
 		});
 	}
 
-	// A metric's value for a scope as of a time, which progress and the verdict at the deadline read.
-	async function recordReading(x: { entity: string; business: string | null; metric: string; value: number; as_of: string }): Promise<{ ok: true } | Refusal> {
-		if (!Number.isSafeInteger(x.value)) return refuse("bad_value", "a reading is an integer");
+	// A registered metric's reading for a venture as of a time, which progress and the verdict at the deadline read. The
+	// registry computes the value from its records, so nobody types it (G-44, docs/spec/16-objectives-and-delivery.md).
+	async function recordReading(x: { entity: string; business: string; metric: string; as_of: string }): Promise<{ ok: true; value: number } | Refusal> {
+		if (!metricNamed(x.metric)) return refuse("unregistered_metric", `no registered metric ${x.metric}`);
 		return tx(async (c) => {
-			if (x.business) await venture(c, x.entity, x.business);
+			await venture(c, x.entity, x.business);
 			if (!(await c.query("select from metric where name = $1", [x.metric])).rowCount) throw new Refused(refuse("unregistered_metric", `no registered metric ${x.metric}`));
-			await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [x.metric, x.entity, x.business, x.value, x.as_of]);
-			return { ok: true as const };
+			const { value } = await readMetric(c, x.metric, { entity: x.entity, business: x.business }, "-infinity", x.as_of);
+			await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [x.metric, x.entity, x.business, value, x.as_of]);
+			return { ok: true as const, value };
 		});
 	}
 
@@ -89,7 +93,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			const parent = x.parent ? (await c.query("select deadline from objective where id = $1 and entity = $2", [x.parent, x.entity])).rows[0] : null;
 			if (x.parent && !parent) throw new Refused(refuse("unknown_parent", `no objective ${x.parent}`));
 			const names = new Set((await c.query("select name from metric where name = any ($1)", [(x.key_results ?? []).map((k) => k?.metric)])).rows.map((r) => r.name as string));
-			const bad = checkObjective(x, (m) => names.has(m), x.at, parent ? iso(parent.deadline) : null);
+			// A key result names a metric of the registry: a row of the metric table alone has no query to read it by.
+			const bad = checkObjective(x, (m) => names.has(m) && metricNamed(m) !== undefined, x.at, parent ? iso(parent.deadline) : null);
 			if (bad) throw new Refused(refuse(bad.reason, bad.message));
 			const id = newId("objective");
 			await c.query(
@@ -107,18 +112,18 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		});
 	}
 
-	type Objective = { id: string; entity: string; business: string | null; level: Level; state: string; deadline: Date };
+	type Objective = { id: string; entity: string; business: string | null; level: Level; state: string; deadline: Date; owner_role: string };
 	async function objective(c: pg.ClientBase, entity: string, id: string): Promise<Objective> {
-		const o = (await c.query("select id, entity, business, level, state, deadline from objective where id = $1 for update", [id])).rows[0];
+		const o = (await c.query("select id, entity, business, level, state, deadline, owner_role from objective where id = $1 for update", [id])).rows[0];
 		if (!o || o.entity !== entity) throw new Refused(refuse("unknown_objective", `no objective ${id}`));
 		return o;
 	}
-	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's its director,
-	// or the CEO while the venture has none.
+	// The level above: the owner for a company objective, the CEO for a department's, and for a venture's the director
+	// whose staffing pool holds the venture (tasks.ts supervisorOf, C-1), or the CEO while no pool holds it.
 	async function approver(c: pg.ClientBase, o: Objective, by: NonNullable<Actor>): Promise<void> {
-		const director = o.level === "venture" && (await c.query("select from role where name = 'director' and business = $1", [o.business])).rowCount! > 0;
-		const title = approverOf(o.level, director);
-		if (by.title !== title || (title === "director" && by.business !== o.business)) throw new Refused(refuse("not_approver", `the ${title} approves and drops a ${o.level} objective`));
+		const above = o.level === "venture" ? await supervisorOf(c, o.owner_role, o.business) : null;
+		const title = approverOf(o.level, above?.title === "director");
+		if (by.title !== title || (title === "director" && by.role !== above?.role)) throw new Refused(refuse("not_approver", `the ${title} approves and drops a ${o.level} objective`));
 	}
 
 	async function approve(x: { entity: string; objective: string; by: string; at: string }): Promise<{ ok: true } | Refusal> {

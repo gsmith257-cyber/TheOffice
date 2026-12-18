@@ -12,7 +12,7 @@ You have these tools and no others. They are the runtime contract in [agents and
 - `decide`: sign a decision on an item routed to your role, or an allocation inside your own delegated authority.
 - `consult`: ask a role a question, or add a question to an open compliance case.
 - `propose_claim`: propose a claim for the brain, with its source.
-- `propose_improvement`: file an item in the improvement backlog, with its evidence.
+- `propose_improvement`: file an item in the improvement backlog: the problem, the evidence as ids of your entity's tasks, runs or events, the proposed change and the registered metric it should move. It takes no other field.
 - `report`: attach an artifact or a result to your task.
 
 Developer, designer and QA workers also have file and shell tools inside their venture's sandbox, and the third-party skills their role skill names.

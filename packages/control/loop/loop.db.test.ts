@@ -4,18 +4,23 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { loadavg } from "node:os";
 import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
 import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
+import { backupRecord, latestBackup } from "../../executor/infra/record.ts";
+import { accountability } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
 import { close, fund, type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
-import { type Clock, loop, loopStatus, watchEvery } from "./store.ts";
+import { type Clock, loop, loopStatus, type UpgradeDue, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -863,6 +868,275 @@ test("Perf: a watchdog pass finishes in under 10 seconds with 10,000 open tasks,
 	const t1 = performance.now();
 	await w.l.watch(at(NOW + 60_000));
 	console.log(`watchdog pass, nothing new: ${(performance.now() - t1).toFixed(0)} ms`);
+});
+
+// The pass with every part production wires into it: PR-12f's detection hook, PR-15a's filing of each raised alert and
+// its weekly review's cycle, PR-12h's backups check and coalescing dispatch cycle, and PR-09c's open audit findings. The
+// first pass raises the test above's 10,000 alerts and opens accountability's 10,000 follow-ups at once, and a later one
+// escalates them all. Detection runs inside the pass, so the pass keeps PR-09a's bound: under 10 seconds with 10,000
+// open tasks. Each test gets 30 s, so the seeding and the timed passes are tests of their own on one world.
+let full: { entity: LegalEntityId; ceo: RoleId; t0: number; timed: (t: number) => Promise<{ ms: number; raised: { check: string }[] }> };
+const load = () => loadavg().map((x) => x.toFixed(2)).join(" ");
+test("Perf: every hook set: 10,000 open tasks of one venture, each with its task.created event, and a failed GitLab backup", async () => {
+	const t0 = Date.now();
+	const live = Object.fromEntries(["reconcile.daily", "venture.daily_review", "audit.segment", "money.invariants", "improvement.weekly_review", "self_hosted.version_check", "runners.dispatch"].map((c) => [c, at(t0 - 7 * 24 * H)]));
+	const w = await world(live);
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const { tasks } = await upgradeTasks(w);
+	const acc = accountability({ pool: s.control, entity: w.entity, roles: { ceo: w.role.ceo!, owner: w.role.owner!, leads: {} }, tz: TZ, policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks });
+	const l = loop({
+		pool: s.control,
+		entity: w.entity,
+		tz: TZ,
+		live,
+		limits: LIMITS,
+		treasuryHold: async (t, c) => w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller as RoleId, at: t }, c),
+		beat: async () => {},
+		accountability: acc.pass,
+	});
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		await backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" })({ at: t0 - H, ok: false, command: "office-backup-a", trigger: "forced" });
+	} finally {
+		await close(executor);
+	}
+	// Due a day after they open, so the first pass, a day and an hour on, finds each one past its deadline and unclaimed.
+	const tty = (await s.admin.query("select task_type from task where business = $1", [w.biz])).rows[0]?.task_type;
+	const ids = Array.from({ length: 10_000 }, () => newId("task"));
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, priority) select unnest($1::text[]), $2, $3, $4, $5, 'P2'", [ids, w.biz, tty, gm, at(t0 + 24 * H)]);
+	await s.control.query("select count(*) from append_events($1, $2, $3, $4, $5, $6::jsonb[])", [w.entity, w.policyId, ids.map(() => newId("event")), ids.map(() => "task.created"), ids.map(() => w.biz), ids.map((task) => JSON.stringify({ task }))]);
+	const timed = async (t: number) => {
+		const start = performance.now();
+		const r = await l.watch(at(t));
+		return { ms: Math.round(performance.now() - start), raised: r.raised };
+	};
+	full = { entity: w.entity, ceo: w.role.ceo!, t0, timed };
+});
+
+test("Perf: every hook set: a watchdog pass finishes in under 10 seconds raising 10,000 task alerts and opening 10,000 follow-ups at once", async () => {
+	const { entity, t0, timed } = full;
+	const first = await timed(t0 + 25 * H);
+	const quiet = await timed(t0 + 26 * H);
+	console.log(`every hook: first pass ${first.ms} ms, ${first.raised.length} alerts raised; quiet pass ${quiet.ms} ms; load average ${load()}`);
+	const count = async (sql: string) => (await s.admin.query(sql, [entity])).rows[0].n;
+	// Each part did its work in the timed pass.
+	assert.equal(first.raised.filter((a) => a.check === "tasks").length, 10_000, "every task's deadline passed");
+	assert.equal(first.raised.filter((a) => a.check === "backups").length, 1, "the failed backup's alert");
+	assert.equal(await count("select count(*)::int as n from followup where entity = $1 and closed_at is null"), 10_001, "a follow-up for each unclaimed task, and the capacity one");
+	assert.ok((await count("select count(*)::int as n from improvement_signal where entity = $1")) >= 10_000, "each raised alert filed");
+	assert.ok((await count("select count(*)::int as n from cycle_run where entity = $1 and loop = 'improvement.weekly_review' and state = 'missed'")) > 0, "the weekly review's cycle is watched");
+	for (const ms of [first.ms, quiet.ms]) assert.ok(ms < 10_000, `${ms} ms`);
+});
+
+test("Perf: every hook set: a watchdog pass finishes in under 10 seconds escalating 10,000 follow-ups at once", async () => {
+	const { entity, ceo, t0, timed } = full;
+	const climbing = await timed(t0 + 74 * H);
+	console.log(`every hook: escalating pass ${climbing.ms} ms; load average ${load()}`);
+	assert.equal((await s.admin.query("select count(*)::int as n from followup where entity = $1 and closed_at is null and acting_role = $2", [entity, ceo])).rows[0].n, 10_001);
+	assert.ok(climbing.ms < 10_000, `${climbing.ms} ms`);
+});
+
+test("G-79: a failed GitLab backup the executor records raises the Platform lead's backups alert, and the next good backup clears it (PR-12h)", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		const record = backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" });
+		const last = () => latestBackup({ pool: executor, entity: w.entity, tool: "gitlab" });
+		assert.equal(await last(), null, "a restarted executor with no backup on record");
+		await record({ at: NOW - 2 * H, ok: true, command: "office-backup-a", trigger: "stop" });
+		assert.deepEqual((await w.l.watch(at(NOW - H))).raised, [], "a good backup raises nothing");
+		await record({ at: NOW - H, ok: false, command: "office-backup-b", trigger: "forced" });
+		const raised = (await w.l.watch(at(NOW))).raised.filter((a) => a.check === "backups");
+		assert.deepEqual(
+			raised.map((a) => [a.key, a.to, a.subject]),
+			[[`backups/gitlab/${at(NOW - H)}`, [{ title: "platform_lead", business: null }], `the gitlab backup office-backup-b failed at ${minute(NOW - H)}`]],
+		);
+		assert.deepEqual((await events(w.entity, "backup.finished")).map((p) => [p.vm, p.trigger, p.ok]), [["vm-gitlab", "stop", true], ["vm-gitlab", "forced", false]]);
+		// Another tool's backup is not this tool's: a restart of the executor reads the gitlab one it recorded last.
+		await backupRecord({ pool: executor, entity: w.entity, tool: "wiki", vm: "vm-wiki" })({ at: NOW - H / 2, ok: true, command: "office-backup-w", trigger: "stop" });
+		assert.deepEqual(await last(), { at: NOW - H, ok: false });
+		// N6: a second failure in a row keeps the one alert open under the first failure's key: no new key, nothing cleared.
+		await record({ at: NOW - H / 4, ok: false, command: "office-backup-b2", trigger: "forced" });
+		const again = await w.l.watch(at(NOW + H / 4));
+		assert.deepEqual([again.raised.filter((a) => a.check === "backups"), again.cleared], [[], []]);
+		await record({ at: NOW + H, ok: true, command: "office-backup-c", trigger: "stop" });
+		const good = await w.l.watch(at(NOW + 2 * H));
+		assert.deepEqual([good.raised.filter((a) => a.check === "backups"), good.cleared], [[], [`backups/gitlab/${at(NOW - H)}`]], "the good backup clears the alert and raises none");
+		// A failure after that good backup starts a new run of failures, keyed by itself.
+		await record({ at: NOW + 3 * H, ok: false, command: "office-backup-d", trigger: "stop" });
+		assert.deepEqual((await w.l.watch(at(NOW + 4 * H))).raised.filter((a) => a.check === "backups").map((a) => a.key), [`backups/gitlab/${at(NOW + 3 * H)}`]);
+	} finally {
+		await close(executor);
+	}
+});
+
+test("G-79: the backups check counts the minutes the runner dispatch found the GitLab VM running since its last good backup, and alerts the Platform lead past 26 hours (PR-12h)", async () => {
+	const w = await world();
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		const record = backupRecord({ pool: executor, entity: w.entity, tool: "gitlab", vm: "vm-gitlab" });
+		const good = NOW - 40 * H;
+		await record({ at: good, ok: true, command: "office-backup-a", trigger: "stop" });
+		// Dispatch runs a minute apart, as the executor records them, each saying whether the VM ran.
+		const runs = (from: number, n: number, running: boolean) =>
+			s.admin.query(
+				`insert into cycle_run (id, loop, planned_at, entity, business, deadline, started_at, state, output, reason, recorded_at)
+				select id, 'runners.dispatch', p, $1, null, p + interval '5 minutes', p, 'completed', $4::jsonb, null, p from unnest($2::text[], $3::timestamptz[]) as x(id, p)`,
+				[w.entity, Array.from({ length: n }, () => newId("cycle_run")), Array.from({ length: n }, (_, i) => at(from + i * 60_000)), JSON.stringify({ started: [], running })],
+			);
+		await runs(NOW - 42 * H, 120, true);
+		await runs(NOW - 30 * H, 26 * 60, true);
+		await runs(NOW - 4 * H, 60, false);
+		const stale = async (t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "backups").map((a) => [a.key, a.to]);
+		assert.deepEqual(await stale(NOW), [], "26 hours of running since the good backup, and the minutes before it do not count");
+		await runs(NOW - 2 * H, 1, true);
+		assert.deepEqual(await stale(NOW), [[`backups/gitlab/stale/${at(good)}`, [{ title: "platform_lead", business: null }]]]);
+		await record({ at: NOW - H, ok: true, command: "office-backup-b", trigger: "idle" });
+		assert.deepEqual((await w.l.watch(at(NOW + H))).cleared, [`backups/gitlab/stale/${at(good)}`]);
+	} finally {
+		await close(executor);
+	}
+});
+
+// PR-12h's cycles on the internal GitLab, each through its executor port, as processor.backfill runs: here with ports
+// that return what the executor's would (packages/executor/infra/runners.ts dispatchPort, version.ts versionCheck).
+const runsOf = async (entity: LegalEntityId, cycle: string) => (await s.admin.query("select planned_at, state, output from cycle_run where entity = $1 and loop = $2 order by planned_at", [entity, cycle])).rows.map((r) => [at(r.planned_at.getTime()), r.state, r.output]);
+
+test("PR-12h: the runner dispatch runs each minute through its port and records what it started once; a minute whose port threw is recorded missed 5 minutes on, to the Platform lead", async () => {
+	const first = zoned("2026-12-10", "09:00", TZ);
+	const w = await world({ "runners.dispatch": at(first) });
+	const started = [{ ok: true, business: w.biz, ci_job: 7, execution: "job-a-exec-a" }];
+	let calls = 0;
+	const dispatch = async () => {
+		calls++;
+		return { started, running: true };
+	};
+	const r = await w.l.dispatchRunners(at(first), at(first + 20_000), dispatch);
+	assert.equal(r.ok && r.state, "completed");
+	assert.deepEqual(await w.l.dispatchRunners(at(first), at(first + 40_000), dispatch), { ok: false, reason: "already_recorded" });
+	assert.equal(calls, 1, "a second call for a recorded minute runs no dispatch");
+	await assert.rejects(
+		w.l.dispatchRunners(at(first + 60_000), at(first + 80_000), async () => Promise.reject(new Error("gitlab unreachable"))),
+		/gitlab unreachable/,
+	);
+	assert.deepEqual((await w.l.watch(at(first + 5 * 60_000))).raised.filter((a) => a.check === "cycles"), [], "the 09:01 run is not due until 09:06");
+	assert.deepEqual((await w.l.watch(at(first + 6 * 60_000))).raised.filter((a) => a.check === "cycles"), [], "a 5-minute outage alerts no one");
+	assert.deepEqual(await runsOf(w.entity, "runners.dispatch"), [
+		[at(first), "completed", { started, running: true }],
+		[at(first + 60_000), "missed", null],
+	]);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => [p.planned_at, p.missed]), [[at(first + 60_000), 1]]);
+	const raised = (await w.l.watch(at(first + 16 * 60_000))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual(
+		raised.map((a) => [a.key, a.to]),
+		[[`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`, [{ title: "platform_lead", business: null }]]],
+		"no run has completed for 15 minutes",
+	);
+	assert.deepEqual((await events(w.entity, "cycle.missed")).map((p) => [p.planned_at, p.missed]), [[at(first + 60_000), 1], [at(first + 11 * 60_000), 11]], "one row per pass for the latest run, with the runs it stands for");
+	// The executor is back: the next run completes and the outage's alert clears.
+	await w.l.dispatchRunners(at(first + 17 * 60_000), at(first + 17 * 60_000 + 20_000), dispatch);
+	assert.deepEqual((await w.l.watch(at(first + 23 * 60_000))).cleared, [`cycles/runners.dispatch/-/outage/${at(first + 60_000)}`]);
+});
+
+test("PR-12h: an executor outage of the every-minute runner dispatch raises one alert, keyed by its start: the Platform lead after 15 minutes, the owner too after 2 hours, and an 8-day outage records one row a pass", async () => {
+	const start = NOW - 20 * 60_000;
+	const short = await world({ "runners.dispatch": at(start) });
+	const cyc = async (w: typeof short, t: number) => (await w.l.watch(at(t))).raised.filter((a) => a.check === "cycles").map((a) => [a.key, a.to.map((x) => x.title)]);
+	assert.deepEqual(await cyc(short, NOW), [[`cycles/runners.dispatch/-/outage/${at(start)}`, ["platform_lead"]]], "20 minutes down reaches the Platform lead only");
+	assert.deepEqual(await cyc(short, NOW + 15 * 60_000), [], "a later pass raises no new key");
+	assert.equal((await events(short.entity, "cycle.missed")).length, 2, "one row a pass");
+	const long = await world({ "runners.dispatch": at(NOW - 8 * 86_400_000) });
+	const t0 = performance.now();
+	assert.deepEqual(await cyc(long, NOW), [[`cycles/runners.dispatch/-/outage/${at(NOW - 8 * 86_400_000)}/owner`, ["platform_lead", "owner"]]]);
+	const took = performance.now() - t0;
+	assert.deepEqual((await events(long.entity, "cycle.missed")).map((p) => p.missed), [8 * 1440 - 4], "one row for the 8 days");
+	assert.deepEqual(await cyc(long, NOW + 15 * 60_000), [], "a later pass raises no new key");
+	assert.ok(took < 10_000, `${took.toFixed(0)} ms`);
+});
+
+// control's task opener over the registry in task-types/, for the version check's upgrade tasks, held by the world's
+// Platform lead.
+async function upgradeTasks(w: Awaited<ReturnType<typeof world>>) {
+	const tasks = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: operating.loop.ladder,
+		briefingCap: operating.loop.briefing_max_tokens,
+		review: async () => ({ reviewer: w.role.ceo!, accepted: true, reason: null }),
+		tz: TZ,
+		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+	});
+	await tasks.sync();
+	return { tasks, lead: w.role.platform_lead! };
+}
+
+test("PR-12h: the version check runs daily through its port and records the upgrades due once; a day whose port threw is recorded missed at 10:00, to the Platform lead", async () => {
+	const tue = zoned("2026-12-08", "00:00", TZ);
+	const wed = zoned("2026-12-09", "00:00", TZ);
+	const w = await world({ "self_hosted.version_check": at(tue) });
+	const up = await upgradeTasks(w);
+	const upgrades = [{ tool: "gitlab", current: "17.3.1", latest: "17.5.2", behind: 2, security: null, due_by: at(tue + 7 * 24 * H) }];
+	let calls = 0;
+	const check = async () => {
+		calls++;
+		return upgrades;
+	};
+	assert.equal(await w.l.checkVersions(at(tue), at(tue + 5 * 60_000), check, up).then((r) => r.ok && r.state), "completed");
+	assert.deepEqual(await w.l.checkVersions(at(tue), at(tue + H), check, up), { ok: false, reason: "already_recorded" });
+	assert.equal(calls, 1);
+	await assert.rejects(w.l.checkVersions(at(wed), at(wed + 5 * 60_000), async () => Promise.reject(new Error("releases unreachable")), up), /releases unreachable/);
+	const raised = (await w.l.watch(at(zoned("2026-12-09", "10:00", TZ)))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual(
+		raised.map((a) => [a.key, a.to, a.subject]),
+		[[`cycles/self_hosted.version_check/-/${at(wed)}`, [{ title: "platform_lead", business: null }], `self_hosted.version_check missed its deadline at ${minute(zoned("2026-12-09", "10:00", TZ))}`]],
+	);
+	const [task] = (await s.admin.query("select id from task where owner_role = $1", [up.lead])).rows.map((r) => String(r.id));
+	assert.deepEqual(await runsOf(w.entity, "self_hosted.version_check"), [
+		[at(tue), "completed", { upgrades, tasks: [task] }],
+		[at(wed), "missed", null],
+	]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [up.lead]);
+});
+
+// SF6: G-79's upgrade task. The check's upgrades open a platform.self_hosted_upgrade task for the Platform lead, one open
+// task per tool and version, due when the upgrade is.
+test("G-79: an upgrade due opens one upgrade task for the Platform lead per version, kept while it is open, and opened again once it closes (PR-12h)", async () => {
+	const day = (d: number) => zoned(`2026-12-${String(8 + d).padStart(2, "0")}`, "00:00", TZ);
+	const w = await world({ "self_hosted.version_check": at(day(0)) });
+	const up = await upgradeTasks(w);
+	const upgrade = (latest: string, due: string) => ({ tool: "gitlab", current: "18.4.3", latest, behind: 2, security: { tag: "v18.5.1-ee", released_at: "2026-11-12T00:00:00.000Z", due_by: due }, due_by: due });
+	const v186 = upgrade("18.6.0", "2026-11-19T00:00:00.000Z");
+	const v187 = { ...upgrade("18.7.0", "2026-12-25T00:00:00.000Z"), security: null };
+	const open = async () =>
+		(
+			await s.admin.query(
+				"select t.id, tt.name as type, t.owner_role, t.input, t.deadline, t.priority from task t join task_type tt on tt.id = t.task_type where t.owner_role = $1 and t.state in ('open', 'claimed', 'waiting') order by t.input ->> 'latest'",
+				[w.role.platform_lead],
+			)
+		).rows.map((t) => [t.type, t.owner_role, t.input, at(t.deadline.getTime()), t.priority]);
+	const checkOn = (d: number, found: UpgradeDue[]) => w.l.checkVersions(at(day(d)), at(day(d) + 5 * 60_000), async () => found, up);
+	assert.equal((await checkOn(0, [v186])).ok, true);
+	const first = [["platform.self_hosted_upgrade", w.role.platform_lead, { tool: "gitlab", current: "18.4.3", latest: "18.6.0", behind: 2, security: "v18.5.1-ee" }, "2026-11-19T00:00:00.000Z", "P1"]];
+	assert.deepEqual(await open(), first);
+	assert.equal((await checkOn(1, [v186])).ok, true);
+	assert.deepEqual(await open(), first, "the next day's check keeps the open task for 18.6.0 and opens no second one");
+	await checkOn(2, [v187]);
+	assert.deepEqual(await open(), [...first, ["platform.self_hosted_upgrade", w.role.platform_lead, { tool: "gitlab", current: "18.4.3", latest: "18.7.0", behind: 2 }, "2026-12-25T00:00:00.000Z", "P1"]]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
+	await checkOn(3, [v187]);
+	assert.equal((await open()).length, 1, "a version whose task closed while it is still due opens a new one");
+	await checkOn(4, []);
+	assert.equal((await open()).length, 1);
+	const outputs = (await runsOf(w.entity, "self_hosted.version_check")).map(([, state, output]) => [state, (output as { tasks: string[] }).tasks.length]);
+	assert.deepEqual(outputs, [["completed", 1], ["completed", 1], ["completed", 1], ["completed", 1], ["completed", 0]]);
+	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
 });
 
 void vectors;

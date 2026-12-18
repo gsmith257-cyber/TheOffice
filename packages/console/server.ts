@@ -22,8 +22,8 @@ import { previewPolicy } from "./preview.ts";
 import { ladderOf, taskTypesPage } from "./tasktypes.ts";
 import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
-import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
-import { boardPage, portfolioPage } from "./board/board.ts";
+import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
+import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts";
 import type { Reads } from "./read.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -44,8 +44,12 @@ export type ConsoleConfig = {
 	// The operating policy, spec/policy/operating.launch.json (G-30). Its sections reach code through config, never from a
 	// policy_version document, which holds only treasury keys. The Staffing page states its Workers share and limits, and
 	// the board reads its accountability section.
-	operating: { accountability: AtRiskPolicy };
+	operating: { accountability: BoardPolicy };
+	// The control plane's time zone, an IANA name: the month whose follow-up record the board shows, as G-63 counts it.
+	tz: string;
 	now?: () => Instant;
+	// The owner's transcript reads, through control (PR-09c). Without it the console reads no transcript.
+	transcripts?: TranscriptPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -195,6 +199,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Staffing", staffingPage(await cfg.reads.staffing(at), staffingPolicy));
 				case "/ventures":
 					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
+				case "/audit":
+					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -213,9 +219,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return send(200, "application/json", JSON.stringify({ cursor: formatCursor(o.cursor), regions, handoffs: after(o.handoffs, since).map(liveHandoff) }));
 				}
 			}
+			// The read-only API's metrics for a venture: the registry's read the board shows (G-44).
+			const api = /^\/api\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})\/metrics$/.exec(path)?.[1];
+			const metrics = api ? await cfg.reads.metrics(api, at) : null;
+			if (metrics) return send(200, "application/json", JSON.stringify({ business: api, at, metrics }));
 			// A venture's board, only for a business of the signed-in entity.
 			const venture = /^\/ventures\/(biz_[0-9A-HJKMNP-TV-Z]{26})$/.exec(path)?.[1];
-			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability) : null;
+			const board = venture ? await cfg.reads.board(venture, at, cfg.operating.accountability, cfg.tz) : null;
 			if (board) return show(board.name, boardPage(board, url.searchParams.get("view") === "table" ? "table" : "board"));
 			return send(404, "text/plain", "not found");
 		}
@@ -226,6 +236,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 		const at = now();
 		const by = session.public;
 		switch (path) {
+			case "/audit/transcript": {
+				// The text goes only into this response, never a URL or a later page, and only after control recorded the read.
+				if (!cfg.transcripts) return send(404, "text/plain", "not found");
+				const run = f.get("run") ?? "";
+				const r = await cfg.transcripts.read(by, run, f.get("reason") ?? "");
+				return r.ok ? show("Transcript", transcriptPage(run, r.text)) : back("/audit", r, "");
+			}
 			case "/signout":
 				sessions.delete(sid);
 				return redirect("/", { "set-cookie": cookie("office_session", "x", 0) });

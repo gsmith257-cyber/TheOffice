@@ -19,6 +19,7 @@
 | `perf.ts` | the Perf item: overhead per tool call |
 | `scheduler/schedule.ts` | PR-12b's scheduler round: the queue by priority class and deadline, each item placed by `usage.ts`, P3 only late in an account's week |
 | `scheduler/perf.ts` | PR-12b's Perf item: usage per accepted GM daily review with and without the briefing cap, on the fake CLI's stated usage model |
+| `simulation/` | PR-15c's simulation runner: each research simulation in a sandbox with no network and no file writes, under its CPU cap. See its [README](simulation/README.md). |
 
 ## One run
 

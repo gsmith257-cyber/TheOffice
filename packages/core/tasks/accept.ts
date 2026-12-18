@@ -37,6 +37,33 @@ export const CHECKS: Record<string, Check> = {
 		if (!o.failed_before || !o.passed_after) return "the regression test must fail before the fix and pass after it";
 		return o.ci === "green" ? null : `CI on the pull request is ${o.ci}, not green`;
 	},
+	// A self-hosted tool's upgrade plan upgrades the task's tool to the latest release the version check found, takes a
+	// backup first and rolls back by restoring it (docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools).
+	"self_hosted.upgrade": (input, output) => {
+		const i = input as { tool: string; latest: string };
+		const o = output as { tool: string; version: string; backup_first: boolean; restore_rollback: boolean };
+		if (o.tool !== i.tool) return `the plan upgrades ${o.tool}, and the task is ${i.tool}'s`;
+		if (o.version !== i.latest) return `the plan upgrades to ${o.version}, and the latest release is ${i.latest}`;
+		return o.backup_first && o.restore_rollback ? null : "the plan must take a backup first and name the restore as its rollback";
+	},
+	// A subscription review's note is about the task's subscription. A renewal review is answered only by its role's
+	// decision, never by a note: control opens it as the subscription becomes renewal_due and cancels it in the
+	// transaction of the decision, the notice deadline's included, so it is open exactly while the subscription waits for
+	// that decision, and this check refuses its every note (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses).
+	"subscription.review": (input, output) => {
+		const i = input as { subscription: string; reason: string };
+		const o = output as { subscription: string };
+		if (o.subscription !== i.subscription) return `the note is about ${o.subscription}, and the task reviews ${i.subscription}`;
+		return i.reason === "renewal" ? "a renewal review is answered by its role's decision, not by a note" : null;
+	},
+	// A simulation report is on the task's idea and model record, and its rerun is another run than its base run
+	// (docs/spec/10-research-and-ventures.md#the-research-team). control checks the runs themselves when it is filed.
+	"research.simulation_report": (input, output) => {
+		const i = input as { idea: string; model: string };
+		const o = output as { idea: string; model: string; base_run: string; rerun: string };
+		if (o.idea !== i.idea || o.model !== i.model) return `the report is on ${o.idea} and ${o.model}, and the task names ${i.idea} and ${i.model}`;
+		return o.rerun === o.base_run ? "the rerun names the base run itself" : null;
+	},
 };
 
 export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {

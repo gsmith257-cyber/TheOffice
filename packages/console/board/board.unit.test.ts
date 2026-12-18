@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { METRICS } from "../../core/metrics/registry.ts";
 import { board } from "../static/board.js";
+import { type Board, boardPage, type KeyResultView } from "./board.ts";
 
 type Handler = (e: { key: string; target?: Card; preventDefault(): void }) => void;
 class Card {
@@ -72,4 +74,40 @@ test("Board: a task type in the tasks-in-flight table wraps at every width, so o
 	const css = readFileSync(new URL("../static/console.css", import.meta.url), "utf8");
 	const wide = css.replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
 	assert.match(wide, /table\.inflight (th \+ )?td[^{]*\{[^}]*overflow-wrap: anywhere/);
+});
+
+// An objective's statement and its recovery plan's cause and steps are agent-written, and can hold a long unbroken token
+// such as a path or a URL. One 136-character statement set the board 1,482 px wide at 1280 and 1,234 px at 390.
+test("Board: an objective's statement and its recovery plan wrap at every width, so one long token cannot widen the board", () => {
+	const css = readFileSync(new URL("../static/console.css", import.meta.url), "utf8");
+	const wide = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/@media[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, "");
+	const wraps = (selector: string) =>
+		[...wide.matchAll(/([^{}]+)\{([^}]*)\}/g)].some((m) => m[1]!.split(",").some((s) => s.trim() === selector) && /overflow-wrap: anywhere/.test(m[2]!));
+	assert.deepEqual(
+		[".objective-head h3", ".plan"].filter((s) => !wraps(s)),
+		[],
+	);
+});
+
+// A metric's name does not tell its unit: loop.rejected_results is a count, and a key result may name it. Each unit's
+// figures for 123456, 2500 and 98765 are written out here, not taken from the board's formatters.
+const FIGURES = { count: ["123,456", "2,500", "98,765"], cents: ["$1,234.56", "$25.00", "$987.65"], bps: ["1234.56%", "25.00%", "987.65%"] } as const;
+test("Board: every metric of the registry shows in its own unit, in the metrics table and on a key result", () => {
+	const at = "2026-12-01T00:00:00.000Z";
+	const deadline = "2027-03-01T00:00:00.000Z";
+	const kr = (metric: string): KeyResultView => ({ id: `kr_${metric}`, metric, baseline: 2500, target: 98765, deadline, value: 123456, asOf: at, progress: 0, share: 0, pace: 0, atRisk: false, stale: false, plan: null });
+	const b: Board = {
+		id: "biz_a", name: "Venture A", stage: "operating", at, checkoutHeld: false,
+		metrics: METRICS.map((m) => ({ metric: m.name, value: 123456, as_of: at, source: m.source })),
+		objectives: [{ id: "obj_a", level: "venture", statement: "Grow", state: "active", deadline, krs: METRICS.map((m) => kr(m.name)) }],
+		tickets: [], done: { closed: 0, duplicate: 0, wont_fix: 0 }, tasks: [], holds: [], followups: [], month: "2026-12", managers: [], lapseLimit: 3,
+	};
+	const page = boardPage(b, "board").html;
+	const krs = page.split('<li class="kr').slice(1);
+	assert.equal(krs.length, METRICS.length);
+	for (const [i, m] of METRICS.entries()) {
+		const [value, baseline, target] = FIGURES[m.unit];
+		assert.ok(page.includes(`data-metric="${m.name}">${value}</data>`), `${m.name} in the metrics table shows as ${m.unit}`);
+		assert.ok(krs[i]!.includes(`${value} as of`) && krs[i]!.includes(`from ${baseline} to ${target} by`), `${m.name} on a key result shows as ${m.unit}`);
+	}
 });

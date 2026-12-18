@@ -1,0 +1,82 @@
+{
+	"name": "research.evidence_pack",
+	"role": "worker",
+	"skill": "market-researcher",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "fast",
+	"budget": { "calls": 60, "tokens": 300000, "usage_bps": 60 },
+	"tools": ["query", "report", "propose_claim", "submit", "consult"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"idea": { "type": "string", "pattern": "^idea_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["idea"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "research.evidence_pack",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"idea": { "type": "string", "pattern": "^idea_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+				"questions": {
+					"type": "object",
+					"description": "claim ids under each Screen question",
+					"properties": {
+						"buyer": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"substitute": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"purchase_trigger": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"channel": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"delivery": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"dependencies": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"prices": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+						"complaints": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } }
+					},
+					"required": ["buyer", "substitute", "purchase_trigger", "channel", "delivery", "dependencies", "prices", "complaints"],
+					"additionalProperties": false
+				},
+				"launch_constraints": {
+					"type": "object",
+					"description": "the charter's check: whether the idea passes, the excluded category it falls in or none, and why",
+					"properties": {
+						"passes": { "type": "boolean", "x-data-class": "business_internal" },
+						"excluded_category": {
+							"type": "string",
+							"enum": ["none", "regulated_financial_services", "health", "legal_services", "gambling", "adult_content", "firearms", "crypto_assets", "lending", "employment", "political_content", "children"],
+							"x-data-class": "business_internal",
+							"x-money": false
+						},
+						"notes": { "type": "string", "maxLength": 2000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
+					},
+					"required": ["passes", "excluded_category", "notes"],
+					"additionalProperties": false
+				},
+				"owner_minutes_per_month": { "type": "integer", "minimum": 0, "maximum": 100000, "description": "the estimated owner touches, in minutes", "x-data-class": "business_internal", "x-money": false },
+				"owner_minutes_basis": { "type": "string", "maxLength": 2000, "pattern": "\\S", "description": "the steps only the owner can do", "x-data-class": "business_internal", "x-money": false },
+				"operability": {
+					"type": "object",
+					"description": "each line of the agent-operability test: yes or no with evidence, or open",
+					"properties": {
+						"recurring_operations": { "type": "object", "properties": { "answer": { "type": "string", "enum": ["yes", "no", "open"], "x-data-class": "business_internal", "x-money": false }, "evidence": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } } }, "required": ["answer", "evidence"], "additionalProperties": false },
+						"no_person": { "type": "object", "properties": { "answer": { "type": "string", "enum": ["yes", "no", "open"], "x-data-class": "business_internal", "x-money": false }, "evidence": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } } }, "required": ["answer", "evidence"], "additionalProperties": false },
+						"partners_api": { "type": "object", "properties": { "answer": { "type": "string", "enum": ["yes", "no", "open"], "x-data-class": "business_internal", "x-money": false }, "evidence": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } } }, "required": ["answer", "evidence"], "additionalProperties": false },
+						"stack_path": { "type": "object", "properties": { "answer": { "type": "string", "enum": ["yes", "no", "open"], "x-data-class": "business_internal", "x-money": false }, "evidence": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } } }, "required": ["answer", "evidence"], "additionalProperties": false },
+						"obligations_priced": { "type": "object", "properties": { "answer": { "type": "string", "enum": ["yes", "no", "open"], "x-data-class": "business_internal", "x-money": false }, "evidence": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } } }, "required": ["answer", "evidence"], "additionalProperties": false },
+						"compliance_path": { "type": "object", "properties": { "answer": { "type": "string", "enum": ["yes", "no", "open"], "x-data-class": "business_internal", "x-money": false }, "evidence": { "type": "array", "maxItems": 20, "items": { "type": "string", "pattern": "^clm_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } } }, "required": ["answer", "evidence"], "additionalProperties": false }
+					},
+					"required": ["recurring_operations", "no_person", "partners_api", "stack_path", "obligations_priced", "compliance_path"],
+					"additionalProperties": false
+				},
+				"open_questions": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 1000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false } }
+			},
+			"required": ["idea", "questions", "launch_constraints", "owner_minutes_per_month", "owner_minutes_basis", "operability", "open_questions"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "research/evidence_pack.eval.json",
+	"playbook": "research/evidence_pack.md"
+}

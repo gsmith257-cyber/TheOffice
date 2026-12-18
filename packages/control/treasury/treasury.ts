@@ -198,17 +198,27 @@ const requested = (r: Pick<Request, "category" | "ceilings" | "approver" | "busi
 const settled = (id: string, reservation: string, amount: number, at: Instant): Of<"reservation.settled"> => ({ type: "reservation.settled", id: key(id), reservation: key(reservation), amount, at });
 const businessOf = async (q: Query, reservation: string): Promise<string | null> => (await q.query("select business from reservation where id = $1", [reservation])).rows[0]?.business ?? null;
 const openMonth = async (c: Query, subscription: string) => (await c.query("select * from reservation where subscription = $1 and state = 'open' order by month limit 1", [subscription])).rows[0];
+// A subscription month's day, in SQL: its first reservation's day plus a month for each later month. A month on or past
+// a cancelled subscription's end (`ends_on`, docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses) is not
+// owed: treasury reserves none, and provisioning's daily review releases any held from before the cancellation.
+export const monthDay = (subscription: string, month: string) => `(select min(o.requested_at) from reservation o where o.subscription = ${subscription})::date + make_interval(months => ${month} - 1)`;
+// The last month subscription `s` owes, in SQL: the count of months whose day falls before its end, which is a cancelled
+// subscription's `ends_on` and otherwise its current term's renewal date, or its minimum term while it has neither.
+const TERM_END = `coalesce((select (extract(year from a) * 12 + extract(month from a))::int + (extract(day from a) > 0)::int
+	from age(coalesce(s.ends_on, s.renews_on), ${monthDay("s.id", "1")}) a), s.min_term_months)`;
+// The last month treasury keeps reserved for subscription `s` (docs/spec/05-treasury.md#recurring-costs): its last settled
+// month plus the horizon, or the end of its current term, whichever is later, and a cancelled one's end, no further.
+const reservesThrough = (settled: string, horizon: string) => `case when s.ends_on is null then greatest(${settled} + ${horizon}, ${TERM_END}) else ${TERM_END} end`;
 
 async function settleWith(q: Query, run: Run, r: Settle): Promise<Recorded> {
 	const e = settled(r.key, r.reservation, r.amount, r.at);
 	return run(e, await businessOf(q, r.reservation), {}, async (tx) => tx.step({ event: e }));
 }
 
-// A posted charge settles the subscription's first open month and reserves forward, so max(horizon, term) months
-// stay reserved. Its head, subscription.renewed, names the subscription and not a month, so the month is picked
-// under the lock and two charges posted together settle two months. A forward month the core rejects leaves the
-// settlement in place, records treasury.rejected, ends the renewal and comes back as `renewal`. renewWith reserves
-// it once the blocker clears.
+// A posted charge settles the subscription's first open month and reserves forward through reservesThrough. Its head,
+// subscription.renewed, names the subscription and not a month, so the month is picked under the lock and two charges
+// posted together settle two months. A forward month the core rejects leaves the settlement in place, records
+// treasury.rejected, ends the renewal and comes back as `renewal`. renewWith reserves it once the blocker clears.
 async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { renewal: Outcome | null }> {
 	const sub = (await q.query("select * from subscription where id = $1", [r.subscription])).rows[0];
 	const head: Head = { type: "subscription.renewed", id: r.key, subscription: r.subscription, amount: r.amount, at: r.at };
@@ -222,7 +232,7 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 		const tags = (m: number) => ({ action_request: month.action_request, subscription: r.subscription, month: m });
 		tx.then.push([e, month.business, tags(month.month)]);
 		const last = n((await tx.c.query("select max(month) from reservation where subscription = $1", [r.subscription])).rows[0].max);
-		const through = Math.max(month.month + tx.policy.forecast_horizon_months, sub.min_term_months);
+		const through = n((await tx.c.query(`select ${reservesThrough("$2::int", "$3::int")} as through from subscription s where s.id = $1`, [r.subscription, month.month, tx.policy.forecast_horizon_months])).rows[0].through);
 		const base = { ...toReservation(month), business: month.business, ceilings: month.ceilings, at: r.at };
 		for (let m = last + 1; m <= through && !renewal; m++) {
 			const next = { event: requested(base, newId("reservation"), n(sub.monthly_cents), `${r.key}/${m}`), meta: { actionRequest: month.action_request, subscription: r.subscription, month: m } };
@@ -237,22 +247,22 @@ async function chargeWith(q: Query, run: Run, r: Charge): Promise<Recorded & { r
 	return { ...recorded, renewal };
 }
 
-// The forward months a charge could not reserve. Each subscription of the entity reserves through
-// max(its last settled month + horizon, its term), one input per missing month, keyed by the trigger, the
-// subscription and the month, so a trigger reserves a month once. A month the core rejects records treasury.rejected.
-// A subscription whose latest month was released is stopped and gets no month. It takes the chain heads first, so
-// what it reads holds until the caller's transaction commits.
-async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trigger: string, at: Instant): Promise<void> {
+// The forward months a charge could not reserve, and a new term's months. Each subscription of the entity, or only
+// `only`, reserves through reservesThrough, one input per missing month, keyed by the trigger, the subscription and
+// the month, so a trigger reserves a month once. A month the core rejects records treasury.rejected. A subscription
+// whose latest month was released is stopped and gets no month. It takes the chain heads first, so what it reads holds
+// until the caller's transaction commits.
+async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trigger: string, at: Instant, only: SubscriptionId | null = null): Promise<void> {
 	await c.query("select lock_chain_heads()");
 	const { policy } = await loadPolicy(c, entity);
 	// Each short subscription with its latest month, which the missing months copy.
 	const short = await c.query(
 		`select l.*, s.monthly_cents, m.through from subscription s left join business b on b.id = s.business
-		cross join lateral (select greatest(coalesce(max(r.month) filter (where r.state = 'settled'), 0) + $2, s.min_term_months) as through
+		cross join lateral (select ${reservesThrough("coalesce(max(r.month) filter (where r.state = 'settled'), 0)", "$2")} as through
 			from reservation r where r.subscription = s.id) m
 		cross join lateral (select * from reservation r where r.subscription = s.id order by r.month desc limit 1) l
-		where coalesce(s.entity, b.entity) = $1 and l.state <> 'released' and l.month < m.through order by s.id collate "C"`,
-		[entity, policy.forecast_horizon_months],
+		where coalesce(s.entity, b.entity) = $1 and ($3::text is null or s.id = $3) and l.state <> 'released' and l.month < m.through order by s.id collate "C"`,
+		[entity, policy.forecast_horizon_months, only],
 	);
 	for (const latest of short.rows) {
 		const base = { ...toReservation(latest), business: latest.business, ceilings: latest.ceilings, at };
@@ -265,15 +275,15 @@ async function renewWith(c: pg.ClientBase, run: Run, entity: LegalEntityId, trig
 }
 
 // Bank-feed, suspense and settlement inputs inside the caller's open transaction on c, so they commit or roll back
-// with the caller's own writes, and their events name actor. Each takes the chain heads first, as every treasury
-// transaction does, so the caller must not hold a row it locked before the heads.
-export function within(c: pg.ClientBase, entity: LegalEntityId, actor: RoleId) {
+// with the caller's own writes, and their events name actor, or control itself when it is null. Each takes the chain
+// heads first, as every treasury transaction does, so the caller must not hold a row it locked before the heads.
+export function within(c: pg.ClientBase, entity: LegalEntityId, actor: RoleId | null) {
 	const run: Run = async (input, business, extra, body) => transact(c, NESTED, entity, await loadPolicy(c, entity), input, business, extra, body, actor);
 	return {
 		post: (e: Input) => run(e as Event, null, {}, async (tx) => tx.step({ event: e })),
 		settle: (r: Settle) => settleWith(c, run, r),
 		charge: (r: Charge) => chargeWith(c, run, r),
-		renew: (trigger: string, at: Instant) => renewWith(c, run, entity, trigger, at),
+		renew: (trigger: string, at: Instant, only: SubscriptionId | null = null) => renewWith(c, run, entity, trigger, at, only),
 	};
 }
 
@@ -526,11 +536,12 @@ export function treasury(pool: pg.Pool, entity: LegalEntityId) {
 
 	// A capability an executor claimed keeps its reservation, since that provider call may still land (G-16). So does an
 	// infra change's once its plan has a change attempt: that call may still land, or its resource changed. The
-	// executor's claim and infra's attempt take the chain heads first too.
+	// executor's claim and infra's attempt take the chain heads first too. An attempt the check at the call withdrew never
+	// went (PR-12h), so it keeps nothing.
 	async function claimedIn(tx: Tx, reservation: string): Promise<Kept | null> {
 		if ((await tx.c.query("select from capability k join reservation r on r.action_request = k.action_request where r.id = $1 and k.claimed_at is not null", [reservation])).rowCount) return "capability_claimed";
 		const attempted = await tx.c.query(
-			"select from reservation r join action_request q on q.id = r.action_request join change_attempt a on a.plan = q.action ->> 'plan' where r.id = $1 and q.action ->> 'kind' = 'infra.change'",
+			"select from reservation r join action_request q on q.id = r.action_request join change_attempt a on a.plan = q.action ->> 'plan' where r.id = $1 and q.action ->> 'kind' = 'infra.change' and a.withdrawn_at is null",
 			[reservation],
 		);
 		return attempted.rowCount ? "change_attempted" : null;

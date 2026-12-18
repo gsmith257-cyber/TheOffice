@@ -174,10 +174,12 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-staffing-mutant-"));
-	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
-	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+	// audit: the console's harness reads transcripts through packages/audit since PR-09c.
+	for (const p of ["core", "db", "control", "runner", "console", "audit"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	// Every package the copy holds, so a package added above gets its node_modules too.
+	for (const p of ["", "control"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
 		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	cpSync(join(repo, "spec"), join(dir, "spec"), { recursive: true });
 	cpSync(join(repo, "docs/spec"), join(dir, "docs/spec"), { recursive: true });

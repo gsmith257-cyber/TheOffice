@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import { newId } from "../../core/ids.ts";
+import { metricNamed } from "../../core/metrics/registry.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
@@ -34,6 +35,11 @@ before(async () => {
 		[w.owner, w.ceo, w.director, w.gm, w.gmB, w.gmFar, w.qa, w.qa2, w.dev, w.a, w.b, w.far],
 	);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live'), ($3, $4, 'stripe', 'live')", [w.con, w.a, w.conB, w.b]);
+	// The director's staffing pool holds venture a, so the director supervises a's GM (C-1). Venture b is in no pool.
+	const route = `pool-${w.director.slice(-10).toLowerCase()}`;
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'codex', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, director, amount_bps, set_by, set_at) values ($1, $2, 'director', $3, 0, $4, now())", [w.entity, route, w.director, w.ceo]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, pool, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, $4, 0, $5, now())", [w.entity, route, w.a, w.director, w.ceo]);
 	tasks = taskControl({
 		pool: s.control,
 		registry: loadTaskTypes(),
@@ -45,8 +51,8 @@ before(async () => {
 	});
 	await tasks.sync();
 	d = delivery({ pool: s.control, tasks, policy: operating });
-	assert.deepEqual(await d.registerMetric({ name: "paying_customers", description: "Customers with a paid order in the period" }), { ok: true });
-	assert.deepEqual(await d.registerMetric({ name: "refund_rate_bps", description: "Refunds as a share of orders" }), { ok: true });
+	assert.deepEqual(await d.registerMetric({ name: "venture.orders" }), { ok: true });
+	assert.deepEqual(await d.registerMetric({ name: "venture.refund_rate_bps" }), { ok: true });
 });
 after(async () => {
 	await close(executor);
@@ -58,6 +64,14 @@ function ok<T>(r: T | { ok: false; reason: string; message: string }): T {
 	return r as T;
 }
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+// Paid orders the processor reported, a minute apart and ending before a time: the records a reading is computed from.
+let charges = 0;
+async function sales(business: string, connector: string, n: number, before: string): Promise<void> {
+	for (let i = 1; i <= n; i++) {
+		const id = ++charges;
+		await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, 4900, $6)", [connector, `evt_d${id}`, w.entity, business, `ch_d${id}`, new Date(Date.parse(before) - i * 60_000).toISOString()]);
+	}
+}
 // The SQLSTATE a statement fails with, or "ok".
 async function sql(q: pg.Pool, text: string, values: unknown[] = []): Promise<string> {
 	try {
@@ -67,7 +81,7 @@ async function sql(q: pg.Pool, text: string, values: unknown[] = []): Promise<st
 		return (e as { code: string }).code;
 	}
 }
-const kr = (x: Record<string, unknown> = {}) => ({ metric: "paying_customers", baseline: 12, target: 40, deadline: "2026-02-01T00:00:00.000Z", ...x });
+const kr = (x: Record<string, unknown> = {}) => ({ metric: "venture.orders", baseline: 12, target: 40, deadline: "2026-02-01T00:00:00.000Z", ...x });
 const venture = (x: Record<string, unknown> = {}) => ({
 	entity: w.entity, by: w.gm, level: "venture" as const, department: null, business: w.a, parent: null, statement: "Reach 40 paying customers",
 	deadline: "2026-02-01T00:00:00.000Z", key_results: [kr()], at: "2026-01-01T00:00:00.000Z", ...x,
@@ -95,6 +109,17 @@ async function restored(business: string, connector: string): Promise<string> {
 	}
 }
 
+test("G-44: only a metric of the registry is registered or read, and a name the registry lacks is refused", async () => {
+	assert.equal(reason(await d.registerMetric({ name: "paying_customers" })), "unregistered_metric");
+	// A row by a name the registry lacks, as the by-name registerMetric once wrote, takes no reading.
+	await s.admin.query("insert into metric (name, description) values ('paying_customers', 'by name')");
+	assert.equal(reason(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", as_of: "2026-01-20T00:00:00.000Z" })), "unregistered_metric");
+	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where metric = 'paying_customers'")).rows[0].n, 0);
+	// Nor does a key result name it: propose takes the registry's names only.
+	assert.equal(reason(await d.propose(venture({ key_results: [kr({ metric: "paying_customers" })] }))), "unregistered_metric");
+	assert.equal((await s.admin.query("select description from metric where name = 'venture.orders'")).rows[0].description, metricNamed("venture.orders")!.definition);
+});
+
 test("G-53: a key result without a registered metric, a numeric target or a deadline is refused", async () => {
 	assert.equal(reason(await d.propose(venture({ key_results: [kr({ metric: "vibes" })] }))), "unregistered_metric");
 	assert.equal(reason(await d.propose(venture({ key_results: [kr({ target: "40" })] }))), "no_numeric_target");
@@ -108,12 +133,12 @@ test("G-53: a key result without a registered metric, a numeric target or a dead
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'objective.transitioned' and payload ->> 'objective' = $1", [o.objective])).rows[0].n, 1);
 	// The database refuses the same key results when a caller skips control.
 	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'vibes', 12, 40, '2026-02-01Z')", [newId("key_result"), o.objective]), "23503");
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'paying_customers', 12, null, '2026-02-01Z')", [newId("key_result"), o.objective]), "23502");
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'paying_customers', 12, 40, null)", [newId("key_result"), o.objective]), "23502");
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'paying_customers', 12, 12, '2026-02-01Z')", [newId("key_result"), o.objective]), "23514");
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'paying_customers', 12, 40, '2026-02-02Z')", [newId("key_result"), o.objective]), "23514");
-	for (const _ of [1, 2]) assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), o.objective]), "ok");
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), o.objective]), "23514");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.orders', 12, null, '2026-02-01Z')", [newId("key_result"), o.objective]), "23502");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.orders', 12, 40, null)", [newId("key_result"), o.objective]), "23502");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.orders', 12, 12, '2026-02-01Z')", [newId("key_result"), o.objective]), "23514");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.orders', 12, 40, '2026-02-02Z')", [newId("key_result"), o.objective]), "23514");
+	for (const _ of [1, 2]) assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), o.objective]), "ok");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), o.objective]), "23514");
 	// An objective's deadline is no later than its parent's, through control and in the database.
 	const company = ok(await d.propose({ ...venture(), by: w.ceo, level: "company", business: null, deadline: "2026-01-20T00:00:00.000Z", key_results: [kr({ deadline: "2026-01-20T00:00:00.000Z" })] }));
 	assert.equal(reason(await d.propose(venture({ parent: company.objective }))), "after_parent");
@@ -131,6 +156,19 @@ test("G-53: a key result without a registered metric, a numeric target or a dead
 	);
 });
 
+test("C-1: a venture objective is approved by the director whose staffing pool holds the venture, and by the CEO for a venture in no pool", async () => {
+	// A director role on venture b, as directors were named before C-1, supervises nothing: no pool holds b.
+	const named = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'director')", [named, w.b]);
+	const inPool = ok(await d.propose(venture({ statement: "Reach 50 paying customers" })));
+	const noPool = ok(await d.propose(venture({ business: w.b, by: w.gmB, statement: "Reach 30 paying customers" })));
+	const approve = (objective: string, by: string) => d.approve({ entity: w.entity, objective, by, at: "2026-01-02T00:00:00.000Z" });
+	assert.deepEqual([reason(await approve(inPool.objective, w.ceo)), reason(await approve(inPool.objective, named))], ["not_approver", "not_approver"]);
+	ok(await approve(inPool.objective, w.director));
+	assert.deepEqual([reason(await approve(noPool.objective, named)), reason(await approve(noPool.objective, w.director))], ["not_approver", "not_approver"]);
+	ok(await approve(noPool.objective, w.ceo));
+});
+
 test("G-53: an objective cannot be marked achieved by hand: control decides it from the metric at the deadline", async () => {
 	const o = ok(await d.propose(venture()));
 	assert.equal(reason(await d.approve({ entity: w.entity, objective: o.objective, by: w.dev, at: "2026-01-02T00:00:00.000Z" })), "not_approver");
@@ -139,13 +177,15 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	ok(await d.approve({ entity: w.entity, objective: o.objective, by: w.director, at: "2026-01-02T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-01-20T00:00:00.000Z" })), "before_deadline");
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
-	// A reading older than accountability.kr_data_max_age_days before the deadline decides nothing, even one that meets
-	// the target. Only control checks the age: the database checks the verdict, not the data's age (16).
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 45, as_of: "2026-01-20T00:00:00.000Z" }));
+	// A reading older than accountability.kr_data_max_age_days before the deadline decides nothing. Only control checks
+	// the age: the database checks the verdict, not the data's age (16). control computes each reading from the
+	// registry's records, here 30 paid orders before 15 January, and takes no value from its caller (G-44).
+	await sales(w.a, w.con, 30, "2026-01-15T00:00:00.000Z");
+	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-01-20T00:00:00.000Z" }));
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: o.objective, at: "2026-02-02T00:00:00.000Z" })), "no_data");
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 30, as_of: "2026-01-31T00:00:00.000Z" }));
+	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-01-31T00:00:00.000Z" })), { ok: true, value: 30 });
 	// A reading's business belongs to its entity, by direct SQL too (v1's probe F).
-	assert.equal(await sql(s.control, "insert into metric_reading (metric, entity, business, value, as_of) values ('paying_customers', $1, $2, 1, now())", [w.other, w.a]), "23503");
+	assert.equal(await sql(s.control, "insert into metric_reading (metric, entity, business, value, as_of) values ('venture.orders', $1, $2, 1, now())", [w.other, w.a]), "23503");
 	// The metric misses the target, so neither control's role nor anyone else's update makes it achieved.
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [o.objective]), "23514");
 	assert.equal(await sql(s.control, "update objective set state = 'dropped', decided_at = now() where id = $1", [o.objective]), "23514");
@@ -159,19 +199,21 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	const b = ok(await d.propose(venture({ by: w.gmB, business: w.b })));
 	ok(await d.approve({ entity: w.entity, objective: b.objective, by: w.ceo, at: "2026-01-02T00:00:00.000Z" }));
 	// Key results are set while the objective is a draft: an active one takes no more, by direct SQL either.
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), b.objective]), "23514");
-	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "paying_customers", value: 41, as_of: "2026-01-30T00:00:00.000Z" }));
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.refund_rate_bps', 300, 100, '2026-02-01Z')", [newId("key_result"), b.objective]), "23514");
+	await sales(w.b, w.conB, 41, "2026-01-25T00:00:00.000Z");
+	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "venture.orders", as_of: "2026-01-30T00:00:00.000Z" }));
 	assert.equal(await sql(s.control, "update objective set state = 'missed', decided_at = now() where id = $1", [b.objective]), "23514");
 	assert.deepEqual(ok(await d.decide({ entity: w.entity, objective: b.objective, at: "2026-02-01T00:00:00.000Z" })), { ok: true, state: "achieved" });
-	// A falling target is met at or below it: refunds from 300 bps to 100 are achieved at 90.
-	const fall = ok(await d.propose(venture({ by: w.gmB, business: w.b, statement: "Cut refunds to 1%", key_results: [kr({ metric: "refund_rate_bps", baseline: 300, target: 100 })] })));
+	// A falling target is met at or below it: refunds from 300 bps to 100 are achieved at 0, with none of its 41 orders refunded.
+	const fall = ok(await d.propose(venture({ by: w.gmB, business: w.b, statement: "Cut refunds to 1%", key_results: [kr({ metric: "venture.refund_rate_bps", baseline: 300, target: 100 })] })));
 	ok(await d.approve({ entity: w.entity, objective: fall.objective, by: w.ceo, at: "2026-01-02T00:00:00.000Z" }));
-	ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "refund_rate_bps", value: 90, as_of: "2026-01-30T00:00:00.000Z" }));
+	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.b, metric: "venture.refund_rate_bps", as_of: "2026-01-30T00:00:00.000Z" })), { ok: true, value: 0 });
 	assert.deepEqual(ok(await d.decide({ entity: w.entity, objective: fall.objective, at: "2026-02-01T00:00:00.000Z" })), { ok: true, state: "achieved" });
 	// Its reading already meets the target, so only the deadline refuses a decision, through control and in the database.
 	const future = ok(await d.propose(venture({ deadline: "2099-01-01T00:00:00.000Z", key_results: [kr({ deadline: "2099-01-01T00:00:00.000Z" })] })));
 	ok(await d.approve({ entity: w.entity, objective: future.objective, by: w.director, at: "2026-01-02T00:00:00.000Z" }));
-	ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "paying_customers", value: 99, as_of: "2026-02-15T00:00:00.000Z" }));
+	await sales(w.a, w.con, 10, "2026-02-10T00:00:00.000Z");
+	assert.deepEqual(ok(await d.recordReading({ entity: w.entity, business: w.a, metric: "venture.orders", as_of: "2026-02-15T00:00:00.000Z" })), { ok: true, value: 40 });
 	assert.equal((await s.admin.query("select objective_verdict($1) as v", [future.objective])).rows[0].v, "achieved");
 	assert.equal(reason(await d.decide({ entity: w.entity, objective: future.objective, at: "2026-02-16T00:00:00.000Z" })), "before_deadline");
 	assert.equal(await sql(s.control, "update objective set state = 'achieved', decided_at = now() where id = $1", [future.objective]), "23514");
@@ -181,7 +223,7 @@ test("G-53: an objective cannot be marked achieved by hand: control decides it f
 	assert.equal(await sql(s.control, "insert into objective (id, entity, business, level, statement, owner_role, deadline) values ($1, $2, $3, 'venture', 'x', $4, '2026-03-01Z')", [bare, w.entity, w.a, w.gm]), "ok");
 	const activate = () => sql(s.control, "update objective set state = 'active', approved_by = $2, started_at = now() where id = $1", [bare, w.director]);
 	assert.equal(await activate(), "23514");
-	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'paying_customers', 12, 40, '2026-03-01Z')", [newId("key_result"), bare]), "ok");
+	assert.equal(await sql(s.control, "insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'venture.orders', 12, 40, '2026-03-01Z')", [newId("key_result"), bare]), "ok");
 	assert.equal(await activate(), "ok");
 	assert.equal(reason(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "", at: "2026-01-03T00:00:00.000Z" })), "no_reason");
 	ok(await d.drop({ entity: w.entity, objective: future.objective, by: w.director, reason: "The venture moved to a subscription model", at: "2026-01-03T00:00:00.000Z" }));

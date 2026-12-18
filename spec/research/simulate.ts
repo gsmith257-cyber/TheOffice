@@ -82,7 +82,7 @@ export function simulate(x: Inputs): Result {
 		if (sales >= x.signal_sales) signals++;
 	}
 	nets.sort((a, b) => a - b);
-	const at = (q: number) => nets[Math.min(nets.length - 1, Math.floor(q * nets.length))];
+	const at = (q: number) => nets[Math.min(nets.length - 1, Math.floor(q * nets.length))]!;
 	const mean = nets.reduce((a, b) => a + b, 0) / nets.length;
 	return {
 		mean_net: mean,
@@ -114,7 +114,8 @@ const show = (r: Result) =>
 	`net over the window: mean ${usd(r.mean_net)}, P10 ${usd(r.p10_net)}, median ${usd(r.p50_net)}, P90 ${usd(r.p90_net)}\n` +
 	`chance of breaking even ${pct(r.p_break_even)}, chance of reaching the signal ${pct(r.p_signal)}, expected loss ${usd(r.expected_loss)}`;
 
-const arg = process.argv[2];
+// Imported, as the simulation runner's tests import it to compare their code with this one, it runs nothing.
+const arg = import.meta.main ? process.argv[2] : undefined;
 if (arg === "--example") {
 	console.log(show(simulate(example)));
 } else if (arg === "--check") {
@@ -143,7 +144,7 @@ if (arg === "--example") {
 	process.exit(failures.length ? 1 : 0);
 } else if (arg) {
 	console.log(show(simulate(JSON.parse(readFileSync(arg, "utf8")))));
-} else {
+} else if (import.meta.main) {
 	console.error("usage: node spec/research/simulate.ts <inputs.json> | --example | --check");
 	process.exit(2);
 }

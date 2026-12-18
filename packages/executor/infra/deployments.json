@@ -1,0 +1,28 @@
+{
+	"provider": "azure-deployments",
+	"rail": "none",
+	"owner": "platform_lead",
+	"vendor": "Azure Resource Manager, the company subscription, under the executor's managed identity",
+	"endpoints": ["management.azure.com"],
+	"sdk_version": "none: plain HTTPS against the Resource Manager REST API",
+	"environment": "production",
+	"operations": {
+		"deployment.put": { "effect": "write", "method": "PUT", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/Microsoft.Resources/deployments/{deployment}", "query": { "api-version": "2024-03-01" } },
+		"deployment.get": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions/{subscription}/resourcegroups/{group}/providers/Microsoft.Resources/deployments/{deployment}", "query": { "api-version": "2024-03-01" } }
+	},
+	"data_classes": ["business_internal"],
+	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["Contributor on each resource group a delegated change plan names, granted by the operator"] },
+	"automated_access": { "allowed": true, "clause": "the company's own subscription, under the Azure Resource Manager REST API", "checked_on": "2026-12-11" },
+	"price": "no charge for the calls; each resource a plan changes is billed as the plan's cost says",
+	"rate_limits": "Resource Manager's per-subscription limits on reads and writes, answered 429 past them",
+	"retry": { "idempotency": true, "lookup": "deployment.get", "max_landing_seconds": 1800, "key_lifetime_seconds": 86400 },
+	"approvals": ["deployment.put"],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "each resource's cost comes from the invoice, which the Platform lead's monthly review reads" },
+	"effects_feed": { "none": "each deployment's changes come from the Activity Log, which the audit job reads (docs/spec/17-audit-and-transcripts.md)" },
+	"account": { "owner_login": "the owner's Azure account, which owns the subscription", "recovery_email": "the owner's Microsoft account recovery", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["the operator grants the executor's identity Contributor on each resource group a delegated plan names, and no wider"],
+	"expiry": "a managed identity's token lives about an hour and the identity endpoint renews it",
+	"revocation": "remove the identity's role assignments",
+	"recovery": "the owner's subscription access"
+}

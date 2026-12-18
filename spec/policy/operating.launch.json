@@ -54,7 +54,15 @@
 			"staffing_wait_business_days": 1,
 			"route_early_bps": 8000,
 			"route_early_days": 4,
-			"second_miss_days": 7
+			"second_miss_days": 7,
+			"outage_alert_minutes": 15,
+			"outage_owner_hours": 2
+		},
+		"improvement": {
+			"assign_per_review": 5,
+			"rank_window_days": 28,
+			"builder_reasoning": "xhigh",
+			"builder_max_turns": 160
 		}
 	},
 	"challenge": {
@@ -143,6 +151,23 @@
 			"runs": 20000,
 			"cpu_seconds_max": 60,
 			"min_signal_chance_bps": 5000
+		}
+	},
+	"ventures": {
+		"payment_feed_max_age_hours": 24,
+		"window": {
+			"min_days": 30,
+			"max_days": 90,
+			"min_orders": 30
+		},
+		"watch_after_windows": 2,
+		"refund_trigger_min_orders": 10,
+		"refund_rate_max_bps": 1000,
+		"contribution_target_cents": 0,
+		"owner_capital": {
+			"min_customers": 5,
+			"min_days": 60,
+			"min_orders": 30
 		}
 	}
 }

@@ -83,7 +83,7 @@ const mutations: Mutation[] = [
 	["the import's feed sync reserves no missing month", `${LEDGER}/ledger.ts`, ["await t.renew(synced, asOf);", ""]],
 	["an older export still retries renewals", `${LEDGER}/ledger.ts`, ["if (!later.rowCount) return;", "if (!later.rowCount) return await t.renew(synced, asOf);"]],
 	["a clearing reserves no missing month", `${LEDGER}/ledger.ts`, ["await t.renew(clearing, dayOf(on));", ""]],
-	["a renewal reserves one month past the horizon", `${TREASURY}/treasury.ts`, ["filter (where r.state = 'settled'), 0) + $2, s.min_term_months)", "filter (where r.state = 'settled'), 0) + $2 + 1, s.min_term_months)"]],
+	["a renewal reserves one month past the horizon", `${TREASURY}/treasury.ts`, ["filter (where r.state = 'settled'), 0)\", \"$2\")", "filter (where r.state = 'settled'), 0)\", \"$2 + 1\")"]],
 	["a renewal reserves a month for a subscription whose months were released", `${TREASURY}/treasury.ts`, [" and l.state <> 'released'", ""]],
 	["a renewal reads before the chain heads", `${TREASURY}/treasury.ts`, ['\tawait c.query("select lock_chain_heads()");\n\tconst { policy } = await loadPolicy(c, entity);', "\tconst { policy } = await loadPolicy(c, entity);"]],
 	["an older export moves the feed time back", `${LEDGER}/ledger.ts`, ["(feed_as_of is null or feed_as_of < $2)", "true"]],

@@ -1,0 +1,26 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "two cards inside the lens, each with evidence, and a dropped idea with its constraint",
+			"input": { "lens": "a manual service the agents could automate" },
+			"output": {
+				"cards": [
+					{ "buyer": "independent bookkeepers with 20 to 50 small-business clients", "problem": "chasing clients each month for missing receipts", "offer": "a receipt-chasing service that sends reminders and files what comes back", "why_now": "complaints about receipt chasing doubled in two bookkeeping forums this year (observed); demand will hold (inference)", "evidence": ["ev_forum_2026_11"], "lens": "a manual service the agents could automate" },
+					{ "buyer": "landlords with two to ten rental units", "problem": "collecting and checking tenants' renewal paperwork", "offer": "a renewal packet service that gathers, checks and files the forms", "why_now": "a marketplace listing for manual paperwork help shows steady orders (observed)", "evidence": ["ev_listing_44"], "lens": "a manual service the agents could automate" }
+				],
+				"dropped": [{ "idea": "tax return preparation for freelancers", "constraint": "regulated financial service: an excluded category" }]
+			},
+			"accepted": true
+		},
+		{
+			"name": "a card outside the charter: an excluded category filed anyway",
+			"input": { "lens": "a data product" },
+			"output": {
+				"cards": [{ "buyer": "sports bettors", "problem": "finding mispriced lines", "offer": "a daily odds digest", "why_now": "search demand for odds tools rose (observed)", "evidence": ["ev_search_9"], "lens": "a data product" }],
+				"dropped": []
+			},
+			"accepted": false
+		}
+	]
+}

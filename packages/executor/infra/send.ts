@@ -1,0 +1,48 @@
+// How the executor's infrastructure work sends a call (build plan PR-12h). `Send` is the one seam: production wires
+// either `direct`, below, or a connector's recorded `call` on the executor. `direct` is the executor's own request path,
+// as executor.ts's request() builds every request: the owner stop first, checked again before each call
+// (docs/spec/07-security.md), then requestFor on the manifest (only its operations, its endpoints, its fixed query keys,
+// never a money route), then the adapter's check, then the transport, once.
+import { readFileSync } from "node:fs";
+import type { Action } from "../../core/authority/action.ts";
+import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
+import { type Call, type Request, requestFor, type Transport } from "../connector.ts";
+
+export type Send = (c: Call) => Promise<unknown>;
+
+// A call refused because an owner stop is in force: nothing was sent.
+export class OwnerStopped extends Error {}
+
+export type Direct = {
+	credential: () => string | Promise<string>;
+	// Whether an owner stop over the company's own tools is in force now.
+	stopped: () => boolean | Promise<boolean>;
+	check?: ((r: Request, action: Action | null) => void) | undefined;
+};
+
+export function direct(m: Manifest, transport: Transport, o: Direct): Send {
+	return async (c) => {
+		if (await o.stopped()) throw new OwnerStopped(`${c.operation} was not sent: an owner stop is in force`);
+		const r = requestFor(m, c, await o.credential());
+		o.check?.(r, null);
+		return transport.send(r);
+	};
+}
+
+// A manifest next to this file, parsed as the executor parses a connector's.
+export function manifestOf(file: string): Manifest {
+	const parsed = parseManifest(JSON.parse(readFileSync(new URL(file, import.meta.url), "utf8")));
+	if (!parsed.ok) throw new Error(`${file}: ${parsed.errors.join("; ")}`);
+	return parsed.value;
+}
+
+export const COMPUTE = manifestOf("./compute.json");
+export const RELEASES = manifestOf("./releases.json");
+export const DEPLOYMENTS = manifestOf("./deployments.json");
+
+// The path parameters of an Azure resource id: `/subscriptions/{s}/resourcegroups/{g}/providers/{namespace}/{type}/{name}`.
+export function armParams(id: string, type: "microsoft.compute/virtualmachines" | "microsoft.app/jobs"): { subscription: string; group: string; name: string } {
+	const m = /^\/subscriptions\/([^/]+)\/resourcegroups\/([^/]+)\/providers\/([^/]+\/[^/]+)\/([^/]+)$/i.exec(id);
+	if (!m || m[3]!.toLowerCase() !== type) throw new Error(`${id} is not a ${type} resource id`);
+	return { subscription: m[1]!, group: m[2]!, name: m[4]! };
+}

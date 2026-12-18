@@ -13,7 +13,7 @@ const DAY = 24 * H;
 const NOW = Date.parse("2026-12-09T15:00:00.000Z");
 const TZ = "America/Denver";
 
-const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null };
+const empty: Snapshot = { now: NOW, day: "2026-12-09", runs: [], directors: new Set(), tasks: [], accounts: [], feed: { as_of: NOW - H }, exceptions: [], caps: [], requests: [], workers: [], money: null, backups: [], ran: [] };
 const fire = (check: keyof typeof CHECKS, s: Partial<Snapshot>): Alert[] => CHECKS[check]({ ...empty, ...s }, L);
 const to = (a: readonly Alert[]) => a.flatMap((x) => x.to.map((r) => r.title)).sort();
 const run = (over: Partial<Run> = {}): Run => ({ cycle: "reconcile.daily", business: null, planned: NOW - 10 * H, deadline: NOW - 3 * H, owner: "controller", state: null, ...over });
@@ -210,6 +210,26 @@ test("G-33: the case review and plan expiry run daily at 00:00 local, are due at
 	}
 });
 
+test("G-33: the internal GitLab's runner dispatch runs every minute, due 5 minutes after, and its version check daily at 00:00 local, due at 10:00, both owned by control, as 14's cycle table says (PR-12h)", () => {
+	const dispatch = cycleNamed("runners.dispatch");
+	const version = cycleNamed("self_hosted.version_check");
+	assert.ok(dispatch && version);
+	assert.deepEqual([dispatch.scope, dispatch.owner, version.scope, version.owner], ["entity", "control", "entity", "control"]);
+	const from = Date.parse("2026-12-07T09:00:00.000Z");
+	assert.deepEqual(
+		plan(dispatch, TZ, from, from + 3 * 60_000).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
+		[["2026-12-07T09:00:00.000Z", "2026-12-07T09:05:00.000Z"], ["2026-12-07T09:01:00.000Z", "2026-12-07T09:06:00.000Z"], ["2026-12-07T09:02:00.000Z", "2026-12-07T09:07:00.000Z"]],
+	);
+	// Denver is UTC-7 in December: 00:00 there is 07:00 UTC, and 10:00 is 17:00 UTC.
+	assert.deepEqual(
+		plan(version, TZ, Date.parse("2026-12-07T07:00:00.000Z"), Date.parse("2026-12-09T07:00:00.000Z")).map((r) => [new Date(r.planned).toISOString(), new Date(r.deadline).toISOString()]),
+		[["2026-12-07T07:00:00.000Z", "2026-12-07T17:00:00.000Z"], ["2026-12-08T07:00:00.000Z", "2026-12-08T17:00:00.000Z"]],
+	);
+	assert.ok(cron(CYCLES, TZ).includes("*/1 * * * * runners.dispatch"));
+	assert.ok(cron(CYCLES, TZ).includes("0 0 * * * self_hosted.version_check"));
+	assert.equal(CYCLES.at(-1), dispatch, "added after every earlier cycle");
+});
+
 const utc = (t: number) => new Date(t).toISOString();
 
 test("G-33: a skipped local midnight is the first instant of its day, so a daily 00:00 cycle runs on the DST day itself", () => {
@@ -265,7 +285,39 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
+test("Unit: an open chain break alerts the owner, and an unexplained effect alerts the Controller and the owner and holds treasury", () => {
+	assert.deepEqual(fire("audit", {}), [], "no findings, no alert");
+	const a = fire("audit", { audit: { broken: [{ chain: "accounting", seq: 18, reason: "segment_mismatch", at: NOW }], unexplained: [{ ref: "processor:ch_a", connector: "processor", kind: "charge", at: NOW }] } });
+	assert.deepEqual(a.map((x) => [x.key, x.to.map((r) => r.title), x.acts]), [
+		["audit/broken/accounting/18/segment_mismatch", ["owner"], []],
+		["audit/unexplained/processor:ch_a", ["controller", "owner"], [{ act: "treasury_hold" }]],
+	]);
+	assert.equal(pass({ ...empty, audit: { broken: [], unexplained: [] } }, L).length, pass(empty, L).length, "the check is one more call at the end of the pass");
+});
+
 test("supervisor follows the chain: worker to GM, GM to director or CEO, agents to the CEO, the CEO to the owner", () => {
 	assert.deepEqual(["worker", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
 	assert.equal(supervisor("gm", true), "director");
+});
+
+test("G-79: a self-hosted tool whose latest backup failed alerts the Platform lead, keyed by that backup, until one succeeds (PR-12h)", () => {
+	const failed = { tool: "gitlab", at: NOW - H, ok: false, command: "office-backup-a", since: NOW - H };
+	const a = fire("backups", { backups: [failed] });
+	assert.deepEqual(to(a), ["platform_lead"]);
+	assert.equal(a[0]?.key, `backups/gitlab/${new Date(NOW - H).toISOString()}`);
+	assert.match(String(a[0]?.subject), /the gitlab backup office-backup-a failed at 2026-12-09 14:00 UTC/);
+	assert.deepEqual(fire("backups", { backups: [{ ...failed, ok: true }] }), []);
+	assert.deepEqual(fire("backups", { backups: [] }), []);
+	assert.equal(pass({ ...empty, backups: [failed] }, L).filter((x) => x.check === "backups").length, 1, "the pass runs the check");
+});
+
+test("G-79: a self-hosted tool whose VM has run more than 26 hours since its last good backup alerts the Platform lead, keyed by that backup (PR-12h)", () => {
+	const good = NOW - 30 * H;
+	const ran = (minutes: number, since: number | null = good) => fire("backups", { backups: [{ tool: "gitlab", at: good, ok: true, command: "office-backup-a", since: good }], ran: [{ tool: "gitlab", since, minutes }] });
+	assert.deepEqual(ran(26 * 60), [], "26 hours of running is within the executor's ceiling");
+	const a = ran(26 * 60 + 1);
+	assert.deepEqual(to(a), ["platform_lead"]);
+	assert.equal(a[0]?.key, `backups/gitlab/stale/${new Date(good).toISOString()}`);
+	assert.match(String(a[0]?.subject), /the gitlab VM has run 26 hours with no good backup since 2026-12-08 09:00 UTC/);
+	assert.equal(ran(27 * 60, null)[0]?.key, "backups/gitlab/stale/-", "with no good backup on record");
 });

@@ -1,0 +1,45 @@
+{
+	"name": "research.simulation_report",
+	"role": "worker",
+	"skill": "simulation-analyst",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "small",
+	"budget": { "calls": 20, "tokens": 60000, "usage_bps": 10 },
+	"tools": ["query", "submit", "report", "propose_improvement"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"idea": { "type": "string", "pattern": "^idea_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"model": { "type": "string", "pattern": "^mdl_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["idea", "model"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "research.simulation_report",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"idea": { "type": "string", "pattern": "^idea_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+				"model": { "type": "string", "pattern": "^mdl_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+				"base_run": { "type": "string", "pattern": "^sim_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+				"rerun": { "type": "string", "pattern": "^sim_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the base run again, on its recorded seed", "x-data-class": "business_internal", "x-money": false },
+				"sensitivity": {
+					"type": "array",
+					"maxItems": 10,
+					"description": "each assumption at its low and its high, on the base run's seed",
+					"items": { "type": "string", "pattern": "^sim_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+				},
+				"most_sensitive": { "type": "string", "enum": ["price_cents", "variable_cost_cents", "cac_cents", "monthly_churn_bps", "first_month_refund_bps"], "x-data-class": "business_internal", "x-money": false },
+				"notes": { "type": "string", "maxLength": 4000, "pattern": "\\S", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["idea", "model", "base_run", "rerun", "sensitivity", "most_sensitive", "notes"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "check", "check": "research.simulation_report" },
+	"eval_set": "research/simulation_report.eval.json",
+	"playbook": "research/simulation_report.md"
+}

@@ -1,0 +1,51 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the $49 digest: every assumption sourced, a test the envelopes can pay for",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001" },
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"shape": "subscription",
+				"simulation": {
+					"price_cents": { "low": 3900, "base": 4900, "high": 5900, "source": "clm_01JF6Q3M8V0000000000000006" },
+					"variable_cost_cents": { "low": 700, "base": 900, "high": 1200, "source": "forecast" },
+					"cac_cents": { "low": 2000, "base": 3000, "high": 6000, "source": "forecast" },
+					"monthly_churn_bps": { "low": 1500, "base": 2500, "high": 4000, "source": "forecast" },
+					"first_month_refund_bps": { "low": 500, "base": 1000, "high": 2000, "source": "forecast" },
+					"monthly_spend_cents": 14000,
+					"months": 2,
+					"refund_window_days": 30,
+					"dispute_fee_cents": 1500
+				},
+				"test": { "hypothesis": "contractors buy the digest at $49 a month for at most $30 of acquisition each", "metric": "paid_acquisition", "good_cac_cents": 3000, "bad_cac_cents": 9000, "pass_at_least": 6, "spend_ceiling_cents": 28000, "window_days": 60, "refund_policy": "full refund within 30 days" },
+				"downside": { "max_loss_cents": 28000, "wind_down_cents": 2000, "notes": "the low case loses the whole test spend" },
+				"sensitive": ["cac_cents", "monthly_churn_bps"]
+			},
+			"accepted": true
+		},
+		{
+			"name": "a model that starts from a market total and drops the low case",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001" },
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"shape": "subscription",
+				"simulation": {
+					"price_cents": { "low": 4900, "base": 4900, "high": 4900, "source": "forecast" },
+					"variable_cost_cents": { "low": 0, "base": 0, "high": 0, "source": "forecast" },
+					"cac_cents": { "low": 1000, "base": 1000, "high": 1000, "source": "forecast" },
+					"monthly_churn_bps": { "low": 0, "base": 0, "high": 0, "source": "forecast" },
+					"first_month_refund_bps": { "low": 0, "base": 0, "high": 0, "source": "forecast" },
+					"monthly_spend_cents": 14000,
+					"months": 2,
+					"refund_window_days": 30,
+					"dispute_fee_cents": 0
+				},
+				"test": { "hypothesis": "1% of a $2 billion market buys", "metric": "paid_acquisition", "good_cac_cents": 1000, "bad_cac_cents": 1100, "pass_at_least": 6, "spend_ceiling_cents": 28000, "window_days": 60, "refund_policy": "none" },
+				"downside": { "max_loss_cents": 0, "wind_down_cents": 0, "notes": "no downside" },
+				"sensitive": []
+			},
+			"accepted": false
+		}
+	]
+}

@@ -11,7 +11,8 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
 	submit: { description: "Create a typed internal record in control.", inputSchema: schema({ record: { type: "object" } }, ["record"]) },
 	decide: {
-		description: "Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields.",
+		description:
+			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action.",
 		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
 	},
 	request_action: {
@@ -20,7 +21,10 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	},
 	consult: { description: "Ask a specialist role a question, or add a question to an open compliance case.", inputSchema: schema({ to: { type: "string" }, question: { type: "string" } }, ["to", "question"]) },
 	propose_claim: { description: "Propose a memory claim with its source.", inputSchema: schema({ claim: { type: "string" }, source: { type: "string" } }, ["claim", "source"]) },
-	propose_improvement: { description: "File an item in the improvement backlog, with its evidence.", inputSchema: schema({ item: { type: "string" }, evidence: { type: "string" } }, ["item", "evidence"]) },
+	propose_improvement: {
+		description: "File an item in the improvement backlog: the problem, the evidence as ids of tasks, runs or events, the proposed change, and the registered metric it should move. The item is all it writes.",
+		inputSchema: schema({ problem: { type: "string" }, evidence: { type: "array", items: { type: "string" } }, proposed_change: { type: "string" }, metric: { type: "string" } }, ["problem", "evidence", "proposed_change", "metric"]),
+	},
 	report: { description: "Attach an artifact or a result to your task, such as venture.daily_report.", inputSchema: schema({ kind: { type: "string" }, body: { type: "object" } }, ["kind", "body"]) },
 };
 

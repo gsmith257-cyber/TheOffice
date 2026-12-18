@@ -11,9 +11,9 @@ import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
 import { taskTypeRows } from "./tasktypes.ts";
-import type { AtRiskPolicy } from "../core/objectives/objectives.ts";
-import { boardOf, portfolioRows } from "./board/board.ts";
+import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
+import { auditView } from "./audit/audit.ts";
 
 export type BusinessRow = { id: BusinessId; name: string; state: string; stop: HoldId | null };
 export type Cash = { at: Instant; policy: { id: string; version: number }; derived: Derived; feedAsOf: Instant | null; openSuspense: number; businesses: BusinessRow[] };
@@ -229,9 +229,11 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		loop,
 		taskTypes: () => taskTypeRows(pool, entity),
 		staffing: (now: Instant) => staffingView(pool, entity, now),
-		ventures: (at: Instant, policy: AtRiskPolicy) => portfolioRows(pool, entity, at, policy),
-		board: (business: string, at: Instant, policy: AtRiskPolicy) => boardOf(pool, entity, business, at, policy),
+		ventures: (at: Instant, policy: BoardPolicy) => portfolioRows(pool, entity, at, policy),
+		board: (business: string, at: Instant, policy: BoardPolicy, tz: string) => boardOf(pool, entity, business, at, policy, tz),
+		metrics: (business: string, at: Instant) => ventureMetrics(pool, entity, business, at),
 		office,
+		audit: () => auditView(pool, entity),
 	};
 }
 

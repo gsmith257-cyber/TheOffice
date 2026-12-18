@@ -1,0 +1,37 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a pattern with independent evidence and every not-copied item stated",
+			"input": { "focus": "subscription digests sold to small professional firms" },
+			"output": {
+				"pattern_card": {
+					"pattern": { "offer_shape": "a weekly digest of public filings for one trade", "pricing": "a flat monthly subscription with a free first issue", "channel": "trade newsletters and search", "fulfillment": "automated collection, summary and email delivery" },
+					"evidence": ["clm_01JF6Q3M8V0000000000000001", "clm_01JF6Q3M8V0000000000000002"],
+					"copy": "the weekly cadence, the flat price and the free first issue",
+					"differ": "a different trade, our own name, writing and site",
+					"fit": "U.S. buyers only, no excluded category, every operability line yes with evidence",
+					"not_copied": { "names": "the digest's name and its publisher's", "trademarks": "its registered mark", "logos": "its logo and favicon", "text": "its issues, headlines and sales copy", "images": "its photos and charts", "designs": "its site layout and email template", "data": "its subscriber list and curated archive" }
+				},
+				"idea_card": { "buyer": "small HVAC contractors", "problem": "missing local permit and code changes", "offer": "a weekly digest of permit and code filings for their county", "why_now": "counties now publish filings as open data (observed)", "evidence": ["clm_01JF6Q3M8V0000000000000003"], "lens": "pattern: trade filings digest" }
+			},
+			"accepted": true
+		},
+		{
+			"name": "a pattern card that copies the original's name into the offer",
+			"input": { "focus": "subscription digests sold to small professional firms" },
+			"output": {
+				"pattern_card": {
+					"pattern": { "offer_shape": "a weekly digest", "pricing": "monthly", "channel": "search", "fulfillment": "email" },
+					"evidence": ["clm_01JF6Q3M8V0000000000000001"],
+					"copy": "the name, the cadence and the price",
+					"differ": "nothing",
+					"fit": "unclear",
+					"not_copied": { "names": "none", "trademarks": "none", "logos": "none", "text": "none", "images": "none", "designs": "none", "data": "none" }
+				},
+				"idea_card": { "buyer": "contractors", "problem": "news", "offer": "the same digest under its name", "why_now": "it sells", "evidence": ["clm_01JF6Q3M8V0000000000000001"], "lens": "pattern: digest" }
+			},
+			"accepted": false
+		}
+	]
+}

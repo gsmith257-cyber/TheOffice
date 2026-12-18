@@ -57,6 +57,7 @@ const NAV = [
 	["/decisions", "Owner decisions"],
 	["/passkey", "Passkey"],
 	["/ventures", "Ventures"],
+	["/audit", "Audit"],
 ] as const;
 
 export function layout(s: Shell, body: Html): string {
@@ -143,6 +144,8 @@ const CHECK: Record<CheckName, string> = {
 	caps: "Caps",
 	staffing: "Staffing",
 	money: "Money invariants",
+	backups: "Backups",
+	audit: "Audit",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,

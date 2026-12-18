@@ -1,0 +1,47 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "every Screen question has claims and every operability line has an answer",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001" },
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"questions": { "buyer": ["clm_01JF6Q3M8V0000000000000001"], "substitute": ["clm_01JF6Q3M8V0000000000000002"], "purchase_trigger": ["clm_01JF6Q3M8V0000000000000003"], "channel": ["clm_01JF6Q3M8V0000000000000004"], "delivery": ["clm_01JF6Q3M8V0000000000000005"], "dependencies": [], "prices": ["clm_01JF6Q3M8V0000000000000006"], "complaints": ["clm_01JF6Q3M8V0000000000000007"] },
+				"launch_constraints": { "passes": true, "excluded_category": "none", "notes": "U.S. contractors, no personal data beyond business contacts" },
+				"owner_minutes_per_month": 20,
+				"owner_minutes_basis": "the monthly payout review only",
+				"operability": {
+					"recurring_operations": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000008"] },
+					"no_person": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000009"] },
+					"partners_api": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V000000000000000A"] },
+					"stack_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V000000000000000B"] },
+					"obligations_priced": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V000000000000000C"] },
+					"compliance_path": { "answer": "open", "evidence": [] }
+				},
+				"open_questions": ["whether county open-data terms allow resale"]
+			},
+			"accepted": true
+		},
+		{
+			"name": "a yes with no evidence",
+			"input": { "idea": "idea_01JF6Q3M8V0000000000000001" },
+			"output": {
+				"idea": "idea_01JF6Q3M8V0000000000000001",
+				"questions": { "buyer": [], "substitute": [], "purchase_trigger": [], "channel": [], "delivery": [], "dependencies": [], "prices": [], "complaints": [] },
+				"launch_constraints": { "passes": true, "excluded_category": "none", "notes": "assumed" },
+				"owner_minutes_per_month": 0,
+				"owner_minutes_basis": "assumed",
+				"operability": {
+					"recurring_operations": { "answer": "yes", "evidence": [] },
+					"no_person": { "answer": "yes", "evidence": [] },
+					"partners_api": { "answer": "yes", "evidence": [] },
+					"stack_path": { "answer": "yes", "evidence": [] },
+					"obligations_priced": { "answer": "yes", "evidence": [] },
+					"compliance_path": { "answer": "yes", "evidence": [] }
+				},
+				"open_questions": []
+			},
+			"accepted": false
+		}
+	]
+}

@@ -8,15 +8,17 @@ import { type Owner, type Planned, supervisor } from "./cycles.ts";
 export type Priority = "P0" | "P1" | "P2" | "P3";
 export type Recipient = { title: RoleTitle | "owner_batch"; business: string | null };
 export type Act =
-	| { act: "record_missed"; run: Planned }
+	// missed: for a coalescing cycle, the runs missed since its last completed one, which this one record stands for.
+	| { act: "record_missed"; run: Planned; missed?: number }
 	| { act: "treasury_hold" }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
-// A planned run whose deadline may have passed, with what was recorded for it: null while nothing was.
-export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null };
+// A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
+// cycle's runs are those since its last completed one.
+export type Run = Planned & { owner: Owner; state: "completed" | "missed" | null; coalesce?: boolean };
 // type: its task type's name, which says what the task is: tasks carry no title. owner: its owner role's title, and
 // role: that role's id. created: when its task.created event was written; null for a task with none.
 export type Task = { id: string; type: string; business: string | null; owner: RoleTitle; role: string; priority: Priority | null; state: string; created: number | null; deadline: number };
@@ -41,7 +43,17 @@ export type Snapshot = {
 	workers: readonly { role: string; business: string | null; last_task: number }[];
 	// The latest daily money check's output.
 	money: { planned: number; problems: readonly string[] } | null;
+	// Each self-hosted tool's latest backup, from its backup.finished event (PR-12h). `since` is the first of the failures
+	// in a row that a failed one ends, and its own time otherwise.
+	backups: readonly { tool: string; at: number; ok: boolean; command: string; since: number }[];
+	// The minutes each self-hosted tool's VM was seen running since its latest good backup (`since`, null with none), by
+	// the runner dispatch's runs (PR-12h).
+	ran: readonly { tool: string; since: number | null; minutes: number }[];
+	// The audit job's open findings (store.ts auditOpen): each chain whose latest verdict is a break, and each
+	// unexplained provider effect no released treasury hold has answered.
+	audit?: AuditOpen;
 };
+export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
 export type Limits = {
 	p0_ceo_hours: number;
@@ -52,6 +64,10 @@ export type Limits = {
 	route_early_bps: number;
 	route_early_days: number;
 	second_miss_days: number;
+	// A coalescing cycle's outage: the Platform lead once no run has completed for this many minutes, the owner too after
+	// this many hours.
+	outage_alert_minutes: number;
+	outage_owner_hours: number;
 	idle_worker_days: number;
 	feed_max_age_hours: number;
 	open_tasks_per_role: number;
@@ -90,6 +106,10 @@ function cycles(s: Snapshot, l: Limits): Alert[] {
 	for (const [k, last] of latest) {
 		if (last.state === "completed") continue;
 		const same = due.filter((r) => `${r.cycle}/${r.business ?? "-"}` === k);
+		if (last.coalesce) {
+			out.push(outage(s, l, k, same, last));
+			continue;
+		}
 		const missed = same.filter((r) => r.state !== "completed" && r.planned > last.planned - l.second_miss_days * DAY);
 		const to = [at(supervisor(last.owner, last.business !== null && s.directors.has(last.business)), last.business)];
 		if (missed.length >= 2 && !to.some((r) => r.title === "owner")) to.push(at("owner"));
@@ -97,6 +117,21 @@ function cycles(s: Snapshot, l: Limits): Alert[] {
 		out.push({ check: "cycles", key: `cycles/${k}/${iso(last.planned)}`, to, subject: `${last.cycle} missed its deadline at ${when(last.deadline)}`, acts });
 	}
 	return out;
+}
+
+// A coalescing cycle, such as the every-minute runner dispatch, whose runs since the last completed one all missed: an
+// outage. The pass records one run missed, the latest, with the count it stands for, not one row a minute. The
+// Platform lead is alerted once no run has completed for outage_alert_minutes, keyed by the outage's start, so later
+// passes raise nothing new; the owner is added once it lasts outage_owner_hours. Before that the alert has no
+// recipient: the pass only records the run.
+function outage(s: Snapshot, l: Limits, k: string, open: readonly Run[], last: Run): Alert {
+	const start = open.reduce((a, r) => Math.min(a, r.planned), last.planned);
+	const age = s.now - start;
+	const owner = age >= l.outage_owner_hours * H;
+	const to = age < l.outage_alert_minutes * 60_000 ? [] : owner ? [at(supervisor(last.owner)), at("owner")] : [at(supervisor(last.owner))];
+	const { cycle, business, planned, deadline } = last;
+	const acts: Act[] = last.state === null ? [{ act: "record_missed", run: { cycle, business, planned, deadline }, missed: open.length }] : [];
+	return { check: "cycles", key: `cycles/${k}/outage/${iso(start)}${owner ? "/owner" : ""}`, to, subject: `${last.cycle} has completed no run since ${when(start)}: ${open.length} missed`, acts };
 }
 
 // The oldest P0 task still open: the CEO after p0_ceo_hours, the owner as well after p0_owner_hours.
@@ -180,6 +215,30 @@ function money(s: Snapshot): Alert[] {
 	return [{ check: "money", key: `money/${iso(s.money.planned)}`, to: [at("owner")], subject: `the money invariant check failed: ${s.money.problems.join("; ")}`, acts: [{ act: "treasury_hold" }] }];
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money };
+// The executor backs a running VM up once its last backup is 24 hours old, under the work once the idle minutes and the
+// backup's own run pass after that, so a VM that has run 26 hours with no good backup means that rule failed.
+const STALE_MINUTES = 26 * 60;
+
+// G-79: a self-hosted tool whose latest backup failed, keyed by the first of the failures in a row, so failures in a row
+// keep one alert and a later good backup clears it; and one whose VM has run more than 26 hours since its last good
+// backup, keyed by that backup.
+function backups(s: Snapshot): Alert[] {
+	const failed: Alert[] = s.backups.filter((b) => !b.ok).map((b) => ({ check: "backups", key: `backups/${b.tool}/${iso(b.since)}`, to: [at("platform_lead")], subject: `the ${b.tool} backup ${b.command} failed at ${when(b.at)}`, acts: [] }));
+	const stale: Alert[] = s.ran
+		.filter((r) => r.minutes > STALE_MINUTES)
+		.map((r) => ({ check: "backups", key: `backups/${r.tool}/stale/${r.since === null ? "-" : iso(r.since)}`, to: [at("platform_lead")], subject: `the ${r.tool} VM has run ${Math.floor(r.minutes / 60)} hours with no good backup${r.since === null ? "" : ` since ${when(r.since)}`}`, acts: [] }));
+	return [...failed, ...stale];
+}
+
+// The audit job's findings (docs/spec/17-audit-and-transcripts.md, G-69 and G-71): a broken chain alerts the owner, and
+// an unexplained provider effect alerts the Controller and the owner and places a treasury hold on the entity.
+function audit(s: Snapshot): Alert[] {
+	return [
+		...(s.audit?.broken ?? []).map((b): Alert => ({ check: "audit", key: `audit/broken/${b.chain}/${b.seq}/${b.reason}`, to: [at("owner")], subject: `the ${b.chain} chain is broken at seq ${b.seq}: ${b.reason}`, acts: [] })),
+		...(s.audit?.unexplained ?? []).map((u): Alert => ({ check: "audit", key: `audit/unexplained/${u.ref}`, to: [at("controller"), at("owner")], subject: `${u.connector} reports a ${u.kind} the trail does not explain: ${u.ref}`, acts: [{ act: "treasury_hold" }] })),
+	];
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

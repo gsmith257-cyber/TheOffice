@@ -243,16 +243,19 @@ test("Unit: a result that fails its output schema is rejected without a reviewer
 	assert.equal(reviews.length, before + 1);
 });
 
-test("Unit: the third repeat of the same adhoc work files an improvement item, once", async () => {
+test("Unit: the third repeat of the same adhoc work files an improvement item, once, and each later repeat adds a signal to it", async () => {
 	const open = (description: string) => tc.openAdhoc({ creator: null, entity: w.entity, business: w.a, owner: w.worker, identity: "worker", skill: "support", description, deadline: deadline() });
 	const got = [];
-	for (const d of ["Refund order 1041 after a double charge", "refund order 2210 after a double charge.", "Look up a customer's address", "Refund order 3307 after a double charge", "Refund order 4410 after a double charge"]) got.push(await open(d));
-	assert.deepEqual(got.map((g) => g.ok && [g.nth, g.improvement !== null]), [[1, false], [2, false], [1, false], [3, true], [4, false]]);
+	for (const d of ["Refund order 1041 after a double charge", "refund order 2210 after a double charge.", "Look up a customer's address", "Refund order 3307 after a double charge", "Refund order 4410 after a double charge", "Refund order 5512 after a double charge"]) got.push(await open(d));
+	assert.deepEqual(got.map((g) => g.ok && [g.nth, g.improvement !== null]), [[1, false], [2, false], [1, false], [3, true], [4, false], [5, false]]);
 	const items = (await s.admin.query("select id, source, entity, business, evidence, metric from improvement_item where source = 'adhoc_repeat'")).rows;
 	assert.equal(items.length, 1);
 	const tasks = got.map((g) => (g.ok ? g.task : ""));
 	assert.deepEqual(items[0].evidence.tasks, [tasks[0], tasks[1], tasks[3]]);
 	assert.deepEqual((await events("improvement.proposed")).filter((e) => e.source === "adhoc_repeat").map((e) => e.item), [items[0].id]);
+	// The fourth and fifth repeats are signals of the open item.
+	const refs = (await s.admin.query("select ref from improvement_signal where item = $1 order by ref", [items[0].id])).rows.map((r) => r.ref);
+	assert.deepEqual(refs, [tasks[0], tasks[1], tasks[3], tasks[4], tasks[5]].sort());
 });
 
 test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level", async () => {
@@ -262,12 +265,22 @@ test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no in
 	// The Result test left 1 accepted and 1 rejected run at L1.
 	await runs(17);
 	assert.deepEqual(await state("gm.daily_review", w.a), { level: "L1", runs: 19, accepted: 18, held: false, level_runs: 19 });
-	// The 20th run makes 19 of 20 accepted, which is 95%.
-	await runs(1);
+	// The 20th run makes 19 of 20 accepted, which is 95%. It cost plan usage.
+	const last = await ran(await gmTask(w.a, "operating"), w.gm, "venture.daily_report", report("operating"));
+	await usage(last, 7);
+	await judged(last);
 	assert.deepEqual(await state("gm.daily_review", w.a), { level: "L2", runs: 20, accepted: 19, held: false, level_runs: 0 });
 	assert.deepEqual((await events("task_type.promoted")).at(-1), { task_type: "gm.daily_review", business: w.a, from: "L1", to: "L2" });
 	const item = (await s.admin.query("select source, business, metric from improvement_item where source = 'ladder_l2'")).rows;
-	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "share of runs at L3" }]);
+	assert.deepEqual(item, [{ source: "ladder_l2", business: w.a, metric: "loop.l3_run_share_bps" }]);
+	// The L2 item's signal is what the agent has spent on the task type here, which code would save.
+	const l2 = (
+		await s.admin.query(
+			"select g.usage_bps::int as signal, st.usage_bps::int as spent from improvement_signal g join improvement_item i on i.id = g.item join task_type_state st on st.task_type = i.task_type and st.entity = i.entity and st.business = i.business where i.source = 'ladder_l2'",
+		)
+	).rows;
+	assert.equal(l2.length, 1);
+	assert.ok(l2[0].signal >= 7 && l2[0].signal === l2[0].spent, JSON.stringify(l2));
 	// An incident moves it back one level and holds it there until the incident review decides.
 	const down = await tc.ladder({ task_type: "gm.daily_review", entity: w.entity, business: w.a }, { kind: "incident", class: "data", ref: "incident-7" }, null);
 	assert.deepEqual(down.ok && down.level, "L1");
@@ -328,8 +341,48 @@ test("G-34: a task whose only judgment rejected its result is not done, and no t
 	);
 });
 
+test("PR-15a: a rejected result, a person's rejection and an incident each file one open improvement item for the task type and business, and a repeat adds a signal", async () => {
+	const item = async (key: string) =>
+		(
+			await s.admin.query(
+				"select i.source, i.metric, t.name as task_type, array(select g.ref from improvement_signal g where g.item = i.id order by g.ref) as refs, (select coalesce(sum(g.usage_bps), 0)::int from improvement_signal g where g.item = i.id) as usage from improvement_item i left join task_type t on t.id = i.task_type where i.source_key = $1",
+				[key],
+			)
+		).rows;
+	const rejected = `rejected/support.note/${w.b}`;
+	const before: string[] = (await item(rejected))[0]?.refs ?? [];
+	const spent: number = (await item(rejected))[0]?.usage ?? 0;
+	const runs: string[] = [];
+	for (const n of [1, 2]) {
+		const run = await ran(await noteTask(w.b), w.workerB, "note.result", { summary: n });
+		await usage(run, 5 * n);
+		const v = (await judged(run)).verdict;
+		assert.ok("accepted" in v && v.accepted === false);
+		runs.push(run);
+	}
+	const got = await item(rejected);
+	assert.deepEqual(
+		got.map((r) => [r.source, r.metric, r.task_type]),
+		[["rejected_result", "loop.rejected_results", "support.note"]],
+	);
+	assert.deepEqual(got[0].refs, [...before, ...runs].sort());
+	// Each rejected run's signal is what that run cost.
+	assert.equal(got[0].usage, spent + 15);
+	// A person's rejection is an owner correction of the work: one item for its task type and business.
+	const counsel = await role(null, "counsel");
+	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.b, owner: w.workerB, input: { business: w.b }, deadline: deadline(), priority: "P1" });
+	assert.ok(o.ok, JSON.stringify(o));
+	// The task's two runs cost plan usage: the rejection's signal carries their sum.
+	for (const bps of [12, 30]) await usage(await ran(o.task, w.workerB, "note.result", undefined), bps);
+	assert.equal(refusal(await tc.acceptByPerson({ task: o.task, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
+	assert.deepEqual((await item(`rejected/support.signoff/${w.b}`)).map((r) => [r.source, r.refs, r.usage]), [["rejected_result", [o.task], 42]]);
+	// A money incident.
+	await tc.ladder({ task_type: "support.note", entity: w.entity, business: w.b }, { kind: "incident", class: "money", ref: "inc-note-b" }, null);
+	assert.deepEqual((await item(`incident/support.note/${w.b}`)).map((r) => [r.source, r.metric, r.refs]), [["incident", "loop.task_type_incidents", ["inc-note-b"]]]);
+});
+
 test("registry load at control: task-types/ loads, and a developer task type without /pstack:poteto-mode does not", () => {
-	assert.deepEqual([...loadTaskTypes().types.keys()], ["developer.fix_s1_ticket", "gm.daily_review"]);
+	assert.deepEqual([...loadTaskTypes().types.keys()], ["ceo.review_manager", "developer.fix_s1_ticket", "director.review_manager", "gm.daily_review", "platform.self_hosted_upgrade", "procurement.subscription_review", "research.evidence_pack", "research.idea_card", "research.model_record", "research.pattern_card", "research.simulation_report"]);
 	const dir = join(tmp, "bad-types");
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
 	mkdirSync(join(dir, "developer"), { recursive: true });
@@ -437,7 +490,7 @@ test("adhoc never steps the ladder or files the L2 item, and every adhoc result 
 	}
 	assert.equal(reviews.length - before, 21);
 	assert.deepEqual(await state("adhoc", w.b), { level: "L1", runs: 21, accepted: 21, held: false, level_runs: 0 });
-	assert.equal((await s.admin.query("select from improvement_item i join task_type t on t.id = i.task_type where t.name = 'adhoc'")).rowCount, 0);
+	assert.equal((await s.admin.query("select from improvement_item i join task_type t on t.id = i.task_type where t.name = 'adhoc' and i.source = 'ladder_l2'")).rowCount, 0);
 	// The console shows adhoc with its rate and no level.
 	const html = taskTypesPage((await reads(consolePool, w.entity as never).taskTypes()).filter((r) => r.taskType === "adhoc")).html;
 	assert.match(html, /<td class="level"><span class="pill">none<\/span>/);
@@ -500,6 +553,11 @@ test("a task of a type outside the registry reaches done on the owner's recorded
 });
 
 // Fix round 2: the re-verifier's findings, as tests.
+// The plan usage a run cost, on an account of the tests' own.
+async function usage(run: string, used_bps: number) {
+	await s.admin.query("insert into plan_account (id, tool, route_order) select 'usage-a', 'claude-code', coalesce(max(route_order), 0) + 1 from plan_account on conflict (id) do nothing");
+	await s.admin.query("insert into plan_usage (run, account, priority, estimate_bps, used_bps) values ($1, 'usage-a', 'P1', $2, $2)", [run, used_bps]);
+}
 async function role(business: string | null, name: string) {
 	const id = newId("role");
 	await s.admin.query("insert into role values ($1, $2, $3)", [id, business, name]);

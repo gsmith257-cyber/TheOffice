@@ -6,7 +6,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 | Process | Network egress | Credentials | Can change |
 |---|---|---|---|
-| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs, transcripts, and the plan usage ledger: plan account and plan usage rows. It submits action requests to `control`. |
+| `runner` | the plan providers' endpoints, `control`, and the transcript store, create-only. Developer, designer and QA sandboxes reach only their venture's project on the internal GitLab, with a project access token, and package registries. QA sandboxes also reach their venture's preview and live hosts. | the plan accounts' session tokens, per [ADR 0004](adr/0004-runtime-on-plan-usage.md), and a managed identity that can only create transcript blobs | its task notes, artifacts, agent runs, transcripts, and the plan usage ledger: plan account and plan usage rows, and each simulation run's result. It submits action requests to `control`. |
 | `control` | the database, and the transcript store, read-only, for the reads that [audit](17-audit-and-transcripts.md#agent-transcripts) permits | capability signing key, and the unsubscribe key that checks the link in each outbound message (G-50) and a new contact's confirmation link (G-23) | lifecycle rows, money tables, decisions, as [who writes each table](#who-writes-each-table) lists |
 | `executor` | the allowlisted endpoints of each live connector | provider credentials, one vault scope per business, and the unsubscribe key, which signs each outbound message's unsubscribe link and, through a key derived from it with HKDF, a new contact's confirmation link | receipts, external transactions from provider answers and feeds, inbound mail with its delta cursors and subscriptions, and a capability's `claimed_at`, as [who writes each table](#who-writes-each-table) lists |
 | `console` | `control` only | the owner's session | nothing directly |
@@ -16,7 +16,7 @@ The security model rests on one rule. Untrusted content can inform an agent, but
 
 Each process has its own Postgres role and its own Entra managed identity. Development and production use separate databases, vaults and identities. Development uses provider test modes only, such as processor test keys.
 
-The executor runs treasury's [recheck](05-treasury.md#recheck-before-execution) inside the transaction that claims a capability, so it reads what treasury's state loader reads: `treasury`, `envelope`, `ceiling`, `obligation`, `reservation`, `business` and `policy_version`, and of `event` only `seq`, `type`, `entity` and `payload` of `suspense.opened` and `suspense.cleared` events, which the loader needs to find open suspense items. It also reads the `backfill.truncated` events it appends, so the processor's receiver records a payout's items cut once. A column grant limits the columns, and row-level security on `event` limits the rows: `office_executor`'s policies admit those three types, and `office_control`, `office_console` and `office_audit` each read every row. A role with no policy reads no row of `event`. The owner is exempt, so the owner's functions, such as `append_event()` and `restore_events()`, read the whole log, and row security is never forced on the owner. It also calls `lock_chain_heads()` before it writes a receipt that has no event of its own.
+The executor runs treasury's [recheck](05-treasury.md#recheck-before-execution) inside the transaction that claims a capability, so it reads what treasury's state loader reads: `treasury`, `envelope`, `ceiling`, `obligation`, `reservation`, `business` and `policy_version`, and of `event` only `seq`, `type`, `entity` and `payload` of `suspense.opened` and `suspense.cleared` events, which the loader needs to find open suspense items. It also reads the `backfill.truncated` events it appends, so the processor's receiver records a payout's items cut once, and the `backup.finished` events it appends, so a restarted executor counts a self-hosted tool's backup day from the last backup ([the internal GitLab](18-venture-infrastructure.md#the-internal-gitlab)). A column grant limits the columns, and row-level security on `event` limits the rows: `office_executor`'s policies admit those four types, and `office_control`, `office_console` and `office_audit` each read every row. A role with no policy reads no row of `event`. The owner is exempt, so the owner's functions, such as `append_event()` and `restore_events()`, read the whole log, and row security is never forced on the owner. It also calls `lock_chain_heads()` before it writes a receipt that has no event of its own.
 
 ### Who writes each table
 
@@ -31,7 +31,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `role` | `control` | nobody. A role is a stable identity. |
 | `delegation` | `control`, with its signature | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for the two mail task types outside the registry, per [task types](14-operating-loop.md#task-types) | nobody. A task type's level is per business, in `task_type_state`. |
-| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. |
+| `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. A follow-up's `assign` or `extend` action moves its own task's owner or deadline through a trigger on `followup_action`. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at` and `transcript_sha256`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
@@ -70,7 +70,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `payment_details` | `control`, from the owner when the vendor's account is created, and under an owner-approved `vendor.update_payment_details` decision | nobody. A change is a new row, usable 72 hours after its approval. |
 | `owner_decision_record` | `control`, on the owner's console command, with the owner's signature | nobody. A change is a new version. |
 | `connector` | `control` | `control`, only `state`, through the connector lifecycle |
-| `experiment` | `control`, when the test is registered | nobody. Its hypothesis and thresholds are fixed. |
+| `experiment` | `control`, when the test is registered | `control`, only `graded_by`, `observed`, `passed` and `graded_at`, once, when the independent reviewer grades its raw results. Its hypothesis and thresholds are fixed. |
 | `evaluation` | `control` | nobody |
 | `owner_exception` | `control` | `control`, only `cleared_at` |
 | `cycle_run` | `control` | nobody |
@@ -83,12 +83,12 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `change_vote` | `control` | nobody. A seat votes once per digest. |
 | `change_review` | `control` | nobody |
 | `infra_grant` | `control` | nobody. A plan is delegated once. |
-| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | nobody |
+| `change_attempt` | `control`, committed before it calls the executor's applier for a resource | `control`, only `started_at` and `withdrawn_at`, so an attempt whose call the applier's check at the provider call stopped before it went is withdrawn, and a retry starts it again |
 | `change_result` | `control`, once per resource, and only for the resource's `change_attempt` of the same plan | nobody |
-| `followup` | `control` | nobody |
+| `followup` | `control`, in a watchdog pass | `control`, only `acting_role`, `level`, `held_since`, `due_at`, `acted_until` and `closed_at`, through the [follow-up rules](14-operating-loop.md#accountability). A trigger keeps a closed follow-up closed and moves it up one level at a time. |
 | `library_item` | `control` | nobody |
-| `provisioning_plan` | `control` | nobody |
-| `subscription` | `control` | `control`, only `renews_on`, when it renews |
+| `provisioning_plan` | `control`, when its checks pass | `control`, only `state`, when the venture's teardown starts |
+| `subscription` | `control`, through treasury, in the transaction that reserves its purchase (G-75) | `control`, only `renews_on`, `state`, `ends_on`, `last_used_on`, `review_task`, `cancel_task`, `cancel_closed_on`, `owner_role`, `vendor`, `plan_name`, `seats`, `unit_cents`, `billing_period`, `cancellation`, `notice_days`, `data_classes`, `terms_case`, `item_kind`, `on_no_decision`, `provisioning_plan`, `step` and `registered_at`. A trigger allows only the lifecycle's moves and writes the register's fields once. |
 | `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |
 | `posting` | `control`, with its journal entry | nobody |
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |
@@ -110,9 +110,27 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `staffing_input` | `control`, when the Controller answers a staffing consult with the numbers of the request's `StaffingFacts` snapshot, which a trigger compares | nobody |
 | `metric` | `control`, until PR-15b's metric registry fills it | nobody |
 | `metric_reading` | `control` | nobody. A correction is a later reading. |
-| `idea` | `control`, when a research memo is imported | `control`, only `stage` and `archived_reason`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) |
+| `idea` | `control`, when a research memo is imported or an idea card files it | `control`, only `stage`, `archived_reason` and `owner_minutes_override`, as the idea moves through the [pipeline](10-research-and-ventures.md#pipeline-stages) and when the CEO overrides its owner-time estimate |
 | `forecast` | `control`, as the Controller's archive, in the transaction that makes the forecast | nobody. A trigger refuses an update or a delete, even for the table's owner. |
 | `business`, the research business | `control`, in the transaction of its entity's first experiment registration. See the [domain model](03-domain-model.md#venture-lifecycle). | nobody. A check keeps its state at `incubating`, and `research` is outside `control`'s update grant. |
+| `followup_action` | `control`, when the follow-up's holder or the role above records a typed action | nobody |
+| `followup_turn` | nobody. A trigger on `followup` writes each role's turn when a follow-up opens, climbs or closes. | nobody. The same trigger ends a turn. |
+| `venture_evaluation` | `control`, only `business`, `evaluated_at`, `verdict`, `reason`, `feed_as_of` and `windows`, each time it evaluates a venture's automatic `watch` trigger (G-42). The database stamps `tx` with the inserting transaction, and a move to `watch` names an evaluation of its own transaction, once. | nobody |
+| `venture_recovery` | `control`, when the director authorizes a `watch` venture's recovery experiment, with its experiment, its treasury ceiling and its archived forecast | nobody |
+| `venture_transition` | `control`, only `business`, `from_state`, `event`, `to_state`, `decided_by`, `verified_by`, `evaluated_at`, `request`, `recovery` and `at`, in the transaction of each venture move and its `venture.transitioned` event. The database numbers each row in `id` and stamps `tx` with the inserting transaction, and a trigger refuses a change to `business.state` without a row from that transaction (G-42, G-43). | nobody |
+| `improvement_signal` | `control`, once per source record that shows an open improvement item's problem: the filing's own, and each repeat | nobody |
+| `improvement_assignment` | `control`, when the weekly improvement review assigns an item to builders, once per item | nobody |
+| `improvement_close` | `control`, once per assigned item, with its pull request and its metric's value before and after. A trigger refuses a before value read after the assignment. | nobody |
+| `improvement_review` | `control`, once per weekly improvement review that ran, with its assignments | nobody |
+| `chain_checkpoint` | `purge_general_events()`, for the audit job, in the transaction that deletes the general events at or below it | nobody. A trigger refuses an insert from anywhere else, and every update or delete, even for the table's owner. |
+| `transcript_citation` | `control`, when a compliance case or a challenge cites an agent run. Foreign keys tie each row to its case, or to its challenge and challenger. | nobody |
+| `provisioning_step` | `control`, with its plan | `control`, only `state`, `change_plan`, `owner_exception`, `action_request`, `subscription`, `reason`, `teardown` and `removal_plan`, as the step runs through its path and comes down at wind-down |
+| `idea_card` | `control`, when a creative or a pattern analyst files an idea card, merged or not. The Research lead files none. | nobody |
+| `pattern_card` | `control`, when a pattern analyst files one with its full not-copied list | nobody |
+| `evidence_pack` | `control`, when a market researcher files one | nobody |
+| `model_record` | `control`, when a quant analyst files one | nobody. A new record names the one it replaces. |
+| `simulation_run` | `control`, when a simulation analyst submits a run | `runner`, only `state`, `code_version`, `inputs`, `result`, `cpu_ms`, `failure` and `finished_at`, once, when the run ends. A trigger refuses any change to a finished run. |
+| `simulation_report` | `control`, when a simulation analyst files the report, with the Simulate rule's result and the test's error rates that `control` computes | nobody |
 
 ## Untrusted input
 

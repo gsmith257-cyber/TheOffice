@@ -1,0 +1,174 @@
+// Plant one PR-12g defect at a time (G-74 to G-76) in a copy of the packages, specs and task types the tests read, and
+// check that this package's tests fail: the pure ones in packages/core/provisioning and the database ones here.
+// Arguments, if any, run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/provisioning/mutations.ts [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+// The file is a path from the repository root.
+type Mutation = { name: string; file: string; from: string; to: string };
+const CONTROL = "packages/control/provisioning/provisioning.ts";
+const PLAN = "packages/core/provisioning/plan.ts";
+const SUBS = "packages/core/provisioning/subscription.ts";
+
+const all: Mutation[] = [
+	// Unit: each broken plan is refused with the model's code.
+	{ name: "a broken plan is accepted", file: CONTROL, from: "if (problems.length) return refuse(problems[0]!.code, { problems });", to: "" },
+	{ name: "a refusal names a code of its own", file: CONTROL, from: "return refuse(problems[0]!.code, { problems });", to: 'return refuse("invalid_plan", { problems });' },
+	{ name: "a tool may renew with nobody deciding", file: PLAN, from: 'problems.push({ step: s.id, code: "renew_not_allowed" });', to: 'problems.push({ step: s.id, code: "invalid_amount" });' },
+	// Result: change plans at the board, two owner exceptions in one batch, subscriptions in the register.
+	{ name: "a change step starts at another price than its plan's", file: CONTROL, from: 'if (!sameCost(def, r.body.cost.terms) || r.body.business !== p.business) return refuse("step_mismatch");', to: "" },
+	{ name: "owner exceptions open one at a time", file: CONTROL, from: "for (const id of next.exceptions) await openException(", to: "for (const id of next.exceptions.slice(0, 1)) await openException(" },
+	{ name: "an owner exception opens before the others are ready", file: PLAN, from: "const batch = owner.every((s) => ready.includes(s)) ? owner.map((s) => s.id) : [];", to: "const batch = owner.filter((s) => ready.includes(s)).map((s) => s.id);" },
+	{ name: "a reserved change plan registers no subscription", file: CONTROL, from: "if (sub && !s.subscription) await register(c, p, s, sub, r.at);\n\t\t\t\t\tif (plan === \"applied\")", to: "if (plan === \"applied\")" },
+	{ name: "the register records no item kind's renewal rule", file: CONTROL, from: "itemKind(step), step.on_no_decision ?? \"cancel\", p.id,", to: "itemKind(step), \"cancel\", p.id," },
+	// Unit: a card charge that matches no active subscription opens a suspense item.
+	{ name: "a charge for an active subscription opens suspense", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due') and false\n" },
+	{ name: "a charge past a cancelled subscription's end settles", file: "packages/control/ledger/ledger.ts", from: "< s.ends_on))))`", to: "< s.ends_on + 10000))))`" },
+	{ name: "a charge for a cancelled subscription's last month opens suspense", file: "packages/control/ledger/ledger.ts", from: "or (s.state = 'cancelled' and (c.recorded_at", to: "or (false and (c.recorded_at" },
+	{ name: "a charge reserves a month past a cancelled subscription's end", file: "packages/control/treasury/treasury.ts", from: "case when s.ends_on is null then greatest(", to: "case when true then greatest(" },
+	// A renewal keeps the whole new term reserved.
+	{ name: "a renewal reserves nothing", file: CONTROL, from: 'await reserveTerm(c, s, "renewal", s.renews_on, by, at);', to: "" },
+	{ name: "treasury keeps only the first term reserved", file: "packages/control/treasury/treasury.ts", from: "from age(coalesce(s.ends_on, s.renews_on),", to: "from age(null::date," },
+	{ name: "a late cancellation reserves nothing", file: CONTROL, from: 'if (late) await reserveTerm(c, s, "cancellation", s.renews_on, by, at);', to: "" },
+	// Unit: a cancellation after the notice deadline ends at the next term's end.
+	{ name: "a late cancellation ends at the renewal date", file: CONTROL, from: "const ends = late ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;", to: "const ends = s.renews_on;" },
+	{ name: "a cancellation on the deadline day is late", file: CONTROL, from: "const late = given > noticeDeadline(", to: "const late = given >= noticeDeadline(" },
+	// Unit: an undecided review follows on_no_decision at the notice deadline.
+	{ name: "on_no_decision is ignored", file: SUBS, from: 'trigger: s.on_no_decision === "renew" ? "deadline_renew" : "deadline_cancel" });', to: 'trigger: "deadline_cancel" });' },
+	{ name: "the undecided review follows on_no_decision on its deadline day", file: SUBS, from: 'if (s.state === "renewal_due" && today > deadline)', to: 'if (s.state === "renewal_due" && today >= deadline)' },
+	{ name: "a vendor with no notice has its deadline on the renewal day", file: SUBS, from: "addDays(renewsOn, -Math.max(noticeDays, 1))", to: "addDays(renewsOn, -noticeDays)" },
+	{ name: "a review task is due as its deadline day begins", file: CONTROL, from: 'deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString()', to: 'deadline: new Date(zoned(on, "00:00", tz)).toISOString()' },
+	{ name: "the review opens a day late", file: SUBS, from: "daysBetween(today, deadline) <= limits.renewal_review_days)", to: "daysBetween(today, deadline) < limits.renewal_review_days)" },
+	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
+	{ name: "a cancellation leaves its review task open", file: CONTROL, from: 'decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]', to: 'decision === "cancel" ? [s.cancel_task] : [s.review_task]' },
+	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
+	{ name: "the review task goes to the role above", file: CONTROL, from: "business: s.business, owner: s.owner_role, creator: null,", to: "business: s.business, owner: (await c.query(\"select id from role where name = 'director'\")).rows[0].id, creator: null," },
+	// Unit: a subscription idle for idle_days_before_cancel opens a cancel task.
+	{ name: "the idle check is off by a day", file: SUBS, from: "daysBetween(s.idle_since, today) >= limits.idle_days_before_cancel)", to: "daysBetween(s.idle_since, today) > limits.idle_days_before_cancel)" },
+	{ name: "a closed cancel task reopens the next day", file: CONTROL, from: "set cancel_closed_on = $2 from task t", to: "set cancel_closed_on = null from task t" },
+	{ name: "the deadline's decision leaves the review and idle cancel tasks open", file: CONTROL, from: 'await closeTasks(c, s, decision === "cancel" ?', to: 'if (by !== null) await closeTasks(c, s, decision === "cancel" ?' },
+	{ name: "an open cancel task gets a second one", file: SUBS, from: "&& !s.cancel_task_open && daysBetween", to: "&& daysBetween" },
+	// Teardown: reverse order, the dispute window.
+	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
+	{ name: "teardown ignores the dispute window", file: CONTROL, from: "if (!nothing && def.after_dispute_window && waiting) {", to: "if (false) {" },
+	{ name: "teardown starts while the venture runs", file: CONTROL, from: ')).rows[0]?.state !== "winding_down") return refuse("not_winding_down");', to: ')).rows[0]?.state === "never") return refuse("not_winding_down");' },
+	// The verifier's plants on the review's gaps. V5 aimed at code that is gone. V9, the release order, is equivalent:
+	// treasury reserves no month past a cancelled or ended subscription's end, so no order of releases shows.
+	{ name: "V1 a decision closes only an open task, not a claimed or waiting one", file: CONTROL, from: "state in ('open', 'claimed', 'waiting') returning id", to: "state = 'open' returning id" },
+	{ name: "V2 a decision cancels a task already done or failed", file: CONTROL, from: "state in ('open', 'claimed', 'waiting') returning id", to: "state <> 'cancelled' returning id" },
+	{ name: "V3 a closed task records no task.cancelled event", file: CONTROL, from: 'for (const t of closed.rows) await append(c, "task.cancelled", s.business, { task: t.id, task_type: REVIEW_TASK_TYPE, subscription: s.id });', to: "" },
+	{ name: "V4 any role cancels a subscription", file: CONTROL, from: 'if (!(await mayDecide(c, s, r.by))) return refuse("not_accountable");\n\t\t\tif (s.state === "renewal_due") await decided(', to: 'if (s.state === "renewal_due") await decided(' },
+	// Unit: a renewal the deadline gave opens one follow-up for the role above, and a note never answers the review.
+	{ name: "the review check accepts a renewal note", file: "packages/core/tasks/accept.ts", from: 'return i.reason === "renewal" ? "a renewal review is answered by its role\'s decision, not by a note" : null;', to: "return null;" },
+	{ name: "a reviewer model accepts the review's notes", file: "task-types/procurement/subscription_review.json", from: '"kind": "check",\n\t\t"check": "subscription.review"', to: '"kind": "reviewer",\n\t\t"tier": "fast"' },
+	{ name: "a decision after the deadline renewed it is refused", file: CONTROL, from: 'if (s.state !== "renewal_due" && !defaulted) return refuse("wrong_state");', to: 'if (s.state !== "renewal_due") return refuse("wrong_state");' },
+	{ name: "the follow-up's holder cannot act on the subscription", file: CONTROL, from: "(by === holder || by === above(", to: "(false || by === above(" },
+	{ name: "the role above the follow-up's holder cannot act on the subscription", file: CONTROL, from: "by === holder || by === above(holder, await orgOf(c, entity, cfg.roles))", to: "by === holder" },
+	{ name: "keeping a renewal the deadline gave starts another term", file: CONTROL, from: 'else if (r.decision === "renew") await append(c, "subscription.renewal_decided", s.business, { subscription: s.id, decision: "renew", by: r.by, renews_on: s.renews_on });', to: 'else if (r.decision === "renew") await decided(c, s, "renew", r.by, r.at, day(r.at));' },
+	{ name: "the latest renewal decision read is the first", file: "packages/control/accountability/accountability.ts", from: "order by e.seq desc limit 1`;", to: "order by e.seq limit 1`;" },
+	{ name: "V6 the register trigger lets an ended or cancelled subscription become active again", file: "packages/db/migrations/0031_provisioning.sql", from: "('active', 'cancelled'), ('cancelled', 'ended')) then", to: "('active', 'cancelled'), ('cancelled', 'ended'), ('ended', 'active'), ('cancelled', 'active')) then" },
+	{ name: "V7 a purchase step takes another business's purchase request", file: CONTROL, from: "|| (q.action.business ?? null) !== p.business || named?.plan", to: "|| named?.plan" },
+	{ name: "V8 a plan whose role does not exist is not refused by name", file: CONTROL, from: 'if (!role) return refuse("unknown_role");', to: "" },
+	{ name: "V10 an ended subscription's open months stay reserved", file: CONTROL, from: "(s.state = 'ended' or (s.state = 'cancelled' and", to: "((s.state = 'cancelled' and" },
+	{ name: "V11 owner exceptions open while the plan tears down", file: CONTROL, from: 'if (p.state === "running") for (const id of next.exceptions)', to: "for (const id of next.exceptions)" },
+	{ name: "V12 a charge for an ended subscription matches it", file: "packages/control/ledger/ledger.ts", from: "s.state in ('active', 'renewal_due')\n", to: "s.state in ('active', 'renewal_due', 'ended')\n" },
+	{ name: "V13 a month's day counts from the latest reservation", file: "packages/control/treasury/treasury.ts", from: "(select min(o.requested_at) from reservation o", to: "(select max(o.requested_at) from reservation o" },
+	{ name: "teardown takes down a purchase whose request is undecided", file: CONTROL, from: 'if (s.kind === "purchase" && s.state === "started") continue;', to: "" },
+	{ name: "teardown leaves an open owner exception in the batch", file: CONTROL, from: 'if (!(await c.query("update owner_exception set cleared_at = $2 where id = $1 and cleared_at is null", [s.owner_exception, r.at])).rowCount) continue;', to: "continue;" },
+	{ name: "teardown never sees a purchase decided since its last run", file: CONTROL, from: "\t\tawait advance({ plan: r.plan, at: r.at });\n\t\tconst waiting", to: "\t\tconst waiting" },
+	// Who acts: the GM accepts, a step's or a subscription's accountable role starts it or reports its use.
+	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business))) return refuse("not_accountable");', to: "" },
+	{ name: "a retried accept stores a second plan", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored && !stored.same) return null;" },
+	{ name: "another plan under a taken label replaces nothing and is accepted", file: CONTROL, from: "if (stored) return stored.same ? stored.id : null;", to: "if (stored) return stored.id;" },
+	{ name: "any role starts a step", file: CONTROL, from: 'if (by !== s.owner_role) return refuse("not_accountable");\n\t\treturn { ok: true, value: { p, s, def } };', to: "return { ok: true, value: { p, s, def } };" },
+	{ name: "a refused task open stops the review", file: CONTROL, from: 'if (!t.ok) return void refused.push({ subscription: s.id, task: "renewal", reason: t.reason });', to: "if (!t.ok) throw new Error(t.reason);" },
+	// Subscriptions bought outside a plan are registered by the daily review.
+	{ name: "a subscription bought outside a plan is never registered", file: CONTROL, from: "registered: await registerOffPlan(r.at, today),", to: "registered: [] as string[]," },
+	{ name: "hosting bought outside a plan is cancelled when nobody decides", file: CONTROL, from: 'const onNoDecision = MAY_RENEW.includes(kind) ? "renew" : "cancel";', to: 'const onNoDecision = "cancel";' },
+	{ name: "an off-plan term runs from the day it registers", file: CONTROL, from: "at, renewsAfter(s.first_day, s.min_term_months, today), today]", to: "at, addMonths(today, termMonths(s.min_term_months)), today]" },
+	{ name: "any role reports a subscription's use", file: CONTROL, from: 'if (r.by !== s.owner_role) return refuse("not_accountable");\n\t\tawait pool.query("update subscription set last_used_on', to: 'await pool.query("update subscription set last_used_on' },
+	// v2 re-verifier plants: the term boundary, the deadline day and its time zone, off-plan defaults, accept's scope.
+	{ name: "W1 treasury keeps one month into the next term", file: "packages/control/treasury/treasury.ts", from: "(extract(day from a) > 0)::int", to: "(extract(day from a) >= 0)::int" },
+	{ name: "W2 a term that ends a day past a month boundary drops its partial month", file: "packages/control/treasury/treasury.ts", from: "(extract(day from a) > 0)::int", to: "0" },
+	{ name: "W3 the default cancellation counts as given on the review day", file: CONTROL, from: '"cancel", null, r.at, addDays(today, -1));', to: '"cancel", null, r.at, today);' },
+	{ name: "W4 a decision's day is its UTC day, not the control plane's", file: CONTROL, from: "const day = (at: Instant) => dayOf(Date.parse(at), tz);", to: "const day = (at: Instant) => at.slice(0, 10);" },
+	{ name: "W5 a review task is due at UTC midnight, not local", file: CONTROL, from: 'deadline: new Date(zoned(addDays(on, 1), "00:00", tz)).toISOString()', to: "deadline: `${addDays(on, 1)}T00:00:00.000Z`" },
+	{ name: "W6 a domain bought outside a plan registers as hosting", file: CONTROL, from: "exists (select from jsonb_array_elements(x.body -> 'resources') e where e ->> 'id' ilike '%/providers/Microsoft.DomainRegistration/domains/%') as domain", to: "false as domain" },
+	{ name: "W7 the review registers a started step's own subscription with defaults", file: CONTROL, from: "exists (select from provisioning_step p where p.action_request = q.id or p.change_plan = q.action ->> 'plan')", to: "false" },
+	{ name: "W8 an off-plan subscription first reviewed on its renewal day renews that day", file: CONTROL, from: "while (addMonths(firstDay, k * term) <= today) k++;", to: "while (addMonths(firstDay, k * term) < today) k++;" },
+	{ name: "W9 a retried company plan is not found", file: CONTROL, from: "where entity = $1 and business is not distinct from $2 and label = $3", to: "where entity = $1 and business = $2 and label = $3" },
+	{ name: "W10 another venture's GM accepts the plan", file: CONTROL, from: 'and name = $2 and business is not distinct from $3", [by,', to: 'and name = $2 and (business is not distinct from $3 or business is not null)", [by,' },
+	{ name: "W12 an idle cancel task opened on the deadline day is due in a week", file: CONTROL, from: "const deadline = notice >= today ? notice : addDays(today, 7);", to: "const deadline = notice > today ? notice : addDays(today, 7);" },
+	// f4: a purchase names its plan step, every term runs from its first month, off-plan purchases, teardown's caller.
+	{ name: "the review registers a pending step's purchase with defaults", file: CONTROL, from: "or exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where", to: "or false and exists (select from provisioning_step p join provisioning_plan pp on pp.id = p.plan where" },
+	{ name: "a purchase step starts with a request for another step", file: CONTROL, from: " || named?.plan !== p.id || named?.step !== s.step", to: "" },
+	{ name: "a purchase draft keeps an optional field it left out", file: "packages/core/authority/action.ts", from: "if (v.value !== undefined) out[k] = v.value;", to: "out[k] = v.value;" },
+	{ name: "a step's term starts on the day it registers", file: CONTROL, from: "renewsAfter(await firstDayOf(c, sub), step.min_term_months, today)", to: "addMonths(today, termMonths(step.min_term_months))" },
+	{ name: "an off-plan purchase opens no owner exception", file: CONTROL, from: "if (!s.change) {\n\t\t\t\t\tconst ox", to: "if (false) {\n\t\t\t\t\tconst ox" },
+	{ name: "any role tears a plan down", file: CONTROL, from: 'if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");', to: "" },
+];
+
+// The packages the tests import, with each package's node_modules linked to the original, and the files they read.
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "control-provisioning-mutant-"));
+	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
+		const modules = join(repo, "packages", p, "node_modules");
+		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
+	}
+	for (const d of ["spec", "task-types", "roles"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	return dir;
+}
+
+async function suite(dir: string): Promise<string | null> {
+	const failed: string[] = [];
+	for (const [rel, files] of [["packages/core/provisioning", ["provisioning.test.ts"]], ["packages/control/provisioning", ["provisioning.db.test.ts"]]] as const) {
+		try {
+			await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd: join(dir, rel), env: process.env, maxBuffer: 1 << 26 });
+		} catch (err) {
+			const out = String((err as { stdout?: string }).stdout ?? err);
+			const names = [...out.matchAll(/^not ok \d+ - (.*)$/gm)].map((m) => m[1]!);
+			failed.push(...(names.length ? names : [`${rel} failed`]));
+		}
+	}
+	return failed.length ? failed.join("; ") : null;
+}
+
+async function mutant(m: Mutation): Promise<string> {
+	const source = readFileSync(join(repo, m.file), "utf8");
+	const count = source.split(m.from).length - 1;
+	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const dir = copy();
+	try {
+		writeFileSync(join(dir, m.file), source.replace(m.from, () => m.to));
+		const failed = await suite(dir);
+		return failed ? `ok   ${m.name}: fails ${failed}` : `FAIL ${m.name}: the suite still passes`;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+const names = process.argv.slice(2);
+const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
+if (!mutations.length) {
+	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
+	process.exit(1);
+}
+const baseline = copy();
+const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+if (broken) {
+	console.log(`FAIL the unmutated copy fails: ${broken}`);
+	process.exit(1);
+}
+const lines: string[] = [];
+for (const m of mutations) console.log((lines[lines.length] = await mutant(m)));
+const survived = lines.filter((l) => l.startsWith("FAIL")).length;
+console.log(survived ? `${survived} of ${mutations.length} mutations survived` : `all ${mutations.length} mutations caught`);
+process.exit(survived ? 1 : 0);

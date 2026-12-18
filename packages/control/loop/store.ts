@@ -3,9 +3,11 @@
 // treasury hold through the authority port.
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId } from "../../core/ids.ts";
+import { type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
+import type { taskControl } from "../tasks/tasks.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
@@ -13,7 +15,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
 import { readAccounts } from "../../runner/ledger.ts";
 import { usedBps, weekStart } from "../../runner/usage.ts";
-import { type Alert, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
+import { type Alert, type AuditOpen, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
 	// office_control's pool. Each cycle run also opens one session of its own with these settings, for its claim.
@@ -31,6 +33,9 @@ export type LoopConfig = {
 	treasuryHold: (at: Instant, db: pg.PoolClient) => Promise<unknown>;
 	// Writes a dead-man's switch heartbeat: heartbeat.ts's heartbeats() in production.
 	beat: (beat: Heartbeat, at: Instant) => Promise<void>;
+	// PR-12f's detection pass (packages/control/accountability pass), run at the end of each watchdog pass in its
+	// transaction (db), which holds the entity's watchdog lock and the chain heads, so the follow-ups commit with the pass.
+	accountability?: (db: pg.PoolClient, at: Instant) => Promise<unknown>;
 	registry?: readonly Cycle[];
 };
 
@@ -41,6 +46,17 @@ export type Recorded = { ok: true; run: CycleRunId; state: "completed" | "missed
 // The processor.backfill cycle's port: PR-12's feedCycle, which runs in the executor's process as office_executor
 // because each backfill reads Stripe through the executor's `call`. It returns each backfill it ran.
 export type ProcessorBackfill = () => Promise<readonly object[]>;
+
+// The internal GitLab's cycle ports, which run in the executor's process (PR-12h): the self_hosted.version_check
+// cycle's upgrades due (packages/executor/infra/version.ts versionCheck), and the runners.dispatch cycle's runner
+// executions started, with whether the VM ran at that minute (packages/executor/infra/runners.ts dispatchPort).
+export type UpgradeDue = { tool: string; current: string; latest: string; behind: number; security: { tag: string } | null; due_by: string };
+export type GitLabPort = () => Promise<readonly UpgradeDue[]>;
+// G-79: the version check opens each upgrade due as a task of this type, through control's task opener, for the entity's
+// Platform lead (lead, a role id).
+export const UPGRADE_TASK_TYPE = "platform.self_hosted_upgrade";
+export type UpgradeTasks = { tasks: Pick<ReturnType<typeof taskControl>, "open">; lead: RoleId };
+export type DispatchPort = () => Promise<{ started: readonly object[]; running: boolean }>;
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
 const LOOKBACK_MS = 8 * 86_400_000;
@@ -203,9 +219,45 @@ export function loop(cfg: LoopConfig) {
 			},
 			() => at,
 		);
+	// PR-15a's weekly improvement review, run as its cycle: improvement's review ranks the backlog and assigns builders,
+	// and its output is the assignments.
+	const reviewImprovements = (planned: Instant, at: Instant, review: (x: { entity: string; planned: Instant; at: Instant }) => Promise<readonly object[]>) =>
+		run("improvement.weekly_review", null, planned, async () => ({ assigned: await review({ entity, planned, at }) }), () => at);
 	// PR-12's processor backfill, run as its cycle through the executor entry's port (packages/executor/entry.ts
 	// processorBackfill). Its output is every backfill it ran, a refused one included, which the next run retries.
 	const backfillProcessors = (planned: Instant, at: Instant, backfill: ProcessorBackfill) => run("processor.backfill", null, planned, async () => ({ backfilled: await backfill() }), () => at);
+	// PR-12h's daily version check and runner dispatch, each run as its cycle through its executor port, the same way.
+	// Each upgrade the check finds due is a task for the Platform lead, due when the upgrade is, kept while one for that
+	// tool and version is open (G-79): the run's output names each upgrade's task. A refused task fails the run.
+	const checkVersions = (planned: Instant, at: Instant, check: GitLabPort, up: UpgradeTasks) =>
+		run(
+			"self_hosted.version_check",
+			null,
+			planned,
+			async () => {
+				const upgrades = await check();
+				const tasks: string[] = [];
+				for (const u of upgrades) tasks.push(await upgradeTask(u, up));
+				return { upgrades, tasks };
+			},
+			() => at,
+		);
+	async function upgradeTask(u: UpgradeDue, up: UpgradeTasks): Promise<string> {
+		const open = await pool.query(
+			"select t.id from task t join task_type tt on tt.id = t.task_type where tt.name = $1 and t.owner_role = $2 and t.state in ('open', 'claimed', 'waiting') and t.input ->> 'tool' = $3 and t.input ->> 'latest' = $4",
+			[UPGRADE_TASK_TYPE, up.lead, u.tool, u.latest],
+		);
+		if (open.rows[0]) return String(open.rows[0].id);
+		const input = { tool: u.tool, current: u.current, latest: u.latest, behind: u.behind, ...(u.security ? { security: u.security.tag } : {}) };
+		const r = await up.tasks.open({ type: UPGRADE_TASK_TYPE, entity, business: null, owner: up.lead, creator: null, input, deadline: u.due_by });
+		if (!r.ok) throw new Error(`the ${u.tool} ${u.latest} upgrade task was refused: ${r.reason}: ${r.message}`);
+		return r.task;
+	}
+	const dispatchRunners = (planned: Instant, at: Instant, dispatch: DispatchPort) => run("runners.dispatch", null, planned, dispatch, () => at);
+	// PR-12g's daily subscription review, provisioning's review() (packages/control/provisioning): review tasks, the
+	// notice deadlines nobody decided, ended terms and idle cancel tasks, on the run's local day.
+	const reviewSubscriptions = (planned: Instant, at: Instant, review: (r: { at: Instant }) => Promise<{ renewal_due: readonly string[]; cancel: readonly string[] }>) =>
+		run("subscription.daily_review", null, planned, () => review({ at }), () => at);
 
 	// G-17: the card limit the owner set, recorded once the owner exception it was set under has closed.
 	const cardLimit = (r: { exception: OwnerExceptionId; limit_cents: number }) => locked((c) => recordCardLimit(c, entity, r, append));
@@ -220,15 +272,21 @@ export function loop(cfg: LoopConfig) {
 		const now = Date.parse(at);
 		// The research business is no venture (03): no business cycle runs for it.
 		const businesses = (await db.query("select id from business where entity = $1 and state <> all($2) and not research order by id", [entity, CLOSED])).rows.map((r) => String(r.id));
+		// A coalescing cycle's runs are planned from its last completed one, however old, so its outage keeps its start; its
+		// completed rows are not read.
+		const coalescing = registry.filter((c) => c.coalesce).map((c) => c.name);
+		const lastDone = new Map<string, number>();
+		for (const r of (await db.query("select loop, max(planned_at) as at from cycle_run where entity = $1 and loop = any($2) and state = 'completed' group by loop", [entity, coalescing])).rows) lastDone.set(r.loop, ms(r.at));
 		const recorded = new Map<string, "completed" | "missed">();
-		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2", [entity, iso(now - LOOKBACK_MS)])).rows)
+		for (const r of (await db.query("select loop, business, planned_at, state from cycle_run where entity = $1 and planned_at >= $2 and (loop <> all($3) or state <> 'completed')", [entity, iso(now - LOOKBACK_MS), coalescing])).rows)
 			recorded.set(`${r.loop}/${r.business ?? "-"}/${ms(r.planned_at)}`, r.state);
 		const runs: Run[] = registry.flatMap((c) => {
 			const since = cfg.live[c.name];
 			if (!since) return [];
-			return plan(c, cfg.tz, Math.max(Date.parse(since), now - LOOKBACK_MS), now, businesses)
+			const from = c.coalesce ? Math.max(Date.parse(since), (lastDone.get(c.name) ?? -Infinity) + 1) : Math.max(Date.parse(since), now - LOOKBACK_MS);
+			return plan(c, cfg.tz, from, now, businesses)
 				.filter((p) => p.deadline <= now)
-				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null }));
+				.map((p) => ({ ...p, owner: c.owner, state: recorded.get(`${p.cycle}/${p.business ?? "-"}/${p.planned}`) ?? null, ...(c.coalesce ? { coalesce: true } : {}) }));
 		});
 		// The ventures a director supervises: those whose staffing rows name a director's pool (06's staffing allowances).
 		const directors = new Set((await db.query("select distinct business from staffing_allowance where entity = $1 and holder = 'venture' and pool is not null", [entity])).rows.map((r) => String(r.business)));
@@ -287,7 +345,39 @@ export function loop(cfg: LoopConfig) {
 			caps,
 			...(await watchStaffing(db, entity, at)),
 			money: m ? { planned: ms(m.planned_at), problems: m.problems as string[] } : null,
+			backups: await latestBackups(db),
+			ran: await ranSinceGoodBackup(db, now),
+			audit: await auditOpen(db, entity),
 		};
+	}
+
+	// Each self-hosted tool's latest backup.finished, which the executor records for every backup (PR-12h), and the first
+	// of the failures in a row it ends, if it failed.
+	async function latestBackups(db: pg.Pool | pg.ClientBase): Promise<Snapshot["backups"]> {
+		const rows = (
+			await db.query(
+				`select distinct on (payload ->> 'tool') payload, (select min((f.payload ->> 'at')::timestamptz) from event f where f.entity = $1 and f.type = 'backup.finished'
+					and f.payload ->> 'tool' = event.payload ->> 'tool' and f.payload ->> 'ok' = 'false' and f.seq > coalesce((select max(g.seq) from event g where g.entity = $1
+					and g.type = 'backup.finished' and g.payload ->> 'tool' = event.payload ->> 'tool' and g.payload ->> 'ok' = 'true'), 0)) as since
+				from event where entity = $1 and type = 'backup.finished' order by payload ->> 'tool', seq desc`,
+				[entity],
+			)
+		).rows;
+		return rows.map(({ payload: p, since }) => ({ tool: String(p.tool), at: Date.parse(p.at), ok: p.ok === true, command: String(p.command), since: since === null ? Date.parse(p.at) : ms(since) }));
+	}
+
+	// The minutes the runner dispatch found the GitLab VM running since its latest good backup, within the lookback: the
+	// one self-hosted tool whose running the loop sees (PR-12h).
+	async function ranSinceGoodBackup(db: pg.Pool | pg.ClientBase, now: number): Promise<Snapshot["ran"]> {
+		const r = (
+			await db.query(
+				`with good as (select max((payload ->> 'at')::timestamptz) as at from event where entity = $1 and type = 'backup.finished' and payload ->> 'tool' = 'gitlab' and payload ->> 'ok' = 'true')
+				select good.at as since, (select count(*)::int from cycle_run r where r.entity = $1 and r.loop = 'runners.dispatch' and r.state = 'completed' and r.output ->> 'running' = 'true'
+					and r.planned_at > coalesce(good.at, '-infinity') and r.planned_at >= $2) as minutes from good`,
+				[entity, iso(now - LOOKBACK_MS)],
+			)
+		).rows[0];
+		return r.minutes ? [{ tool: "gitlab", since: r.since === null ? null : ms(r.since), minutes: r.minutes }] : [];
 	}
 
 	// The open alerts, by key: the latest watchdog.alert of each key says open or cleared.
@@ -310,7 +400,9 @@ export function loop(cfg: LoopConfig) {
 	async function watch(at: Instant): Promise<{ raised: Alert[]; cleared: string[] }> {
 		const r = await tx(pool, async (c) => {
 			await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
-			const alerts = pass(await snapshot(at, c), cfg.limits);
+			const all = pass(await snapshot(at, c), cfg.limits);
+			// An alert with no recipient only carries its acts, such as a short outage's missed run: it is never raised.
+			const alerts = all.filter((a) => a.to.length);
 			const before = await openAlerts(c);
 			const raised = alerts.filter((a) => !before.has(a.key));
 			if (raised.some((a) => a.acts.some((x) => x.act === "treasury_hold"))) await cfg.treasuryHold(at, c);
@@ -321,17 +413,19 @@ export function loop(cfg: LoopConfig) {
 			const retire = raised.flatMap((a) => a.acts.flatMap((x) => (x.act === "retire" ? [x.role] : [])));
 			if (retire.length) await retireIdle(c, entity, at, cfg.limits.idle_worker_days, retire);
 			const events: Pending[] = [];
-			for (const a of alerts)
+			for (const a of all)
 				for (const x of a.acts) {
 					if (x.act !== "record_missed") continue;
 					const id = newId("cycle_run") as CycleRunId;
 					if (await insertRun(c, { id, cycle: x.run.cycle, business: x.run.business, planned: x.run.planned, deadline: x.run.deadline, started: null, state: "missed", output: null, reason: "deadline passed", at }))
-						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed" } });
+						events.push({ type: "cycle.missed", business: x.run.business, payload: { cycle: x.run.cycle, cycle_run: id, planned_at: iso(x.run.planned), reason: "deadline_passed", ...(x.missed === undefined ? {} : { missed: x.missed }) } });
 				}
 			for (const a of raised)
 				events.push({ type: "watchdog.alert", business: a.to.find((r) => r.business)?.business ?? null, payload: { key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: a.acts.filter((x) => x.act !== "record_missed") } });
 			for (const key of cleared) events.push({ type: "watchdog.alert", business: null, payload: { key, state: "cleared" } });
 			await appendAll(c, events);
+			if (cfg.accountability) await cfg.accountability(c, at);
+			await fileAlerts(c, entity, raised, at);
 			return { raised, cleared };
 		});
 		await cfg.beat("watchdog", at);
@@ -352,7 +446,7 @@ export function loop(cfg: LoopConfig) {
 		]);
 	}
 
-	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, backfillProcessors, cardLimit, snapshot, watch, mayCreateTask };
+	return { start, complete, run, moneyCheck, review, reviewCases, expirePlans, reviewImprovements, backfillProcessors, checkVersions, dispatchRunners, cardLimit, snapshot, watch, mayCreateTask, reviewSubscriptions };
 }
 
 export type Loop = ReturnType<typeof loop>;
@@ -393,4 +487,30 @@ export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<
 		)
 	).rows.map((r) => ({ key: String(r.payload.key), check: String(r.payload.check), to: r.payload.to, subject: String(r.payload.subject), raised_at: iso(ms(r.at)) }));
 	return { runs, alerts };
+}
+
+// The audit job's open findings, read by the watchdog and by the console's audit view, so both mean the same by open.
+// A chain is broken while its latest verdict is audit.chain_broken. An effect.unexplained is open until a treasury hold
+// placed on its entity after it is released: the Controller releases that hold once the cause is found and recorded
+// (docs/spec/17-audit-and-transcripts.md#reconciling-against-the-providers). Events keep whole seconds and the two sit
+// in different chains, so "after" is a later second: a hold placed in the effect's own second leaves it open.
+export async function auditOpen(db: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<AuditOpen> {
+	const broken = (
+		await db.query(
+			`select * from (select distinct on (payload ->> 'chain') type, payload, at from event where entity = $1 and type in ('audit.verified', 'audit.chain_broken') order by payload ->> 'chain', seq desc) latest
+			where type = 'audit.chain_broken' order by payload ->> 'chain'`,
+			[entity],
+		)
+	).rows.map((r) => ({ chain: String(r.payload.chain), seq: Number(r.payload.seq), reason: String(r.payload.reason), at: ms(r.at) }));
+	const unexplained = (
+		await db.query(
+			`select u.external_ref, u.payload, u.at from event u
+			where u.entity = $1 and u.type = 'effect.unexplained' and not exists (
+				select from event p join event r on r.type = 'hold.released' and r.payload ->> 'hold' = p.payload ->> 'hold'
+				where p.type = 'hold.placed' and p.entity = u.entity and p.payload ->> 'class' = 'treasury' and p.at > u.at)
+			order by u.at, u.external_ref`,
+			[entity],
+		)
+	).rows.map((r) => ({ ref: String(r.external_ref), connector: String(r.payload.connector), kind: String(r.payload.kind), at: ms(r.at) }));
+	return { broken, unexplained };
 }

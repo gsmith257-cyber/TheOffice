@@ -38,12 +38,14 @@ for (const k of ["max_active_workers_per_venture", "max_active_workers_per_depar
 for (const [k, v] of Object.entries(p.loop?.wip ?? {})) positive(`loop.wip.${k}`, v);
 for (const [k, v] of Object.entries(p.loop?.fan_out ?? {})) positive(`loop.fan_out.${k}`, v);
 for (const k of ["briefing_max_tokens", "owner_minutes_per_idea_per_month", "watchdog_interval_minutes", "deadman_heartbeat_hours", "deadman_daily_report_hours"]) positive(`loop.${k}`, p.loop?.[k]);
-for (const k of ["p0_ceo_hours", "p0_owner_hours", "owner_queue_days", "staffing_wait_business_days", "route_early_days", "second_miss_days"]) positive(`loop.watchdog.${k}`, p.loop?.watchdog?.[k]);
+for (const k of ["p0_ceo_hours", "p0_owner_hours", "owner_queue_days", "staffing_wait_business_days", "route_early_days", "second_miss_days", "outage_alert_minutes", "outage_owner_hours"]) positive(`loop.watchdog.${k}`, p.loop?.watchdog?.[k]);
 bps("loop.watchdog.route_early_bps", p.loop?.watchdog?.route_early_bps);
 positive("loop.ladder.l2_min_runs", p.loop?.ladder?.l2_min_runs);
 positive("loop.ladder.l3_replay_runs", p.loop?.ladder?.l3_replay_runs);
 bps("loop.ladder.l2_min_accepted_bps", p.loop?.ladder?.l2_min_accepted_bps);
 bps("loop.ladder.l2_sample_bps", p.loop?.ladder?.l2_sample_bps);
+for (const k of ["assign_per_review", "rank_window_days", "builder_max_turns"]) positive(`loop.improvement.${k}`, p.loop?.improvement?.[k]);
+if (!["low", "medium", "high", "xhigh"].includes(p.loop?.improvement?.builder_reasoning)) errors.push("loop.improvement.builder_reasoning must be a pstack reasoning level");
 bps("challenge.funding_share_of_limit_basis_bps", p.challenge?.funding_share_of_limit_basis_bps);
 if (!Array.isArray(p.auto_approve_action_kinds)) errors.push("auto_approve_action_kinds must be a list");
 const acc = p.accountability ?? {};
@@ -85,6 +87,13 @@ if (JSON.stringify(Object.keys(teamSplit).sort()) !== JSON.stringify(Object.keys
 positive("research_team.simulation.runs", team.simulation?.runs);
 positive("research_team.simulation.cpu_seconds_max", team.simulation?.cpu_seconds_max);
 bps("research_team.simulation.min_signal_chance_bps", team.simulation?.min_signal_chance_bps);
+const ven = p.ventures ?? {};
+for (const k of ["payment_feed_max_age_hours", "watch_after_windows", "refund_trigger_min_orders"]) positive(`ventures.${k}`, ven[k]);
+for (const k of ["min_days", "max_days", "min_orders"]) positive(`ventures.window.${k}`, ven.window?.[k]);
+if (ven.window?.min_days > ven.window?.max_days) errors.push("ventures.window.min_days must not exceed ventures.window.max_days");
+bps("ventures.refund_rate_max_bps", ven.refund_rate_max_bps);
+if (!Number.isSafeInteger(ven.contribution_target_cents)) errors.push("ventures.contribution_target_cents must be an integer");
+for (const k of ["min_customers", "min_days", "min_orders"]) positive(`ventures.owner_capital.${k}`, ven.owner_capital?.[k]);
 const order = ["P0", "P1", "P2", "P3"].map((pr) => acc.unclaimed_minutes?.[pr]);
 if (order.some((v, i) => i > 0 && v < order[i - 1])) errors.push("accountability.unclaimed_minutes must not shrink from P0 to P3");
 

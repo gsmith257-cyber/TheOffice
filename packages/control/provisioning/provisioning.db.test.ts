@@ -1,0 +1,1145 @@
+// Build plan PR-12g, gates G-74 to G-76, on Postgres. Each run creates its own database and drops it.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/provisioning/provisioning.db.test.ts
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { after, before, test } from "../../db/db-test.ts";
+import type { DecisionOutcome } from "../../core/authority/decision.ts";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { signDocument } from "../../core/authority/signed.ts";
+import { parseBoardPolicy } from "../../core/infra/board.ts";
+import type { Applier } from "../../core/infra/grant.ts";
+import { type ChangePlanBody, parsePlan, parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
+import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { type Instant, type VendorKey } from "../../core/treasury/keys.ts";
+import { BROKEN } from "../../../spec/provisioning/broken.ts";
+import { checkPlan } from "../../../spec/provisioning/plan.ts";
+import { reads } from "../../console/read.ts";
+import { accountability } from "../accountability/accountability.ts";
+import { authority } from "../authority/authority.ts";
+import { infra } from "../infra/infra.ts";
+import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
+import type { LineKey } from "../ledger/statement.ts";
+import { loop } from "../loop/store.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
+import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
+import { openTreasury, treasury } from "../treasury/treasury.ts";
+import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
+
+const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
+const operating = read("spec/policy/operating.launch.json");
+const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
+const limits = { forecast_horizon_months: horizon, ...operating.provisioning };
+const example = read("spec/provisioning/example.json");
+const gitlab = read("spec/provisioning/company-gitlab.json");
+const board = ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseBoardPolicy(operating.review_board));
+const owner = generateKeyPairSync("ed25519");
+const signing = generateKeyPairSync("ed25519");
+
+let s: Scratch;
+before(async () => {
+	s = await scratch("provisioning");
+});
+after(async () => {
+	await s.drop();
+});
+
+// Monday 3 August 2026, UTC: far enough back that the bank lines below are past by the database clock.
+const T0 = "2026-08-03T00:00:00.000Z" as Instant;
+const T1 = hoursAfter(T0, 1);
+const WEEK = hoursAfter(T0, 24 * 7);
+const dayAt = (day: string) => `${day}T00:00:00.000Z` as Instant;
+const approve = (): DecisionOutcome => ({ outcome: "approved", expires_at: WEEK });
+const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(`refused: ${JSON.stringify(r)}`));
+const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
+const TITLES: RoleTitle[] = ["owner", "ceo", "director", "gm", "controller", "independent_reviewer", "platform_lead", "qa"];
+const ARM = "/subscriptions/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0/resourceGroups/rg-digest/providers/";
+const rid = (path: string): ResourceId => ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseResourceId(ARM + path, "id"));
+const RESOURCES: Record<string, string> = {
+	runner: "Microsoft.App/jobs/digest-runner",
+	app: "Microsoft.App/containerApps/digest-app",
+	db: "Microsoft.DBforPostgreSQL/flexibleServers/office-pg/databases/digest",
+	domain: "Microsoft.DomainRegistration/domains/digest-example",
+	dns: "Microsoft.Network/dnszones/digest-example",
+};
+
+// The venture winds down the only way migration 0033 allows: the CEO's approved venture.wind_down on a task of its own,
+// and the transition record in the move's transaction.
+async function windDown(x: { business: BusinessId; role: Record<RoleTitle, RoleId> }): Promise<void> {
+	const task = newId("task");
+	const request = newId("action_request");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, (select id from task_type limit 1), $3, now() + interval '1 day')", [task, x.business, x.role.ceo]);
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, task, x.role.ceo, createHash("sha256").update(request).digest("hex"), { kind: "venture.wind_down", business: x.business }]);
+	await s.admin.query(`begin;
+		insert into venture_transition (business, from_state, event, to_state, decided_by, request, at) values ('${x.business}', 'incubating', 'pilot_failed', 'winding_down', '${x.role.ceo}', '${request}', now());
+		update business set state = 'winding_down' where id = '${x.business}';
+		commit`);
+}
+
+// A fake Azure Resource Manager that records each call.
+const fakeAzure = (): Applier & { calls: string[] } => {
+	const calls: string[] = [];
+	return { calls, apply: async (c) => (calls.push(`${c.change} ${c.resource}`), { receipt: `arm-op-${calls.length}`, outcome: "succeeded" }) };
+};
+
+// One entity with a funded treasury, one venture with a GM and a procurement worker, a role for each title, owner-signed
+// spend and infra delegations, Azure in the vendor registry, the task-type registry, and provisioning over infra.
+async function world(minTerm = 1) {
+	const entity = newId("legal_entity") as LegalEntityId;
+	const business = newId("business") as BusinessId;
+	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
+	// The launch policy with a wider velocity cap: at $100 a day the example's reservations would spread over several days.
+	const policy = { ...(vectors.policy as object), velocity_cap: { window_hours: 24, max_cents: 1_000_000 } };
+	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, policy]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Digest')", [business, entity]);
+	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
+	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" ? business : null, t]);
+	const worker = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'worker')", [worker, business]);
+	const tty = newId("task_type");
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	const task = newId("task") as TaskId;
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, business, tty, role.gm]);
+	await openTreasury(s.control, entity);
+	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	for (const t of ["ceo", "director", "gm"] as const) for (const k of ["spend", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	for (const t of ["controller", "independent_reviewer", "platform_lead"] as const) ok(await a.delegate(signDocument({ role: role[t], kind: "infra", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	ok(await a.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.com", payment_ref: "card-on-file-1", at: T0 }));
+	const x = infra({ pool: s.control, entity, authority: a, board, tz: "UTC" });
+	const tasks = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: operating.loop.ladder,
+		briefingCap: operating.loop.briefing_max_tokens,
+		review: async () => ({ reviewer: role.qa, accepted: true, reason: null }),
+		tz: "UTC",
+		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
+	});
+	await tasks.sync();
+	// The provider check the owner's accounts pass: the data provider's account is verified and enters the registry.
+	const verified: string[] = [];
+	const p = provisioning({
+		pool: s.control,
+		entity,
+		tz: "UTC",
+		infra: x,
+		tasks,
+		roles: { ceo: role.ceo, owner: role.owner, leads: {} },
+		limits,
+		verify: async ({ step }) => {
+			verified.push(step);
+			if (step === "data_account") {
+				ok(await a.registerVendor({ vendor: "data-api" as VendorKey, merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1", at: T1 }));
+				ok(await a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: T1, period: "month", unit_cents: 2900, min_term_months: minTerm, source: "billing page" }));
+			}
+			return true;
+		},
+	});
+	const plan = { ...structuredClone(example), business };
+	// A change plan for a step, drafted by its role, at the step's price.
+	const body = (step: string, change = "create"): ChangePlanBody => {
+		const st = example.steps.find((x: { id: string }) => x.id === step);
+		const parsed = parsePlan({
+			entity,
+			business,
+			provider: "azure",
+			region: "eastus2",
+			resources: [{ id: rid(RESOURCES[step]!), change, size: "consumption" }],
+			cost: { terms: { period: "month", unit_cents: change === "remove" ? 0 : st.monthly_cents, min_term_months: change === "remove" ? 0 : st.min_term_months, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, price_source: "Azure Retail Prices API", priced_on: "2026-08-01" },
+			lifetime: { removal_condition: "the venture winds down" },
+			data: ["business_internal"],
+			network: { public_endpoint: false, egress: [] },
+			rollback: "remove it again",
+			test: "the resource answers its health check",
+			incident: null,
+			expires_at: "2026-08-31T00:00:00.000Z",
+		});
+		return parsed.ok ? parsed.value : assert.fail(parsed.errors.join("; "));
+	};
+	const stateOf = async (id: ProvisioningPlanId) => (await s.admin.query("select step, state from provisioning_step where plan = $1", [id])).rows.reduce((m, r) => ({ ...m, [r.step]: r.state }), {} as Record<string, string>);
+	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
+	// this shared database it may be another fixture's Platform lead.
+	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
+	return { entity, business, role, worker, task, a, x, tasks, p, plan, body, verified, stateOf, ownerOf };
+}
+type W = Awaited<ReturnType<typeof world>>;
+
+// The board's two of three, the routed spend approver, treasury's reservation, and for `applied` the GM's grant to the
+// venture worker and the fake Azure call.
+async function board2(w: W, plan: ChangePlanId, approvers: readonly string[], applied = false) {
+	ok(await w.x.vote({ plan, by: w.role.controller, ballot: { vote: "approve" }, at: T1 }));
+	ok(await w.x.vote({ plan, by: w.role.independent_reviewer, ballot: { vote: "approve" }, at: T1 }));
+	if (approvers.length) ok(await w.x.decideSpend({ plan, approver: w.role[approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.x.reserve({ plan, at: T1 }));
+	if (applied) await applyIt(w, plan, T1);
+}
+async function applyIt(w: W, plan: ChangePlanId, at: Instant) {
+	ok(await w.x.delegate({ plan, by: w.role.gm, worker: w.worker, expires_at: hoursAfter(at, 24), at }));
+	const target = (await s.admin.query("select body -> 'resources' -> 0 as r from change_plan where id = $1", [plan])).rows[0].r;
+	ok(await w.x.apply({ worker: w.worker, target: { resource: target.id, change: target.change, size: target.size }, applier: fakeAzure(), at }));
+}
+
+// Procurement's purchase of the data plan at its quote, naming the plan step it buys for, if any.
+const dataDraft = (w: Pick<W, "entity" | "business">, provisioning?: { plan: ProvisioningPlanId; step: string }, minTerm = 1) => ({
+	kind: "purchase",
+	entity: w.entity,
+	business: w.business,
+	vendor: "data-api",
+	account: "5400",
+	category: "pilot",
+	ceilings: [],
+	experiment: null,
+	terms: { period: "month", unit_cents: 2900, min_term_months: minTerm, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 },
+	expires_at: WEEK,
+	...(provisioning ? { provisioning } : {}),
+});
+
+// The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
+// configure steps report, the change plans go to the board (the domain all the way to applied, so DNS can start), and
+// the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
+// minimum term.
+async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void = () => {}, minTerm = 1) {
+	const w = await world(minTerm);
+	mut(w.plan);
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	for (const step of ["repo", "checkout"]) ok(await w.p.configured({ plan, step, by: w.role.gm, at: T1 }));
+	const changes: Record<string, ChangePlanId> = {};
+	for (const step of ["runner", "app", "db", "domain"]) {
+		const c = ok(await w.p.startChange({ plan, step, by: await w.ownerOf(plan, step), body: w.body(step), task: w.task, category: "pilot", at: T1 }));
+		changes[step] = c.change_plan;
+		if (step === "app") await board2(w, c.change_plan, c.approvers);
+		if (step === "domain") await board2(w, c.change_plan, c.approvers, true);
+	}
+	ok(await w.p.advance({ plan, at: T1 }));
+	const dns = ok(await w.p.startChange({ plan, step: "dns", by: await w.ownerOf(plan, "dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 }));
+	changes.dns = dns.change_plan;
+	await board2(w, dns.change_plan, dns.approvers);
+	// The owner does the batch: both accounts in one sitting.
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }, minTerm), at: T1 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	ok(await w.p.advance({ plan, at: T1 }));
+	return { ...w, id: plan, changes, request: req.request as ActionRequestId };
+}
+type L = Awaited<ReturnType<typeof launched>>;
+const subOf = async (l: L, step: string) => (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = $2", [l.id, step])).rows[0].subscription as SubscriptionId;
+// The subscription's accountable role reports its use on `on`.
+const use = async (l: L, sub: SubscriptionId, on: string) => l.p.used({ subscription: sub, by: (await s.admin.query("select owner_role from subscription where id = $1", [sub])).rows[0].owner_role, on });
+
+test("Result: the example plan runs in dev: change plans at the board, two owner exceptions in one batch, subscriptions in the register", async () => {
+	const w = await world();
+	const accepted = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	assert.deepEqual([accepted.committed_cents, accepted.owner_minutes], [11058, 25]);
+	// Both owner exceptions opened in the plan's first advance, in one transaction, and the owner's batch shows both.
+	const ox = (await s.admin.query("select x.id, x.opened_at, x.packet ->> 'vendor' as vendor, p.step from owner_exception x join provisioning_step p on p.owner_exception = x.id where p.plan = $1 order by p.step", [accepted.plan])).rows;
+	assert.deepEqual(ox.map((r) => [r.step, r.vendor]), [["data_account", "an example data API"], ["mailbox", "Microsoft 365, the existing tenant"]]);
+	assert.equal(ox[0].opened_at.getTime(), ox[1].opened_at.getTime(), "opened in one transaction");
+	const batch = await reads(s.control, w.entity).batch(T1);
+	assert.deepEqual(batch.map((b) => b.exception).sort(), ox.map((r) => r.id).sort());
+	assert.ok(batch.every((b) => b.businessName === "Digest" && /owner minutes\)\. 1\. /.test(b.act)));
+
+	const l = await launched();
+	const st = await l.stateOf(l.id);
+	assert.deepEqual(st, { repo: "done", runner: "started", app: "started", db: "started", domain: "done", dns: "started", mailbox: "done", sending: "pending", data_account: "done", data_plan: "done", checkout: "done", checks: "pending" });
+	assert.deepEqual(l.verified.sort(), ["data_account", "mailbox"]);
+	const boardStates = (await s.admin.query("select c.id, c.state from change_plan c where c.id = any($1)", [Object.values(l.changes)])).rows.reduce((m, r) => ({ ...m, [r.id]: r.state }), {} as Record<string, string>);
+	assert.deepEqual(Object.fromEntries(Object.entries(l.changes).map(([k, v]) => [k, boardStates[v]])), { runner: "submitted", app: "reserved", db: "submitted", domain: "applied", dns: "reserved" });
+	const register = await l.p.registered();
+	assert.deepEqual(
+		register.map((r) => [r.step, r.state, r.vendor, r.item_kind, r.unit_cents, r.renews_on, r.on_no_decision]),
+		[["app", "active", "azure", "hosting", 300, "2026-09-03", "cancel"], ["data_plan", "active", "data-api", "license", 2900, "2026-09-03", "cancel"], ["dns", "active", "azure", "hosting", 50, "2026-09-03", "cancel"], ["domain", "active", "azure", "domain", 109, "2027-08-03", "renew"]],
+	);
+	const data = (await s.admin.query("select owner_role, terms_case, cancellation, notice_days from subscription where id = $1", [await subOf(l, "data_plan")])).rows[0];
+	assert.deepEqual(data, { owner_role: l.role.gm, terms_case: "case_data_terms", cancellation: "billing_page", notice_days: 0 });
+	// A second advance changes nothing, and the register's fields are written once.
+	ok(await l.p.advance({ plan: l.id, at: hoursAfter(T1, 5) }));
+	assert.deepEqual(await l.stateOf(l.id), st);
+	await assert.rejects(s.control.query("update subscription set vendor = 'other' where id = $1", [await subOf(l, "app")]), { code: "23514" });
+});
+
+test("Unit: each broken plan in spec/provisioning/check.ts is refused by control with the model's code, and stores nothing", async () => {
+	const w = await world();
+	for (const b of BROKEN) {
+		const raw = structuredClone(b.base === "gitlab" ? gitlab : w.plan);
+		b.mutate(raw);
+		const r = await w.p.accept({ by: w.role.gm, plan: raw, at: T1 });
+		assert.equal(r.ok, false, b.name);
+		const codes = r.ok ? [] : (r.problems ?? []).map((x) => x.code);
+		assert.ok(codes.includes(b.code), `${b.name}: got [${codes}], want ${b.code}`);
+		assert.equal(r.ok ? "" : r.reason, codes[0]);
+		assert.deepEqual(codes, checkPlan(raw, limits).map((x) => x.code), b.name);
+	}
+	const tool = structuredClone(w.plan);
+	tool.steps.find((x: { id: string }) => x.id === "data_plan").on_no_decision = "renew";
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: tool, at: T1 })), "renew_not_allowed");
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: { ...w.plan, steps: "none" }, at: T1 })), "invalid_plan");
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: { ...w.plan, business: newId("business") }, at: T1 })), "unknown_business");
+	assert.equal((await s.admin.query("select count(*)::int as n from provisioning_plan where entity = $1", [w.entity])).rows[0].n, 0);
+	// The company GitLab plan is the entity's, with no venture.
+	const company = ok(await w.p.accept({ by: w.role.platform_lead, plan: gitlab, at: T1 }));
+	assert.equal((await s.admin.query("select business from provisioning_plan where id = $1", [company.plan])).rows[0].business, null);
+});
+
+test("Unit: a step starts only on its own path once its needs are done, and a failed step stops only what needs it", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	const by = (step: string) => w.ownerOf(plan, step);
+	assert.equal(reason(await w.p.startChange({ plan, step: "dns", by: await by("dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
+	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: w.role.gm, body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
+	assert.equal(reason(await w.p.startChange({ plan, step: "db", by: await by("db"), body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
+	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
+	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	const app = ok(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
+	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
+	ok(await w.x.vote({ plan: app.change_plan, by: w.role.controller, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
+	ok(await w.x.vote({ plan: app.change_plan, by: w.role.independent_reviewer, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
+	ok(await w.p.advance({ plan, at: T1 }));
+	const st = await w.stateOf(plan);
+	assert.deepEqual([st.app, st.checks, st.runner, st.db], ["failed", "blocked", "pending", "pending"]);
+});
+
+// The data plan's receipt on the day the vendor charged, as the executor records it, and the import of one $29 card
+// line for it on `postedOn`, exported at `exportedAt`.
+async function cardLines(l: L) {
+	const cap = newId("capability");
+	await s.admin.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, l.request]);
+	await s.admin.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [newId("receipt"), l.request, cap, "2026-08-03T12:00:00Z"]);
+	const ctx = { entity: l.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller };
+	const assignee = { owner: l.role.controller, deadline: "2026-11-20" };
+	return async (key: string, postedOn: string, exportedAt: string) => {
+		const db = await s.control.connect();
+		try {
+			const line = { key: createHash("sha256").update(key).digest("hex") as LineKey, postedOn, amount: -2900, description: `EXAMPLE DATA ${key}` };
+			return await importStatement(db, ctx, [line as never], exportedAt as Instant, assignee as never);
+		} finally {
+			db.release();
+		}
+	};
+}
+const openMonths = async (sub: SubscriptionId) => (await s.admin.query("select coalesce(array_agg(month order by month), '{}') as m from reservation where subscription = $1 and state = 'open'", [sub])).rows[0].m;
+
+test("Unit: a card charge for an active subscription settles it, and one that matches no active subscription opens a suspense item", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	// The first month's charge while the subscription is active matches it and settles it: no suspense.
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// The role's cancellation has committed and the release of the months past its end has not run, as a crash between
+	// the two leaves it: treasury still holds months 2 to 4.
+	await s.admin.query("update subscription set state = 'cancelled', ends_on = renews_on where id = $1", [sub]);
+	assert.deepEqual(await openMonths(sub), [2, 3, 4]);
+	// The vendor charges month 2 anyway. Its day, 3 September, is the term's end, so it matches no active subscription.
+	assert.deepEqual(await charge("september", "2026-09-04", "2026-09-05T00:00:00.000Z"), { matched: 0, suspense: 1, duplicates: 0 });
+	const db = await s.control.connect();
+	try {
+		assert.deepEqual((await openSuspense(db, l.entity)).map((x) => Math.abs(x.amount)), [2900]);
+	} finally {
+		db.release();
+	}
+	// G-75: the open item blocks new reservations until the Controller resolves it.
+	const terms = { period: "once", unit_cents: 1200, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	ok(await l.a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: hoursAfter(T1, 2), period: "once", unit_cents: 1200, min_term_months: 0, source: "billing page" }));
+	const req = ok(await l.a.submit({ requester: l.worker, task: l.task, draft: { kind: "purchase", entity: l.entity, business: l.business, vendor: "data-api", account: "5400", category: "pilot", ceilings: [], experiment: null, terms, expires_at: WEEK }, at: hoursAfter(T1, 2) }));
+	ok(await l.a.decide({ request: req.request, approver: l.role[req.approvers[0] as RoleTitle], outcome: approve(), at: hoursAfter(T1, 2) }));
+	assert.deepEqual(await l.a.reserve({ request: req.request, at: hoursAfter(T1, 2) }), { ok: false, reason: "treasury_rejected", treasury: "open_suspense" });
+});
+
+test("Unit: a cancelled subscription's last month's charge settles it, and treasury reserves no month past the term's end", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	// The role cancels: the term ends on its renewal day, 3 September, and the months past it are released.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: T1 }));
+	assert.deepEqual(await openMonths(sub), [1]);
+	// The month inside the term is still owed: its charge matches the cancelled subscription and settles it.
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// A charge reserves forward, but never a month from a cancelled subscription's end on: nothing is left open.
+	assert.deepEqual(await openMonths(sub), []);
+});
+
+// The loop's subscription.daily_review cycle, run on a local day.
+const cycleOf = (l: Pick<W, "entity">) => loop({ pool: s.control, entity: l.entity, tz: "UTC", live: {}, limits: {} as never, treasuryHold: async () => null, beat: async () => {} });
+const runReview = async (l: Pick<W, "entity" | "p">, day: string) => {
+	const r = await cycleOf(l).reviewSubscriptions(dayAt(day), hoursAfter(dayAt(day), 1), l.p.review);
+	assert.equal(r.ok && r.state, "completed");
+	return (await s.admin.query("select output from cycle_run where entity = $1 and loop = 'subscription.daily_review' and planned_at = $2", [l.entity, dayAt(day)])).rows[0].output;
+};
+const sorted = (xs: readonly string[]) => [...xs].sort();
+// The state of a subscription's review task or cancel task.
+const taskState = async (sub: SubscriptionId, task: "review_task" | "cancel_task") => (await s.admin.query(`select t.state from subscription s join task t on t.id = s.${task} where s.id = $1`, [sub])).rows[0]?.state;
+
+test("Unit: a renewal review left undecided becomes due at its notice deadline, and the subscription follows its on_no_decision", async () => {
+	const l = await launched();
+	const [app, dns, data, domain] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan"), await subOf(l, "domain")];
+	for (const id of [app, dns, data, domain]) await use(l, id, "2027-08-01");
+	// The monthly items renew on 3 September with no notice, so their deadline is the day before. 14 days before it, each
+	// review task opens for its role, due as the deadline day ends.
+	assert.deepEqual((await runReview(l, "2026-08-18")).renewal_due, []);
+	assert.deepEqual(sorted((await runReview(l, "2026-08-19")).renewal_due), sorted([app, dns, data]));
+	const t = (await s.admin.query("select t.owner_role, t.deadline, t.input, tt.name from subscription s join task t on t.id = s.review_task join task_type tt on tt.id = t.task_type where s.id = $1", [data])).rows[0];
+	assert.deepEqual([t.owner_role, t.deadline.toISOString(), t.input, t.name], [l.role.gm, "2026-09-03T00:00:00.000Z", { subscription: data, reason: "renewal", deadline: "2026-09-02" }, REVIEW_TASK_TYPE]);
+	assert.equal(REVIEW_TASK_TYPE, "procurement.subscription_review");
+	// The GM decides the app's review; the platform lead cannot decide it for the GM.
+	assert.equal(reason(await l.p.decide({ subscription: app, by: l.role.platform_lead, decision: "renew", at: dayAt("2026-08-21") })), "not_accountable");
+	assert.equal(await taskState(app, "review_task"), "open");
+	ok(await l.p.decide({ subscription: app, by: l.role.gm, decision: "renew", at: dayAt("2026-08-21") }));
+	// The decision answers the review, so its task closes.
+	assert.equal(await taskState(app, "review_task"), "cancelled");
+	// Nobody decides the others. On the deadline each follows its on_no_decision: hosting and a tool are cancelled and
+	// end at their term's end.
+	assert.deepEqual((await runReview(l, "2026-09-02")).no_decision, []);
+	assert.deepEqual(sorted((await runReview(l, "2026-09-03")).no_decision), sorted([dns, data]));
+	assert.deepEqual((await s.admin.query("select state, to_char(ends_on, 'YYYY-MM-DD') as ends_on from subscription where id = $1", [data])).rows[0], { state: "cancelled", ends_on: "2026-09-03" });
+	const decided = (await s.admin.query("select payload from event where entity = $1 and type = 'subscription.renewal_decided' and payload ->> 'subscription' = $2", [l.entity, data])).rows.map((r) => r.payload);
+	assert.deepEqual(decided, [{ subscription: data, decision: "cancel", by: null, undecided: true }]);
+	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [app])).rows[0], { state: "active", renews_on: "2026-10-03" });
+	// The domain renews with nobody deciding, for another twelve months.
+	assert.ok((await runReview(l, "2027-07-18")).renewal_due.every((x: string) => x !== domain));
+	assert.ok((await runReview(l, "2027-07-19")).renewal_due.includes(domain));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	assert.deepEqual((await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [domain])).rows[0], { state: "active", renews_on: "2028-08-03" });
+	// A renewal the deadline gave still waits for a decision; the cancellations it gave stand.
+	assert.equal(reason(await l.p.decide({ subscription: data, by: l.role.gm, decision: "renew", at: dayAt("2027-08-04") })), "wrong_state");
+});
+
+test("Unit: a subscription idle for provisioning.idle_days_before_cancel opens one cancel task for its role", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan"]) await use(l, await subOf(l, st), "2026-09-01");
+	// Use only moves forward: the domain was last used on the day it was registered, 3 August.
+	await use(l, domain, "2026-07-01");
+	assert.equal(operating.provisioning.idle_days_before_cancel, 30);
+	assert.deepEqual((await runReview(l, "2026-09-01")).cancel, []);
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
+	const t = (await s.admin.query("select t.owner_role, t.input ->> 'reason' as reason from subscription s join task t on t.id = s.cancel_task where s.id = $1", [domain])).rows[0];
+	assert.deepEqual(t, { owner_role: l.role.gm, reason: "idle" });
+	// The data plan's renewal review opened on 1 September. The role cancels it before its deadline, which answers
+	// the review: its task closes.
+	const data = await subOf(l, "data_plan");
+	assert.equal(await taskState(data, "review_task"), "open");
+	ok(await l.p.cancel({ subscription: data, by: l.role.gm, at: dayAt("2026-09-02") }));
+	assert.equal(await taskState(data, "review_task"), "cancelled");
+	assert.deepEqual((await runReview(l, "2026-09-05")).cancel, [], "one cancel task while it is open");
+	// The role cancels the idle domain, and its cancel task closes.
+	ok(await l.p.cancel({ subscription: domain, by: l.role.gm, at: dayAt("2026-09-05") }));
+	assert.equal(await taskState(domain, "cancel_task"), "cancelled");
+});
+
+test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, removal plans through the board, and the dispute window waited for", async () => {
+	const l = await launched();
+	// The app goes live too, so one step leaves through a removal plan before the window ends.
+	await applyIt(l, l.changes.app!, T1);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	const subState = async (step: string) => (await s.admin.query("select state from subscription where id = $1", [await subOf(l, step)])).rows[0].state;
+	const removal = (step: string) => l.body(step, "remove");
+	const run = (at: Instant, by: RoleId = l.role.gm) => l.p.teardown({ plan: l.id, by, task: l.task, category: "pilot", disputeWindowEnds: WEEK, removal, at });
+	assert.equal(reason(await run(T1)), "not_winding_down");
+	await windDown(l);
+	// Only the venture's GM runs its teardown.
+	for (const by of [l.role.qa, l.role.platform_lead, newId("role") as RoleId]) assert.equal(reason(await run(T1, by)), "not_accountable");
+	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "running");
+	// Reverse order: what nothing needs comes down first. Steps that created nothing are done at once, even under the
+	// window, and the repository waits for the runner and the app that need it.
+	const first = ok(await run(hoursAfter(T1, 2)));
+	assert.deepEqual(first, { repo: "none", runner: "done", app: "started", db: "done", domain: "waiting", dns: "done", mailbox: "started", sending: "done", data_account: "started", data_plan: "done", checkout: "started", checks: "done" });
+	assert.deepEqual([await subState("app"), await subState("dns"), await subState("data_plan"), await subState("domain")], ["cancelled", "cancelled", "cancelled", "active"]);
+	const appRemoval = (await s.admin.query("select c.id, c.body -> 'resources' -> 0 ->> 'change' as change, c.state from provisioning_step p join change_plan c on c.id = p.removal_plan where p.plan = $1 and p.step = 'app'", [l.id])).rows[0];
+	assert.deepEqual([appRemoval.change, appRemoval.state], ["remove", "submitted"]);
+	// A role reports its own teardown; nobody else can.
+	assert.equal(reason(await l.p.tornDown({ plan: l.id, step: "checkout", by: l.role.platform_lead, at: T1 })), "not_accountable");
+	ok(await l.p.tornDown({ plan: l.id, step: "checkout", by: l.role.gm, at: T1 }));
+	// The removal plan passes the board and applies; the repository can come down next.
+	const hop = (await s.admin.query("select h.approvers from approval_hop h join action_request q on q.id = h.action_request where q.action ->> 'plan' = $1 order by h.hop desc limit 1", [appRemoval.id])).rows[0];
+	await board2(l, appRemoval.id, hop?.approvers ?? []);
+	await applyIt(l, appRemoval.id, hoursAfter(T1, 3));
+	const second = ok(await run(hoursAfter(T1, 4)));
+	assert.deepEqual([second.app, second.repo, second.checkout, second.domain], ["done", "started", "done", "waiting"]);
+	// Past the dispute window the domain is cancelled and leaves through its own removal plan.
+	const late = ok(await run(hoursAfter(WEEK, 1)));
+	assert.equal(late.domain, "started");
+	assert.equal(await subState("domain"), "cancelled");
+	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "tearing_down");
+});
+
+const step = (p: { steps: Record<string, unknown>[] }, id: string) => p.steps.find((x) => x.id === id)!;
+const months = async (sub: SubscriptionId) => (await s.admin.query("select month, state from reservation where subscription = $1 order by month", [sub])).rows.map((r) => `${r.month}:${r.state}`);
+const subRow = async (sub: SubscriptionId) => (await s.admin.query("select state, to_char(renews_on, 'YYYY-MM-DD') as renews_on, to_char(ends_on, 'YYYY-MM-DD') as ends_on from subscription where id = $1", [sub])).rows[0];
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+// The bank feed synced at `at`, so treasury reserves then.
+const freshFeed = async (l: Pick<W, "entity">, at: Instant) => assert.equal((await treasury(s.control, l.entity).post({ type: "feed.synced", id: `feed/${at}` as never, at })).kind, "applied");
+// The months treasury rejected for a subscription, with the reason.
+const rejected = async (l: L, sub: SubscriptionId) =>
+	(await s.admin.query("select payload -> 'fields' ->> 'month' as month, payload ->> 'reason' as reason from event where entity = $1 and type = 'treasury.rejected' and payload -> 'fields' ->> 'subscription' = $2 order by seq", [l.entity, sub])).rows.map((r) => `${r.month}:${r.reason}`);
+const ctxOf = async (l: L) => ({ entity: l.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller });
+// One bank statement of `lines`, exported at `exportedAt`.
+async function statement(l: L, lines: { key: string; postedOn: string; amount: number; description: string }[], exportedAt: string) {
+	const db = await s.control.connect();
+	try {
+		const parsed = lines.map((x) => ({ ...x, key: createHash("sha256").update(x.key).digest("hex") as LineKey }));
+		return await importStatement(db, (await ctxOf(l)) as never, parsed as never, exportedAt as Instant, { owner: l.role.controller, deadline: "2026-12-20" } as never);
+	} finally {
+		db.release();
+	}
+}
+
+test("Unit: a cancellation after the vendor's notice deadline ends at the next term's end, and treasury keeps that term reserved", async () => {
+	const l = await launched((p) => {
+		for (const id of ["app", "dns"]) step(p, id).notice_days = 10;
+		step(p, "domain").notice_days = 30;
+	});
+	const [app, dns, domain] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "domain")];
+	// The app and DNS renew on 3 September with 10 days' notice: the deadline is 24 August. A cancellation that day saves
+	// the next term; one a day later does not, so the vendor bills 3 September and the term ends on 3 October.
+	// DNS is the Platform lead's. Company roles name no entity, so the plan took the first in this shared database.
+	const lead = (await s.admin.query("select owner_role from subscription where id = $1", [dns])).rows[0].owner_role;
+	ok(await l.p.cancel({ subscription: dns, by: lead, at: dayAt("2026-08-24") }));
+	ok(await l.p.cancel({ subscription: app, by: l.role.gm, at: dayAt("2026-08-25") }));
+	assert.deepEqual(await subRow(dns), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+	assert.deepEqual(await subRow(app), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-10-03" });
+	assert.deepEqual([await openMonths(dns), await openMonths(app)], [[1], [1, 2]]);
+	// The domain's year renews on 3 August 2027 with 30 days' notice. Cancelled after its deadline, the next year is
+	// owed, and treasury reserves all of it at once.
+	await freshFeed(l, dayAt("2027-07-10"));
+	ok(await l.p.cancel({ subscription: domain, by: l.role.gm, at: dayAt("2027-07-10") }));
+	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2027-08-03", ends_on: "2028-08-03" });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+});
+
+test("Unit: the charge for a month that a late cancellation still owes settles, and nothing goes to suspense", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").notice_days = 10));
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// Cancelled on 30 August, after the deadline of 24 August: September's term is billed.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: dayAt("2026-08-30") }));
+	assert.deepEqual(await charge("september", "2026-09-04", "2026-09-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await months(sub), ["1:settled", "2:settled", "3:released", "4:released"]);
+});
+
+test("Unit: a renewal keeps the whole new term reserved, and a month treasury rejects is reserved on the next feed sync", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 4), 4);
+	const sub = await subOf(l, "data_plan");
+	await use(l, sub, "2027-08-01");
+	const charge = await cardLines(l);
+	for (const [k, m] of [["aug", "08"], ["sep", "09"], ["oct", "10"], ["nov", "11"]] as const) assert.deepEqual(await charge(k, `2026-${m}-04`, `2026-${m}-05T00:00:00.000Z`), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await openMonths(sub), [5, 6, 7]);
+	assert.ok((await runReview(l, "2026-11-19")).renewal_due.includes(sub));
+	// The GM renews on 20 November for four more months, to 3 April 2027. The feed is stale, so treasury rejects the
+	// renewed term's month 8 (3 March), and records why.
+	const before = await rejected(l, sub);
+	ok(await l.p.decide({ subscription: sub, by: l.role.gm, decision: "renew", at: dayAt("2026-11-20") }));
+	assert.deepEqual(await subRow(sub), { state: "active", renews_on: "2027-04-03", ends_on: null });
+	assert.deepEqual((await rejected(l, sub)).slice(before.length), ["8:stale_feed"]);
+	// The next import syncs the feed and reserves it.
+	assert.deepEqual(await statement(l, [], "2026-11-21T00:00:00.000Z"), { matched: 0, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await openMonths(sub), [5, 6, 7, 8]);
+});
+
+test("Unit: a year renewed with nobody deciding has its whole next year reserved", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	assert.deepEqual(await subRow(domain), { state: "active", renews_on: "2028-08-03", ends_on: null });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+});
+
+// One watchdog pass of accountability at `at`, in a transaction that holds the watchdog lock and the chain heads, as the
+// loop's watch does.
+async function watchPass(acc: ReturnType<typeof accountability>, entity: LegalEntityId, at: Instant) {
+	const c = await s.control.connect();
+	try {
+		await c.query("begin");
+		await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
+		await c.query("select lock_chain_heads()");
+		await acc.pass(c, at);
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+const followups = async (entity: LegalEntityId) =>
+	(await s.admin.query("select kind, source, item, acting_role, level, business, closed_at is not null as closed from followup where entity = $1 order by opened_at, id", [entity])).rows;
+
+test("Unit: a renewal the deadline gave with nobody deciding opens one follow-up for the role above, which climbs until a decision clears it, and a note never answers the review", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	const acc = accountability({ pool: s.control, entity: l.entity, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, tz: "UTC", policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks: l.tasks });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	// The procurement worker's note on the review is its input, never its answer: the check refuses it while the
+	// subscription waits for its role's decision, so the task stays open for detection's task rules.
+	const review = (await s.admin.query("select review_task from subscription where id = $1", [domain])).rows[0].review_task as TaskId;
+	const note = JSON.stringify({ subscription: domain, recommendation: "renew", reason: "The domain carries the venture's site and mail." });
+	const run = newId("agent_run");
+	await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, review, l.worker, l.entity]);
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'subscription.review', $3, $4)", [run, review, note, createHash("sha256").update(note).digest("hex")]);
+	const judged = await l.tasks.judgeRun(run);
+	assert.ok(judged.ok && judged.verdict.via === "check" && !judged.verdict.accepted, JSON.stringify(judged));
+	assert.equal(await taskState(domain, "review_task"), "open");
+	// Nobody decides by the notice deadline: the domain renews, and the deadline's decision closes the review.
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	assert.equal(await taskState(domain, "review_task"), "cancelled");
+	// One follow-up for the GM's role above, the CEO with no director, and none for the cancellations the deadline gave.
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 2));
+	const opened = { kind: "undecided_renewal", source: "subscription", item: domain, acting_role: l.role.ceo, level: 0, business: l.business, closed: false };
+	assert.deepEqual(await followups(l.entity), [opened]);
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 3));
+	assert.deepEqual(await followups(l.entity), [opened]);
+	// Nobody acts by its due time, so it climbs to the owner, whose batch gets it.
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 51));
+	assert.deepEqual(await followups(l.entity), [{ ...opened, acting_role: l.role.owner, level: 1 }]);
+	// A stranger cannot decide it; the GM keeps the renewal, which reserves nothing more.
+	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.platform_lead, decision: "renew", at: dayAt("2027-08-06") })), "not_accountable");
+	ok(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-06") }));
+	assert.deepEqual(await subRow(domain), { state: "active", renews_on: "2028-08-03", ends_on: null });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+	assert.equal(reason(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-08-07") })), "wrong_state");
+	// The condition cleared, but a follow-up closes only through a typed action: the holder records one, and the next
+	// pass closes it. No second one opens.
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-06"), 1));
+	assert.equal((await followups(l.entity))[0].closed, false);
+	const acted = await acc.act({ followup: (await s.admin.query("select id from followup where item = $1", [domain])).rows[0].id, by: l.role.owner, action: { action: "unblock", input: "the GM's renewal decision", note: "The GM kept the domain." }, at: hoursAfter(dayAt("2027-08-06"), 2) });
+	assert.ok(acted.ok, JSON.stringify(acted));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-06"), 3));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-06"), 4));
+	assert.deepEqual(await followups(l.entity), [{ ...opened, acting_role: l.role.owner, level: 1, closed: true }]);
+});
+
+test("Unit: after the deadline renewed it, the role above holding the follow-up may cancel the subscription, which ends at the renewed term's end", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	const acc = accountability({ pool: s.control, entity: l.entity, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, tz: "UTC", policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks: l.tasks });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 2));
+	ok(await l.p.cancel({ subscription: domain, by: l.role.ceo, at: dayAt("2027-08-04") }));
+	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2028-08-03", ends_on: "2028-08-03" });
+	assert.deepEqual(await openMonths(domain), range(1, 24));
+	const acted = await acc.act({ followup: (await s.admin.query("select id from followup where item = $1", [domain])).rows[0].id, by: l.role.ceo, action: { action: "unblock", input: "the cancellation", note: "Cancelled at the renewed term's end." }, at: dayAt("2027-08-04") });
+	assert.ok(acted.ok, JSON.stringify(acted));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-04"), 1));
+	assert.deepEqual((await followups(l.entity)).map((f) => [f.item, f.closed]), [[domain, true]]);
+});
+
+test("Unit: the role above the follow-up's holder may decide and cancel the undecided renewal too, and nobody else may", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2028-01-01");
+	const acc = accountability({ pool: s.control, entity: l.entity, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, tz: "UTC", policy: operating.accountability, open_tasks_per_role: operating.loop.wip.open_tasks_per_role, tasks: l.tasks });
+	assert.ok((await runReview(l, "2027-07-20")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-08-03"));
+	assert.ok((await runReview(l, "2027-08-03")).no_decision.includes(domain));
+	await watchPass(acc, l.entity, hoursAfter(dayAt("2027-08-03"), 2));
+	// The CEO holds the follow-up (the GM has no director), so the owner is the role above.
+	assert.deepEqual((await followups(l.entity)).map((f) => [f.acting_role, f.closed]), [[l.role.ceo, false]]);
+	assert.deepEqual(await l.p.decide({ subscription: domain, by: l.role.platform_lead, decision: "renew", at: dayAt("2027-08-04") }), { ok: false, reason: "not_accountable" });
+	ok(await l.p.decide({ subscription: domain, by: l.role.owner, decision: "renew", at: dayAt("2027-08-04") }));
+	assert.deepEqual(await subRow(domain), { state: "active", renews_on: "2028-08-03", ends_on: null });
+	ok(await l.p.cancel({ subscription: domain, by: l.role.owner, at: dayAt("2027-08-05") }));
+	assert.deepEqual(await subRow(domain), { state: "cancelled", renews_on: "2028-08-03", ends_on: "2028-08-03" });
+});
+
+test("Unit: clearing suspense reserves no month from a cancelled subscription's end on", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").min_term_months = 3), 3);
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	assert.deepEqual(await openMonths(sub), [1, 2, 3]);
+	// An unknown debit opens suspense, so the August charge settles month 1 and treasury rejects month 4.
+	assert.deepEqual(await statement(l, [{ key: "mystery", postedOn: "2026-08-04", amount: -1234, description: "MYSTERY SHOP 991" }], "2026-08-05T00:00:00.000Z"), { matched: 0, suspense: 1, duplicates: 0 });
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-06T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	assert.deepEqual(await rejected(l, sub), ["4:open_suspense", "4:open_suspense"]);
+	// The GM cancels: the three-month term ends on 3 November, the day month 4 would start.
+	ok(await l.p.cancel({ subscription: sub, by: l.role.gm, at: hoursAfter(dayAt("2026-08-06"), 1) }));
+	assert.deepEqual(await subRow(sub), { state: "cancelled", renews_on: "2026-11-03", ends_on: "2026-11-03" });
+	// The Controller clears the item on the day of the last import, while the feed is fresh. The retry reserves nothing.
+	const db = await s.control.connect();
+	try {
+		const item = (await openSuspense(db, l.entity))[0]!.item;
+		await clearSuspense(db, (await ctxOf(l)) as never, item as never, "5400" as never, "2026-08-06" as never);
+	} finally {
+		db.release();
+	}
+	assert.deepEqual(await months(sub), ["1:settled", "2:open", "3:open"]);
+});
+
+test("Unit: an idle cancel task the role closed opens again only after a fresh idle window", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan"]) await use(l, await subOf(l, st), "2027-09-01");
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [domain]);
+	// The role closes the task and keeps the domain. The review sees it closed on 3 September, which starts 30 new days.
+	await s.admin.query("update task set state = 'cancelled' from subscription s where s.cancel_task = task.id and s.id = $1", [domain]);
+	assert.deepEqual((await runReview(l, "2026-09-03")).cancel, []);
+	assert.deepEqual((await runReview(l, "2026-10-02")).cancel, []);
+	assert.deepEqual((await runReview(l, "2026-10-03")).cancel, [domain]);
+	assert.equal(await taskState(domain, "cancel_task"), "open");
+});
+
+test("Unit: the default cancellation at the notice deadline closes the review task and the idle cancel task it answers", async () => {
+	const l = await launched();
+	const data = await subOf(l, "data_plan");
+	for (const st of ["app", "dns", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	assert.ok((await runReview(l, "2026-08-20")).renewal_due.includes(data));
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [data]);
+	assert.ok((await runReview(l, "2026-09-03")).no_decision.includes(data));
+	assert.deepEqual([(await subRow(data)).state, await taskState(data, "review_task"), await taskState(data, "cancel_task")], ["cancelled", "cancelled", "cancelled"]);
+	const events = (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'task.cancelled' and payload ->> 'subscription' = $2", [l.entity, data])).rows[0].n;
+	assert.equal(events, 2);
+});
+
+const countOf = async (sql: string, entity: LegalEntityId) => (await s.admin.query(sql, [entity])).rows[0].n as number;
+const PLANS = "select count(*)::int as n from provisioning_plan where entity = $1";
+const EXCEPTIONS = "select count(*)::int as n from owner_exception x join provisioning_step p on p.owner_exception = x.id join provisioning_plan q on q.id = p.plan where q.entity = $1";
+
+test("Unit: only the venture's GM accepts its plan, and the Platform lead a company plan; a retry returns the stored plan and opens no second batch", async () => {
+	const w = await world();
+	// QA, an id that names no role, and the Platform lead cannot accept the venture's plan, nor the GM the company's.
+	assert.equal(reason(await w.p.accept({ by: w.role.qa, plan: w.plan, at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.accept({ by: newId("role") as RoleId, plan: w.plan, at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.accept({ by: w.role.platform_lead, plan: w.plan, at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: gitlab, at: T1 })), "not_accountable");
+	assert.deepEqual([await countOf(PLANS, w.entity), await countOf(EXCEPTIONS, w.entity)], [0, 0]);
+	const first = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	// A retry of the same plan returns the stored one: one plan, and its two owner exceptions once.
+	assert.deepEqual(ok(await w.p.accept({ by: w.role.gm, plan: structuredClone(w.plan), at: hoursAfter(T1, 1) })), first);
+	assert.deepEqual([await countOf(PLANS, w.entity), await countOf(EXCEPTIONS, w.entity)], [1, 2]);
+	// Another plan under the same label is refused.
+	const other = structuredClone(w.plan);
+	step(other, "app").title = "another app";
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: other, at: T1 })), "label_taken");
+	ok(await w.p.accept({ by: w.role.platform_lead, plan: gitlab, at: T1 }));
+	assert.equal(await countOf(PLANS, w.entity), 2);
+});
+
+test("Unit: a step starts only by its accountable role, and only a subscription's accountable role reports its use or cancels it", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	// The app is the GM's and the runner the Platform lead's: nobody else starts either.
+	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.qa, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
+	assert.equal(reason(await w.p.startChange({ plan, step: "runner", by: w.role.gm, body: w.body("runner"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
+	// The data plan is the GM's purchase, once the owner's accounts are done.
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }), at: T1 }));
+	assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.qa, request: req.request, at: T1 })), "not_accountable");
+	const st = await w.stateOf(plan);
+	assert.deepEqual([st.app, st.runner, st.data_plan], ["pending", "pending", "pending"]);
+	assert.equal((await s.admin.query("select count(*)::int as n from change_plan where entity = $1", [w.entity])).rows[0].n, 0);
+
+	const l = await launched();
+	const data = await subOf(l, "data_plan");
+	assert.equal(reason(await l.p.used({ subscription: data, by: l.role.qa, on: "2026-08-20" })), "not_accountable");
+	assert.equal(reason(await l.p.cancel({ subscription: data, by: l.role.qa, at: T1 })), "not_accountable");
+	assert.equal(reason(await l.p.used({ subscription: newId("subscription") as SubscriptionId, by: l.role.gm, on: "2026-08-20" })), "unknown_subscription");
+	ok(await l.p.used({ subscription: data, by: l.role.gm, on: "2026-08-20" }));
+	assert.deepEqual([(await subRow(data)).state, (await s.admin.query("select to_char(last_used_on, 'YYYY-MM-DD') as d from subscription where id = $1", [data])).rows[0].d], ["active", "2026-08-20"]);
+});
+
+test("Unit: a subscription bought outside a plan is registered by the daily review with defaults, and gets its renewal review, its idle check, a decision and a cancellation", async () => {
+	const w = await world();
+	ok(await w.a.registerVendor({ vendor: "tool-x" as VendorKey, merchant: "Tool X", checkout_domain: "billing.tool-x.example", payment_ref: "card-on-file-1", at: T0 }));
+	ok(await w.a.recordQuote({ vendor: "tool-x" as VendorKey, quoted_at: T0, period: "month", unit_cents: 1500, min_term_months: 1, source: "billing page" }));
+	const terms = { period: "month", unit_cents: 1500, min_term_months: 1, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "tool-x", account: "5400", category: "tools", ceilings: [], experiment: null, terms, expires_at: WEEK };
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	const sub = (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
+	// A change plan outside any plan buys hosting.
+	const change = ok(await w.x.submit({ requester: w.role.gm, task: w.task, plan: w.body("app"), category: "pilot", at: T1 }));
+	await board2(w, change.plan, change.approvers);
+	const hosting = (await s.admin.query("select r.subscription, r.action_request from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 and r.month = 1", [change.plan])).rows[0];
+	// Treasury made the records; nothing has registered them yet.
+	assert.equal(reason(await w.p.cancel({ subscription: sub, by: w.worker, at: T1 })), "unknown_subscription");
+	// The next daily review registers them, with their terms anchored at their first month, 3 August.
+	assert.deepEqual(sorted((await runReview(w, "2026-08-04")).registered), sorted([sub, hosting.subscription]));
+	const kept = (await s.admin.query("select vendor, plan_name, cancellation, data_classes, item_kind, on_no_decision, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [hosting.subscription])).rows[0];
+	assert.deepEqual(kept, { vendor: "azure", plan_name: hosting.action_request, cancellation: "api", data_classes: ["business_internal"], item_kind: "hosting", on_no_decision: "renew", renews_on: "2026-09-03" });
+	const row = (await s.admin.query(
+		`select owner_role, vendor, plan_name, seats, unit_cents::int, billing_period, cancellation, notice_days, data_classes, terms_case, item_kind, on_no_decision, provisioning_plan, step,
+		to_char(renews_on, 'YYYY-MM-DD') as renews_on, to_char(last_used_on, 'YYYY-MM-DD') as last_used_on from subscription where id = $1`,
+		[sub],
+	)).rows[0];
+	assert.deepEqual(row, { owner_role: w.worker, vendor: "tool-x", plan_name: req.request, seats: 1, unit_cents: 1500, billing_period: "month", cancellation: "billing_page", notice_days: 0, data_classes: [], terms_case: null, item_kind: "tool", on_no_decision: "cancel", provisioning_plan: null, step: null, renews_on: "2026-09-03", last_used_on: "2026-08-04" });
+	// The purchase's request carries no data classes and no terms case, so its registration opens one owner exception for
+	// the license determination, in the owner's batch. The change plan carries its own data classes and opens none.
+	const batch = async () => (await reads(s.control, w.entity).batch(dayAt("2026-08-05"))).filter((b) => b.businessName === "Digest").map((b) => b.act);
+	const acts = await batch();
+	assert.equal(acts.length, 1);
+	assert.ok(acts[0]!.includes(sub) && acts[0]!.includes("tool-x") && !acts[0]!.includes(hosting.subscription));
+	assert.deepEqual((await runReview(w, "2026-08-05")).registered, [], "registered once");
+	assert.deepEqual(await batch(), acts);
+	// Its renewal review opens for its role, which renews it.
+	assert.ok((await runReview(w, "2026-08-20")).renewal_due.includes(sub));
+	assert.equal(await taskState(sub, "review_task"), "open");
+	ok(await w.p.decide({ subscription: sub, by: w.worker, decision: "renew", at: dayAt("2026-08-21") }));
+	assert.deepEqual(await subRow(sub), { state: "active", renews_on: "2026-10-03", ends_on: null });
+	// Unused for 30 days after it registered, it gets a cancel task, and its role cancels it. The hosting is in use.
+	ok(await w.p.used({ subscription: hosting.subscription, by: w.role.gm, on: "2026-09-01" }));
+	assert.deepEqual((await runReview(w, "2026-09-03")).cancel, [sub]);
+	ok(await w.p.cancel({ subscription: sub, by: w.worker, at: dayAt("2026-09-04") }));
+	assert.deepEqual([await subRow(sub), await taskState(sub, "cancel_task")], [{ state: "cancelled", renews_on: "2026-10-03", ends_on: "2026-10-03" }, "cancelled"]);
+});
+
+test("Unit: a decision counts through its notice deadline day, and nobody's decision applies on the day after it", async () => {
+	const l = await launched((p) => {
+		for (const id of ["app", "dns"]) step(p, id).notice_days = 10;
+	});
+	const [app, dns] = [await subOf(l, "app"), await subOf(l, "dns")];
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	// The app and DNS renew on 3 September with 10 days' notice: the deadline is 24 August, and the review task is due as it ends.
+	assert.ok((await runReview(l, "2026-08-10")).renewal_due.includes(app));
+	const t = (await s.admin.query("select t.deadline, t.input ->> 'deadline' as day from subscription s join task t on t.id = s.review_task where s.id = $1", [app])).rows[0];
+	assert.deepEqual([t.deadline.toISOString(), t.day], ["2026-08-25T00:00:00.000Z", "2026-08-24"]);
+	// The deadline day's review leaves both open, and the GM's cancellation late that day is in time.
+	assert.deepEqual((await runReview(l, "2026-08-24")).no_decision, []);
+	ok(await l.p.decide({ subscription: app, by: l.role.gm, decision: "cancel", at: hoursAfter(dayAt("2026-08-24"), 23) }));
+	assert.deepEqual(await subRow(app), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+	// Nobody decided DNS: the next day's review cancels it, given as the deadline day ended, so in time too.
+	assert.deepEqual((await runReview(l, "2026-08-25")).no_decision, [dns]);
+	assert.deepEqual(await subRow(dns), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+});
+
+test("Unit: the review records a task open the task path refused, and carries on with the next subscription", async () => {
+	const l = await launched();
+	const [app, dns, data] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan")];
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	// The task path refuses the app's review task, as a cap or an unsynced registry would.
+	const open: W["tasks"]["open"] = async (t, c) => ((t.input as { subscription: string }).subscription === app ? { ok: false, reason: "fixture_refused", message: "refused" } : l.tasks.open(t, c));
+	const p = provisioning({ pool: s.control, entity: l.entity, tz: "UTC", infra: l.x, tasks: { open }, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async () => true });
+	const out = await runReview({ entity: l.entity, p }, "2026-08-19");
+	assert.deepEqual(out.refused, [{ subscription: app, task: "renewal", reason: "fixture_refused" }]);
+	assert.deepEqual(sorted(out.renewal_due), sorted([dns, data]));
+	assert.equal((await subRow(app)).state, "active");
+	// The next day's review opens it.
+	assert.deepEqual((await runReview(l, "2026-08-20")).renewal_due, [app]);
+});
+
+test("Teardown: an open owner exception is withdrawn, and a purchase whose request is undecided comes down once it is decided", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	// The owner made the data provider's account, not the mailbox. The GM starts the data plan, and nobody decides it yet.
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1 and p.step = 'data_account'", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }), at: T1 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
+	const mailbox = (await s.admin.query("select owner_exception from provisioning_step where plan = $1 and step = 'mailbox'", [plan])).rows[0].owner_exception;
+	// The owner's batch, without the company plans' exceptions other fixtures left, which have no entity.
+	const batch = async () => (await reads(s.control, w.entity).batch(T1)).filter((b) => b.businessName === "Digest").map((b) => b.exception);
+	assert.deepEqual(await batch(), [mailbox]);
+	await windDown(w);
+	const run = (at: Instant) => w.p.teardown({ plan, by: w.role.gm, task: w.task, category: "pilot", disputeWindowEnds: T1, removal: (step) => w.body(step, "remove"), at });
+	const first = ok(await run(hoursAfter(T1, 2)));
+	// The mailbox exception leaves the owner's batch, withdrawn, and its step created nothing. The data plan waits for its
+	// request, and the data account waits for the data plan.
+	assert.deepEqual(await batch(), []);
+	const withdrawn = (await s.admin.query("select payload from event where entity = $1 and type = 'owner.exception_cleared'", [w.entity])).rows.map((r) => r.payload);
+	assert.deepEqual(withdrawn, [{ owner_exception: mailbox, withdrawn: true, plan, step: "mailbox" }]);
+	assert.deepEqual([first.mailbox, first.data_plan, first.data_account], ["done", "none", "none"]);
+	assert.deepEqual((await w.stateOf(plan)).mailbox, "failed");
+	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [plan])).rows[0].state, "tearing_down");
+	// The request is approved and treasury reserves it. The next run registers the subscription, cancels it, and the
+	// data plan and then the data account come down.
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: hoursAfter(T1, 3) }));
+	ok(await w.a.reserve({ request: req.request, at: hoursAfter(T1, 3) }));
+	const second = ok(await run(hoursAfter(T1, 4)));
+	assert.deepEqual([second.data_plan, second.data_account], ["done", "started"]);
+	const sub = (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = 'data_plan'", [plan])).rows[0].subscription as SubscriptionId;
+	assert.equal((await subRow(sub)).state, "cancelled");
+	// No owner exception opens again while the plan tears down.
+	ok(await w.p.advance({ plan, at: hoursAfter(T1, 5) }));
+	assert.equal(await countOf(EXCEPTIONS, w.entity), 2);
+});
+
+test("Teardown: owner exceptions that were not ready when the venture wound down never open", async () => {
+	const w = await world();
+	for (const id of ["mailbox", "data_account"]) step(w.plan, id).needs = ["repo"];
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	assert.equal(await countOf(EXCEPTIONS, w.entity), 0);
+	// The repository is configured, which readies both, but the venture winds down before the plan advances.
+	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	await windDown(w);
+	ok(await w.p.teardown({ plan, by: w.role.gm, task: w.task, category: "pilot", disputeWindowEnds: T1, removal: (st) => w.body(st, "remove"), at: hoursAfter(T1, 1) }));
+	ok(await w.p.advance({ plan, at: hoursAfter(T1, 2) }));
+	assert.equal(await countOf(EXCEPTIONS, w.entity), 0);
+});
+
+test("Unit: a decision cancels its claimed review task and waiting cancel task with an event each, and leaves a failed task alone", async () => {
+	const l = await launched();
+	const [app, data] = [await subOf(l, "app"), await subOf(l, "data_plan")];
+	for (const st of ["app", "dns", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	await runReview(l, "2026-08-20");
+	assert.deepEqual((await runReview(l, "2026-09-02")).cancel, [data]);
+	// The idle check opened on the notice deadline itself, so its cancel task is due as that day ends, not a week later.
+	const idle = (await s.admin.query("select t.input ->> 'deadline' as day, t.deadline from subscription s join task t on t.id = s.cancel_task where s.id = $1", [data])).rows[0];
+	assert.deepEqual([idle.day, idle.deadline.toISOString()], ["2026-09-02", "2026-09-03T00:00:00.000Z"]);
+	await s.admin.query("update task set state = 'claimed' from subscription s where s.review_task = task.id and s.id = $1", [data]);
+	await s.admin.query("update task set state = 'waiting' from subscription s where s.cancel_task = task.id and s.id = $1", [data]);
+	ok(await l.p.decide({ subscription: data, by: l.role.gm, decision: "cancel", at: dayAt("2026-09-02") }));
+	assert.deepEqual([await taskState(data, "review_task"), await taskState(data, "cancel_task")], ["cancelled", "cancelled"]);
+	const events = (await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'task.cancelled' and payload ->> 'subscription' = $2", [l.entity, data])).rows[0].n;
+	assert.equal(events, 2);
+	await s.admin.query("update task set state = 'failed' from subscription s where s.review_task = task.id and s.id = $1", [app]);
+	ok(await l.p.decide({ subscription: app, by: l.role.gm, decision: "renew", at: dayAt("2026-09-02") }));
+	assert.equal(await taskState(app, "review_task"), "failed");
+});
+
+test("Unit: the register's trigger refuses a move outside the lifecycle, and an ended subscription's open months are released", async () => {
+	const l = await launched();
+	const data = await subOf(l, "data_plan");
+	for (const st of ["app", "dns", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
+	ok(await l.p.cancel({ subscription: data, by: l.role.gm, at: T1 }));
+	await assert.rejects(s.control.query("update subscription set state = 'active', ends_on = null where id = $1", [data]), { code: "23514" });
+	// Nobody charged August. The term ends on 3 September, and its last open month is released then.
+	assert.deepEqual(await months(data), ["1:open", "2:released", "3:released"]);
+	assert.deepEqual((await runReview(l, "2026-09-03")).ended, [data]);
+	assert.deepEqual(await months(data), ["1:released", "2:released", "3:released"]);
+	await assert.rejects(s.control.query("update subscription set state = 'active', ends_on = null where id = $1", [data]), { code: "23514" });
+});
+
+test("Unit: a charge for an ended subscription goes to suspense even while treasury still holds its month", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	const charge = await cardLines(l);
+	assert.deepEqual(await charge("august", "2026-08-04", "2026-08-05T00:00:00.000Z"), { matched: 1, suspense: 0, duplicates: 0 });
+	// The subscription ended and a crash left its months reserved.
+	await s.admin.query("update subscription set state = 'cancelled', ends_on = renews_on where id = $1", [sub]);
+	await s.admin.query("update subscription set state = 'ended' where id = $1", [sub]);
+	assert.deepEqual(await openMonths(sub), [2, 3, 4]);
+	assert.deepEqual(await charge("september", "2026-09-04", "2026-09-05T00:00:00.000Z"), { matched: 0, suspense: 1, duplicates: 0 });
+});
+
+test("Unit: a purchase step refuses another business's request, and a plan naming a role nobody holds is refused unknown_role", async () => {
+	const w = await world();
+	const nobody = structuredClone(w.plan);
+	step(nobody, "checkout").owner_role = "compliance";
+	assert.equal(reason(await w.p.accept({ by: w.role.gm, plan: nobody, at: T1 })), "unknown_role");
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	// The same terms, bought by the CEO for another venture of the entity.
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	const task = newId("task") as TaskId;
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, task_type, $3, deadline from task where id = $4", [task, other, w.role.ceo, w.task]);
+	const req = ok(await w.a.submit({ requester: w.role.ceo, task, draft: dataDraft({ entity: w.entity, business: other }, { plan, step: "data_plan" }), at: T1 }));
+	assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 })), "step_mismatch");
+});
+
+test("Unit: a purchase reserved before its plan step starts, with a daily review between, is registered from its step", async () => {
+	const w = await world();
+	Object.assign(step(w.plan, "data_plan"), { notice_days: 10, cancellation: "owner" });
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	// Procurement's request names the step it buys for, and treasury reserves it before the GM starts the step.
+	const buy = async (provisioning?: { plan: ProvisioningPlanId; step: string }) => ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, provisioning), at: T1 }));
+	const req = await buy({ plan, step: "data_plan" });
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	const sub = (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
+	// The daily review leaves it to its step, which is still pending.
+	assert.deepEqual((await runReview(w, "2026-08-04")).registered, []);
+	// Only a request that names this plan and step starts it.
+	const at = hoursAfter(dayAt("2026-08-04"), 2);
+	for (const other of [undefined, { plan, step: "checks" }, { plan: newId("provisioning_plan") as ProvisioningPlanId, step: "data_plan" }])
+		assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: (await buy(other)).request, at })), "step_mismatch");
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at }));
+	ok(await w.p.advance({ plan, at }));
+	const row = (await s.admin.query("select notice_days, cancellation, plan_name, provisioning_plan, step, item_kind, terms_case, owner_role from subscription where id = $1", [sub])).rows[0];
+	assert.deepEqual(row, { notice_days: 10, cancellation: "owner", plan_name: step(w.plan, "data_plan").title, provisioning_plan: plan, step: "data_plan", item_kind: "license", terms_case: "case_data_terms", owner_role: w.role.gm });
+	assert.equal((await w.stateOf(plan)).data_plan, "done");
+	assert.deepEqual((await runReview(w, "2026-08-05")).registered, []);
+});
+
+test("Unit: a term runs from its first month's day however late its step registers, and a renewal reserves each month whose day falls before the new term's end", async () => {
+	// A 10-month data plan, bought on 31 August and registered by the step's advance on 3 September.
+	const w = await world(10);
+	step(w.plan, "data_plan").min_term_months = 10;
+	w.plan.stack_budget_cents += 2900 * 10;
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const bought = "2026-08-31T10:00:00.000Z" as Instant;
+	const expires = hoursAfter(bought, 24 * 7);
+	await freshFeed(w, bought);
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: { ...dataDraft(w, { plan, step: "data_plan" }, 10), expires_at: expires }, at: bought }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: bought }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: { outcome: "approved", expires_at: expires }, at: bought }));
+	ok(await w.a.reserve({ request: req.request, at: bought }));
+	ok(await w.p.advance({ plan, at: dayAt("2026-09-03") }));
+	const sub = (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = 'data_plan'", [plan])).rows[0].subscription as SubscriptionId;
+	// Ten months from 31 August is 30 June 2027, that month's last day.
+	assert.deepEqual([await subRow(sub), await openMonths(sub)], [{ state: "active", renews_on: "2027-06-30", ends_on: null }, range(1, 10)]);
+	// The GM renews it. The next term ends on 30 April 2028, and month 20, due on 31 March 2028, falls inside it.
+	assert.ok((await runReview(w, "2027-06-15")).renewal_due.includes(sub));
+	await freshFeed(w, dayAt("2027-06-16"));
+	ok(await w.p.decide({ subscription: sub, by: w.role.gm, decision: "renew", at: dayAt("2027-06-16") }));
+	assert.deepEqual([await subRow(sub), await openMonths(sub)], [{ state: "active", renews_on: "2028-04-30", ends_on: null }, range(1, 20)]);
+});
+
+const ownerRole = async (sub: SubscriptionId) => (await s.admin.query("select owner_role from subscription where id = $1", [sub])).rows[0].owner_role as RoleId;
+const rows = async (sub: SubscriptionId) => (await s.admin.query("select count(*)::int as n, count(distinct month)::int as d from reservation where subscription = $1", [sub])).rows[0];
+
+test("Unit: a 12-month term holds months 1 to 12, a renewal that crashes reserves nothing, and each renewal reserves the next 12 months once", async () => {
+	const l = await launched();
+	const domain = await subOf(l, "domain");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2031-01-01");
+	assert.deepEqual([await subRow(domain), await openMonths(domain)], [{ state: "active", renews_on: "2027-08-03", ends_on: null }, range(1, 12)]);
+	assert.ok((await runReview(l, "2027-07-19")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2027-07-20"));
+	// A crash inside the decision's transaction, after its reservations: closing the review task fails.
+	const task = (await s.admin.query("select review_task from subscription where id = $1", [domain])).rows[0].review_task;
+	await s.admin.query(`create function crash_review() returns trigger language plpgsql as $$ begin if new.id = '${task}' then raise exception 'crash'; end if; return new; end $$`);
+	await s.admin.query("create trigger crash_review before update on task for each row execute function crash_review()");
+	await assert.rejects(l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-07-20") }), /crash/);
+	await s.admin.query("drop trigger crash_review on task");
+	await s.admin.query("drop function crash_review()");
+	assert.deepEqual([(await subRow(domain)).state, await rows(domain)], ["renewal_due", { n: 12, d: 12 }]);
+	ok(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2027-07-20") }));
+	assert.deepEqual([await subRow(domain), await openMonths(domain), await rows(domain)], [{ state: "active", renews_on: "2028-08-03", ends_on: null }, range(1, 24), { n: 24, d: 24 }]);
+	await freshFeed(l, dayAt("2027-07-21"));
+	await runReview(l, "2027-07-21");
+	assert.deepEqual(await rows(domain), { n: 24, d: 24 });
+	assert.ok((await runReview(l, "2028-07-19")).renewal_due.includes(domain));
+	await freshFeed(l, dayAt("2028-07-20"));
+	ok(await l.p.decide({ subscription: domain, by: l.role.gm, decision: "renew", at: dayAt("2028-07-20") }));
+	assert.deepEqual([await subRow(domain), await openMonths(domain), await rows(domain)], [{ state: "active", renews_on: "2029-08-03", ends_on: null }, range(1, 36), { n: 36, d: 36 }]);
+});
+
+test("Unit: a one-month term renewed by its role keeps the horizon reserved, and a charge after it reserves the next month", async () => {
+	const l = await launched();
+	const data = await subOf(l, "data_plan");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2031-01-01");
+	assert.deepEqual(await openMonths(data), [1, 2, 3]);
+	assert.ok((await runReview(l, "2026-08-19")).renewal_due.includes(data));
+	ok(await l.p.decide({ subscription: data, by: l.role.gm, decision: "renew", at: dayAt("2026-08-20") }));
+	assert.deepEqual([await subRow(data), await openMonths(data), await rows(data)], [{ state: "active", renews_on: "2026-10-03", ends_on: null }, [1, 2, 3], { n: 3, d: 3 }]);
+	const charge = await cardLines(l);
+	await charge("august", "2026-08-04", "2026-08-20T12:00:00.000Z");
+	assert.deepEqual([await openMonths(data), await rows(data)], [[2, 3, 4], { n: 4, d: 4 }]);
+});
+
+test("Unit: in the control plane's time zone, a decision late on the deadline day is in time, one after its midnight is late, and the review task is due at local midnight", async () => {
+	const l = await launched((p) => {
+		for (const id of ["app", "dns", "data_plan"]) step(p, id).notice_days = 10;
+	});
+	const [app, dns, data] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan")];
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2031-01-01");
+	const la = provisioning({ pool: s.control, entity: l.entity, tz: "America/Los_Angeles", infra: l.x, tasks: l.tasks, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async () => true });
+	// 10 August 12:00 UTC is 10 August in Los Angeles. The deadline is 24 August, and the task is due as that day ends there.
+	assert.ok((await la.review({ at: "2026-08-10T12:00:00.000Z" as Instant })).renewal_due.includes(app));
+	const t = (await s.admin.query("select t.deadline, t.input ->> 'deadline' as day from subscription s join task t on t.id = s.review_task where s.id = $1", [app])).rows[0];
+	assert.deepEqual([t.deadline.toISOString(), t.day], ["2026-08-25T07:00:00.000Z", "2026-08-24"]);
+	// 06:30 UTC on 25 August is 23:30 on 24 August in Los Angeles: in time. 07:30 UTC is 00:30 on 25 August there: late.
+	ok(await la.decide({ subscription: app, by: l.role.gm, decision: "cancel", at: "2026-08-25T06:30:00.000Z" as Instant }));
+	ok(await la.decide({ subscription: dns, by: await ownerRole(dns), decision: "cancel", at: "2026-08-25T07:30:00.000Z" as Instant }));
+	// Nobody decided the data plan. The review at 01:00 on 25 August there gives the default as the 24th ended: in time.
+	assert.deepEqual((await la.review({ at: "2026-08-25T08:00:00.000Z" as Instant })).no_decision, [data]);
+	assert.deepEqual(await subRow(app), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+	assert.deepEqual(await subRow(dns), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-10-03" });
+	assert.deepEqual(await subRow(data), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-09-03" });
+});
+
+test("Unit: a review that runs two days after the deadline gives the default cancellation late, so the next term stays reserved", async () => {
+	const l = await launched((p) => void (step(p, "data_plan").notice_days = 10));
+	const data = await subOf(l, "data_plan");
+	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2031-01-01");
+	assert.ok((await runReview(l, "2026-08-10")).renewal_due.includes(data));
+	assert.ok((await runReview(l, "2026-08-27")).no_decision.includes(data));
+	assert.deepEqual(await subRow(data), { state: "cancelled", renews_on: "2026-09-03", ends_on: "2026-10-03" });
+});
+
+test("Unit: a late cancellation's next-term months that a stale feed rejects are reserved on the next import's sync, and none past the end", async () => {
+	// A 4-month data plan renews on 3 December with 10 days' notice: the deadline is 23 November. Imports are dated before
+	// the database clock.
+	const l = await launched((p) => Object.assign(step(p, "data_plan"), { notice_days: 10, min_term_months: 4 }), 4);
+	const data = await subOf(l, "data_plan");
+	const before = await rejected(l, data);
+	ok(await l.p.cancel({ subscription: data, by: l.role.gm, at: dayAt("2026-11-25") }));
+	assert.deepEqual(await subRow(data), { state: "cancelled", renews_on: "2026-12-03", ends_on: "2027-04-03" });
+	assert.ok((await rejected(l, data)).length > before.length, "the stale feed rejects the next term's months");
+	await statement(l, [], "2026-11-26T00:00:00.000Z");
+	assert.deepEqual([await openMonths(data), await rows(data)], [range(1, 8), { n: 8, d: 8 }]);
+	await statement(l, [], "2026-11-27T00:00:00.000Z");
+	await runReview(l, "2026-11-27");
+	assert.deepEqual(await rows(data), { n: 8, d: 8 });
+});
+
+test("Unit: another venture's GM cannot accept this venture's plan, the same label in another venture is its own plan, and a company plan's retry returns it", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	const otherGm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [otherGm, other]);
+	assert.equal(reason(await w.p.accept({ by: otherGm, plan: w.plan, at: T1 })), "not_accountable");
+	const mine = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	const theirs = ok(await w.p.accept({ by: otherGm, plan: { ...structuredClone(w.plan), business: other }, at: T1 }));
+	assert.notEqual(theirs.plan, mine.plan);
+	const c1 = ok(await w.p.accept({ by: w.role.platform_lead, plan: gitlab, at: T1 }));
+	const c2 = ok(await w.p.accept({ by: w.role.platform_lead, plan: structuredClone(gitlab), at: hoursAfter(T1, 2) }));
+	assert.equal(c2.plan, c1.plan);
+	assert.equal(await countOf(PLANS, w.entity), 3);
+});
+
+test("Unit: an off-plan subscription first reviewed on its renewal day renews on the next boundary, and a 3-month one on its term's", async () => {
+	const w = await world();
+	ok(await w.a.registerVendor({ vendor: "tool-y" as VendorKey, merchant: "Tool Y", checkout_domain: "billing.tool-y.example", payment_ref: "card-on-file-1", at: T0 }));
+	const buy = async (minTerm: number) => {
+		ok(await w.a.recordQuote({ vendor: "tool-y" as VendorKey, quoted_at: new Date(Date.parse(T0) + minTerm * 60_000).toISOString() as Instant, period: "month", unit_cents: 1000, min_term_months: minTerm, source: "billing page" }));
+		const terms = { period: "month", unit_cents: 1000, min_term_months: minTerm, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+		const draft = { kind: "purchase", entity: w.entity, business: w.business, vendor: "tool-y", account: "5400", category: "tools", ceilings: [], experiment: null, terms, expires_at: WEEK };
+		const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T1 }));
+		ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+		ok(await w.a.reserve({ request: req.request, at: T1 }));
+		return (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
+	};
+	const one = await buy(1);
+	const three = await buy(3);
+	// Both were bought on 3 August; the first review runs on 3 September, the one-month term's renewal day.
+	assert.deepEqual(sorted((await runReview(w, "2026-09-03")).registered), sorted([one, three]));
+	assert.deepEqual([(await subRow(one)).renews_on, (await subRow(three)).renews_on], ["2026-10-03", "2026-11-03"]);
+});
+
+test("Unit: a domain bought by a change plan outside any plan registers as a domain that renews", async () => {
+	const w = await world();
+	const change = ok(await w.x.submit({ requester: w.role.gm, task: w.task, plan: w.body("domain"), category: "pilot", at: T1 }));
+	await board2(w, change.plan, change.approvers);
+	const sub = (await s.admin.query("select r.subscription from reservation r join action_request q on q.id = r.action_request where q.action ->> 'plan' = $1 and r.month = 1", [change.plan])).rows[0].subscription as SubscriptionId;
+	assert.deepEqual((await runReview(w, "2026-08-04")).registered, [sub]);
+	const row = (await s.admin.query("select item_kind, on_no_decision, cancellation, to_char(renews_on, 'YYYY-MM-DD') as renews_on from subscription where id = $1", [sub])).rows[0];
+	assert.deepEqual(row, { item_kind: "domain", on_no_decision: "renew", cancellation: "api", renews_on: "2027-08-03" });
+});
+
+test("Unit: a daily review between a started step's reservation and its advance leaves the subscription to its step", async () => {
+	const w = await world();
+	step(w.plan, "data_plan").notice_days = 10;
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft: dataDraft(w, { plan, step: "data_plan" }), at: T1 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	assert.deepEqual((await runReview(w, "2026-08-04")).registered, []);
+	ok(await w.p.advance({ plan, at: hoursAfter(dayAt("2026-08-04"), 2) }));
+	const sub = (await s.admin.query("select subscription from reservation where action_request = $1 and month = 1", [req.request])).rows[0].subscription as SubscriptionId;
+	const row = (await s.admin.query("select notice_days, step, provisioning_plan from subscription where id = $1", [sub])).rows[0];
+	assert.deepEqual(row, { notice_days: 10, step: "data_plan", provisioning_plan: plan });
+});
+

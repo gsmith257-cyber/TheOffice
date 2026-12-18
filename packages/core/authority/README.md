@@ -14,7 +14,7 @@ PR-07a and PR-08 build on these exports. A change to any of them is a change to 
 | `ActionKind`, `isActionKind(k)` | the registry's keys | |
 | `fixedApprovers(kind)` | `readonly RoleTitle[] \| null` | The titles a decision on the kind may name. Null for a routed kind. |
 | `checkRegistry()`, `checkAutoApprove(list)` | problem lists | G-19's lints. No kind has a `bank_transfer` rail, and only a routed spend or data kind has `standingCover`. |
-| `Draft`, `DraftOf<K>` | a union by `kind` | What an agent submits. It names registry ids (`vendor`, `charge`, `connector`, `customer`), never a destination. Every draft has `kind`, `entity`, `business` (null for an entity-wide kind) and `expires_at`. |
+| `Draft`, `DraftOf<K>` | a union by `kind` | What an agent submits. It names registry ids (`vendor`, `charge`, `connector`, `customer`), never a destination. Every draft has `kind`, `entity`, `business` (null for an entity-wide kind) and `expires_at`. A purchase for a provisioning plan's step also names it, as `provisioning: { plan, step }` (PR-12g); left out, the field is absent from the action and its digest. |
 | `Action`, `ActionOf<K>` | `DraftOf<K> & Resolved[K]` | What control stores in `action_request.action` and digests. A purchase adds `merchant`, `checkout_domain`, `payment_details`, `quoted_at`, `amount_cents` and `currency`. `action.merchant` and `action.account` are what the ledger matches bank lines on. |
 | `Terms` | `period`, `unit_cents`, `min_term_months`, `fees_cents`, `tax_cents`, `usage_cap_cents` | G-13. Treasury's `commitmentCents(terms, horizon)` derives `amount_cents`. |
 | `parseDraft(raw)` | `Parsed<Draft>` | The boundary parser. It rejects unknown kinds, unknown fields and resolved fields. |
