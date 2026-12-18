@@ -6,13 +6,16 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
 import { type LegalEntityId, newId } from "../core/ids.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
+import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
+import { approvedBody } from "../connectors/m365-mail/store.ts";
+import { withInboundWrites } from "./entry.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
@@ -233,5 +236,51 @@ test("PR-17: a confirmation or unsubscribe link the executor serves reaches cont
 	} finally {
 		await Promise.all([x.stop(), closed.stop()]);
 		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
+});
+
+test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX's effects through Graph, its token minted from the vault's m365-mail/client-secret, and without them Graph has no transport", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture M')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	// The fake Entra and Graph: every request sent, a token for any client secret, and an empty Sent Items page.
+	const seen: { method: string; url: URL; auth: string; body: string }[] = [];
+	const fetchFn = (async (input: string | URL | globalThis.Request, init?: RequestInit) => {
+		const url = new URL(String(input));
+		seen.push({ method: init?.method ?? "GET", url, auth: new Headers(init?.headers).get("authorization") ?? "", body: typeof init?.body === "string" ? init.body : "" });
+		const answer = url.host === "login.microsoftonline.com" ? { token_type: "Bearer", expires_in: 3599, access_token: "tok-a" } : { value: [] };
+		return new Response(JSON.stringify(answer), { status: 200, headers: { "content-type": "application/json" } });
+	}) as typeof fetch;
+	// The repository manifest is for production; this one is for development, with the owner's recovery check done.
+	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
+	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+	const env = { ...envOf(ent, path), M365_MAILBOX: "support@m.example.com" };
+	const x = await startExecutor({ ...env, M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a" }, { clock: clock(), fetchFn, adapters });
+	const bare = await startExecutor(env, { clock: clock(), fetchFn, adapters });
+	const since = new Date(T0 - 86_400_000).toISOString() as never;
+	const until = new Date(T0).toISOString() as never;
+	try {
+		assert.deepEqual(await executorPorts(x.internal, async () => "internal-key-a").effects(since, until), [{ connector, ok: true, effects: 0 }]);
+		const [token, graph, ...rest] = seen;
+		assert.deepEqual(rest, [], "one token and one Sent Items page");
+		assert.equal(`${token?.method} ${token?.url.host}${token?.url.pathname}`, "POST login.microsoftonline.com/tenant-a/oauth2/v2.0/token");
+		const form = new URLSearchParams(token?.body);
+		assert.deepEqual([form.get("client_id"), form.get("client_secret"), form.get("grant_type")], ["client-a", "client-secret-a", "client_credentials"]);
+		assert.equal(`${graph?.method} ${graph?.url.host}`, "GET graph.microsoft.com");
+		assert.match(decodeURIComponent(graph?.url.pathname ?? ""), /support@m\.example\.com.*sentitems/i);
+		assert.equal(graph?.auth, "Bearer tok-a");
+		seen.length = 0;
+		// routeByHost refuses a host with no transport as Disallowed.
+		assert.deepEqual(await executorPorts(bare.internal, async () => "internal-key-a").effects(since, until), [{ connector, ok: false, reason: "disallowed" }]);
+		assert.deepEqual(seen, [], "without the tenant and app id nothing is sent");
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
 	}
 });

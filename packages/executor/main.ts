@@ -23,6 +23,7 @@ import { gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
+import { graphTransport } from "../connectors/m365-mail/transport.ts";
 import { Stripe } from "../connectors/processor/stripe.ts";
 import { stripeTransport } from "../connectors/processor/transport.ts";
 import { sendgrid } from "../connectors/sendgrid/sendgrid.ts";
@@ -59,6 +60,10 @@ export type ExecutorEnv = {
 	GITLAB_LOCATION?: string;
 	// The mailbox the Microsoft 365 connector reads. The mail adapter lists an effects feed only when it has one.
 	M365_MAILBOX?: string;
+	// The business's Entra tenant and app (client) id, which the Graph transport mints its token with, from the client
+	// secret the vault holds as m365-mail/client-secret. Without both, graph.microsoft.com has no transport.
+	M365_TENANT?: string;
+	M365_CLIENT_ID?: string;
 	// Control's port (the entry's OFFICE_CONTROL_URL), where the unsubscribe and confirmation routes forward. Without it
 	// they answer 503.
 	CONTROL_URL?: string;
@@ -192,8 +197,7 @@ function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[
 	const body = approvedBody(base.pool);
 	return new Map<string, Adapter>([
 		["stripe", new Stripe()],
-		// The mail adapter's construction point. Lane B's m365Mail takes the configured `mailbox` and lists its effects
-		// feed only with one; until the combine its Config has no such field, and the spread passes it through unread.
+		// The configured mailbox (M365_MAILBOX): m365Mail lists its effects feed only with one.
 		["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: base.unsubscribe, ...(base.mailbox === null ? {} : { mailbox: base.mailbox }) }))],
 		["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: base.unsubscribe, confirm: base.confirm })],
 		["gitlab", gitlab({ now })],
@@ -235,6 +239,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			"management.azure.com": arm,
 			"gitlab.com": publicRead(fetchFn),
 			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
+			// Graph, whose transport fetches its token from login.microsoftonline.com itself, through fetchFn.
+			...(env.M365_TENANT && env.M365_CLIENT_ID ? { "graph.microsoft.com": graphTransport({ tenant: env.M365_TENANT, clientId: env.M365_CLIENT_ID, now, fetchFn }) } : {}),
 			...deps.transports,
 		});
 		const started = await start({ pool, entity: env.ENTITY, environment, controlKey, adapters, vault, transport, clock }).catch(refused);
@@ -358,6 +364,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 		...(e.M365_MAILBOX ? { M365_MAILBOX: e.M365_MAILBOX } : {}),
 		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
+		...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
 	};
 	try {
 		const x = await startExecutor(env, { clock });

@@ -84,14 +84,14 @@ test("Key Vault refuses another environment's credential and an untagged secret"
 	const kv = await fakeKeyVault(
 		{
 			"con-shop-a--sendgrid-api-key": { value: "fixture-key-d", tags: { environment: "development" } },
-			"con-shop-a--m365-mail-access-token": { value: "fixture-key-e" },
+			"con-shop-a--m365-mail-client-secret": { value: "fixture-key-e" },
 		},
 		"kv-token-a",
 	);
 	try {
 		const v = keyVault({ url: kv.url, token: async () => "kv-token-a", environment: "production" });
 		assert.match((await refused(v(SHOP, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-d")).message, /tagged for development/);
-		assert.match((await refused(v(SHOP, "m365-mail/access-token"), "m365-mail/access-token", "fixture-key-e")).message, /no environment tag/);
+		assert.match((await refused(v(SHOP, "m365-mail/client-secret"), "m365-mail/client-secret", "fixture-key-e")).message, /no environment tag/);
 	} finally {
 		await kv.close();
 	}

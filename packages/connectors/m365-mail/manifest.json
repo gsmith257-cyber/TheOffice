@@ -19,7 +19,7 @@
 		"subscription.renew": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/subscriptions/{subscription}" }
 	},
 	"data_classes": ["public", "business_internal", "customer_personal"],
-	"auth": { "method": "OAuth 2.0 client credentials for the business's own Entra app, scoped by Exchange RBAC for Applications", "secrets": ["m365-mail/access-token"], "scopes": ["Application Mail.ReadWrite", "Application Mail.Send"] },
+	"auth": { "method": "OAuth 2.0 client credentials for the business's own Entra app, scoped by Exchange RBAC for Applications", "secrets": ["m365-mail/client-secret"], "scopes": ["Application Mail.ReadWrite", "Application Mail.Send"] },
 	"automated_access": { "allowed": true, "clause": "https://learn.microsoft.com/exchange/permissions-exo/application-rbac", "checked_on": "2026-12-01" },
 	"price": "included in the owner's Microsoft 365 plan, with no per-call price",
 	"rate_limits": "Graph throttling per app and mailbox, and at most 1000 active Outlook subscriptions per mailbox",
