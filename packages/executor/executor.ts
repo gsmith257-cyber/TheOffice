@@ -102,8 +102,8 @@ export type Residue = { left: readonly Call[]; unnamed: number };
 type Live = { id: ConnectorId; business: BusinessId; provider: string; state: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
 
 // The connector lifecycle (docs/spec/03-domain-model.md#connector-lifecycle): the providers whose venture connector a
-// launch plan's configure step writes `approved`. Until it is live, such a connector serves only its venture's launch
-// tests, so their checkout, refund and mail can land and make it `tested`.
+// launch plan's configure step writes `approved`. Until it is live, such a connector serves only its own venture's
+// calls, and only while that venture incubates: those calls are its launch tests, which make it `tested`.
 export const LAUNCH_TEST_PROVIDERS: readonly string[] = Object.entries(STEP_CONNECTORS)
 	.filter(([, r]) => r.step === "configure")
 	.map(([p]) => p);
@@ -185,7 +185,7 @@ export function executor(cfg: Config) {
 
 	// The connector a call goes through, loading the connectors again once when none is loaded, since control writes a
 	// venture's connector rows while the executor runs. A connector loaded before it was live serves the call only while
-	// SERVES still holds, read now: its venture's launch tests.
+	// SERVES still holds, read now: its venture still incubates.
 	async function serving(find: () => Live | undefined): Promise<Live> {
 		const conn = find() ?? (await load(), find());
 		if (!conn) return refuse("no_connector");
