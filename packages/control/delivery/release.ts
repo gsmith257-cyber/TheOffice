@@ -287,12 +287,14 @@ export type Releases = ReturnType<typeof releases>;
 // `issue` signs its capability, which authority refuses unless G-60 still holds, and `execute` hands it to the
 // executor's /execute. A resend of an unclaimed capability is harmless, since the executor's claim takes it once, so a
 // run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
+// An approved gitlab.create_project, which has no spend either, goes the same way: the executor's /execute runs both
+// kinds, and nothing else sends a venture's project request (A14, docs/spec/18-venture-infrastructure.md).
 export type Dispatched = { request: string; outcome: unknown };
 export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority: Pick<Authority, "reserve" | "issue">; execute: (capability: SignedCapability) => Promise<unknown> }) {
 	return async (at: Instant): Promise<Dispatched[]> => {
 		const due = (
 			await cfg.pool.query(
-				`select q.id, q.state from action_request q where q.action ->> 'entity' = $1 and q.action ->> 'kind' = 'deploy.release'
+				`select q.id, q.state from action_request q where q.action ->> 'entity' = $1 and q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')
 				and (q.state = 'approved' or (q.state = 'ready' and not exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)))
 				order by q.id`,
 				[cfg.entity],

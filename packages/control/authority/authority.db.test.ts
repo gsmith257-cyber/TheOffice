@@ -23,6 +23,7 @@ import { canonical } from "../../core/treasury/signed-policy.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
+import { releaseDispatch } from "../delivery/release.ts";
 import { authority, type Authority } from "./authority.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -1067,4 +1068,11 @@ test("A12, A14: a gitlab.create_project names the venture's project and carries 
 	assert.equal(reason(await w.a.decide({ request: sub.request, approver: otherGm, outcome: approve(), at: T1 })), "not_routed");
 	ok(await w.a.delegate(w.delegation(w.role.gm, "infra")));
 	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 })).state, "approved");
+	// control's minute dispatch sends the approved request's capability to the executor's /execute, once.
+	const sent: { kind: string; request: string }[] = [];
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (sent.push({ kind: c.payload.kind, request: c.payload.request }), { ok: true }) });
+	assert.deepEqual((await dispatch(T1)).map((d) => d.request), [sub.request]);
+	assert.deepEqual(sent, [{ kind: "gitlab.create_project", request: sub.request }], "the executor gets the project's capability");
+	await s.admin.query("update capability set claimed_at = $2 where action_request = $1", [sub.request, T1]);
+	assert.deepEqual(await dispatch(T1), [], "a claimed capability is not sent again");
 });

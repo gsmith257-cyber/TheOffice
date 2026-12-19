@@ -16,6 +16,7 @@ const SUITES = {
 	core: ["packages/core/objectives/objectives.test.ts", "packages/core/tickets/tickets.test.ts", "packages/core/tasks/accept.test.ts", "packages/core/tasks/registry.test.ts"],
 	delivery: ["packages/control/delivery/delivery.db.test.ts"],
 	release: ["packages/control/delivery/release-tasks.db.test.ts"],
+	authority: ["packages/control/authority/authority.db.test.ts"],
 	board: ["packages/console/board/board.db.test.ts"],
 	unit: ["packages/console/board/board.unit.test.ts"],
 };
@@ -142,6 +143,8 @@ const all: Mutation[] = [
 	m("lt3 gm.launch_tests opens for an operating venture", REL, "where b.state = 'incubating' and exists (", "where true and exists (", "release"),
 	m("lt4 gm.launch_tests opens for evidence of an area on file", REL, " where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')", "", "release"),
 	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
+	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
+	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')", "q.action ->> 'kind' = 'deploy.release'", "authority"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
