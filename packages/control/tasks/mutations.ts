@@ -22,6 +22,10 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L33 a second judgment opens a second review", file: TASKS, from: "if (had) return { ok: true as const, review: String(had.id) };", to: "" },
 	{ name: "L33 the judging pass judges a parked run again", file: TASKS, from: "and not exists (select from task v join task_type vy on vy.id = v.task_type where vy.name = $3 and v.input ->> 'run' = a.id)", to: "and $3::text is not null" },
 	{ name: "L33 a rejecting verdict accepts the run", file: TASKS, from: "accepted: x.verdict.accepted, reason: x.verdict.reason, reviewer: x.reviewer", to: "accepted: true, reason: x.verdict.reason, reviewer: x.reviewer" },
+	{ name: "L70 an accepted run leaves its task open", file: TASKS, from: "const closed = v.accepted && (await close(c, j.task));", to: "const closed = false;" },
+	{ name: "L70 a person's acceptance leaves its task open", file: TASKS, from: "const closed = x.accepted && (await close(c, x.task));", to: "const closed = false;" },
+	{ name: "L70 a run's acceptance closes its task with no task.done", file: TASKS, from: 'if (closed) await event(c, "task.done", w, { task: j.task, run: j.run });', to: "" },
+	{ name: "L70 a person's acceptance closes its task with no task.done", file: TASKS, from: 'if (closed) await event(c, "task.done", w, { task: x.task });', to: "" },
 ];
 
 function copy(): string {

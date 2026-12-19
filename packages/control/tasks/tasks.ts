@@ -424,16 +424,24 @@ export function taskControl(cfg: {
 			[j.run, j.task, s.task_type, j.claimant, v.via, v.accepted, v.reason, v.via === "reviewer" ? v.reviewer : null, draw_bps, level, j.usage_bps],
 		);
 		if (!inserted.rowCount) return null;
+		const w = { entity: s.entity, business: s.business, task: j.task, role: j.claimant };
+		const closed = v.accepted && (await close(c, j.task));
 		// adhoc never steps the ladder: a reviewer accepts every adhoc result, whatever its stats.
 		const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
 		await save(c, s, next.rung, { accepted: v.accepted, usage_bps: j.usage_bps });
-		await event(c, "task.judged", { entity: s.entity, business: s.business, task: j.task, role: j.claimant }, { run: j.run, task: j.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
+		await event(c, "task.judged", w, { run: j.run, task: j.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
+		if (closed) await event(c, "task.done", w, { task: j.task, run: j.run });
 		if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(c, { reviewer: j.claimant, input: j.input as ReviewInput, verdict: j.output as ReviewVerdict });
 		if (v.accepted) await cfg.onAccept?.[s.task_type]?.(c, { task: j.task as TaskId, task_type: s.task_type, input: j.input, run: j.run as AgentRunId });
 		if (!v.accepted) await file(c, rejection(s, j.run, `its ${v.via}`, v.reason, j.usage_bps, stamp()));
 		await apply(c, s, next.effects, next.rung);
 		return next.effects;
 	}
+
+	// A task reaches done on its first accepted result (14's acceptance): an open, claimed or waiting task moves, before
+	// the acceptance's events take the chain heads, so the row lock comes first as on every path that locks both. True
+	// when it moved; the caller then records task.done after task.judged (G-70). A rejection never calls it.
+	const close = async (c: pg.ClientBase, task: string) => ((await c.query("update task set state = 'done' where id = $1 and state in ('open', 'claimed', 'waiting')", [task])).rowCount ?? 0) > 0;
 
 	// A run and its task, as judging reads them.
 	const runRow = async (q: Q, run: string) =>
@@ -595,7 +603,10 @@ export function taskControl(cfg: {
 		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
-			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}), ...(x.session ? { session: x.session } : {}) });
+			const closed = x.accepted && (await close(c, x.task));
+			const w = { entity: r.entity, business: r.business, task: x.task, role: x.by };
+			await event(c, "task.judged", w, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}), ...(x.session ? { session: x.session } : {}) });
+			if (closed) await event(c, "task.done", w, { task: x.task });
 			if (x.accepted) await cfg.onAccept?.[r.name]?.(c, { task: x.task as TaskId, task_type: r.name, input: r.input, run: null });
 			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
 			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));
