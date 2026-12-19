@@ -4,10 +4,11 @@
 
 | File | Holds |
 |---|---|
-| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `onDecision`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `onDecision`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `advance`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
+| `lifecycle.db.test.ts` | L46's tests: `control`'s tick moves each request past `ready` from the executor's claim and outcome events, and releases a failed purchase's reservation once. Its plants are in `packages/control/loop/mutations.ts`, suite `lifecycle` |
 | `standing.db.test.ts` | [PR-07a](../../../docs/spec/13-build-plan.md#pr-07a-standing-authorizations)'s Result and Unit tests, and G-09 |
 
 ## The path of one request
@@ -22,7 +23,8 @@
 | `reserve` | `ready`, or `rejected` when treasury rejects, refused as `treasury_rejected` with treasury's reason | treasury's `reservation.requested`, or `action.transitioned` for a kind with no spend |
 | `issue` | `ready`. A retry returns the same capability until it is claimed (`already_issued`). Once it expires unclaimed, `expired`, refused as `capability_expired`, and treasury releases the reservations | `capability.issued`, once; then `action.transitioned` and treasury's `reservation.released` |
 | `claimed` | `executing`, after the executor set `claimed_at` | the executor's `provider.called` |
-| `finish` | `ambiguous`, `succeeded` or `failed`, applying the executor's triggers in order. A failed purchase's reservation is released then. | `action.transitioned` for each step, after the executor's `action.ambiguous` or `action.executed` |
+| `finish` | `ambiguous`, `succeeded` or `failed`, applying the executor's triggers in order. A failed purchase's reservation is released then, and a release treasury rejects is refused as `treasury_rejected`. | `action.transitioned` for each step, after the executor's `action.ambiguous` or `action.executed` |
+| `advance`, on `control`'s minute tick (L46) | `claimed` for each `ready` request whose capability is claimed, then `finish` for each `executing` or `ambiguous` request with outcome events and each `failed` one whose reservation a crash left open. A rerun moves nothing new. A request another pass moved first is no fault, and any other refusal throws once the pass has tried every request | those of `claimed` and `finish` |
 | `submit` or `prepare` of a `staffing.request` | `pending_approval` at the title [staffing](../staffing/README.md) computed, when staffing passes the filed terms with the draft. A draft an agent submits alone names no filed request: `not_filed` | `action.requested`, `approval.requested` |
 | `decide` of a `staffing.request` by the CEO or the owner, with no Controller's input on its `stf_` | unchanged, refused as `controller_input_missing`. A trigger on `decision` refuses the row too | none |
 | `decide` or `escalate` of a `staffing.request` by a director other than the one its terms name, the venture's pool director when it was filed | unchanged, refused as `not_routed`. A trigger on `decision` refuses the row too | none |
