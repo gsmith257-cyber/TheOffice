@@ -300,10 +300,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
 	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act, seeded: question });
 	const P = { app: PILOT_APP, base: PILOT_IMAGES.base, image: PILOT_IMAGES.launch };
-	// The change's day; the preview's, judged when developer.release's run is due: the executor reads the merged commit's CI
-	// on the first dispatch run while the VM is up (L39), within the hour in the night, and the task is P1, due a day after
-	// it opens; and the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
-	const CHANGE_DAY = 1.5 + 1 / 24;
+	// The project's day: control sends the approved gitlab.create_project at its next minute tick, within the hour in the
+	// night, and the executor starts the deallocated GitLab VM for it first (L45), within power's two 15-minute start
+	// bounds (packages/executor/infra/power.ts), so the project is judged an hour after that tick. The change's day is the
+	// project's. The preview's, judged when developer.release's run is due: the executor reads the merged commit's CI on
+	// the first dispatch run while the VM is up (L39), within the hour in the night, and the task is P1, due a day after it
+	// opens; and the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
+	const PROJECT_DAY = 1.5 + 2 / 24;
+	const CHANGE_DAY = PROJECT_DAY;
 	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
 	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string } = {};
@@ -355,7 +359,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!d.ok) throw new Error(`the GM's approval was refused: ${JSON.stringify(d)}`);
 		return [...(await log("action.requested", sub.value.request, 1.5 * DAY, "the request recorded nothing")), ...(await log("approval.decided", sub.value.request, 1.5 * DAY, "the GM's approval recorded nothing"))];
 	});
-	step(1.5 + 1 / 24, "pilot: control's minute tick sends the gitlab.create_project, and the executor makes the project, its runner and its CI template", async () => {
+	step(PROJECT_DAY, "pilot: control's minute tick sends the gitlab.create_project, and the executor starts the GitLab VM and makes the project, its runner and its CI template", async () => {
 		const b = need(pilot, "pilot venture");
 		const request = need(deploy.project ?? null, "gitlab.create_project request");
 		const out = await log("action.executed", request, 1.5 * DAY, "the executor recorded no executed gitlab.create_project");
@@ -364,7 +368,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...out, `project ${p!.project}`, `runner ${p!.runners.join(", ")}`, "the CI template on main"];
 	});
-	seed(1.5 + 1 / 24, "pilot: the venture's app, tagged for it, and its live azure-containerapps connector, written as an applied app step would leave them", "deploy-path/connector-rows", async () => {
+	seed(PROJECT_DAY, "pilot: the venture's app, tagged for it, and its live azure-containerapps connector, written as an applied app step would leave them", "deploy-path/connector-rows", async () => {
 		const b = need(pilot, "pilot venture");
 		const r = (await w.executor("app", { business: b, app: P.app, image: P.base })) as Record<string, unknown>;
 		const id = newId("connector");
