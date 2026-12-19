@@ -368,12 +368,18 @@ export class FakeGitLab implements Transport {
 			return this.jobs.filter((j) => j.project === p.id && j.pipeline === Number(jobs[1])).map((j) => ({ id: j.id, name: j.name, status: j.status }));
 		}
 		const variable = /^\/variables(?:\/([^/]+))?$/.exec(rest);
-		if (variable && (method === "POST" || method === "DELETE")) {
+		if (variable && (method === "POST" || method === "PUT" || method === "DELETE")) {
 			const p = this.visible(t, ref, "api", 40);
 			const key = method === "POST" ? String(b.key) : decodeURIComponent(variable[1]!);
 			if (method === "DELETE") {
 				if (!p.variables?.delete(key)) throw new GitLabError(404, "404 Variable Not Found");
 				return {};
+			}
+			// An update changes an existing variable in place, and answers 404 for one that does not exist.
+			if (method === "PUT") {
+				if (!p.variables?.has(key)) throw new GitLabError(404, "404 Variable Not Found");
+				p.variables?.set(key, String(b.value));
+				return { key, value: String(b.value) };
 			}
 			if (p.variables?.has(key)) throw new GitLabError(400, `(${key}) has already been taken`);
 			p.variables?.set(key, String(b.value));

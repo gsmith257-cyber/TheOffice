@@ -23,7 +23,7 @@ export const ciCalls = {
 		key: `${projectPath(business)}:ci`,
 	}),
 	createVariable: (business: BusinessId, key: string, value: string): Call => ({ operation: "variables.create", params: project(business), query: {}, body: { key, value, protected: false, masked: false }, key: `${projectPath(business)}:${key}` }),
-	deleteVariable: (business: BusinessId, key: string): Call => ({ operation: "variables.delete", params: { ...project(business), key }, query: {}, body: null, key: null }),
+	updateVariable: (business: BusinessId, key: string, value: string): Call => ({ operation: "variables.update", params: { ...project(business), key }, query: {}, body: { value, protected: false, masked: false }, key: null }),
 	commit: (business: BusinessId, sha: string): Call => ({ operation: "commits.get", params: { ...project(business), sha }, query: {}, body: null, key: null }),
 	// A branch and its head commit (api/branches.md): the connector's commits.get takes a commit id, so the default
 	// branch's head comes from here (L39).
@@ -43,14 +43,12 @@ async function setVariable(send: Send, business: BusinessId, key: string, value:
 		await send(ciCalls.createVariable(business, key, value));
 	} catch (e) {
 		if (!taken(e)) throw e;
-		await send(ciCalls.deleteVariable(business, key));
-		await send(ciCalls.createVariable(business, key, value));
+		await send(ciCalls.updateVariable(business, key, value));
 	}
 }
 
-// Install the template and the license inputs. Idempotent: a second run updates the same file and variables. A
-// variable is replaced by a delete and a create, since the manifest lists no variable update; a pipeline in between
-// finds it missing and its license check fails closed. First, no one may run a pipeline with variables, which would
+// Install the template and the license inputs. Idempotent: a second run updates the same file, and each variable in
+// place, so no pipeline finds a license input missing (L56). First, no one may run a pipeline with variables, which would
 // override the license inputs; a GitLab that does not keep that setting (before 17.1) gets no template, so no CI.
 export async function installCi(send: Send, business: BusinessId, allowed: readonly string[], exceptions: readonly string[]): Promise<void> {
 	const set = (await send(calls.pipelineVariables(business))) as { ci_pipeline_variables_minimum_override_role?: unknown; restrict_user_defined_variables?: unknown };

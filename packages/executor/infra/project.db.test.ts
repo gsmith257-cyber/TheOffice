@@ -280,6 +280,21 @@ test("L56: a project at the path that is not the one an earlier receipt names, m
 	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
 });
 
+test("L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing", async () => {
+	const w = await world();
+	const first = w.action();
+	assert.ok((await w.create((await w.approved(first)).signed, first)).ok);
+	const [project] = [...w.fake.projects.values()];
+	// The GM approves again with a decided exception fewer, as a later compliance case leaves it.
+	const a = w.action({ exceptions: ["left-pad@1.3.0"] });
+	const second = await w.approved(a);
+	assert.deepEqual(await w.create(second.signed, a), { ok: true, project: project?.id, runner: null });
+	const ops = operations(await w.rows(second.request));
+	assert.deepEqual([ops.filter((o) => o === "variables.update").length, ops.includes("variables.delete")], [2, false]);
+	assert.equal(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS"), JSON.stringify(["left-pad@1.3.0"]));
+	assert.equal(project?.variables?.get("OFFICE_LICENSES_ALLOWED"), ALLOWED.join(","));
+});
+
 test("L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval", async () => {
 	const w = await world();
 	const a = w.action();

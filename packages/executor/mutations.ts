@@ -138,6 +138,8 @@ const PROJECT_OUTSIDE = "L49: a project at the business's path that no earlier r
 const PROJECT_TAKEN = "L56: a create that GitLab refused as taken by a project made outside the office leaves no claim on it: a second approval asks for the project again, is refused, and never reuses the outside project";
 const PROJECT_SWAPPED = "L56: a project at the path that is not the one an earlier receipt names, made outside the office after the office's was deleted, is never reused";
 const PROJECT_UNRECORDED = "L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval";
+const CI_UPDATED = "L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing";
+const CI_VARIABLE_RULES = "L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -278,6 +280,10 @@ const all: Mutation[] = [
 	m("L56: an earlier claimed run with a receipt counts as one that may have made the project", PROJECT, "where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded", "where k.claimed_at is not null) as unrecorded", "projectdb", PROJECT_TAKEN),
 	m("L56: a project at the path is reused once any earlier receipt names a project", PROJECT, "before.projects.includes(String(atPath.id))", "before.projects.length > 0", "projectdb", PROJECT_SWAPPED),
 	m("L56: a cut-off run's receipt does not count the project it left", PROJECT, "coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project')", "r.result ->> 'project'", "projectdb", PROJECT_CUT),
+	m("L56: a taken CI variable is created again, not updated in place", "packages/executor/deploy/ci.ts", "await send(ciCalls.updateVariable(business, key, value));", "await send(ciCalls.createVariable(business, key, value));", "projectdb", CI_UPDATED),
+	m("L56: check lets the executor delete a CI variable", "packages/connectors/gitlab/gitlab.ts", 'if (r.method !== "POST" && r.method !== "PUT") throw new Disallowed(', "if (false) throw new Disallowed(", "gitlab", CI_VARIABLE_RULES),
+	m("L56: a CI variable update may set more than its value, protected and masked", "packages/connectors/gitlab/gitlab.ts", ': ["value", "protected", "masked"], "a CI variable");', ': ["value", "protected", "masked", "key", "environment_scope", "variable_type"], "a CI variable");', "gitlab", CI_VARIABLE_RULES),
+	m("L56: a CI variable update needs no action request", "packages/db/migrations/0057_ci_variable_update.sql", "insert into capability_operation values ('gitlab', 'variables.update');", "", "processordb", "17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability"),
 	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
 	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),

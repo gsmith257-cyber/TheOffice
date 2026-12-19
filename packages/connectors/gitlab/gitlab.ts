@@ -158,11 +158,14 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, Object.keys(NO_PIPELINE_VARIABLES), "a project edit");
 		if (Object.entries(NO_PIPELINE_VARIABLES).some(([k, v]) => b[k] !== v)) throw new Disallowed(`${PROVIDER}: a project edit sets only ${JSON.stringify(NO_PIPELINE_VARIABLES)}`);
 	}
+	// A license input is created, or updated in place once it exists (L56), and never deleted, so no pipeline finds it
+	// missing.
 	const variable = /^\/api\/v4\/projects\/[^/]+\/variables(?:\/([^/]+))?$/.exec(r.path);
-	if (variable && (r.method === "POST" || r.method === "DELETE")) {
-		if (r.method === "POST") only(r.body, ["key", "value", "protected", "masked"], "a CI variable");
+	if (variable && r.method !== "GET") {
+		if (r.method !== "POST" && r.method !== "PUT") throw new Disallowed(`${PROVIDER}: the executor never deletes a CI variable`);
+		only(r.body, r.method === "POST" ? ["key", "value", "protected", "masked"] : ["value", "protected", "masked"], "a CI variable");
 		const key = r.method === "POST" ? b.key : decodeURIComponent(variable[1] ?? "");
-		if (!(CI_VARIABLES as readonly unknown[]).includes(key) || (r.method === "POST" && typeof b.value !== "string")) throw new Disallowed(`${PROVIDER}: the executor sets only ${CI_VARIABLES.join(" and ")}`);
+		if (!(CI_VARIABLES as readonly unknown[]).includes(key) || typeof b.value !== "string") throw new Disallowed(`${PROVIDER}: the executor sets only ${CI_VARIABLES.join(" and ")}`);
 	}
 }
 
