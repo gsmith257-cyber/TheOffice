@@ -302,8 +302,8 @@ export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority:
 	return async (at: Instant): Promise<Dispatched[]> => {
 		const due = (
 			await cfg.pool.query(
-				`select q.id, q.state, q.action ->> 'kind' as kind from action_request q where q.action ->> 'entity' = $1
-				and (q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project') or q.action ->> 'kind' = any($2))
+				`select q.id, q.state, q.action ->> 'kind' as kind from action_request q where q.action ->> 'entity' = $1 and (q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')
+				or q.action ->> 'kind' = any($2))
 				and (q.state = 'approved' or (q.state = 'ready' and not exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)))
 				order by q.id`,
 				[cfg.entity, CORE_KINDS],
