@@ -19,6 +19,7 @@ const SUITES = {
 	send: ["packages/executor/infra/send.unit.test.ts"],
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
 	applier: ["packages/executor/infra/applier.unit.test.ts"],
+	infraport: ["packages/executor/infra/apply.unit.test.ts"],
 	runners: ["packages/executor/infra/runners.unit.test.ts"],
 	main: ["packages/executor/main.unit.test.ts"],
 	host: ["packages/executor/host.unit.test.ts"],
@@ -71,6 +72,9 @@ const RECONCILE = "packages/executor/infra/reconcile.ts";
 const MAIN = "packages/executor/main.ts";
 const APPLIER = "packages/executor/infra/applier.ts";
 const TEMPLATE_HASH = "L48: the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters";
+const INFRA_PORT = "packages/executor/infra/apply.ts";
+const PORT_STOP = "L45: the executor's /infra/apply deploys one change with no call before its PUT, and refuses it under an owner stop with no call";
+const PORT_LOOKUP = "L45: the executor's /infra/reconcile finds a change whose answer was lost by its deployment's name, and one that never landed is withdrawn past the bound";
 const ENTRY = "packages/executor/entry.ts";
 const HOST = "packages/executor/host.ts";
 const STRIPE_HOOK = "PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector";
@@ -284,6 +288,10 @@ const all: Mutation[] = [
 	// L48: the executor deploys the library template control hands it only when it hashes to the plan's SHA-256.
 	m("L48: the executor deploys a template that is not the plan's", APPLIER, "if (!t || templateSha(t.body) !== t.sha256) return null;", "if (!t) return null;", "applier", TEMPLATE_HASH),
 	m("L48: the executor deploys with other parameters than the template's", APPLIER, "if (names.join() !== Object.keys(t.variables).sort().join()) return null;", "", "applier", TEMPLATE_HASH),
+	// L45: the executor's /infra/apply refuses a change under an owner stop, and /infra/reconcile looks each attempt up.
+	m("L45: the executor's /infra/apply deploys under an owner stop", INFRA_PORT, 'return hold ? { reason: "blocked", blockers: [{ blocker: "owner_stop", hold }] } : null;', "return null;", "infraport", PORT_STOP),
+	m("L45: the executor's /infra/apply takes a call that names no Azure resource", INFRA_PORT, "if (!resource.ok) throw new Error(`the change's ${resource.errors.join(\"; \")}`);", "", "infraport", PORT_STOP),
+	m("L45: the executor's /infra/reconcile withdraws a change still inside the landing bound", INFRA_PORT, "pending: async () => attempts, record: async () => {}, now: cfg.now", "pending: async () => attempts, record: async () => {}, now: cfg.now, landingMs: 0", "infraport", PORT_LOOKUP),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

@@ -8,6 +8,7 @@ import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type Owne
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
+import type { InfraPort } from "../infra/infra.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Preview } from "../tools/server.ts";
@@ -95,6 +96,9 @@ export type ExecutorPorts = {
 	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
 	// task (L30, packages/control/delivery/sandbox.ts).
 	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string }>;
+	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was lost,
+	// for control/infra's minute driver (L45, L48).
+	infraApply?: InfraPort;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.

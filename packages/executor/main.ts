@@ -43,10 +43,14 @@ import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
 import { SERVES } from "./executor.ts";
+import type { Applied, ApplyCall } from "../core/infra/grant.ts";
 import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
-import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
+import { azureApplier } from "./infra/applier.ts";
+import { infraPort } from "./infra/apply.ts";
+import type { Reconciled } from "./infra/reconcile.ts";
+import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from "./infra/record.ts";
 import { projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
@@ -210,7 +214,12 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation };
+	// control/infra's apply driver (L45, L48): one resource's change, and the lookups of changes whose answer was lost.
+	const infraApply = {
+		apply: (call: ApplyCall) => post<Applied>("/infra/apply", { call }),
+		reconcile: (attempts: readonly { call: ApplyCall; started_at: number }[]) => post<Reconciled[]>("/infra/reconcile", { attempts }),
+	};
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply };
 }
 
 // The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
@@ -397,6 +406,19 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		let versions: GitLabPort = async () => [];
 		const stopped = toolsStopped({ pool, entity: env.ENTITY });
 		const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
+		// L45 and L48: control's apply driver hands over one resource's change at a time, with its infra template, and the
+		// applier deploys it with the executor's ARM credential. Each deployment call is a provider.called row of the
+		// entity. The applier gives up waiting before control's port does, and reconciliation finds the rest.
+		const changes = infraPort({
+			applier: azureApplier({
+				send: direct(DEPLOYMENTS, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: DEPLOYMENTS.provider }) }),
+				clock,
+				record: async (d) => console.log(`executor: deployment ${d.name} of ${d.idempotency_key} ended ${d.state}`),
+				timeoutMs: 8 * MINUTE_MS,
+			}),
+			stop: toolsStop({ pool, entity: env.ENTITY }),
+			now,
+		});
 		const glAdapter = gitlab({ now });
 		const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
 		const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
@@ -553,6 +575,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					// The library group lives on the company GitLab too, so the tag's calls hold its VM (L45).
 					return inUse("library_publish", () => publishLibrary(signed, stored));
 				},
+				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of changes whose
+				// answer was lost (L45, L48).
+				"/infra/apply": (b) => changes.apply(b.call),
+				"/infra/reconcile": (b) => changes.reconcile(b.attempts),
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
 				"/mail/isolation": (b) => isolation(String(b.at) as Instant),

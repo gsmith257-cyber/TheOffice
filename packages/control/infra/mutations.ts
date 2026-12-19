@@ -88,6 +88,12 @@ const all: Mutation[] = [
 	{ name: "L48: a plan gives other variables than the template's", file: "infra/infra.ts", from: '[...v.variables].sort().join() ? null : "wrong_variables"', to: '[...v.variables].sort().join() ? null : null' },
 	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!["approved", "deprecated"].includes(v.status) || ', to: "" },
 	{ name: "L48: apply hands over no template", file: "infra/infra.ts", from: "atCall, v ? v.template : null)", to: "atCall, null)" },
+	// L45: control's minute driver hands each delegated plan's next change to the executor's port, once.
+	{ name: "L45: the driver hands a change over without the check right before it", file: "infra/infra.ts", from: 'const refused = await recheck();\n\t\t\t\treturn refused ? { outcome: "refused", refused } : r.port.apply(call);', to: "return r.port.apply(call);" },
+	{ name: "L45: the driver sends a plan whose change is in flight again", file: "infra/infra.ts", from: 'and not ${inFlight("p.id")} order by p.id', to: "order by p.id" },
+	{ name: "L45: the driver records no reconciled answer", file: "infra/infra.ts", from: 'if (s.outcome === "succeeded" || s.outcome === "failed") {', to: "if (false) {" },
+	{ name: "L45: the driver keeps a change that never landed in flight", file: "infra/infra.ts", from: '} else if (s.outcome === "withdrawn")\n', to: "} else if (false)\n" },
+	{ name: "L45: the driver never reconciles", file: "infra/infra.ts", from: "if (open.length) {", to: "if (false) {" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

@@ -528,6 +528,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// provisioning step made moved on from its first call that landed (18's connectors).
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
+			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
+			// changes whose answer was lost (L45, L48).
+			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
@@ -539,6 +542,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let inbox: Promise<unknown> | null = null;
 		let opening: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
+		let applying: Promise<unknown> | null = null;
 		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
 		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
