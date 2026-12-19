@@ -212,7 +212,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	// An approved library.publish's capability (B3), which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
-	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
+	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of each business app the executor serves.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
 	// A hosted checkout session, which control asks for once the launch gate and the checkout hold let the offer sell (L61 B).

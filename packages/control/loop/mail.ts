@@ -8,7 +8,9 @@ import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import { GraphError } from "../../connectors/m365-mail/transport.ts";
 
 export type Folder = { connector: ConnectorId; mailbox: string; folder: string };
-export type Kept = Subscription & { connector: ConnectorId };
+export type Kept = Subscription & { connector: ConnectorId; business?: string | null };
+// A due subscription the run made no call for, since the executor no longer serves its connector (L74).
+export type Skipped = { connector: ConnectorId; business: string | null };
 
 export type Inbound = {
 	// Every folder the live mail connectors read, so a folder with no subscription yet gets its first one.
@@ -24,24 +26,43 @@ const folderOf = (s: Kept): string => `${s.connector}/${s.mailbox}/${s.folder}`;
 // notifications reach only a subscribed folder (08's mail connector); for each folder's newest subscription, a new one
 // when it has expired, since Graph then holds it no longer, and a renewal once dueForRenewal says so. A removed
 // subscription is replaced at once, on its lifecycle notification, by the executor entry's wake.
-export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<{ renewed: number; created: number }> {
+//
+// The folders are those of the mail connectors the executor serves. A due subscription of any other connector, one the
+// executor no longer serves, gets no call: the run records it once, with its connector and business, in its own output
+// (`skipped`), and the other folders go on, so one business's connector never stops another's mail (L74). A served
+// folder's failure still fails the run, after every other folder had its turn.
+export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<{ renewed: number; created: number; skipped?: Skipped[] }> {
 	const newest = new Map<string, Kept>();
 	for (const s of await inbound.subscriptions()) {
 		const k = folderOf(s);
 		if (!newest.has(k) || Date.parse((newest.get(k) as Kept).expires_at) < Date.parse(s.expires_at)) newest.set(k, s);
 	}
+	const folders = await inbound.folders();
+	const served = new Set(folders.map((f) => f.connector));
+	const skipped = new Map<ConnectorId, Skipped>();
+	const failed: unknown[] = [];
 	let renewed = 0;
 	let created = 0;
-	for (const f of await inbound.folders())
-		if (!newest.has(`${f.connector}/${f.mailbox}/${f.folder}`)) {
-			await inbound.subscribe(f);
-			created++;
-		}
+	const attempt = (work: () => Promise<unknown>) => work().catch((e: unknown) => void failed.push(e));
+	for (const f of folders)
+		if (!newest.has(`${f.connector}/${f.mailbox}/${f.folder}`))
+			await attempt(async () => {
+				await inbound.subscribe(f);
+				created++;
+			});
 	for (const s of newest.values()) {
-		if (Date.parse(s.expires_at) <= Date.parse(at)) {
-			await inbound.subscribe({ connector: s.connector, mailbox: s.mailbox, folder: s.folder });
-			created++;
-		} else if (dueForRenewal(s, at)) {
+		const expired = Date.parse(s.expires_at) <= Date.parse(at);
+		if (!expired && !dueForRenewal(s, at)) continue;
+		if (!served.has(s.connector)) {
+			if (!skipped.has(s.connector)) skipped.set(s.connector, { connector: s.connector, business: s.business ?? null });
+			continue;
+		}
+		await attempt(async () => {
+			if (expired) {
+				await inbound.subscribe({ connector: s.connector, mailbox: s.mailbox, folder: s.folder });
+				created++;
+				return;
+			}
 			// Graph answers 404 for a subscription it holds no longer, as it does for an expired one, so the folder gets a
 			// new one (spec 14's mail subscriptions: "a new subscription for an expired one"). Any other refusal fails the run.
 			const lost = await inbound.renew(s).then(
@@ -52,9 +73,11 @@ export async function keepSubscriptions(inbound: Inbound, at: Instant): Promise<
 				await inbound.subscribe({ connector: s.connector, mailbox: s.mailbox, folder: s.folder });
 				created++;
 			} else renewed++;
-		}
+		});
 	}
-	return { renewed, created };
+	if (failed.length === 1) throw failed[0];
+	if (failed.length) throw new AggregateError(failed, `mail.subscriptions: ${failed.length} served folders failed: ${failed.map((e) => (e instanceof Error ? e.message : String(e))).join("; ")}`);
+	return { renewed, created, ...(skipped.size ? { skipped: [...skipped.values()] } : {}) };
 }
 
 export type Report = { code: 0 | 1 | 2 | 3; checks: Check[] };

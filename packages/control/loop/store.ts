@@ -90,7 +90,7 @@ export type ExecutorPorts = {
 	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
 	// The deployer's preview of a CI-green commit, which a venture's developer asks for through the agent tools (A11).
 	preview: Preview;
-	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number }>;
+	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
 	execute(capability: SignedCapability): Promise<unknown>;

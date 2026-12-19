@@ -39,6 +39,7 @@ const WATCH = "packages/control/loop/watchdog.ts";
 const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
 const AUTH = "packages/control/authority/authority.ts";
+const MAIL = "packages/control/loop/mail.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
@@ -73,7 +74,7 @@ const all: Mutation[] = [
 	m("PR-17: a cadence override reaches the tick but not the watchdog", MAIN, "registry: cycles,", "registry: CYCLES,", "cadence override", "main"),
 	m("PR-17: control's brain worker client sends no token", MAIN, "e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined", "undefined", "BRAIN_WORKER_APP_ID", "main"),
 	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
-	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "for (const f of await inbound.folders())", "for (const f of [] as Folder[])", "first subscription", "mail"),
+	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "\tfor (const f of folders)\n", "\tfor (const f of [] as Folder[])\n", "first subscription", "mail"),
 	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
 	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
@@ -167,6 +168,13 @@ const all: Mutation[] = [
 	m("L56: a claimed action whose outcome control has not applied raises no alert", STORE, "and (q.state in ('ready', 'executing', 'ambiguous') or not exists", "and (not exists", "^L56: ", "loop"),
 	m("L56: a stuck action alerts before the landing bound has passed", WATCH, ".filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)", ".filter((x) => s.now > x.expires)", "^L56: ", "unit", "loop"),
 	m("L56: a stuck action's alert is keyed by the pass's time", WATCH, "key: `actions/${x.kind}/${x.request}`,", "key: `actions/${x.kind}/${x.request}/${iso(s.now)}`,", "^L56: ", "unit", "loop"),
+	// L74: a due subscription of a connector the executor no longer serves is skipped and recorded, and a served failure
+	// still fails the run, after the other folders.
+	m("L74: a subscription of an unserved connector is renewed anyway", MAIL, "if (!served.has(s.connector)) {", "if (false) {", "^L74: ", "mail"),
+	m("L74: a skipped subscription is not recorded", MAIL, "if (!skipped.has(s.connector)) skipped.set(s.connector, { connector: s.connector, business: s.business ?? null });", "", "^L74: ", "mail"),
+	m("L74: a skip records no business", MAIL, "business: s.business ?? null });", "business: null });", "^L74: ", "mail"),
+	m("L74: a served failure stops the other folders", MAIL, "work().catch((e: unknown) => void failed.push(e));", "work();", "^L74: ", "mail"),
+	m("L74: a served failure completes the run", MAIL, "if (failed.length === 1) throw failed[0];", "if (failed.length === 1) return { renewed, created };", "^L74: ", "mail"),
 	m("L64: a failed isolation test holds only live mail connectors", MAIN, "and c.provider = 'm365-mail' and ${SERVES} order by c.id`", "and c.provider = 'm365-mail' and c.state = 'live' order by c.id`", "L64: a failed weekly isolation", "main"),
 	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 ];
