@@ -1,0 +1,41 @@
+{
+	"name": "reviewer.acceptance",
+	"role": "independent-reviewer",
+	"skill": "independent-reviewer",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 20, "tokens": 60000, "usage_bps": 10 },
+	"tools": ["query", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"run": { "type": "string", "pattern": "^run_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the finished run whose result is reviewed", "x-data-class": "business_internal", "x-money": false },
+			"task_type": { "type": "string", "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$", "description": "the reviewed run's task type, whose playbook and output schema the result answers", "x-data-class": "business_internal", "x-money": false },
+			"tier": { "type": "string", "enum": ["small", "fast", "strong", "frontier"], "description": "the reviewer tier the reviewed task type's acceptance names", "x-data-class": "business_internal", "x-money": false },
+			"draw_bps": { "type": "integer", "minimum": 0, "maximum": 9999, "description": "the sample draw that sent an L2 or L3 run to review; absent at L1", "x-data-class": "business_internal", "x-money": false },
+			"input": { "type": "string", "maxLength": 100000, "description": "the reviewed task's input, as JSON", "x-data-class": "payment_reference", "x-money": true },
+			"output": { "type": "string", "maxLength": 100000, "description": "the reviewed run's result, as JSON", "x-data-class": "payment_reference", "x-money": true }
+		},
+		"required": ["run", "task_type", "tier", "input", "output"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "review.verdict",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"run": { "type": "string", "pattern": "^run_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the run the verdict is on, the input's run", "x-data-class": "business_internal", "x-money": false },
+				"accepted": { "type": "boolean", "description": "whether the result does what its task asked, within its playbook", "x-data-class": "business_internal" },
+				"reason": { "type": "string", "maxLength": 2000, "description": "why, naming the part of the result that decides it", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["run", "accepted", "reason"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "check", "check": "review.verdict" },
+	"eval_set": "reviewer/acceptance.eval.json",
+	"playbook": "reviewer/acceptance.md"
+}

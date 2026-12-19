@@ -4,7 +4,7 @@
 // to the reviewer. A reviewer who is the claimant is refused.
 import { compareVersions } from "../library/library.ts";
 import { type LadderPolicy, type Level, sampled } from "./ladder.ts";
-import type { Registry, TaskType } from "./registry.ts";
+import type { Registry, TaskType, Tier } from "./registry.ts";
 import { validate } from "./schema.ts";
 
 export type Verdict =
@@ -15,10 +15,18 @@ export type Verdict =
 	| { via: "reviewer"; accepted: boolean; reason: string | null; reviewer: string; draw: number | null }
 	// An unsampled L2 or L3 run that passed its schema, with the draw that left it out of the sample.
 	| { via: "sample"; accepted: true; reason: null; draw: number }
-	| { via: "person"; waiting_on: string };
+	| { via: "person"; waiting_on: string }
+	// A result a reviewer model accepts, with no reviewer at hand: control parks the run and opens a REVIEW_TYPE task, and
+	// the reviewer run's verdict records the acceptance (docs/spec/14-operating-loop.md#task-types).
+	| { via: "awaiting_review"; tier: Tier; draw: number | null };
 
 export type Reviewer = (x: { type: TaskType; input: unknown; output: unknown }) => Promise<{ reviewer: string; accepted: boolean; reason: string | null }>;
 export class SelfReview extends Error {}
+
+// The task type a reviewer run answers, and its verdict on the run its input names.
+export const REVIEW_TYPE = "reviewer.acceptance";
+export type ReviewInput = { run: string; task_type: string; tier: Tier; draw_bps?: number; input: string; output: string };
+export type ReviewVerdict = { run: string; accepted: boolean; reason: string };
 
 // The deterministic checks, by the name a task-type file gives in acceptance.check. Each returns why it rejects, or null.
 type Check = (input: unknown, output: unknown, registry: Pick<Registry, "types">) => string | null;
@@ -78,9 +86,17 @@ export const CHECKS: Record<string, Check> = {
 		if (i.to === undefined) return "no approved version replaces the withdrawn one yet";
 		return compareVersions(o.version, i.to) >= 0 ? null : `the venture moved to ${o.version}, and the newest approved version is ${i.to}`;
 	},
+	// A reviewer's verdict is on the run its task reviews, and no other.
+	"review.verdict": (input, output) => {
+		const i = input as ReviewInput;
+		const o = output as ReviewVerdict;
+		return o.run === i.run ? null : `the verdict is on ${o.run}, and the task reviews ${i.run}`;
+	},
 };
 
-export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer }): Promise<Verdict> {
+// review: the reviewer model as a port, which tests give; null where a reviewer run decides, so a result the reviewer
+// must see comes back awaiting review.
+export async function judge(x: { type: TaskType; level: Level; input: unknown; output: unknown; claimant: string; policy: LadderPolicy; registry: Registry; draw(): number; review: Reviewer | null }): Promise<Verdict> {
 	const bad = validate(x.type.output.schema, x.output);
 	if (bad.length) return { via: "schema", accepted: false, reason: bad.join("; ") };
 	const a = x.type.acceptance;
@@ -91,6 +107,7 @@ export async function judge(x: { type: TaskType; level: Level; input: unknown; o
 	if (a.kind === "person") return { via: "person", waiting_on: a.role };
 	const draw = x.level === "L1" ? null : x.draw();
 	if (!x.type.adhoc && draw !== null && !sampled(x.level, draw, x.policy)) return { via: "sample", accepted: true, reason: null, draw };
+	if (!x.review) return { via: "awaiting_review", tier: a.tier, draw };
 	const r = await x.review({ type: x.type, input: x.input, output: x.output });
 	if (r.reviewer === x.claimant) throw new SelfReview(`${x.claimant} may not accept its own result`);
 	return { via: "reviewer", accepted: r.accepted, reason: r.reason, reviewer: r.reviewer, draw };

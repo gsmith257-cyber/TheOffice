@@ -1,0 +1,17 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a verdict on the run the task reviews",
+			"input": { "run": "run_01JF6Q3M8V0000000000000001", "task_type": "controller.monthly_close", "tier": "strong", "input": "{\"period\":\"2026-11\"}", "output": "{\"period\":\"2026-11\",\"package\":\"Trial balance agrees.\",\"open_items\":[]}" },
+			"output": { "run": "run_01JF6Q3M8V0000000000000001", "accepted": true, "reason": "The package covers the input's month." },
+			"accepted": true
+		},
+		{
+			"name": "a verdict on another run",
+			"input": { "run": "run_01JF6Q3M8V0000000000000001", "task_type": "controller.monthly_close", "tier": "strong", "input": "{\"period\":\"2026-11\"}", "output": "{\"period\":\"2026-11\",\"package\":\"Trial balance agrees.\",\"open_items\":[]}" },
+			"output": { "run": "run_01JF6Q3M8V0000000000000002", "accepted": true, "reason": "The package covers the input's month." },
+			"accepted": false
+		}
+	]
+}

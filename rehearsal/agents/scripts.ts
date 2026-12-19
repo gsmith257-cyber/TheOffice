@@ -67,6 +67,11 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "scoring.monthly", body: { month: taskInput(r.prompt).month, forecast_scores: [] } } },
 	],
+	// The independent reviewer's review of a result control parked on it (L33): the verdict on the run its input names.
+	"reviewer.acceptance": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "review.verdict", body: { run: taskInput(r.prompt).run, accepted: true, reason: "The result answers its task's input, as its playbook asks." } } },
+	],
 	// The Controller's P0 task on an unexplained effect: the dashboard charge, made by a person outside the trail. The
 	// playbook's last step releases the treasury hold the task names, once the cause is reported, so the entity's
 	// commitments, its venture moves and its mail subscriptions resume.

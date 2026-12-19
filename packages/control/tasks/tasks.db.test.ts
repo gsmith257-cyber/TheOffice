@@ -407,6 +407,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"research.pattern_card",
 		"research.simulation_report",
 		"research.weekly_review",
+		"reviewer.acceptance",
 		"reviewer.monthly_scoring",
 	]);
 	const dir = join(tmp, "bad-types");
@@ -1727,4 +1728,79 @@ test("A8: a person's acceptance runs its task type's onAccept with no run, and a
 	assert.equal(refusal(await t.acceptByPerson({ task: no, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
 	assert.equal(refusal(await t.acceptByPerson({ task: yes, by: counsel, accepted: true, reason: null })), "ok");
 	assert.deepEqual(seen, [{ task: yes, task_type: "support.signoff", input: { business: w.a }, run: null }]);
+});
+
+// L33: control's process has no reviewer port. A run a reviewer accepts waits on a reviewer.acceptance task, and the
+// review run's verdict, once its own check accepts it, records the run's acceptance in that transaction.
+// control's task configuration as its main builds it: no reviewer port, and the monthly close's onAccept.
+const portless = () => {
+	const { review: _, ...c } = tcConfig();
+	return taskControl({ ...c, onAccept: { "controller.monthly_close": closeMonth } });
+};
+test("L33: a reviewed monthly close waits on an independent reviewer's task, and the review's accepted verdict accepts it and closes its month in one transaction", async () => {
+	const [controller, reviewer] = [await role(null, "controller"), await role(null, "independent_reviewer")];
+	const production = portless();
+	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-07" }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const pkg = { period: "2026-07", package: "Trial balance agrees with the ledger.", open_items: [] };
+	const run = await ran(o.task, controller, "close.package", pkg);
+	const acceptance = async (r: string) => (await s.admin.query("select via, accepted, reviewer, draw_bps from task_acceptance where run = $1", [r])).rows;
+	const closed = async () => (await s.admin.query("select period from closed_period where entity = $1 and period = '2026-07'", [w.entity])).rowCount;
+
+	// The pass parks the run on one review task, owned by an independent reviewer that is not the claimant.
+	const pass = await production.judgeFinished(w.entity);
+	assert.ok(pass.awaiting.includes(run), JSON.stringify(pass));
+	const j = await production.judgeRun(run);
+	assert.ok(j.ok && j.verdict.via === "awaiting_review" && j.review, JSON.stringify(j));
+	const review = j.review!;
+	const t = (await s.admin.query("select t.owner_role, t.input, y.name from task t join task_type y on y.id = t.task_type where t.id = $1", [review])).rows[0];
+	assert.deepEqual([t.name, t.owner_role, t.input.run, t.input.task_type, t.input.tier, JSON.parse(t.input.output)], ["reviewer.acceptance", reviewer, run, "controller.monthly_close", "strong", pkg]);
+	assert.equal((await s.admin.query("select from task t join task_type y on y.id = t.task_type where y.name = 'reviewer.acceptance' and t.input ->> 'run' = $1", [run])).rowCount, 1, "a second judgment opens no second review");
+	assert.ok(!(await production.judgeFinished(w.entity)).awaiting.includes(run), "a parked run is not judged again by the pass");
+	assert.deepEqual([await acceptance(run), await closed()], [[], 0], "nothing is accepted, and no month closes, before the verdict");
+
+	// A verdict on another run fails the review's own check: the review is rejected and the close still waits.
+	const other = await ran(review, reviewer, "review.verdict", { run: `run_${"0".repeat(26)}`, accepted: true, reason: "Fine." });
+	assert.ok((await production.judgeFinished(w.entity)).judged.includes(other));
+	assert.deepEqual([(await acceptance(other))[0]?.via, (await acceptance(other))[0]?.accepted, await acceptance(run), await closed()], ["check", false, [], 0]);
+
+	// The reviewer's verdict on the run: its check accepts it, and the same transaction accepts the close via reviewer,
+	// by the reviewer's role id, and closes the input's month.
+	const verdict = await ran(review, reviewer, "review.verdict", { run, accepted: true, reason: "The package covers the input's month." });
+	const next = await production.judgeFinished(w.entity);
+	assert.ok(next.judged.includes(verdict), JSON.stringify(next));
+	assert.deepEqual(await acceptance(run), [{ via: "reviewer", accepted: true, reviewer, draw_bps: null }]);
+	assert.equal(await closed(), 1);
+	const judgedEvent = (await events("task.judged")).filter((e) => e.run === run);
+	assert.deepEqual(judgedEvent.map((e) => [e.via, e.accepted]), [["reviewer", true]]);
+});
+
+test("L33: the review is never the claimant's: no other independent reviewer is no_reviewer, a claimant's verdict is self_review and records nothing, and a rejecting verdict closes nothing", async () => {
+	const production = portless();
+	// The scoring is the only independent reviewer's own run: no review opens for it.
+	const scorer = String((await s.admin.query("select min(id) as id from role where name = 'independent_reviewer' and business is null")).rows[0].id ?? (await role(null, "independent_reviewer")));
+	assert.equal((await s.admin.query("select count(*)::int as n from role where name = 'independent_reviewer' and business is null", [])).rows[0].n, 1);
+	const sc = await production.open({ creator: null, type: "reviewer.monthly_scoring", entity: w.entity, business: null, owner: scorer, input: { month: "2026-08" }, deadline: deadline() });
+	assert.ok(sc.ok, JSON.stringify(sc));
+	const scored = await ran(sc.task, scorer, "scoring.monthly", { month: "2026-08", forecast_scores: [] });
+	assert.equal(refusal(await production.judgeRun(scored)), "no_reviewer");
+	assert.ok((await production.judgeFinished(w.entity)).refused.some((r) => r.run === scored && r.reason === "no_reviewer"));
+	// A review run whose role is the claimant's is refused self_review, and neither verdict is recorded.
+	const controller = await role(null, "controller");
+	const reviewer = scorer;
+	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-09" }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const run = await ran(o.task, controller, "close.package", { period: "2026-09", package: "Agrees.", open_items: [] });
+	const j = await production.judgeRun(run);
+	assert.ok(j.ok && j.review, JSON.stringify(j));
+	assert.notEqual((await s.admin.query("select owner_role from task where id = $1", [j.review])).rows[0].owner_role, controller);
+	const self = await ran(j.review!, controller, "review.verdict", { run, accepted: true, reason: "Mine is fine." });
+	assert.equal(refusal(await production.judgeRun(self)), "self_review");
+	assert.equal((await s.admin.query("select from task_acceptance where run = any($1)", [[run, self]])).rowCount, 0);
+	// A rejecting verdict by the reviewer rejects the close via reviewer, files its improvement item, and closes nothing.
+	const no = await ran(j.review!, reviewer, "review.verdict", { run, accepted: false, reason: "The package omits the bank reconciliation." });
+	assert.ok((await production.judgeRun(no)).ok);
+	assert.deepEqual((await s.admin.query("select via, accepted, reviewer, reason from task_acceptance where run = $1", [run])).rows, [{ via: "reviewer", accepted: false, reviewer, reason: "The package omits the bank reconciliation." }]);
+	assert.equal((await s.admin.query("select from closed_period where entity = $1 and period = '2026-09'", [w.entity])).rowCount, 0);
+	assert.ok((await s.admin.query("select from improvement_item i join improvement_signal g on g.item = i.id where i.source = 'rejected_result' and g.ref = $1", [run])).rowCount);
 });

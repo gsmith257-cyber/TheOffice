@@ -588,6 +588,40 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	await assert.rejects(inMove(orphan.business, true), /has no GM/);
 });
 
+test("L33: control's tick judges each finished run: a monthly close waits on an independent reviewer's task, once, and the review's accepted verdict closes its month on the next tick", async () => {
+	const entity = await world();
+	const tasks = taskControl({ pool: s.control, registry: loadTaskTypes(), policy: OPERATING.loop.ladder, briefingCap: OPERATING.loop.briefing_max_tokens, tz: TZ, caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER }, now: () => Date.now() });
+	await tasks.sync();
+	const controller = (await s.admin.query("select id from role where business is null and name = 'controller' order by id limit 1")).rows[0].id as string;
+	const o = await tasks.open({ creator: null, type: "controller.monthly_close", entity, business: null, owner: controller, input: { period: "2026-07" }, deadline: at(Date.now() + 86_400_000) });
+	assert.ok(o.ok, JSON.stringify(o));
+	const ran = async (task: string, role: string, kind: string, body: object) => {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, task, role, entity]);
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, $3, $4, $5)", [run, task, kind, JSON.stringify(body), createHash("sha256").update(JSON.stringify(body)).digest("hex")]);
+		return run;
+	};
+	const run = await ran(o.task, controller, "close.package", { period: "2026-07", package: "Trial balance agrees with the ledger.", open_items: [] });
+	const reviews = async () => (await s.admin.query("select t.id, t.owner_role, r.name from task t join task_type y on y.id = t.task_type join role r on r.id = t.owner_role where y.name = 'reviewer.acceptance' and t.input ->> 'run' = $1", [run])).rows;
+	const closed = async () => (await s.admin.query("select from closed_period where entity = $1 and period = '2026-07'", [entity])).rowCount;
+	const x = await stepped(entity, zoned("2026-12-14", "10:00", TZ) + 30_000);
+	try {
+		await x.tick(60_000);
+		const parked = await reviews();
+		assert.deepEqual(parked.map((r) => r.name), ["independent_reviewer"], x.log.join("\n"));
+		assert.notEqual(parked[0].owner_role, controller);
+		assert.equal(await closed(), 0, "no month closes before the verdict");
+		await x.tick(60_000);
+		assert.equal((await reviews()).length, 1, "the next tick opens no second review");
+		await ran(parked[0].id, parked[0].owner_role, "review.verdict", { run, accepted: true, reason: "The package covers the input's month." });
+		await x.tick(60_000);
+		assert.deepEqual((await s.admin.query("select via, accepted, reviewer from task_acceptance where run = $1", [run])).rows, [{ via: "reviewer", accepted: true, reviewer: parked[0].owner_role }]);
+		assert.equal(await closed(), 1, "the review's verdict closes the run's month");
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("17: control's start records platform.deployed with its commit and image digest once per pair, and a development start without them records none and lists a finding", async () => {
 	const entity = await world();
 	const t = Date.parse("2026-12-09T15:00:00.000Z");

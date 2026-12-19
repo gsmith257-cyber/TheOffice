@@ -107,6 +107,9 @@ const all: Mutation[] = [
 	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
+	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
+	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
+	m("L33: an accepted monthly close closes no month", MAIN, 'onAccept: { "controller.monthly_close": closeMonth },', "onAccept: {},", "^L33: ", "main"),
 ];
 
 function copy(): string {

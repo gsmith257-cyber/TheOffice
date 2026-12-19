@@ -241,15 +241,13 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			registry,
 			policy: OPERATING.loop.ladder,
 			briefingCap: OPERATING.loop.briefing_max_tokens,
-			// control's process opens tasks and accepts no run, so it reviews none.
-			review: async () => {
-				throw new Error("control's process reviews no run");
-			},
+			// No reviewer port: control's judging pass parks a run a reviewer accepts on a reviewer.acceptance task, and the
+			// reviewer run's accepted verdict records it (docs/spec/14-operating-loop.md#task-types).
 			tz,
 			caps: { tasks_per_role_per_day: OPERATING.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role },
 			now: () => Date.parse(clock.now()),
-			// The monthly close's acceptance closes its month (packages/control/tasks/close.ts). control's process accepts
-			// no run today, so this waits for the process that does.
+			// The monthly close's acceptance closes its month (packages/control/tasks/close.ts), in the transaction that
+			// records the reviewer's verdict on it.
 			onAccept: { "controller.monthly_close": closeMonth },
 		});
 		await tasks.sync();
@@ -530,7 +528,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
+			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
+			// accepted verdict accepts it, onAccept included.
+			judging ??= track(tasks.judgeFinished(entity).then(logRefused).catch(failed)).finally(() => (judging = null));
 		}
+		let judging: Promise<unknown> | null = null;
+		const logRefused = (j: { refused: readonly { run: string; reason: string }[] }) => j.refused.forEach((r) => log(`control: judging ${r.run} was refused ${r.reason}`));
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
 		let opening: Promise<unknown> | null = null;
