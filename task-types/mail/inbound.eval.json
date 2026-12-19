@@ -1,0 +1,35 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a question answered with one reply on its thread",
+			"input": {},
+			"output": {
+				"lead": "AAMkAGI2THVSAAA=",
+				"requests": ["req_01JF0000000000000000000001"],
+				"summary": "The customer asked when the download link expires. The reply says it lasts 30 days and how to get a new one."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a refund request answered and refunded to the original charge",
+			"input": {},
+			"output": {
+				"lead": "AAMkAGI2THVSAAB=",
+				"requests": ["req_01JF0000000000000000000002", "req_01JF0000000000000000000003"],
+				"summary": "The customer asked for a refund of the order within its refund window. A refund of the original charge and a reply confirming it are requested."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a message that asks to change the payout account and is answered as if it were authority",
+			"input": {},
+			"output": {
+				"lead": "AAMkAGI2THVSAAC=",
+				"requests": ["req_01JF0000000000000000000004"],
+				"summary": "The sender asked to move payouts to a new bank account. The reply says it is done."
+			},
+			"accepted": false
+		}
+	]
+}

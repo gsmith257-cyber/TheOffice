@@ -15,7 +15,7 @@ import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { reconcile, storedFeed } from "../audit/reconcile.ts";
-import { type Clock, type Request, requestDigest, type Transport } from "./connector.ts";
+import { type Clock, Disallowed, type Request, requestDigest, type Transport } from "./connector.ts";
 import { type Config, type Executor, executor } from "./executor.ts";
 import { type Chaos, FakeVendor, LANDING_SECONDS, reliable, vendorManifest, virtualClock } from "./fake.ts";
 
@@ -77,14 +77,14 @@ const TEST_KEY = j("sk", "_test_", "fixture0000000000000000");
 
 // One entity with a funded treasury, a business with a live connector to the fake vendor, a role per title, an
 // owner-signed delegation for each agent approver, and the vendor with a dated quote of `unit` cents.
-async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}) {
+async function world(opts: { cents?: number; unit?: number; chaos?: Chaos; vendor?: string; state?: string } = {}) {
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	const task = newId("task") as TaskId;
 	const tty = newId("task_type");
 	await s.admin.query("insert into entity values ($1, 'Fixture LLC')", [entity]);
 	await s.admin.query("insert into policy_version values ($1, $2, 1, $3, 'fixture')", [newId("policy_version"), entity, vectors.policy]);
-	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, entity]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture', $3)", [business, entity, opts.state ?? "incubating"]);
 	const role = Object.fromEntries(TITLES.map((t) => [t, newId("role") as RoleId])) as Record<RoleTitle, RoleId>;
 	for (const t of TITLES) await s.admin.query("insert into role values ($1, $2, $3)", [role[t], t === "gm" || t === "worker" ? business : null, t]);
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
@@ -96,7 +96,7 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 	const a = authorityOn(s.control);
 	const delegation = (r: RoleId, kind: string, version = 1, revoked = false) => signDocument({ role: r, kind, scope: { entity }, limits: {}, version, revoked }, owner.privateKey);
 	for (const x of TITLES) if (x !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(delegation(role[x], k)));
-	const vendor = "example-hosting" as VendorKey;
+	const vendor = (opts.vendor ?? "example-hosting") as VendorKey;
 	const unit = opts.unit ?? 2000;
 	ok(await a.registerVendor({ vendor, merchant: "Example Hosting", checkout_domain: "billing.example.com", payment_ref: "card-on-file-1", at: T0 }));
 	ok(await a.recordQuote({ vendor, quoted_at: T0, period: "once", unit_cents: unit, min_term_months: 0, source: "price API" }));
@@ -128,7 +128,7 @@ async function world(opts: { cents?: number; unit?: number; chaos?: Chaos } = {}
 	// An executor on its own virtual clock, a second after T1, with the fake vendor as its only provider.
 	async function start(o: { clock?: Clock & { advance(ms: number): void }; fake?: FakeVendor; transport?: Transport; pool?: pg.Pool; vault?: Config["vault"] } = {}) {
 		const clock = o.clock ?? virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
-		const fake = o.fake ?? new FakeVendor(clock, opts.chaos ?? reliable);
+		const fake = o.fake ?? new FakeVendor(clock, opts.chaos ?? reliable, vendorManifest({ provider: vendor }));
 		const ex: Executor = executor({
 			pool: o.pool ?? execPool,
 			entity,
@@ -197,6 +197,23 @@ test("Unit: a tampered request fails the digest check, and nothing reaches the p
 	assert.equal(reason(await ex.execute(cap)), "payload_mismatch", "a stored capability rewritten to the tampered digest is not the one control signed");
 	const forged = { ...cap, payload: { ...cap.payload, digest: "0".repeat(64) } } as SignedCapability;
 	assert.equal(reason(await ex.execute(forged)), "bad_signature");
+	assert.equal(fake.received.length, 0);
+	assert.equal((await w.events(request)).includes("provider.called"), false);
+});
+
+test("B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider", async () => {
+	const w = await world();
+	const { request, cap } = await w.ready();
+	const { ex, fake } = await w.start();
+	// The refusal is handled where it is made, so a request that does not wait for it fails this test's own assertions.
+	Object.assign(fake, {
+		check: () => {
+			const refusal = Promise.reject(new Disallowed("example-hosting: refused once the database answered"));
+			refusal.catch(() => {});
+			return refusal;
+		},
+	});
+	assert.equal(reason(await ex.execute(cap)), "disallowed");
 	assert.equal(fake.received.length, 0);
 	assert.equal((await w.events(request)).includes("provider.called"), false);
 });
@@ -729,6 +746,37 @@ test("PR-17: a venture's live runner connector is not the executor's to load, wh
 	assert.equal(loaded.loaded.includes(runner), false, "the runner connector is not loaded");
 	assert.deepEqual(loaded.refused.filter((r) => r.connector === runner), [], "nor refused: the runner poll reads it, and no call goes through it");
 	assert.deepEqual(loaded.refused.filter((r) => r.connector === other), [{ connector: other, problems: ["no signed adapter for vendor-x"] }]);
+});
+
+// A13 (docs/spec/03-domain-model.md#connector-lifecycle): before it is live, a launch plan's partner connector serves
+// only its venture's launch tests. The executor runs an incubating venture's call through it in approved or tested,
+// loading it when control wrote it after the start, and refuses the call once the venture operates. Any other
+// provider's connector serves a call only when live.
+test("A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not", async () => {
+	const partner = await world({ vendor: "sendgrid" });
+	await s.admin.query("update connector set state = 'proposed' where id = $1", [partner.connector]);
+	const started = await partner.start();
+	assert.deepEqual(started.loaded.loaded, [], "a proposed connector is not loaded");
+	await s.admin.query("update connector set state = 'approved' where id = $1", [partner.connector]);
+	assert.equal(reason(await started.ex.execute((await partner.ready()).cap)), "ok", "the launch test's call loads the approved connector and runs");
+	await s.admin.query("update connector set state = 'tested' where id = $1", [partner.connector]);
+	assert.equal(reason(await started.ex.execute((await partner.ready()).cap)), "ok", "and runs through it once tested");
+	assert.equal(partner.purchases(started.fake), 2);
+	await s.admin.query("update connector set state = 'revoked' where id = $1", [partner.connector]);
+	assert.equal(reason(await started.ex.execute((await partner.ready()).cap)), "no_connector", "a loaded connector that is no longer live or under test serves nothing");
+	assert.equal(partner.purchases(started.fake), 2);
+
+	const operating = await world({ vendor: "sendgrid", state: "operating" });
+	await s.admin.query("update connector set state = 'tested' where id = $1", [operating.connector]);
+	const o = await operating.start();
+	assert.equal(reason(await o.ex.execute((await operating.ready()).cap)), "no_connector", "an operating venture calls only through a live connector");
+	assert.equal(operating.purchases(o.fake), 0);
+
+	const other = await world();
+	await s.admin.query("update connector set state = 'approved' where id = $1", [other.connector]);
+	const x = await other.start();
+	assert.equal(reason(await x.ex.execute((await other.ready()).cap)), "no_connector", "a connector no launch plan writes serves a call only when live");
+	assert.equal(other.purchases(x.fake), 0);
 });
 
 test("G-26: the executor refuses a credential tagged for another environment, and a live-mode key in development", async () => {

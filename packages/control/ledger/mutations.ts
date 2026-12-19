@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import ts from "typescript";
 import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
@@ -95,6 +96,7 @@ const mutations: Mutation[] = [
 	["a treasury key spent by another import is not a lost race", `${LEDGER}/ledger.ts`, ['if (outcome.kind === "duplicate") throw new Stale(', 'if (false) throw new Stale(']],
 	["clearing leaves the treasury's suspense item open", `${TREASURY}/treasury.ts`, ["type in ('suspense.opened', 'suspense.cleared')", "type in ('suspense.opened')"]],
 	["the import does not retry a lost race", `${LEDGER}/ledger.ts`, ["if (!raced || attempt === 3) throw e;", "throw e;"]],
+	["closePeriodIn commits the caller's transaction", `${LEDGER}/ledger.ts`, ["[ctx.entity, period, event]);\n\treturn event;", '[ctx.entity, period, event]);\n\tawait db.query("commit");\n\treturn event;']],
 	["the import does not retry a period closed under it", `${LEDGER}/ledger.ts`, [' || (code === "55000" && table === "closed_period")', ""]],
 	["a line dated in a closed period posts on its own day", `${LEDGER}/ledger.ts`, ["const on = await firstOpenDay(db, ctx.entity, line.postedOn);", "const on = line.postedOn;"]],
 	["a line dated in a closed period still matches", `${LEDGER}/ledger.ts`, ['m.kind === "matched" && on === line.postedOn ? m : null', 'm.kind === "matched" ? m : null']],
@@ -135,10 +137,17 @@ const mutations: Mutation[] = [
 	["a second post of an event posts it again", POSTINGS, ["if ((await db.query(\"select from processor_posting where connector = $1 and event = $2\", [e.connector, e.id])).rowCount) return false;", ""]],
 	["a refund total posts in full, not what it adds", POSTINGS, ["const added = amount - (await refundedOf(db, e.connector, e.charge));", "const added = amount;"]],
 	["a refund leaves the refund holdback whole", POSTINGS, ["await shrinkRefundHoldback(db, ctx, e, amount, at, offerOf, p);", ""]],
-	["a sale refunded in full holds no dispute fee", POSTINGS, ["\telse await openHoldback(db, ctx, e.connector, h.sale, feeOnly(h, offerOf, p), at, `/${e.id}`);", ""]],
-	["a sale refunded in full before it posts holds no dispute fee", POSTINGS, ["\t\t\telse await openHoldback(db, ctx, e.connector, e.id, feeOnly(e, offerOf, p), at);", ""]],
+	["a sale refunded in full holds no dispute fee", POSTINGS, ["\telse await openHoldback(db, ctx, e.connector, h.sale, await feeOnly(h, offerOf, p), at, `/${e.id}`);", ""]],
+	["a sale refunded in full before it posts holds no dispute fee", POSTINGS, ["\t\t\telse await openHoldback(db, ctx, e.connector, e.id, await feeOnly(e, offerOf, p), at);", ""]],
 	["a sale refunded before it posts holds its whole refund holdback", POSTINGS, ["const left = Math.min(h.amount_cents, amount - (await refundedOf(db, e.connector, e.charge)));", "const left = h.amount_cents;"]],
-	["a sale outside the checkout countries opens no case", POSTINGS, ["if (!e.country || !CHECKOUT_COUNTRIES.includes(e.country)) await openCountryCase(db, ctx, e);", ""]],
+	["a sale outside the checkout countries opens no case", POSTINGS, ['if (!e.country || !CHECKOUT_COUNTRIES.includes(e.country)) await openChargeCase(db, ctx, e, { reason: "billing_country_outside_checkout_countries"', 'if (false) await openChargeCase(db, ctx, e, { reason: "billing_country_outside_checkout_countries"']],
+	["a dispute opens no case for the Controller", POSTINGS, ['await openChargeCase(db, ctx, e, { reason: "dispute", dispute: e.id, amount_cents: amount, answered_by: "controller" });', ""]],
+	["a dispute holds nothing", POSTINGS, ["await holdDispute(db, ctx, e, at, p);", ""]],
+	["a dispute leaves the sale's own holdbacks open beside its own", POSTINGS, ["\tfor (const h of open.rows) {\n", "\tfor (const h of open.rows.slice(open.rows.length)) {\n"]],
+	["a dispute holds no dispute fee", POSTINGS, ["amount_cents: Number(e.amount_cents) + DISPUTE_FEE_CENTS, releases_at", "amount_cents: Number(e.amount_cents), releases_at"]],
+	["G-14 checks the repository manifest's window, not the one it is given", POSTINGS, ["{ ...PARSED.disputes, window_days: disputeDays }", "PARSED.disputes"]],
+	["releaseHoldbacks checks G-14 against the repository manifest's window", POSTINGS, ["policyOf(db, ctx.entity, disputeDays);\n\tconst due", "policyOf(db, ctx.entity, PARSED.disputes!.window_days);\n\tconst due"]],
+	["a sale's refund holdback ignores its offer's window", POSTINGS, ["=> offerOf({ business: sale.business, offer: sale.offer, order: sale.order_ref });", "=> offerOf({ business: sale.business, offer: null, order: sale.order_ref });"]],
 	["a payout's fees are not posted", POSTINGS, ["if (fees > 0) entry = await writeEntry(", "if (false) entry = await writeEntry("]],
 	["a released refund holdback opens no dispute holdback", POSTINGS, ['if (h.kind !== "refund") return;', "return;"]],
 	["the dispute holdback ignores the sale's refunds", POSTINGS, ["const left = Number(s.amount_cents) - (await refundedOf(db, h.connector, s.charge));", "const left = Number(s.amount_cents);"]],
@@ -151,8 +160,10 @@ const mutations: Mutation[] = [
 ];
 
 // Every file the tests reach: their imports, resolved as Node resolves them, and each file they read through
-// `new URL(..., import.meta.url)`. A workspace package reached is copied whole and any other file alone, so the copy
-// follows the packages' imports and needs no list kept by hand.
+// `new URL(..., import.meta.url)`. TypeScript's scanner reads the imports, so it finds `import`, `export ... from` and
+// `import("...")` and never takes the text of a string or template, such as SQL's `as "from"`, for a module path.
+// A workspace package reached is copied whole and any other file alone, so the copy follows the packages' imports and
+// needs no list kept by hand.
 function reached(tests: readonly string[]): string[] {
 	const seen = new Set<string>();
 	const todo = tests.map((t) => join(repo, t));
@@ -162,9 +173,9 @@ function reached(tests: readonly string[]): string[] {
 		if (!file.endsWith(".ts")) continue;
 		const src = readFileSync(file, "utf8");
 		const from = createRequire(file);
-		for (const [, spec] of src.matchAll(/(?:from|import)\s*\(?\s*"([^"]+)"/g)) {
-			if (spec?.startsWith("node:")) continue;
-			const path = realpathSync(from.resolve(spec as string));
+		for (const { fileName: spec } of ts.preProcessFile(src, true, false).importedFiles) {
+			if (spec.startsWith("node:")) continue;
+			const path = realpathSync(from.resolve(spec));
 			if (!relative(repo, path).split("/").includes("node_modules")) todo.push(path);
 		}
 		for (const [, rel] of src.matchAll(/new URL\("([^"]+)", import\.meta\.url\)/g)) {

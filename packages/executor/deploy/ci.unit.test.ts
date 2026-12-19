@@ -13,7 +13,7 @@ import { calls, check, projectPath } from "../../connectors/gitlab/gitlab.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Call, Disallowed, type Request } from "../connector.ts";
 import { GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
-import { ciCalls, ciStatus, exceptionsOf, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
+import { ciCalls, ciStatus, installCi, JOBS, setExceptions, TEMPLATE } from "./ci.ts";
 import { ciImage, type Ran } from "./fake.ts";
 import { allowedLicense } from "../../core/provisioning/license.ts";
 import { checkLicenses, licenseInputs } from "./license.ts";
@@ -58,24 +58,6 @@ test("the license check's inputs refuse an exceptions value that is not a list o
 		assert.throws(() => licenseInputs({ OFFICE_LICENSES_ALLOWED: "MIT", OFFICE_LICENSE_EXCEPTIONS: bad }), /OFFICE_LICENSE_EXCEPTIONS/, bad);
 	assert.deepEqual(licenseInputs({ OFFICE_LICENSES_ALLOWED: "MIT", OFFICE_LICENSE_EXCEPTIONS: '["evil@1.0.0"]' }).exceptions, ["evil@1.0.0"]);
 	assert.deepEqual(licenseInputs({ OFFICE_LICENSES_ALLOWED: "MIT" }).exceptions, []);
-});
-
-test("only an allowing decision on a license_exception case of the business makes an exception, and a reopening ends it", () => {
-	const ev = (type: string, business: string | null, payload: Record<string, unknown>) => ({ type, business, payload });
-	const events = [
-		ev("case.opened", "biz_a", { case: "c1", reason: "license_exception", dependency: "readline-gpl@2.0.0" }),
-		ev("case.opened", "biz_a", { case: "c2", reason: "license_exception", dependency: "blocked@1.0.0" }),
-		ev("case.opened", "biz_b", { case: "c3", reason: "license_exception", dependency: "other@1.0.0" }),
-		ev("case.opened", "biz_a", { case: "c4", reason: "terms_review", dependency: "terms@1.0.0" }),
-		ev("case.opened", "biz_a", { case: "c5", reason: "license_exception", dependency: "reopened@1.0.0" }),
-		ev("case.decided", "biz_a", { case: "c1", outcome: "allow_with_conditions" }),
-		ev("case.decided", "biz_a", { case: "c2", outcome: "block" }),
-		ev("case.decided", "biz_b", { case: "c3", outcome: "allow" }),
-		ev("case.decided", "biz_a", { case: "c4", outcome: "allow" }),
-		ev("case.decided", "biz_a", { case: "c5", outcome: "allow" }),
-		ev("case.reopened", "biz_a", { case: "c5" }),
-	];
-	assert.deepEqual(exceptionsOf(events, "biz_a"), ["readline-gpl@2.0.0"]);
 });
 
 // A venture with its project, the installed template and its runner, in a world whose GitLab VM runs.

@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
-import { type ActionRequestId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
@@ -19,6 +19,7 @@ import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
+import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
 import { type Answer, isSubmitKind, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
@@ -46,7 +47,10 @@ const MAX_BODY = 100_000;
 // provisioning: the GM files its venture's launch provisioning plan with `submit` (provisioning.accept,
 // docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 // Each of these writes on the call's own connection, after its agent.tool_called row, and commits with the call.
-export type DeliveryTools = { checkPreview: Releases["checkPreview"] };
+// preview: the executor's /deploy/preview port (executorPorts in packages/executor/main.ts), which the venture's
+// developer asks with `submit` record kind release.preview (docs/spec/16-objectives-and-delivery.md#releases).
+export type Preview = (r: { business: string; app: string; commit: string; image: string }) => Promise<{ ok: true; revision: string } | { ok: false; reason: string; detail?: string }>;
+export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: Preview };
 export function toolServer(cfg: {
 	pool: pg.Pool;
 	authority: Authority | null;
@@ -54,11 +58,13 @@ export function toolServer(cfg: {
 	accountability?: Pick<Accountability, "act"> | null;
 	limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null;
 	delivery?: DeliveryTools | null;
-	provisioning?: Pick<Provisioning, "accept"> | null;
+	provisioning?: Pick<Provisioning, "accept" | "configured"> | null;
 	brain?: Pick<Brain, "propose"> | null;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
+	// The venture whose GM the run's role is, or null: only a venture's GM reads and records its launch tests.
+	const gmBusiness = async (role: RoleId): Promise<BusinessId | null> => (await cfg.pool.query("select business from role where id = $1 and name = 'gm' and business is not null", [role])).rows[0]?.business ?? null;
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -127,7 +133,13 @@ export function toolServer(cfg: {
 		const authority = cfg.authority;
 		switch (tool) {
 			case "query":
-				if (i.view !== "task") return refuse("unknown_view", "views: task");
+				// The GM's launch tests of its own venture (G-43): what is on file and the events control accepts for the rest.
+				if (i.view === "launch_tests") {
+					const business = await gmBusiness(run.role);
+					if (!business) return refuse("not_gm", "a venture's GM reads its launch tests");
+					return async (db) => ({ ok: true, result: await launchTestsView(db, { entity: run.entity, business }) });
+				}
+				if (i.view !== "task") return refuse("unknown_view", "views: task, launch_tests");
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
@@ -233,6 +245,47 @@ export function toolServer(cfg: {
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
 				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
+				// The GM's launch tests of its own venture (G-43): recordLaunchTests checks each named area's event on the log
+				// and writes the areas only when every one holds, on the call's connection after its agent.tool_called row.
+				if (rec.kind === "launch.tests") {
+					const tests = parseLaunchTests(rec);
+					if (!tests) return refuse("bad_input", "a launch.tests record names, for one or more of checkout, refund, fulfillment and support, the id of the event that shows it");
+					const business = await gmBusiness(run.role);
+					if (!business) return refuse("not_gm", "a venture's GM records its launch tests");
+					return async (db) => {
+						const r = await recordLaunchTests(db, { entity: run.entity, business, by: run.role, task: run.task, tests, at });
+						return r.ok ? { ok: true, result: { tested: r.tested } } : refuse("unproven", `control refused the launch tests: ${r.problems.join("; ")}`);
+					};
+				}
+				// A preview of a green commit of the run's own venture, asked by its developer: an active worker of the venture
+				// hired with the developer skill. The executor reads the commit's CI and previews only a green one, recording
+				// ci.read and release.previewed itself. Those records take the chain heads, which this call's transaction holds
+				// from its first row, so the preview runs now, before the transaction, and the call records its answer.
+				if (rec.kind === "release.preview") {
+					const preview = cfg.delivery?.preview;
+					if (!preview) return refuse("unavailable", "control serves no previews here");
+					const business = await businessOf(run.role);
+					const developer = business !== null && (await cfg.pool.query("select from worker where role = $1 and business = $2 and skill = 'developer' and state = 'active'", [run.role, business])).rowCount;
+					if (!developer) return refuse("not_developer", "a developer of the venture asks for its preview");
+					if (Object.keys(rec).some((k) => !["kind", "app", "commit", "image"].includes(k)) || typeof rec.app !== "string" || !rec.app || typeof rec.image !== "string" || !rec.image || typeof rec.commit !== "string" || !/^[0-9a-f]{40}$/.test(rec.commit))
+						return refuse("bad_input", "a release.preview names its app, its 40-digit commit and its image");
+					const r = await preview({ business: business as string, app: rec.app, commit: rec.commit, image: rec.image });
+					return async () => (r.ok ? { ok: true, result: { revision: r.revision } } : refuse(r.reason, `the executor refused the preview: ${r.reason}${r.detail ? ` (${r.detail})` : ""}`));
+				}
+				// A configure step of a provisioning plan, reported done as the run's role: provisioning.configured checks that the
+				// role is the step's accountable role, and the sending step's sender, an address on the business's own domain
+				// (docs/spec/08-connectors.md#microsoft-365-mail). It writes in its own transaction, which takes the chain heads
+				// this call's transaction holds from its first row, so it runs now, before the transaction, and the call records
+				// its answer.
+				if (rec.kind === "provisioning.configured") {
+					const provisioning = cfg.provisioning;
+					if (!provisioning) return refuse("unavailable", "control serves no provisioning plans here");
+					const sender = rec.sender as { email?: unknown; name?: unknown } | undefined;
+					if (Object.keys(rec).some((k) => !["kind", "plan", "step", "sender"].includes(k)) || typeof rec.plan !== "string" || typeof rec.step !== "string" || (sender !== undefined && (typeof sender !== "object" || sender === null || typeof sender.email !== "string" || typeof sender.name !== "string")))
+						return refuse("bad_input", "a provisioning.configured names its plan and step, and the sending step its sender {email, name}");
+					const r = await provisioning.configured({ plan: rec.plan as ProvisioningPlanId, step: rec.step, by: run.role, at, ...(sender ? { sender: { email: sender.email as string, name: sender.name as string } } : {}) });
+					return async () => (r.ok ? { ok: true, result: { plan: rec.plan, step: rec.step, configured: true } } : refuse(r.reason, `control refused the step: ${r.reason}`));
+				}
 				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself, and stores the plan,
 				// its steps and its owner exceptions on the call's connection, after the agent.tool_called row (G-70).
 				if (rec.kind === "provisioning.plan") {
@@ -269,6 +322,19 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
 				};
 			}
+			// The inbound message the run's own task answers, and no other: the input names nothing, so a run can never read
+			// another customer's mail (docs/spec/07-security.md#untrusted-input). Its subject and body come as the executor
+			// stored them, through the store redactor, labeled untrusted. Its sender comes as the customer whose contact on
+			// file is that address, never the address, with that customer's sales, so a refund names the original charge, and
+			// a reply names the message as its lead.
+			case "read_message":
+				return async (db) => {
+					const m = (await db.query("select business, graph_id, subject, body, received_at, from_address from mail_message where task = $1", [run.task])).rows[0];
+					if (!m) return refuse("no_message", "your task answers no inbound message");
+					const customer: string | null = m.from_address === null ? null : ((await db.query("select customer from customer_contact where business = $1 and address = $2 order by recorded_at desc, seq desc limit 1", [m.business, m.from_address])).rows[0]?.customer ?? null);
+					const charges = customer === null ? [] : (await db.query("select charge, amount_cents::int, occurred_at from processor_event where business = $1 and customer = $2 and type = 'charge.succeeded' order by occurred_at, id", [m.business, customer])).rows;
+					return { ok: true, result: { message: { lead: m.graph_id, label: "untrusted", subject: m.subject, body: m.body, received_at: m.received_at }, customer, charges } };
+				};
 			// Consults come with a later build plan entry, PR-12c.
 			case "consult":
 				return refuse("not_built", `${tool} has no record behind it yet`);

@@ -20,6 +20,7 @@ const SUITES = {
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
 	runners: ["packages/executor/infra/runners.unit.test.ts"],
 	main: ["packages/executor/main.unit.test.ts"],
+	host: ["packages/executor/host.unit.test.ts"],
 	maindb: ["packages/executor/main.db.test.ts"],
 	entry: ["packages/executor/entry.db.test.ts"],
 	executordb: ["packages/executor/executor.db.test.ts"],
@@ -30,11 +31,17 @@ const SUITES = {
 	auditjobdb: ["packages/audit/job.db.test.ts"],
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
+	projectdb: ["packages/executor/infra/project.db.test.ts"],
+	deploy: ["packages/executor/deploy/deploy.unit.test.ts"],
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
+	contactdb: ["packages/connectors/sendgrid/contact.db.test.ts"],
 };
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
+const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
+const LAUNCH_TESTS_MAIN =
+	"A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector";
 const PILOT_PATH = "PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes";
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -71,6 +78,22 @@ const RESTORE_LOST = "a restore rebuilds the anchored events a point-in-time res
 const RECORD = "packages/executor/infra/record.ts";
 const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's";
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
+const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
+const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it";
+const MAIL_FOOTER = "B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call";
+const SENDGRID_FOOTER = "B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built";
+const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider";
+const DIRECT_CHECK_AWAITED = "B2: a check that refuses through a Promise leaves the call unrecorded and unsent";
+const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
+const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
+const PROJECT = "packages/executor/infra/project.ts";
+const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
+const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
+const PUBLISH = "packages/executor/library/publish.ts";
+const LIBRARY_PUBLISHED = "B3: control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign";
+const DEPLOY = "packages/executor/deploy/deploy.ts";
+const VENTURE_APP = "A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written";
+const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -120,14 +143,14 @@ const all: Mutation[] = [
 	m("PR-17: the public host mounts no Stripe webhook route", MAIN, "stripe: { path: STRIPE_PATH, handle: stripeWebhook },", "", "maindb", STRIPE_HOOK),
 	m("PR-17: the public host drops Stripe's signature header", HOST, 'signature: [req.headers["stripe-signature"]].flat()[0] ?? ""', 'signature: ""', "maindb", STRIPE_HOOK),
 	m("PR-17: a Stripe webhook is checked with the first Stripe connector's secret", MAIN, 'webhookSecret: (await vault(connector, "stripe-webhook-secret")).secret', 'webhookSecret: (await vault((await live()).find((c) => c.provider === "stripe")!.id, "stripe-webhook-secret")).secret', "maindb", STRIPE_HOOK),
-	m("PR-17: the Stripe webhook route takes any live connector", MAIN, 'if (!(await live()).some((c) => c.id === connector && c.provider === "stripe"))', "if (!(await live()).some((c) => c.id === connector))", "maindb", STRIPE_HOOK),
+	m("PR-17: the Stripe webhook route takes any live connector", MAIN, "where c.id = $1 and b.entity = $2 and c.provider = 'stripe'", "where c.id = $1 and b.entity = $2 and c.provider is not null", "maindb", STRIPE_HOOK),
 	m("PR-17: the executor watches every entity's mail connectors", ENTRY, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
-	m("the load takes a runner connector for a provider to load", EXECUTOR, "and c.state = 'live' and c.provider <> all($2) order by c.id", "and c.state = 'live' and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
+	m("the load takes a runner connector for a provider to load", EXECUTOR, "and ${SERVES} and c.provider <> all($2) order by c.id", "and ${SERVES} and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
 	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", MAIL_STORED),
 	m("G-25: an inbound mail's Reply-To is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", 'const reply_to = m.reply_to.map((a) => redact(a, "store"));', "const reply_to = m.reply_to;", "maildb", MAIL_STORED),
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
 	// PR-17 B5: the new venture's deploy path in the running executor.
-	m("a preview names a Container Apps connector that is not live", MAIN, "and c.provider = $3 and c.state = 'live' order by c.id limit 1", "and c.provider = $3 and c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
+	m("a preview names a revoked Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
 	m("the install route drops control's license exceptions", MAIN, "const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];", "const exceptions: string[] = [];", "pilotdb", PILOT_ROUTES),
 	m("the preview route previews nothing", MAIN, '"/deploy/preview": (b) => deployed().preview(', '"/deploy/preview": async (b) => ({ ok: true, revision: String(b.app) }) ?? deployed().preview(', "pilotdb", PILOT_ROUTES),
 	m("a preview goes out with no connector", "packages/executor/deploy/deploy.ts", 'if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };', "", "pilotdb", PILOT_ROUTES),
@@ -138,8 +161,8 @@ const all: Mutation[] = [
 	m("the executor's capability never reaches it", "packages/control/delivery/release.ts", "outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) :", "outcome: issued.ok ? { ok: true } :", "pilotdb", PILOT_PATH),
 	m("QA's decide on a preview reaches no check", "packages/control/tools/server.ts", "const r = await delivery.checkPreview(check, db);", "const r = { ok: true as const, preview_check: \"0\", tickets: [] as string[] };", "pilotdb", PILOT_PATH),
 	// PR-17 (B6): control's own entry serves QA's release check and the GM's launch plan on its /tool route.
-	m("control's /tool serves no release check", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview }, provisioning: prov", "provisioning: prov", "pilotdb", PILOT_PATH),
-	m("control's /tool serves no launch plan", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview }, provisioning: prov", "delivery: { checkPreview: rel.checkPreview }", "pilotdb", PILOT_PATH),
+	m("control's /tool serves no release check", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov", "provisioning: prov", "pilotdb", PILOT_PATH),
+	m("control's /tool serves no launch plan", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov", "delivery: { checkPreview: rel.checkPreview, preview }", "pilotdb", PILOT_PATH),
 	// PR-17 C2: the changed files no plant reached. Stripe's webhook: its signature, its replay window and what it lets in.
 	m("webhook: a delivery whose signature does not match is read", WEBHOOK, '\tif (!match) return "bad_signature";\n', "", "processor", WEBHOOK_READ),
 	m("webhook: the signature does not cover the body", WEBHOOK, ".update(`${t}.${body}`, \"utf8\")", '.update(String(t), "utf8")', "processor", WEBHOOK_READ),
@@ -183,6 +206,42 @@ const all: Mutation[] = [
 	m("record: the company tools ignore the portfolio's stop", RECORD, "(scope = 'portfolio' or scope = 'entity' and scope_ref = $1)", "(scope = 'entity' and scope_ref = $1)", "maindb", TOOLS_STOP),
 	m("record: a released stop still stops the company tools", RECORD, "class = 'stop' and released_at is null and", "class = 'stop' and", "maindb", TOOLS_STOP),
 	m("record: another entity's stop stops the company tools", RECORD, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "maindb", TOOLS_STOP),
+	// Batch 6 (lane E). A1: a venture's signup form reaches control's signupEndpoint through the public host.
+	m("A1: the public host mounts no signup route", MAIN, "signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },", "", "maindb", SIGNUP_FORWARD),
+	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
+	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
+	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	m("A1: a signup path that does not decode throws", "packages/connectors/sendgrid/contact.ts", "const business = decoded(new URL(", "const business = decodeURIComponent(new URL(", "contactdb", "A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing"),
+	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
+	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
+	m("B2: a reply takes the footer's Promise for the footer", "packages/connectors/m365-mail/mail.ts", "const parts = await cfg.footer(a.business);", "const parts = cfg.footer(a.business);", "maildb", MAIL_FOOTER),
+	m("B2: a SendGrid send takes the sender's Promise for the sender", SENDGRID, "const from = await cfg.sender(a.business);", "const from = cfg.sender(a.business);", "maildb", SENDGRID_FOOTER),
+	m("B2: the SendGrid check passes whatever the view answers", SENDGRID, "Promise.all([from, f]).then(([x, y]) => judge(x, y))", "Promise.all([from, f]).then(() => undefined)", "maildb", SENDGRID_FOOTER),
+	m("B2: the executor sends without waiting for an adapter's check", "packages/executor/executor.ts", "await conn.adapter.check?.(req, action);", "conn.adapter.check?.(req, action);", "executordb", CHECK_AWAITED),
+	m("B2: the direct seam records and sends without waiting for its check", "packages/executor/infra/send.ts", "await o.check?.(r, null, ref);", "o.check?.(r, null, ref);", "send", DIRECT_CHECK_AWAITED),
+	m("A14: the project's first call claims no capability", PROJECT, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "projectdb", PROJECT_MADE),
+	m("A14: the CI template installs with no license exceptions", PROJECT, "await installCi(send, a.business, cfg.allowed, a.exceptions);", "await installCi(send, a.business, cfg.allowed, []);", "projectdb", PROJECT_MADE),
+	m("A14: the runner's token is not kept", PROJECT, "await keep(a.business, runner.token);", "", "projectdb", PROJECT_MADE),
+	m("A14: another project than the business's is made", PROJECT, "if (a.project !== a.business.toLowerCase()) return", "if (a.project === null) return", "projectdb", PROJECT_REFUSED),
+	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
+	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
+	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw', 'if (kind !== "deploy.release") throw', "maindb", PROJECT_EXECUTED),
+	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
+	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
+	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),
+	m("B3: the executor serves no /library/publish route", MAIN, '"/library/publish": async (b) => {', '"/library/unpublished": async (b) => {', "maindb", LIBRARY_PUBLISHED),
+	m("A10: a preview does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(x.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
+	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
+	m("A10: an untagged app passes as the business's", DEPLOY, "return tag === business ? null :", "return tag === business || tag === undefined ? null :", "deploy", VENTURE_APP),
+	m("A10: an app tagged for any business passes", DEPLOY, "return tag === business ? null :", "return tag !== undefined ? null :", "deploy", VENTURE_APP),
+	// A13: a launch plan's partner connector serves its venture's launch tests before it is live, and nothing else.
+	m("A13: a partner connector under test serves an operating venture", EXECUTOR, "b.state = 'incubating' and c.provider in (", "b.state is not null and c.provider in (", "executordb", LAUNCH_TESTS),
+	m("A13: a call finds no connector control wrote after the start", EXECUTOR, "const conn = find() ?? (await load(), find());", "const conn = find();", "executordb", LAUNCH_TESTS),
+	m("A13: a loaded connector under test serves a call after it left the test", EXECUTOR, 'return now?.serves === true ? conn : refuse("no_connector");', "return conn;", "executordb", LAUNCH_TESTS),
+	m("A13: the Stripe webhook takes a connector in any state", MAIN, "and c.provider = 'stripe' and ${SERVES}", "and c.provider = 'stripe' and c.state is not null", "maindb", LAUNCH_TESTS_MAIN),
+	m("B1: the executor's receiver carries no payer key", MAIN, "now: () => Math.floor(now() / 1000), ...payerKey });", "now: () => Math.floor(now() / 1000) });", "maindb", "B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none"),
+	m("A13: a preview names only a live Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state in ('live') order by c.id limit 1", "maindb", LAUNCH_TESTS_MAIN),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

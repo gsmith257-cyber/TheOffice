@@ -10,6 +10,7 @@ import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
+import type { Preview } from "../tools/server.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
@@ -85,6 +86,8 @@ export type ExecutorPorts = {
 	// The executor's deployer's rollback (delivery's Rollback), the mail.subscriptions cycle's renewals, and the
 	// mail.isolation_test cycle's report of the configured mailbox's app.
 	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
+	// The deployer's preview of a CI-green commit, which a venture's developer asks for through the agent tools (A11).
+	preview: Preview;
 	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
@@ -209,12 +212,25 @@ export function loop(cfg: LoopConfig) {
 		return r;
 	}
 
+	// The classes in `by` of the holds in force on the entity or the portfolio, which refuse every provider call of a held
+	// cycle's run that they can refuse (03's holds).
+	async function refusing(by: readonly string[]): Promise<string[]> {
+		const r = await pool.query(
+			`select distinct class from hold where class = any($2) and released_at is null
+			and (scope = 'portfolio' or (scope = 'entity' and scope_ref = $1)) order by class`,
+			[entity, by],
+		);
+		return r.rows.map((x) => String(x.class));
+	}
+
 	// One run end to end: started, its body, then its output. The run first claims its planned time with a lock held until
 	// it is recorded, so two calls for one planned time take turns, and a run already recorded completed does nothing: a
 	// second call calls no body. A body that throws records nothing and releases the claim, so a later call runs it again
-	// and the watchdog records the run missed at its deadline. The claim is a session of its own, opened with the pool's
-	// settings and ended with the run, which releases its lock: started, the body and the output draw on the whole pool,
-	// so a run never waits on a pool it holds a connection of.
+	// and the watchdog records the run missed at its deadline. A cycle that declares a held output is the exception: when
+	// its body throws while the owner stop or an audit hold is in force, the run completes with that output and the hold
+	// classes as `refused`. The claim is a session of its own, opened with the pool's settings and ended with the run,
+	// which releases its lock: started, the body and the output draw on the whole pool, so a run never waits on a pool it
+	// holds a connection of.
 	async function run(name: string, business: string | null, planned: Instant, body: () => Promise<unknown>, now: () => Instant): Promise<Recorded> {
 		const claim = new pg.Client(pool.options);
 		await claim.connect();
@@ -224,7 +240,12 @@ export function loop(cfg: LoopConfig) {
 			if (done.rowCount) return { ok: false, reason: "already_recorded" };
 			const started = now();
 			await start(name, business, planned, started);
-			const output = await body();
+			const output = await body().catch(async (e: unknown) => {
+				const held = cycleNamed(name, registry)?.held;
+				const refused = held ? await refusing(held.by) : [];
+				if (!held || !refused.length) throw e;
+				return { ...held.output, refused };
+			});
 			return await complete(name, business, planned, output, now(), started);
 		} finally {
 			await claim.end();

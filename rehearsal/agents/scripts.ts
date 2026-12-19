@@ -1,8 +1,16 @@
 // The night's agents: what packages/runner/fake-cli.ts acts out for a task type the night's steps need. The night's
 // runner appends a task's script to the briefing control built, after the `FAKE:` marker the fake CLI reads, so the
 // session calls control's tools as a role's agent would. A task type with no script runs a session that does nothing.
+import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts";
+
 type Step = { tool: string; input: Record<string, unknown> };
 type Request = { task_type: string; prompt: string };
+// What a session knows besides its briefing: the virtual time it starts at and its entity, as the runner holds them.
+type Session = { now: number; entity: string };
+
+// The pilot's images (spec 16): the base revision its app serves before the launch, and the launch image.
+export const PILOT_IMAGES = { base: "registry.office.internal/pilot:base", launch: "registry.office.internal/pilot:launch" } as const;
+export const DAY_MS = 86_400_000;
 
 // The task's input, which control's briefing writes as JSON under its `## Task <id>` heading.
 export function taskInput(prompt: string): Record<string, unknown> {
@@ -12,7 +20,25 @@ export function taskInput(prompt: string): Record<string, unknown> {
 
 const ideas = (prompt: string) => [...new Set(prompt.match(/\bidea_[0-9A-HJKMNP-TV-Z]{26}\b/g) ?? [])].slice(0, 50);
 
-export const SCRIPTS: Readonly<Record<string, (r: Request) => Step[]>> = {
+export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]>> = {
+	// The GM's Incubate run (gm.launch_plan, A15): the launch plan built from the pitch's bill of materials, submitted.
+	// The session cannot name the plan id control answers, so it files no report, and its step checks the log instead.
+	"gm.launch_plan": (r) => LAUNCH_PLAN_ACT(launchPlan({ business: String(taskInput(r.prompt).business), app: PILOT_APP, pitch: { ...PILOT_PITCH, packets: {} } })),
+	// QA's release check of a preview revision (qa.release_check): it passes the revision control previewed.
+	"qa.release_check": (r) => {
+		const i = taskInput(r.prompt);
+		return [{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } }];
+	},
+	// The developer's release (developer.release): once QA passed the commit's preview, it requests deploy.release of the
+	// launch image, rolling back to the base revision. A task with no passed check yet has nothing to request.
+	"developer.release": (r, s) => {
+		const i = taskInput(r.prompt);
+		if (typeof i.preview_check !== "string") return [{ tool: "query", input: { view: "task" } }];
+		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [{ tool: "request_action", input: { draft } }];
+	},
+	// The GM's approval of a release that waits on it (gm.release_approval): approved within the venture (spec 16).
+	"gm.release_approval": (r, s) => [{ tool: "decide", input: { request: taskInput(r.prompt).request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } }],
 	// The Research lead's weekly review: it reads its task and reports the week's ranking of the ideas its briefing names.
 	"research.weekly_review": (r) => [
 		{ tool: "query", input: { view: "task" } },
@@ -61,8 +87,8 @@ export function weekReport(now: number): { rate_limit: Record<string, unknown> }
 	return { rate_limit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: Math.floor(resets / 1000) } };
 }
 
-export function scripted<T>(r: T, now: number): T {
+export function scripted<T>(r: T, now: number, entity = ""): T {
 	const x = r as T & Partial<Request>;
 	const script = typeof x.task_type === "string" && typeof x.prompt === "string" ? SCRIPTS[x.task_type] : undefined;
-	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request)])}` } : r;
+	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])}` } : r;
 }

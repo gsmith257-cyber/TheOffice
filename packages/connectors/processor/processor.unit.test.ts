@@ -168,7 +168,7 @@ test("a webhook is verified before anything is read from it, and only typed fiel
 	const fake = new FakeStripe(SECRET, () => NOW);
 	const paid = fake.pay(4900, "US", "ord_1");
 	const v = verify(SECRET, paid.header, paid.body, NOW / 1000, "development");
-	assert.deepEqual(v, { ok: true, event: { id: JSON.parse(paid.body).id, type: "charge.succeeded", at: "2026-12-01T12:00:00.000Z", charge: paid.charge, amount_cents: 4900, country: "US", order: "ord_1" } });
+	assert.deepEqual(v, { ok: true, event: { id: JSON.parse(paid.body).id, type: "charge.succeeded", at: "2026-12-01T12:00:00.000Z", charge: paid.charge, amount_cents: 4900, country: "US", order: "ord_1", offer: null, customer: null, payer: null } });
 	const withPii = JSON.parse(paid.body);
 	withPii.data.object.billing_details.email = "customer@example.com";
 	const body = JSON.stringify(withPii);

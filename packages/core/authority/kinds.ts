@@ -89,6 +89,14 @@ export const ACTION_KINDS = {
 	// G-23: a customer's new contact, recorded pending until the customer confirms it through the old one
 	// (docs/spec/04-authority.md#data-flow-table). control writes customer_contact itself, so it has no capability.
 	"customer.change_contact": kind({ permission: "data", data: ["customer_personal"], effect: "internal" }),
+	// Batch 6, A14: the venture's private project on the internal GitLab, with its project runner, approved by the
+	// venture's GM (docs/spec/18-venture-infrastructure.md#three-ways-to-get-something). Its execution installs the CI
+	// template with the license exceptions the action carries (A12).
+	"gitlab.create_project": kind({ permission: "infra", data: ["business_internal"], approval: { mode: "all", titles: ["gm"] } }),
+	// Batch 6, B3: a design or code version's protected tag in the library group. control records the request in the
+	// transaction that approves the version, decided by that version's reviewer, whose title varies by the item's kind
+	// (docs/spec/19-company-library.md#what-the-library-holds), so the approval hop names it rather than a fixed list.
+	"library.publish": kind({ permission: "infra", data: ["business_internal"] }),
 } as const satisfies Record<string, KindRule>;
 
 export type ActionKind = keyof typeof ACTION_KINDS;

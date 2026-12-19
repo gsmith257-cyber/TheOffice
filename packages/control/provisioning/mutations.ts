@@ -18,6 +18,7 @@ const CONTROL = "packages/control/provisioning/provisioning.ts";
 const SERVER = "packages/control/tools/server.ts";
 const PLAN = "packages/core/provisioning/plan.ts";
 const SUBS = "packages/core/provisioning/subscription.ts";
+const LIFECYCLE = "packages/core/connector/lifecycle.ts";
 
 const all: Mutation[] = [
 	// Unit: each broken plan is refused with the model's code.
@@ -164,6 +165,21 @@ const all: Mutation[] = [
 	{ name: "join b: a venture's plan may commit more than its pitch's stack budget", file: CONTROL, from: 'if (pitch && t.committed_cents > Number(pitch.stack_budget_cents)) return refuse("over_pitch_stack_budget", { problems: [{ step: null, code: "over_pitch_stack_budget" }] });', to: "" },
 	{ name: "join b: a plan committing exactly the pitch's stack budget is refused", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.committed_cents >= Number(pitch.stack_budget_cents)" },
 	{ name: "join b: the pitch's stack budget holds only the plan's monthly charges", file: CONTROL, from: "t.committed_cents > Number(pitch.stack_budget_cents)", to: "t.monthly_cents > Number(pitch.stack_budget_cents)" },
+	// deploy-path/connector-rows: a done step writes its business's connector approved; a landed call tests it; a provider
+	// with no owner bootstrap then goes live.
+	{ name: "connector-rows: a done step writes no connector", file: CONTROL, from: "if (state === \"done\" && provider && p.business) await approveConnector(c, p.business, provider, done);", to: "" },
+	{ name: "connector-rows: an approval cites no evidence", file: CONTROL, from: '{ connector: id, provider, from: "proposed", to: "approved", evidence }', to: '{ connector: id, provider, from: "proposed", to: "approved", evidence: null }' },
+	{ name: "connector-rows: a step names a connector its kind does not make", file: PLAN, from: "STEP_CONNECTORS[s.connector]!.step !== s.kind", to: "false" },
+	{ name: "connector-rows: a runner waits for a call it never makes", file: LIFECYCLE, from: "landed || Object.hasOwn(NO_EFFECTS_FEED, provider)", to: "landed" },
+	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap ? null : "live";', to: 'return "live";' },
+	{ name: "connector-rows: a call with no effect tests its connector", file: CONTROL, from: "x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found')", to: "x.payload ->> 'trigger' is not null" },
+	{ name: "connector-rows: a preview never recorded tests its connector", file: CONTROL, from: "and v.payload ->> 'revision' = p.payload ->> 'preview'", to: "and v.payload ? 'revision'" },
+	// B2: the sending step's sender is on the business's own domain, and control renders the disclosure.
+	{ name: "mail identity: a sender on another domain is recorded", file: CONTROL, from: 'if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");', to: "" },
+	{ name: "mail identity: a domain matches any name it ends with", file: CONTROL, from: "domain === d || domain.endsWith(`.${d}`)", to: "domain.endsWith(d)" },
+	{ name: "mail identity: another step takes a sender", file: CONTROL, from: 'if (r.sender !== undefined) return refuse("step_mismatch");', to: "" },
+	{ name: "mail identity: the sending step takes no sender", file: CONTROL, from: 'if (!r.sender) return refuse("sender_required");', to: 'if (!r.sender) return refuse("invalid_sender");' },
+	{ name: "mail identity: the disclosure names no business", file: CONTROL, from: "vars: { business_name: business }", to: 'vars: { business_name: "this business" }' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The
@@ -183,7 +199,7 @@ function copy(): string {
 // Both runs, judged as one: a plant is caught when either run names a failing test.
 async function suite(dir: string): Promise<Failure | null> {
 	const failed: Failure[] = [];
-	for (const [rel, files] of [["packages/core/provisioning", ["provisioning.test.ts"]], ["packages/control/provisioning", ["provisioning.db.test.ts"]]] as const) {
+	for (const [rel, files] of [["packages/core/provisioning", ["provisioning.test.ts"]], ["packages/core/connector", ["lifecycle.test.ts"]], ["packages/control/provisioning", ["provisioning.db.test.ts"]]] as const) {
 		try {
 			await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...files], { cwd: join(dir, rel), env: process.env, maxBuffer: 1 << 26 });
 		} catch (err) {

@@ -94,6 +94,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node tools/lint-deps.ts` | fails on a dependency that is not an exact version, or a `packageManager` without its hash, in any workspace `package.json` |
 | `tools/secret-scan.sh` | runs the pinned gitleaks over the tree. `--staged` is what the pre-commit hook runs |
 | `tools/first-run-check.sh` | proves the first-run check from the session transcript and writes `tools/first-run.json`. `--lint` checks that the pin and the result name one commit |
+| `gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \| node tools/pilot-gate.ts --decisions <record.json> --owner-key <owner.pem>` | checks PR-18's start: the latest seven scheduled nights on main green on their first attempt, O-1 to O-22 decided in the charter, and the owner's signed decision record in force. `--self-test` plants a defect in each check |
 
 Every command under `tools/` also takes `--self-test`, which plants defects and fails unless each one is caught. CI runs all of them, as `.github/workflows/ci.yml` shows.
 

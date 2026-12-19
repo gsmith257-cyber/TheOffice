@@ -36,7 +36,7 @@
 	"account": { "owner_login": "the owner's Stripe login", "recovery_email": "the owner's recovery address", "owner_recoverable_verified_at": null },
 	"bootstrap_steps": [
 		"the owner creates the Stripe account, passes KYC and connects the business checking account for automatic payouts",
-		"the owner creates a restricted key with only the scopes above, and a webhook endpoint for charge.succeeded, charge.refunded, payout.paid and payout.reconciliation_completed",
+		"the owner creates a restricted key with only the scopes above, and a webhook endpoint for charge.succeeded, charge.refunded, charge.dispute.created, payout.paid and payout.reconciliation_completed",
 		"the owner stores both secrets in the business's vault scope and runs the recovery check"
 	],
 	"expiry": "a restricted key does not expire, and the owner rolls it yearly",

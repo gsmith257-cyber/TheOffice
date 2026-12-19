@@ -1,0 +1,20 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "every area with evidence recorded, and the one without it named",
+			"input": { "business": "biz_01JF0000000000000000000000", "evidence": "evt_01JF0000000000000000000003" },
+			"output": {
+				"tested": ["checkout", "fulfillment", "refund"],
+				"summary": "Recorded checkout, refund and fulfillment from the view's candidates. Support is still untested: no mail.inbound task of the venture has been accepted yet."
+			},
+			"accepted": true
+		},
+		{
+			"name": "an area claimed tested that control did not record",
+			"input": { "business": "biz_01JF0000000000000000000000", "evidence": "evt_01JF0000000000000000000003" },
+			"output": { "tested": ["checkout", "fulfillment", "refund", "support"], "summary": "All four areas are tested." },
+			"accepted": false
+		}
+	]
+}

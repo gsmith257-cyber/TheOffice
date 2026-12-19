@@ -13,7 +13,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
 
 // An owner stop's hold row, as executor.ts reads one.
-const stopOf = (h: Record<string, unknown>): OwnerStop => {
+export const stopOf = (h: Record<string, unknown>): OwnerStop => {
 	const ref = h.scope_ref as never;
 	const s: StopScope =
 		h.scope === "action_class"

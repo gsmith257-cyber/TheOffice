@@ -47,6 +47,7 @@ export const ID_PREFIXES = {
 	mdl: "model_record",
 	sim: "simulation_run",
 	srp: "simulation_report",
+	cust: "customer",
 } as const;
 
 export type IdPrefix = keyof typeof ID_PREFIXES;
@@ -101,6 +102,7 @@ export type EvidencePackId = Id<"evidence_pack">;
 export type ModelRecordId = Id<"model_record">;
 export type SimulationRunId = Id<"simulation_run">;
 export type SimulationReportId = Id<"simulation_report">;
+export type CustomerId = Id<"customer">;
 
 const PREFIX_OF = Object.fromEntries(Object.entries(ID_PREFIXES).map(([prefix, kind]) => [kind, prefix])) as Record<IdKind, IdPrefix>;
 

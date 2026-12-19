@@ -106,7 +106,7 @@ test("the migration gives an empty schema, and a rerun applies nothing", async (
 		select relname, (xpath('/row/n/text()', query_to_xml(format('select count(*) as n from %I', relname), false, true, '')))[1]::text::int as n
 		from pg_class where relnamespace = 'public'::regnamespace and relkind = 'r') t where n > 0;`);
 	ok(r);
-	assert.equal(r.stdout.trim(), `account=16,action_kind=19,capability_operation=20,chain_head=2,event_type=${inserterOf.size},fan_out_limit=1,owner_capital_default=2,schema_migration=${migrations},tool_operation=15,write_freeze=1`);
+	assert.equal(r.stdout.trim(), `account=16,action_kind=21,capability_operation=20,chain_head=2,event_type=${inserterOf.size},fan_out_limit=1,owner_capital_default=2,schema_migration=${migrations},tool_operation=15,write_freeze=1`);
 	assert.deepEqual(await migrate(url), []);
 	assert.equal(sql("select r.rolcanlogin from pg_tables t join pg_roles r on r.rolname = t.tableowner where t.tablename = 'event';").stdout.trim(), "f");
 });
@@ -515,10 +515,10 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 	const cells = json<{ role: string; tbl: string; priv: string; col: string | null; allowed: boolean }[]>(sql(`
 		create temp table cell (role text, tbl text, priv text, col text, allowed boolean);
 		do $$
-		declare r text; t text; p text; col text; stmt text; allowed boolean;
+		declare r text; t text; k "char"; p text; col text; stmt text; allowed boolean;
 		begin
 			foreach r in array array[${matrix.roles.map((r) => `'${r}'`).join(",")}] loop
-				for t in select tablename from pg_tables where schemaname = 'public' loop
+				for t, k in select relname, relkind from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'v') loop
 					foreach p in array array[${PRIVILEGES.map((p) => `'${p}'`).join(",")}] loop
 						for col in select attname from pg_attribute where attrelid = t::regclass and attnum > 0 and not attisdropped and (p in ('SELECT', 'INSERT', 'UPDATE') or attnum = 1) loop
 							stmt := case p
@@ -527,14 +527,20 @@ test("G-21: every cell of the grant matrix is allowed or refused as grants.json 
 								when 'UPDATE' then format('update %I set %I = null where false', t, col)
 								when 'DELETE' then format('delete from %I where false', t)
 								else format('truncate %I', t) end;
-							begin
-								execute format('set local role %I', r);
-								execute stmt;
-								raise exception 'undo';
-							exception
-								when insufficient_privilege then allowed := false;
-								when others then allowed := true;
-							end;
+							-- A write to a view fails as the view is rewritten, before any privilege check, so a view's
+							-- write cells read its grants instead.
+							if k = 'v' and p <> 'SELECT' then
+								allowed := case when p in ('INSERT', 'UPDATE') then has_column_privilege(r, t, col, p) else has_table_privilege(r, t, p) end;
+							else
+								begin
+									execute format('set local role %I', r);
+									execute stmt;
+									raise exception 'undo';
+								exception
+									when insufficient_privilege then allowed := false;
+									when others then allowed := true;
+								end;
+							end if;
 							insert into cell values (r, t, p, case when p in ('SELECT', 'INSERT', 'UPDATE') then col end, allowed);
 						end loop;
 					end loop;
@@ -575,8 +581,56 @@ test("a migrate run with nothing pending takes back a function grant that grants
 });
 
 test("G-21: the columns grants.ts reads from the migrations are the columns of every table", () => {
-	const actual = json<Record<string, string[]>>(sql(`select json_object_agg(table_name, cols) from (select table_name, json_agg(column_name::text order by ordinal_position) cols from information_schema.columns where table_schema = 'public' and table_name <> 'schema_migration' group by table_name) t;`));
+	const actual = json<Record<string, string[]>>(
+		sql(`select json_object_agg(table_name, cols) from (select table_name, json_agg(column_name::text order by ordinal_position) cols from information_schema.columns join information_schema.tables using (table_schema, table_name)
+			where table_schema = 'public' and table_type = 'BASE TABLE' and table_name <> 'schema_migration' group by table_name) t;`),
+	);
 	assert.deepEqual(schemaColumns, actual);
+});
+
+test("G-21: office_executor reads each business's latest sender and its entity's latest postal address through mail_footer, and neither table behind it", () => {
+	seed();
+	const E3 = id("ent", 3), B3 = id("biz", 3);
+	ok(sql(`insert into entity values ('${E3}', 'Other LLC'); insert into business (id, entity, name) values ('${B3}', '${E3}', 'C');`));
+	ok(sql(`
+		insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values
+			('${E}', '1 Old St, Provo, UT 84601', '2026-12-01', '${APPROVER}'), ('${E}', '2 New St, Provo, UT 84601', '2026-12-02', '${APPROVER}');
+		insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values
+			('${B}', 'old@a.example', 'A', 'Written with AI.', '2026-12-01', '${REQUESTER}'),
+			('${B}', 'hello@a.example', 'A Support', E'Written with AI.\\nA person reviews it.', '2026-12-02', '${REQUESTER}'),
+			('${B3}', 'hi@c.example', 'C', 'Written with AI.', '2026-12-02', '${REQUESTER}');`, as("office_control")));
+	const footers = json<unknown[]>(sql(`select json_agg(f order by f.business collate "C") from mail_footer f;`, as("office_executor")));
+	// B2 has no sender, so no row; B3's entity has no postal address, so its footer has none.
+	assert.deepEqual(footers, [
+		{ business: B, sender_email: "hello@a.example", sender_name: "A Support", disclosure: "Written with AI.\nA person reviews it.", postal_address: "2 New St, Provo, UT 84601" },
+		{ business: B3, sender_email: "hi@c.example", sender_name: "C", disclosure: "Written with AI.", postal_address: null },
+	]);
+	for (const t of ["mail_identity", "entity_postal_address"]) refused(sql(`select from ${t};`, as("office_executor")), "42501", new RegExp(`permission denied for table ${t}`));
+	// The name and address go into mail headers, and the postal address onto one footer line.
+	const identity = (email: string, name: string) => sql(`insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ('${B}', ${email}, ${name}, 'x', now(), '${REQUESTER}');`, as("office_control"));
+	refused(identity("'a@a.example'", "E'A\\r\\nBcc: x@y.example'"), "23514", /mail_identity_sender_name_check/);
+	refused(identity("E'a@a.example\\nBcc: x@y.example'", "'A'"), "23514", /mail_identity_sender_email_check/);
+	refused(identity("'A@a.example'", "'A'"), "23514", /mail_identity_sender_email_check/);
+	refused(sql(`insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ('${E}', E'1 St\\n2 St', now(), '${APPROVER}');`, as("office_control")), "23514", /entity_postal_address_postal_address_check/);
+});
+
+test("A dispute is a processor event, and a sale's payer is the processor's customer id or a keyed hash, never an address (G-25)", () => {
+	seed();
+	const CON = id("con", 7);
+	ok(sql(`insert into connector (id, business, provider, state) values ('${CON}', '${B}', 'stripe', 'live');`));
+	const charge = (n: number, type: string, cols = "", vals = "") =>
+		sql(`insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at${cols}) values ('${CON}', 'evt_b6${n}', '${E}', '${B}', '${type}', 'ch_b6${n}', 2900, now()${vals});`, as("office_executor"));
+	ok(charge(1, "charge.succeeded", ", offer, customer, payer", `, '${DIGEST}', '${id("cust", 1)}', 'cus_NffrFeUfNV2Hib'`));
+	ok(charge(2, "charge.succeeded", ", payer", `, '${"b".repeat(64)}'`));
+	ok(charge(3, "charge.dispute.created"));
+	refused(charge(4, "charge.succeeded", ", payer", ", 'buyer@example.com'"), "23514", /processor_event_payer_check/);
+	refused(charge(5, "charge.succeeded", ", customer", ", 'cus_1'"), "23514", /processor_event_customer_check/);
+	refused(charge(6, "charge.dispute.closed"), "23514", /processor_event_type_check/);
+	refused(
+		sql(`insert into processor_event (connector, id, entity, business, type, payout, amount_cents, occurred_at, arrival_on, items, customer) values ('${CON}', 'evt_b6p', '${E}', '${B}', 'payout.paid', 'po_b6', 2900, now(), current_date, '[]', '${id("cust", 1)}');`, as("office_executor")),
+		"23514",
+		/processor_event_buyer/,
+	);
 });
 
 test("a temp table named posting does not shadow the balance check, even for a role granted TEMP", () => {

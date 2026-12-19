@@ -49,11 +49,13 @@ export type Footer = { disclosure: string; postal_address: string; unsubscribe_u
 
 export const render = (body: string, f: Footer): string => `${f.disclosure}\n\n${body}\n\n--\n${f.postal_address}\nUnsubscribe: ${f.unsubscribe_url}\n`;
 
-// The parts of the footer a rendered body lacks. The disclosure must come first.
+// The parts of the footer a rendered body lacks. The disclosure must come first. A part that is not text, such as a
+// postal address the database holds as null, is lacking, so the send is refused rather than broken.
+const present = (part: unknown): part is string => typeof part === "string" && part.trim() !== "";
 export function missingParts(rendered: string, f: Footer): string[] {
 	const out: string[] = [];
-	if (!f.disclosure.trim() || !rendered.startsWith(f.disclosure)) out.push("disclosure");
-	if (!f.postal_address.trim() || !rendered.includes(f.postal_address)) out.push("postal_address");
+	if (!present(f.disclosure) || !rendered.startsWith(f.disclosure)) out.push("disclosure");
+	if (!present(f.postal_address) || !rendered.includes(f.postal_address)) out.push("postal_address");
 	if (!/^https:\/\/\S+$/.test(f.unsubscribe_url) || !rendered.includes(f.unsubscribe_url)) out.push("unsubscribe_url");
 	return out;
 }
@@ -102,8 +104,9 @@ export type Config = {
 	// The approved body by its hash, from `mail_body` (store.ts). The digest covers the hash, so a different body is
 	// refused.
 	body: (sha256: string) => Promise<string | null> | string | null;
-	// The business's disclosure and postal address, or null when it has none on file.
-	footer: (business: BusinessId) => Omit<Footer, "unsubscribe_url"> | null;
+	// The business's disclosure and postal address, or null when it has none on file. The executor reads both from the
+	// mail_footer view (store.ts mailIdentity), so it may answer through a Promise.
+	footer: (business: BusinessId) => Promise<Omit<Footer, "unsubscribe_url"> | null> | Omit<Footer, "unsubscribe_url"> | null;
 	// The https base the unsubscribe endpoint is served at, and the key its links are signed with (unsubscribe.ts).
 	unsubscribe: { base: string; key: Buffer };
 	// Tests and the development executor override manifest fields such as `environment`.
@@ -153,7 +156,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
 		const body = await cfg.body(a.body_sha256);
 		if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
-		const parts = cfg.footer(a.business);
+		const parts = await cfg.footer(a.business);
 		if (!parts) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
 		const f = { ...parts, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
 		const rendered = render(body, f);

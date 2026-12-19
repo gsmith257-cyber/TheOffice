@@ -2,7 +2,7 @@
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
 // covers the Action. The executor uses only the Action's fields.
 import { type Cents, parseCents } from "../cents.ts";
-import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, parseId, type ProvisioningPlanId, type StaffingRequestId } from "../ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, type LibraryItemId, parseId, type ProvisioningPlanId, type StaffingRequestId } from "../ids.ts";
 import type { StaffingTerms } from "../staffing/staffing.ts";
 import type { Parsed } from "../parse.ts";
 import { type Instant, listOf, oneOf, type Parser, parseInstant, parseKey, type VendorKey } from "../treasury/keys.ts";
@@ -59,6 +59,10 @@ export type Drafts = {
 	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; image: string; rollback: string | null; fixes: readonly string[] };
 	// G-23: the customer's new address, the one raw value a request names, since no registry holds it yet.
 	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; address: string };
+	// The venture's project is named for its business, so the GM names nothing else.
+	"gitlab.create_project": InBusiness<"gitlab.create_project">;
+	// A library version to publish: a company item names no business, a venture's private item its own.
+	"library.publish": Base<"library.publish"> & { business: BusinessId | null; item: LibraryItemId; version: string };
 };
 
 // A call that puts back what a stop runbook write changed, as the write's provider.called row recorded it. `expect`:
@@ -108,6 +112,12 @@ export type Resolved = {
 	// The latest confirmed contact, where the change's confirmation link goes. The change sends nothing itself, so it
 	// stays in pattern and the venture's GM approves it.
 	"customer.change_contact": { previous: string; in_pattern: true };
+	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names it,
+	// and the name@version dependencies the business's decided license_exception cases allow, sorted: what installCi
+	// writes to the project at execution (A12). control reads both at submit, so the GM's approval covers them.
+	"gitlab.create_project": { project: string; exceptions: readonly string[] };
+	// The item's slug and the 40-digit commit its approved version names: the tag the executor publishes and protects.
+	"library.publish": { slug: string; commit: string };
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
@@ -140,6 +150,8 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"staffing.request": ["staffing", "expires_at"],
 	"deploy.release": ["commit", "app", "image", "rollback", "fixes", "expires_at"],
 	"customer.change_contact": ["customer", "address", "expires_at"],
+	"gitlab.create_project": ["expires_at"],
+	"library.publish": ["item", "version", "expires_at"],
 };
 export type ReturnableField = (typeof RETURNABLE_FIELDS)[ActionKind][number];
 
@@ -209,6 +221,9 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },
 	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), image: text, rollback: nullable(text), fixes: listOf(id("ticket")) },
 	"customer.change_contact": { ...business, customer: text, address },
+	"gitlab.create_project": { ...business },
+	// A version as migration 0039's library_version holds it.
+	"library.publish": { business: nullable(id("business")), item: id("library_item"), version: (raw, path) => (typeof raw === "string" && /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(raw) ? ok(raw) : fail(path, "a version major.minor.patch")) },
 };
 
 export function parseDraft(raw: unknown): Parsed<Draft> {

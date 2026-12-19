@@ -75,6 +75,36 @@ const all: Mutation[] = [
 		"one statement",
 		"loop",
 	),
+	// Batch 6, A6: a run the owner stop or an audit hold refuses completes with its refusal; any other failure is missed.
+	m("A6: a run a hold refuses fails and is missed", STORE, "if (!held || !refused.length) throw e;", "throw e;", "A6", "loop"),
+	m("A6: a refused run records no refusal", STORE, "return { ...held.output, refused };", "return { ...held.output };", "A6", "loop"),
+	m("A6: a hold of any class refuses a held run", STORE, "where class = any($2) and released_at is null", "where $2::text[] is not null and released_at is null", "A6", "loop"),
+	m("A6: a released hold still refuses a held run", STORE, "where class = any($2) and released_at is null", "where class = any($2)", "A6", "loop"),
+	m("A6: another entity's hold refuses this entity's run", STORE, "(scope = 'entity' and scope_ref = $1)) order by class", "(scope = 'entity' and $1::text is not null)) order by class", "A6", "loop"),
+	m("A6: an audit hold refuses the version check, which only reads", "packages/control/loop/cycles.ts", 'held: { output: { upgrades: [], tasks: [] }, by: ["stop"] }', 'held: { output: { upgrades: [], tasks: [] }, by: ["stop", "audit"] }', "A6", "unit"),
+	m("A6: the output's refused is required", "packages/control/loop/cycles.ts", 'if (v === undefined && spec.endsWith("?")) return [];', "", "A6", "unit"),
+	// Batch 6, A2: the daily reconcile posts each stored processor event and releases each holdback due, under the dispute
+	// window control is given.
+	m("A2: reconcile.daily posts no stored sale", ELSEWHERE, "await postProcessorEvents(c, ctx, x.offerOf, x.disputeDays);", "", "A2", "main"),
+	m("A2: reconcile.daily releases no holdback due", ELSEWHERE, "await releaseHoldbacks(c, ctx, x.at, x.offerOf, x.disputeDays);", "", "A2", "main"),
+	m("A2: control ignores the dispute window it is given", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = PARSED.disputes!.window_days;", "A2", "main"),
+	m("A2: control holds the policy to the fake's window, not the manifest's", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = deps.disputeDays ?? 7;", "A2", "main"),
+	// Batch 6, the main.ts wiring: the tick's release tasks and connector moves, the developer's preview, the signup
+	// forward, and the wind-down notice.
+	m("A15: control's tick opens no release task", MAIN, "opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));", "", "A15", "main"),
+	m("A13: control's tick moves no connector", MAIN, "moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));", "", "A13", "main"),
+	m("A11: control's tool server serves no preview", MAIN, "delivery: { checkPreview: rel.checkPreview, preview }", "delivery: { checkPreview: rel.checkPreview }", "A11", "main"),
+	m("A11: an executor that fails a preview fails the call unrecorded", MAIN, '.catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }))', "", "A11", "main"),
+	m("A1: control's port serves no /signup", MAIN, 'path !== "/signup" && ', "", "A1:", "main"),
+	m("A1: control forwards a signup without its form's body", MAIN, "{ method: body.method, url: body.url, body: body.body }", '{ method: body.method, url: body.url, body: "" }', "A1:", "main"),
+	m("G-43: the wind-down notice lists an unconfirmed contact too", MAIN, "and state = 'confirmed' order by 1", "order by 1", "G-43", "main"),
+	m("G-43: the wind-down notice opens outside the move's transaction", MAIN, "deadline: iso(Date.parse(x.at) + 86_400_000) }, c);", "deadline: iso(Date.parse(x.at) + 86_400_000) });", "G-43", "main"),
+	// Item 4: 17's platform.deployed at control's start.
+	m("17: control's start records no deploy", MAIN, "if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);", "", "^17: ", "main"),
+	m("17: each start records its deploy again", MAIN, "if (!seen.rowCount) await c.query(\"select append_event($1, 'platform.deployed'", "await c.query(\"select append_event($1, 'platform.deployed'", "^17: ", "main"),
+	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env));", "", "^17: ", "main"),
+	m("17: a half-given deploy is not refused outside production", MAIN, 'const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;', 'const needed = env.OFFICE_ENV === "production";', "^17: ", "main"),
+	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 ];

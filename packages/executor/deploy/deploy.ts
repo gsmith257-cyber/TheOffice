@@ -35,6 +35,9 @@ import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 
 export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
 export const PREVIEW_LABEL = "preview";
+// The Azure tag that names the business a venture's app serves (A10). Every venture's app lives in one resource group,
+// so the deployer previews and releases only an app whose tag names the business the call is for.
+export const VENTURE_TAG = "office-business";
 
 type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
@@ -50,8 +53,10 @@ export type Called = { business: BusinessId; app: string; operation: string; cal
 	| { request: string; claim: { capability: string; nonce: string } | null; check?: string }
 	| { preview: string; connector: string; run: string }
 );
-// `no_connector`: the venture has no live Container Apps connector for a preview's rows to name, so nothing is sent.
-export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | "no_connector" | ClaimRefusal;
+// `no_connector`: the venture has no Container Apps connector approved, tested or live for a preview's rows to name, so
+// nothing is sent.
+// `not_venture_app`: the app's VENTURE_TAG is missing or names another business, so nothing is sent.
+export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | "no_connector" | "not_venture_app" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
 export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null; rollback_called: boolean };
@@ -61,8 +66,8 @@ const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringi
 export function deployer(cfg: {
 	arm: Send;
 	gitlab: Send;
-	// Where each venture's app lives, and the venture's live Container Apps connector, which a preview's rows name, or
-	// null when it has none.
+	// Where each venture's app lives, and the venture's Container Apps connector, approved, tested or live, which a
+	// preview's rows name, or null when it has none (docs/spec/03-domain-model.md#connector-lifecycle).
 	app: (business: BusinessId) => AppRef;
 	connector: (business: BusinessId) => string | null | Promise<string | null>;
 	controlKey: KeyObject;
@@ -82,10 +87,15 @@ export function deployer(cfg: {
 	// All of the app's traffic to one revision: a release's switch, or a rollback's.
 	const switchTo = (ref: AppRef, revision: string, key: string): Call => update(ref, { properties: { configuration: { ingress: { traffic: [{ revisionName: revision, weight: 100 }] } } } }, key);
 	const ref = (business: BusinessId, app: string): AppRef => ({ ...cfg.app(business), app });
-	// The app's ingress.traffic: each weighted revision, and each label on its revision's entry.
-	const trafficOf = async (r: AppRef): Promise<{ revisionName?: string; weight: number; label?: string }[]> => {
-		const got = (await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] } } } };
-		return got.properties?.configuration?.ingress?.traffic ?? [];
+	// The app as Resource Manager answers it: its tags, and its ingress.traffic, each weighted revision and each label on
+	// its revision's entry.
+	const appOf = async (r: AppRef) =>
+		(await cfg.arm({ operation: "app.get", params: { ...r }, query: {}, body: null, key: null })) as { tags?: Record<string, string>; properties?: { configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] } } } };
+	const trafficOf = async (r: AppRef) => (await appOf(r)).properties?.configuration?.ingress?.traffic ?? [];
+	// A10: the refusal for an app whose VENTURE_TAG does not name the business, or null when it does.
+	const notVentureApp = async (business: BusinessId, r: AppRef): Promise<Deployed | null> => {
+		const tag = (await appOf(r)).tags?.[VENTURE_TAG];
+		return tag === business ? null : { ok: false, reason: "not_venture_app", detail: tag === undefined ? `${r.app} has no ${VENTURE_TAG} tag` : `${r.app} is tagged for ${tag}` };
 	};
 	const live = async (r: AppRef): Promise<string> => (await trafficOf(r)).find((t) => t.weight === 100)?.revisionName ?? "";
 	// The app's revisions with each one's image, and the one that takes all of its traffic, or null while traffic is split,
@@ -135,8 +145,10 @@ export function deployer(cfg: {
 	async function preview(x: { business: BusinessId; app: string; commit: string; image: string }): Promise<Deployed> {
 		const connector = await cfg.connector(x.business);
 		if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };
-		if (!(await readCi(x.business, x.commit)).green) return { ok: false, reason: "ci_not_green" };
 		const r = ref(x.business, x.app);
+		const foreign = await notVentureApp(x.business, r);
+		if (foreign) return foreign;
+		if (!(await readCi(x.business, x.commit)).green) return { ok: false, reason: "ci_not_green" };
 		const revision = revisionOf(x.app, x.commit);
 		const run = randomUUID();
 		// A revision of that name with another image, such as a rebuilt image of a previewed commit, makes the revision
@@ -175,10 +187,12 @@ export function deployer(cfg: {
 		const v = verifyCapability(signed, cfg.controlKey, iso() as Instant);
 		if (!v.ok) return { ok: false, reason: "bad_capability", detail: v.reason ?? v.errors.join("; ") };
 		if (v.value.kind !== "deploy.release" || v.value.digest !== digestOf(a) || v.value.business !== a.business) return { ok: false, reason: "not_this_action" };
+		const r = ref(a.business, a.app);
+		const foreign = await notVentureApp(a.business, r);
+		if (foreign) return foreign;
 		const refused = await cfg.recheck(a, v.value.request);
 		if (refused) return { ok: false, reason: "refused_by_control", detail: refused };
 		if (!(await readCi(a.business, a.commit)).green) return { ok: false, reason: "ci_not_green" };
-		const r = ref(a.business, a.app);
 		const { names, serving } = await revisionsOf(r);
 		if (!names.includes(a.revision)) return { ok: false, reason: "no_preview", detail: `${a.revision} was never previewed` };
 		if (!names.includes(a.rollback ?? "")) return { ok: false, reason: "no_rollback_revision", detail: `${a.rollback} is no revision of ${a.app}` };

@@ -1,0 +1,37 @@
+{
+	"name": "gm.release_approval",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 20, "tokens": 60000, "usage_bps": 10 },
+	"tools": ["query", "decide", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"request": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the deploy.release request that waits on you", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["business", "request"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "release.decided",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"request": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+				"outcome": { "type": "string", "enum": ["approved", "rejected", "returned"], "x-data-class": "business_internal", "x-money": false },
+				"reason": { "type": "string", "maxLength": 2000, "description": "the checks you read, and why", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["request", "outcome", "reason"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "gm/release_approval.eval.json",
+	"playbook": "gm/release_approval.md"
+}

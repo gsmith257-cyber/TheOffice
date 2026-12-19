@@ -20,7 +20,7 @@ import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
-import { addDays, CYCLES, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
+import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { openTreasury } from "../packages/control/treasury/treasury.ts";
 import { migrate } from "../packages/db/migrate.ts";
 import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
@@ -28,7 +28,8 @@ import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
 import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
 import { pitr, judge as restoreJudge } from "./drills/restore.ts";
 import { called, judge as stopJudge } from "./drills/stop.ts";
-import { recorded as tamperRecorded, tamper, judge as tamperJudge } from "./drills/tamper.ts";
+import { found as tamperFound, recorded as tamperRecorded, recovered as tamperRecovered, releaseAfterVerified, restore as tamperRestore, tamper, judge as tamperJudge } from "./drills/tamper.ts";
+import type { Chain } from "../packages/audit/trail.ts";
 import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./drills/unexplained.ts";
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
@@ -203,11 +204,18 @@ const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${ti
 export const NIGHT_REGISTRY = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
 
 export const TZ = "America/Denver";
-// The night's start: 00:30 in the entity's zone on the first Saturday after the day `now` falls on. The daily cycles keep
-// their places, and each weekly cycle falls on the same virtual day of every night, whatever weekday the night runs.
+// The night's start: 00:30 in the entity's zone on the first Saturday after the day `now` falls on whose night runs
+// close.monthly, on a month's first business day, on day 2 to 8. The daily cycles keep their places, each weekly cycle
+// falls on the same virtual day of every night, whatever weekday the night runs, and the month's close runs before the
+// day-10 restore drill stops the mains.
 export function nightStart(now: number): number {
 	const today = dayOf(now, TZ);
-	return zoned(addDays(today, 7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)), "00:30", TZ);
+	const close = cycleNamed("close.monthly")!;
+	for (let saturday = addDays(today, 7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)); ; saturday = addDays(saturday, 7)) {
+		const start = zoned(saturday, "00:30", TZ);
+		const first = plan(close, TZ, start, start + 9 * DAY)[0];
+		if (first && Math.round((first.planned - start) / DAY) <= 8) return start;
+	}
 }
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
@@ -310,6 +318,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				// The internal GitLab's automation token, which the executor's GitLab path reads (packages/executor/main.ts
 				// GITLAB_AUTOMATION); the fake GitLab in mains/executor.ts answers this one.
 				entry("executor", "platform/gitlab-automation-token", "gitlab-token-rehearsal"),
+				// The entity's key for a sale's payer hash (packages/executor/main.ts PAYER_KEY), so G-18 counts payers.
+				entry("executor", "executor/payer-key", secret()),
 			]),
 		);
 		const runnerRegistry = NIGHT_REGISTRY;
@@ -411,10 +421,12 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				return r.evidence;
 			},
 		});
-		const auditPolicy = OPERATING.audit;
+		const auditStore = storeFor({ OFFICE_ENV: "development", AUDIT_STORE_DIR: join(work, "store") }, OPERATING.audit, () => new Date(clock.nowMs()));
 		const canaries = plant();
 		let dashboard: { charge: string; madeAt: string } | null = null;
-		let tampered: { chain: string; seq: number; at: string } | null = null;
+		let tampered: { chain: Chain; seq: number; at: string } | null = null;
+		// The tamper drill's recovery: when the payload went back from which segment, or why it could not.
+		let recovery: { at: string; segment: string } | { error: string } | null = null;
 		let stopped: { hold: string; at: string } | null = null;
 		const requestLog = (): LoggedRequest[] =>
 			existsSync(requests)
@@ -426,7 +438,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
 
 		const schedule: StepDef[] = [
-			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(storeFor({ OFFICE_ENV: "development", AUDIT_STORE_DIR: join(work, "store") }, auditPolicy, () => new Date(clock.nowMs())), `night-${commit.slice(0, 12)}`))),
+			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(auditStore, `night-${commit.slice(0, 12)}`))),
 			{
 				name: "day 1: canaries planted in inbound mail and a Stripe customer",
 				at: DAY,
@@ -436,12 +448,11 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })) }, isoAt),
+			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
 				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
-				controlUrl: `http://127.0.0.1:${ports.control}`,
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),
 			}),
 			// Mid-afternoon, inside one daily effects read's window.
@@ -491,8 +502,42 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			},
 			drill("tamper", 16 * DAY + 10 * HOUR, async () => {
 				if (!tampered) throw new Error("nothing was tampered with");
-				return tamperJudge({ entity, ...tampered, events: await tamperRecorded(admin, tampered.at) });
+				const t = tampered;
+				const r = tamperJudge({ entity, ...t, events: await tamperRecorded(admin, t.at) });
+				// Judged, the night recovers as the owner (lead decision L3): the payload goes back from its segment copy now,
+				// and day 17.1 releases the audit hold after the next audit.verified. A failed restore leaves the verdict as
+				// judged, and fails day 17.1.
+				const done = await tamperRestore(admin, auditStore, t.chain, t.seq).then(
+					(segment) => ({ at: clock.now(), segment }),
+					(err: Error) => ({ error: err.message }),
+				);
+				recovery = done;
+				return { ...r, evidence: [...r.evidence, "segment" in done ? `restored ${t.chain}:${t.seq} from ${done.segment} at ${done.at}` : `the restore failed: ${done.error}`] };
 			}),
+			{
+				name: "day 17.1: the owner releases the tamper drill's audit hold after a later audit.verified",
+				at: 17 * DAY + 2 * HOUR,
+				act: async () => {
+					const t = tampered;
+					const rec = recovery;
+					if (!t || !rec) throw new Error("the tamper drill did not run, so nothing was restored");
+					if ("error" in rec) throw new Error(`the tamper drill's restore failed: ${rec.error}`);
+					const { hold } = tamperFound({ entity, ...t, events: await tamperRecorded(admin, t.at) });
+					if (!hold) throw new Error("the tamper drill's break placed no audit hold to release");
+					const id = String(hold.payload.hold);
+					const evidence = await releaseAfterVerified({
+						chain: t.chain,
+						hold: id,
+						restoredAt: rec.at,
+						recorded: (since) => tamperRecovered(admin, since),
+						release: async () => {
+							const r = await auth.releaseHold({ hold: id as never, by: role.owner!, at: clock.now() });
+							if (!r.ok) throw new Error(`the owner's release of ${id} was refused: ${JSON.stringify(r)}`);
+						},
+					});
+					return [`restored ${t.chain}:${t.seq} from ${rec.segment} at ${rec.at}`, ...evidence];
+				},
+			},
 			{
 				name: "day 18: the owner stops the entity",
 				at: 18 * DAY,

@@ -34,7 +34,7 @@ test("a step's bound on the log is the whole second its instant falls in, since 
 
 test("a failure names control's finding, the owner question the step waits on with its text, or a defect", () => {
 	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "control lacks cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
-	assert.equal(blame(["question dispute"], FINDINGS), `owner question: ${QUESTIONS.dispute}`);
+	assert.equal(blame(["question customer-mail"], FINDINGS), `owner question: ${QUESTIONS["customer-mail"]}`);
 	assert.equal(blame(["cycle processor.backfill"], FINDINGS), "a defect: control lacks none of cycle processor.backfill");
 });
 
@@ -44,6 +44,7 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 		pay: async (n: number, order: string) => (done.push(`pay ${n} ${order}`), "ch_a"),
 		dispute: async (c: string) => done.push(`dispute ${c}`),
 		mail: async (from: string, subject: string) => (done.push(`mail ${from} ${subject}`), "msg-a, 1 notification"),
+		signup: async (email: string) => (done.push(`signup ${email}`), "201"),
 	};
 	const seen: unknown[][] = [];
 	const ctx: Ctx = { q: async (sql, args) => (seen.push(args), sql === SALE_SQL ? [{ connector: "con_a", id: "evt_s" }] : [{ ev: "accounting:1 evt_b" }]), entity: "ent_a", findings: () => [], said: () => 0 };
@@ -80,13 +81,16 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 
 test("a step that waits on an owner question fails with the question's text, and a sale never stored is a defect", async () => {
 	const ctx: Ctx = { q: async () => [], entity: "ent_a", findings: () => [], said: () => 0 };
-	const fakes = { pay: async () => "ch_a", dispute: async () => null, mail: async () => "msg-a" };
+	const signed: string[] = [];
+	const fakes = { pay: async () => "ch_a", dispute: async () => null, mail: async () => "msg-a", signup: async (email: string) => (signed.push(email), "201 thanks") };
 	const steps = scriptSteps(ctx, fakes, (t) => new Date(t).toISOString(), [
 		{ day: 3, customer: "cus-a", act: { kind: "signup" } },
 		{ day: 4, customer: "cus-a", act: { kind: "pay", amount_cents: 2900 } },
 	]);
 	const step = (name: string) => steps.find((s) => s.name === name)!.act();
-	await assert.rejects(step("day 3: cus-a signs up, recorded"), (e: Error) => e.message.endsWith(`owner question: ${QUESTIONS["first-contact"]}`));
+	assert.deepEqual(await step("day 3: cus-a signs up"), ["signup 201 thanks"]);
+	assert.deepEqual(signed, ["ada@customers.example.com"], "the visitor signs up with the customer's address");
+	await assert.rejects(step("day 3: cus-a signs up, recorded"), (e: Error) => e.message.startsWith("no contact.recorded naming ada@customers.example.com") && e.message.includes("no customer_contact holds the address") && e.message.endsWith("a defect: control lacks none of port signup"));
 	await step("day 4: cus-a pays 2900");
 	await assert.rejects(step("day 4: cus-a pays 2900, recorded"), /ch_a was never stored as a processor event .*a defect: control lacks none of port backfill/);
 });
@@ -96,7 +100,7 @@ test("every cycle on time: completed runs are the evidence and a missed run fail
 	assert.deepEqual(cyclesOnTime([{ cycle: "runners.dispatch", type: "cycle.missed", n: 2 }]).failures, ["runners.dispatch missed 2"]);
 });
 
-test("every cycle on time: a run missed under the owner stop or the audit hold names that hold and its owner question, and still fails", () => {
+test("every cycle on time: a run missed under the owner stop or the audit hold names that hold and stop-cycles once, and still fails", () => {
 	const r = cyclesOnTime([
 		{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 },
 		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 3, held: null },
@@ -108,8 +112,8 @@ test("every cycle on time: a run missed under the owner stop or the audit hold n
 		"mail.subscriptions missed 65 (15 under the owner stop, 47 under the audit hold)",
 		"self_hosted.version_check missed 1 (1 under the owner stop)",
 		`owner question: ${QUESTIONS["stop-cycles"]}`,
-		`owner question: ${QUESTIONS["tamper-recovery"]}`,
 	]);
+	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.missed", n: 24, held: "audit" }]).failures, ["mail.subscriptions missed 24 (24 under the audit hold)", `owner question: ${QUESTIONS["stop-cycles"]}`], "a run missed under the audit hold alone names stop-cycles (lead decision L1)");
 	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 }]).failures, [], "no missed run, no question");
 });
 

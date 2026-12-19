@@ -125,6 +125,8 @@ grant select on table entity to office_console;
 grant select, insert on table entity to office_control;
 grant select on table entity to office_executor;
 grant select on table entity to office_runner;
+grant select on table entity_postal_address to office_console;
+grant select, insert on table entity_postal_address to office_control;
 grant select on table envelope to office_console;
 grant select, insert, update (remaining_cents, cut_cents) on table envelope to office_control;
 grant select on table envelope to office_executor;
@@ -201,6 +203,8 @@ grant select, insert on table journal_entry to office_control;
 grant select on table key_result to office_console;
 grant select, insert on table key_result to office_control;
 grant select on table key_result to office_runner;
+grant select on table launch_test to office_console;
+grant select, insert on table launch_test to office_control;
 grant select on table library_instance to office_console;
 grant select, insert on table library_instance to office_control;
 grant select on table library_instance to office_runner;
@@ -218,6 +222,9 @@ grant select, insert on table mail_body to office_control;
 grant select on table mail_body to office_executor;
 grant select on table mail_cursor to office_console;
 grant select, insert, update (deltatoken, skiptoken, updated_at) on table mail_cursor to office_executor;
+grant select on table mail_footer to office_executor;
+grant select on table mail_identity to office_console;
+grant select, insert on table mail_identity to office_control;
 grant select on table mail_message to office_console;
 grant select, update (task) on table mail_message to office_control;
 grant select, insert on table mail_message to office_executor;
@@ -242,6 +249,8 @@ grant select on table objective to office_runner;
 grant select on table obligation to office_console;
 grant select, insert, update (closed_at) on table obligation to office_control;
 grant select on table obligation to office_executor;
+grant select on table offer to office_console;
+grant select, insert on table offer to office_control;
 grant select on table owner_capital_default to office_console;
 grant select on table owner_capital_default to office_control;
 grant select on table owner_capital_limit to office_console;
@@ -421,6 +430,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('claim.transitioned', 'office_control', false, false),
 	('connector.activated', 'office_control', false, false),
 	('connector.revoked', 'office_control', false, false),
+	('connector.transitioned', 'office_control', false, false),
+	('contact.recorded', 'office_control', false, false),
 	('cycle.completed', 'office_control', false, false),
 	('cycle.missed', 'office_control', false, false),
 	('cycle.started', 'office_control', false, false),
@@ -452,6 +463,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('improvement.decided', 'office_control', false, false),
 	('improvement.proposed', 'office_control', false, false),
 	('journal.posted', 'office_control', true, false),
+	('launch.tested', 'office_control', false, false),
 	('lesson.published', 'office_control', false, false),
 	('library.approved', 'office_control', false, false),
 	('library.deprecated', 'office_control', false, false),
@@ -464,6 +476,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('obligation.cancelled', 'office_control', true, false),
 	('obligation.opened', 'office_control', true, false),
 	('obligation.paid', 'office_control', true, false),
+	('offer.registered', 'office_control', false, false),
 	('owner.decisions_signed', 'office_control', false, false),
 	('owner.exception_cleared', 'office_control', false, false),
 	('owner.exception_opened', 'office_control', false, false),

@@ -1,0 +1,23 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a green commit previewed",
+			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567" },
+			"output": { "commit": "0123456789abcdef0123456789abcdef01234567", "step": "previewed", "ref": "pilot-web--0123456789ab" },
+			"accepted": true
+		},
+		{
+			"name": "a release requested once QA passed the preview",
+			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567", "preview_check": "12" },
+			"output": { "commit": "0123456789abcdef0123456789abcdef01234567", "step": "requested", "ref": "req_01JF0000000000000000000001" },
+			"accepted": true
+		},
+		{
+			"name": "a release requested before any QA pass",
+			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567" },
+			"output": { "commit": "0123456789abcdef0123456789abcdef01234567", "step": "requested", "ref": "req_01JF0000000000000000000002" },
+			"accepted": false
+		}
+	]
+}

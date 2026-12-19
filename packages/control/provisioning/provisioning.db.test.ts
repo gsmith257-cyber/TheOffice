@@ -65,8 +65,8 @@ const RESOURCES: Record<string, string> = {
 	runner: "Microsoft.App/jobs/digest-runner",
 	app: "Microsoft.App/containerApps/digest-app",
 	db: "Microsoft.DBforPostgreSQL/flexibleServers/office-pg/databases/digest",
-	domain: "Microsoft.DomainRegistration/domains/digest-example",
-	dns: "Microsoft.Network/dnszones/digest-example",
+	domain: "Microsoft.DomainRegistration/domains/digest.example",
+	dns: "Microsoft.Network/dnszones/digest.example",
 };
 
 // The venture winds down the only way migration 0033 allows: the CEO's approved venture.wind_down on a task of its own,
@@ -235,7 +235,8 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	const w = await world(minTerm);
 	mut(w.plan);
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	for (const step of ["repo", "checkout"]) ok(await w.p.configured({ plan, step, by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	ok(await w.p.configured({ plan, step: "checkout", by: w.role.gm, at: T1 }));
 	const changes: Record<string, ChangePlanId> = {};
 	for (const step of ["runner", "app", "db", "domain"]) {
 		const c = ok(await w.p.startChange({ plan, step, by: await w.ownerOf(plan, step), body: w.body(step), task: w.task, category: "pilot", at: T1 }));
@@ -321,10 +322,10 @@ test("Unit: a step starts only on its own path once its needs are done, and a fa
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	const by = (step: string) => w.ownerOf(plan, step);
 	assert.equal(reason(await w.p.startChange({ plan, step: "dns", by: await by("dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
-	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: w.role.gm, body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
+	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
 	assert.equal(reason(await w.p.startChange({ plan, step: "db", by: await by("db"), body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
 	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
-	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	const app = ok(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
 	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
 	ok(await w.x.vote({ plan: app.change_plan, by: w.role.controller, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
@@ -784,7 +785,7 @@ test("G-70: the GM's plan through the tool server's submit lands in the call's t
 test("Unit: a step starts only by its accountable role, and only a subscription's accountable role reports its use or cancels it", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	// The app is the GM's and the runner the Platform lead's: nobody else starts either.
 	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.qa, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
 	assert.equal(reason(await w.p.startChange({ plan, step: "runner", by: w.role.gm, body: w.body("runner"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
@@ -928,7 +929,7 @@ test("Teardown: owner exceptions that were not ready when the venture wound down
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	assert.equal(await countOf(EXCEPTIONS, w.entity), 0);
 	// The repository is configured, which readies both, but the venture winds down before the plan advances.
-	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	await windDown(w);
 	ok(await w.p.teardown({ plan, by: w.role.gm, task: w.task, category: "pilot", disputeWindowEnds: T1, removal: (st) => w.body(st, "remove"), at: hoursAfter(T1, 1) }));
 	ok(await w.p.advance({ plan, at: hoursAfter(T1, 2) }));
@@ -1387,5 +1388,115 @@ test("Unit: one plan sent twice while another session holds the chain heads' loc
 	const [first, second] = await whileLocked(w, 2, s.control, async () => {});
 	assert.deepEqual(ok(second!), ok(first!));
 	assert.equal(await countOf(PLANS, w.entity), 1);
+});
+
+// The launch plan's hosting, runner and partner steps, each naming the connector it makes (deploy-path/connector-rows).
+const CONNECTED = (p: { steps: Record<string, unknown>[] }) => {
+	step(p, "runner").connector = "gitlab-runner";
+	step(p, "app").connector = "azure-containerapps";
+	step(p, "checkout").connector = "stripe";
+	step(p, "sending").connector = "sendgrid";
+};
+const connectorsOf = async (business: BusinessId) => (await s.admin.query("select provider, state from connector where business = $1 order by provider", [business])).rows.map((r) => [r.provider, r.state]);
+const connectorOf = async (business: BusinessId, provider: string) => (await s.admin.query("select id from connector where business = $1 and provider = $2", [business, provider])).rows[0].id as string;
+const movesOf = async (business: BusinessId, provider: string) =>
+	(await s.admin.query("select payload from event where business = $1 and type = 'connector.transitioned' and payload ->> 'provider' = $2 order by at, chain, seq", [business, provider])).rows.map((r) => [r.payload.from, r.payload.to, r.payload.evidence]);
+const doneOf = async (l: L, step: string) => (await s.admin.query("select id from event where type = 'provisioning.step_done' and payload ->> 'plan' = $1 and payload ->> 'step' = $2", [l.id, step])).rows[0].id as string;
+// An event the executor writes, written as office_executor.
+async function executorEvent(l: L, type: string, payload: object): Promise<string> {
+	const id = newId("event");
+	const policy = (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id;
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		await executor.query("select append_event($1, $2, $3, $4, $5, $6)", [id, type, l.entity, l.business, policy, payload]);
+	} finally {
+		await close(executor);
+	}
+	return id;
+}
+
+test("A13: an applied hosting or runner step and a configured partner step write the venture's connector approved, with the step's done event", async () => {
+	const l = await launched(CONNECTED);
+	// launched configured the checkout: Stripe is approved, and the change plans not yet applied wrote nothing.
+	assert.deepEqual(await connectorsOf(l.business), [["stripe", "approved"]]);
+	assert.deepEqual(await movesOf(l.business, "stripe"), [["proposed", "approved", await doneOf(l, "checkout")]]);
+	await applyIt(l, l.changes.app!, T1);
+	// The runner's plan as the board's record would say once applied: advance reads only that record.
+	await s.admin.query("update change_plan set state = 'applied' where id = $1", [l.changes.runner]);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	assert.deepEqual(await connectorsOf(l.business), [["azure-containerapps", "approved"], ["gitlab-runner", "live"], ["stripe", "approved"]]);
+	assert.deepEqual(await movesOf(l.business, "azure-containerapps"), [["proposed", "approved", await doneOf(l, "app")]]);
+	// A runner makes no call of its own, so its step's apply is its test, and it needs no owner bootstrap.
+	const runner = await doneOf(l, "runner");
+	assert.deepEqual(await movesOf(l.business, "gitlab-runner"), [["proposed", "approved", runner], ["approved", "tested", runner], ["tested", "live", runner]]);
+	// Advancing again, or a connector pass with no call, writes nothing more. The domain's applied step names no connector.
+	ok(await l.p.advance({ plan: l.id, at: hoursAfter(T1, 2) }));
+	assert.deepEqual(await l.p.connectors({ at: hoursAfter(T1, 2) }), []);
+	assert.equal((await s.admin.query("select count(*)::int as n from event where business = $1 and type = 'connector.transitioned'", [l.business])).rows[0].n, 5);
+	// A connector the step's kind does not make, or one in the company's own plan, is refused at accept.
+	const wrong = structuredClone(l.plan);
+	step(wrong, "app").connector = "stripe";
+	assert.equal(reason(await l.p.accept({ by: l.role.gm, plan: { ...wrong, id: "wrong-kind" }, at: T1 })), "connector_not_allowed");
+	step(wrong, "app").connector = "github";
+	assert.equal(reason(await l.p.accept({ by: l.role.gm, plan: { ...wrong, id: "unknown-provider" }, at: T1 })), "connector_not_allowed");
+});
+
+test("A13: a connector's first call that landed makes it tested, then live, and a call that did not land moves nothing", async () => {
+	const l = await launched(CONNECTED);
+	await applyIt(l, l.changes.app!, T1);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	const app = await connectorOf(l.business, "azure-containerapps");
+	const stripe = await connectorOf(l.business, "stripe");
+	const preview = (revision: string) => executorEvent(l, "provider.called", { connector: app, app: "digest-app", preview: revision, run: "run-a", operation: "preview", call_sha256: "0".repeat(64) });
+	// A preview whose revision the executor never recorded, and a Stripe call whose request ended with no effect.
+	await preview("digest-app--00000000000a");
+	const request = newId("action_request");
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, l.task, l.worker, createHash("sha256").update(request).digest("hex"), { kind: "checkout.create", business: l.business }]);
+	const call = await executorEvent(l, "provider.called", { action_request: request, connector: stripe, operation: "createCheckoutSession" });
+	await executorEvent(l, "action.executed", { action_request: request, capability: "cap-a", receipt: "rcpt-a", trigger: "no_effect_confirmed" });
+	assert.deepEqual(await l.p.connectors({ at: T1 }), []);
+	// The first preview the executor recorded lands, and so does a request whose execution confirmed its effect.
+	const landed = await preview("digest-app--00000000000b");
+	await executorEvent(l, "release.previewed", { app: "digest-app", commit: "b".repeat(40), image: "registry.example/digest@sha256:" + "1".repeat(64), revision: "digest-app--00000000000b", run: "run-a", at: T1 });
+	await preview("digest-app--00000000000c");
+	const again = newId("action_request");
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [again, l.task, l.worker, createHash("sha256").update(again).digest("hex"), { kind: "checkout.create", business: l.business }]);
+	const effect = await executorEvent(l, "provider.called", { action_request: again, connector: stripe, operation: "createCheckoutSession" });
+	await executorEvent(l, "action.executed", { action_request: again, capability: "cap-b", receipt: "rcpt-b", trigger: "effect_confirmed" });
+	const moved = await l.p.connectors({ at: T1 });
+	assert.deepEqual(moved.map((m) => [m.provider, m.to]).sort(), [["azure-containerapps", "live"], ["stripe", "live"]]);
+	assert.deepEqual((await movesOf(l.business, "azure-containerapps")).slice(1), [["approved", "tested", landed], ["tested", "live", landed]]);
+	assert.deepEqual((await movesOf(l.business, "stripe")).slice(1), [["approved", "tested", effect], ["tested", "live", effect]]);
+	assert.notEqual(effect, call);
+	assert.deepEqual(await l.p.connectors({ at: hoursAfter(T1, 1) }), []);
+	// office_control may move a connector's state and nothing else.
+	await assert.rejects(s.control.query("update connector set provider = 'other' where id = $1", [stripe]), { code: "42501" });
+});
+
+test("B2: the sending step names the business's sender on its own domain, and control writes it with the disclosure it renders", async () => {
+	const l = await launched(CONNECTED);
+	await applyIt(l, l.changes.app!, T1);
+	await applyIt(l, l.changes.dns!, T1);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	const send = async (sender?: { email: string; name: string }, stepId = "sending") => l.p.configured({ plan: l.id, step: stepId, by: await l.ownerOf(l.id, stepId), at: T1, ...(sender ? { sender } : {}) });
+	assert.equal(reason(await send()), "sender_required");
+	assert.equal(reason(await send({ email: "hello@digest-other.example", name: "Digest" })), "sender_domain_not_the_business");
+	assert.equal(reason(await send({ email: "hello@notdigest.example", name: "Digest" })), "sender_domain_not_the_business");
+	assert.equal(reason(await send({ email: "hello@digest.example\r\nBcc: x@other.example", name: "Digest" })), "invalid_sender");
+	assert.equal(reason(await send({ email: "hello@digest.example", name: "Digest\r\nBcc: x@other.example" })), "invalid_sender");
+	assert.equal(reason(await send({ email: "hello@digest.example", name: "" })), "invalid_sender");
+	// Only the sending step takes a sender.
+	assert.equal(reason(await send({ email: "hello@digest.example", name: "Digest" }, "checks")), "step_mismatch");
+	assert.equal((await s.admin.query("select count(*)::int as n from mail_identity where business = $1", [l.business])).rows[0].n, 0);
+	ok(await send({ email: " Hello@Mail.Digest.Example ", name: "Digest support" }));
+	const footer = (await s.admin.query("select business, sender_email, sender_name, disclosure, postal_address from mail_footer where business = $1", [l.business])).rows;
+	assert.deepEqual(footer, [{ business: l.business, sender_email: "hello@mail.digest.example", sender_name: "Digest support", disclosure: "You are talking with an AI agent of Digest, not a person.", postal_address: null }]);
+	assert.equal((await s.admin.query("select set_by from mail_identity where business = $1", [l.business])).rows[0].set_by, l.role.gm);
+	assert.deepEqual((await s.admin.query("select payload -> 'sender' as s from event where id = $1", [await doneOf(l, "sending")])).rows[0].s, { email: "hello@mail.digest.example", name: "Digest support" });
+	assert.deepEqual(await movesOf(l.business, "sendgrid"), [["proposed", "approved", await doneOf(l, "sending")]]);
+	// control may add a sender, never change one.
+	await assert.rejects(s.control.query("update mail_identity set sender_email = 'x@digest.example' where business = $1", [l.business]), { code: "42501" });
 });
 

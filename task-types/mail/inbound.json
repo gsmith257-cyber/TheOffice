@@ -1,0 +1,34 @@
+{
+	"name": "mail.inbound",
+	"role": "gm",
+	"skill": "support",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "fast",
+	"priority": "P0",
+	"budget": { "calls": 30, "tokens": 60000, "usage_bps": 10 },
+	"tools": ["read_message", "query", "request_action", "report"],
+	"input": { "type": "object", "properties": {}, "required": [], "additionalProperties": false },
+	"output": {
+		"kind": "mail.handled",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"lead": { "type": "string", "maxLength": 500, "description": "the message's lead, as read_message names it", "x-data-class": "business_internal", "x-money": false },
+				"requests": {
+					"type": "array",
+					"maxItems": 4,
+					"description": "each action request the answer made: the reply's mail.send, and a refund of the original charge when the customer asked for one",
+					"items": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+				},
+				"summary": { "type": "string", "maxLength": 2000, "description": "what the customer asked and what the answer did, with any request routed to another role", "x-data-class": "customer_personal", "x-money": false }
+			},
+			"required": ["lead", "requests", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "person", "role": "owner" },
+	"eval_set": "mail/inbound.eval.json",
+	"playbook": "mail/inbound.md"
+}

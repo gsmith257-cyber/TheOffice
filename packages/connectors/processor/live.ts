@@ -30,6 +30,7 @@ import type { IsoDate, LineKey } from "../../control/ledger/statement.ts";
 import { close, scratch } from "../../control/treasury/fixture.ts";
 import { FakeStripe } from "./fake.ts";
 import { list, openCheckout } from "./receive.ts";
+import { PARSED } from "./stripe.ts";
 import { stripeTransport } from "./transport.ts";
 import { processorWorld } from "./world.ts";
 
@@ -106,7 +107,7 @@ try {
 	if (stripe) await w.deliver(stripe.pay(4900, "US"));
 	else say("pay it with card 4242 4242 4242 4242 and a US billing address");
 	const sale = await waitFor("charge.succeeded", "type = 'charge.succeeded'");
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, PARSED.disputes!.window_days);
 	say(`sale ${sale.charge} ${sale.amount_cents} cents posted, holdbacks ${JSON.stringify((await w.obligations()).map((o) => [o.kind, o.amount]))}`);
 
 	const req = await w.refundRequest(String(sale.charge), 1000);
@@ -120,7 +121,7 @@ try {
 	if (stripe) await w.deliver(stripe.payout(0));
 	else say("waiting for the test account's automatic payout");
 	const payout = await waitFor("a reconciled payout", "payout is not null");
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, PARSED.disputes!.window_days);
 	// The arrival date as Stripe gave it, read as text, so the machine's time zone never moves it.
 	const day = String(payout.arrival_day) as IsoDate;
 	const arrival = Date.parse(`${day}T00:00:00Z`);

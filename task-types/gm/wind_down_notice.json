@@ -1,0 +1,44 @@
+{
+	"name": "gm.wind_down_notice",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 200, "tokens": 100000, "usage_bps": 20 },
+	"tools": ["query", "request_action", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"customers": {
+				"type": "array",
+				"description": "each customer of the venture with a confirmed contact when the venture moved to winding_down",
+				"items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "x-data-class": "business_internal", "x-money": false }
+			}
+		},
+		"required": ["business", "customers"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "wind_down.notified",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"requests": {
+					"type": "array",
+					"description": "the mail.send request of each customer's notice, in the input's order",
+					"items": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+				},
+				"summary": { "type": "string", "maxLength": 2000, "description": "what the notice says, and any customer it could not reach, with why", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["requests", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "gm/wind_down_notice.eval.json",
+	"playbook": "gm/wind_down_notice.md"
+}

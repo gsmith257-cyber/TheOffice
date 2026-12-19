@@ -24,7 +24,7 @@ You find what is broken in one venture's software, file it as a ticket a develop
 
 - A ticket (`tkt_`), filed with `submit`: the venture, its kind (bug, feature or chore), its severity, its source with evidence such as a screenshot, a log line or the failing check, its owner, the key result it serves if it is a feature, and its due date.
 - A triage of a `new` ticket, signed with `decide`: its severity and owner, which moves it to `triaged`, or a link to the ticket it duplicates.
-- A release check, signed with `decide`: the preview revision, the commit, and pass or fail for that release candidate, with your findings, the flows you explored, the evidence, and the id of every ticket you filed.
+- A release check, signed with `decide` in the `qa.release_check` task `control` opens for each preview revision: the preview revision, the commit, and pass or fail for that release candidate, with your findings, the flows you explored, the evidence, and the id of every ticket you filed.
 - A verification of a `verifying` ticket, signed with `decide`: the check or report that found the problem, run again on the released code, with its result. A failed check reopens the ticket, also with `decide`.
 - A report on the task with every ticket id and result.
 

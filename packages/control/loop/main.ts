@@ -1,11 +1,13 @@
 // Build plan PR-17: control's process. startControl runs G-31's start check before anything else, builds authority with
 // staffing and treasury, runs every cycle in CYCLES whose producer it has on the clock given, starts the watchdog on the
 // operating policy's interval, and serves control's port, where the executor's public host forwards the confirmation and
-// unsubscribe links (lane A). Every time comes from deps.clock: nothing here reads the system clock. A cycle with no
-// producer yet is a finding, listed in what startControl returns and in the startup log, never a silent skip.
+// unsubscribe links (lane A) and a venture's signup form (A1). Every time comes from deps.clock: nothing here reads the
+// system clock. A cycle with no producer yet is a finding, listed in what startControl returns and in the startup log,
+// never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
-//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
+//   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> \
+//   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -15,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
-import type { ConnectorId, LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
+import { type ConnectorId, type LegalEntityId, type MemoryClaimId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
@@ -23,9 +25,11 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { parsePolicy as parseTreasury } from "../../core/treasury/policy.ts";
 import { openTasks } from "../../connectors/m365-mail/store.ts";
 import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
-import { confirmEndpoint } from "../../connectors/sendgrid/contact.ts";
+import { PARSED } from "../../connectors/processor/stripe.ts";
+import { confirmEndpoint, signupEndpoint } from "../../connectors/sendgrid/contact.ts";
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
 import { delivery } from "../delivery/delivery.ts";
+import { openReleaseTasks } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
@@ -33,14 +37,16 @@ import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
+import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
 import { library } from "../library/library.ts";
 import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
+import { closeMonth } from "../tasks/close.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { toolServer } from "../tools/server.ts";
+import { type Preview, toolServer } from "../tools/server.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
@@ -64,7 +70,38 @@ export type ControlEnv = {
 	EXECUTOR_INTERNAL: string;
 	// The ventures' live sites are https://<app>.<SITES_DOMAIN>. Without it the hourly synthetic checks have no producer.
 	SITES_DOMAIN?: string;
+	// The commit this control image was built from, 40 lowercase hex digits, and the image's digest, sha256:<64 hex>,
+	// which the start records as platform.deployed (17's code and deploys). A production start needs both.
+	COMMIT?: string;
+	IMAGE_DIGEST?: string;
 };
+
+// Why the deploy's commit and image digest cannot be recorded: production needs both, a start that gives one needs the
+// other, and each must be well formed.
+function deployRefusals(env: ControlEnv): string[] {
+	const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;
+	const check = (v: string | undefined, shape: RegExp, name: string) => (v === undefined ? (needed ? [`${name}_missing`] : []) : shape.test(v) ? [] : [`${name}_invalid`]);
+	return [...check(env.COMMIT, /^[0-9a-f]{40}$/, "commit"), ...check(env.IMAGE_DIGEST, /^sha256:[0-9a-f]{64}$/, "image_digest")];
+}
+
+// 17's code and deploys: a deploy's first start records platform.deployed with its commit and image digest, once per
+// pair, under the chain heads, so two replicas starting together record it once and a restart records nothing.
+async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string, image_digest: string): Promise<void> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		const seen = await c.query("select from event where entity = $1 and type = 'platform.deployed' and payload ->> 'commit' = $2 and payload ->> 'image_digest' = $3", [entity, commit, image_digest]);
+		if (!seen.rowCount) await c.query("select append_event($1, 'platform.deployed', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3::jsonb)", [newId("event"), entity, JSON.stringify({ commit, image_digest })]);
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+
 // owner: the owner's public key. signing: control's capability signing key. internal: the key the executor's internal
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
 // executor/unsubscribe-key.
@@ -89,6 +126,20 @@ export function bundleDir(dir: string, now: () => Date): BundleStore {
 	return { create: (n, body) => store.create("general", n, body), get: (n) => store.get("general", n), list: (p) => store.list("general", p) };
 }
 
+// G-43's notice receipts (10's intervention and shutdown): the move to winding_down opens the venture GM's
+// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact, due a day after
+// the move. A venture with no GM, or a task the registry refuses, refuses the move. Every process that builds ventures()
+// passes this, so a move opens the task wherever it is made.
+export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): NonNullable<Parameters<typeof ventures>[0]["onWindingDown"]> {
+	return async (c, x) => {
+		const gm = (await c.query("select min(id) as id from role where business = $1 and name = 'gm'", [x.business])).rows[0]?.id;
+		if (!gm) throw new Error(`venture ${x.business} has no GM to send its wind-down notices`);
+		const customers = (await c.query(`select distinct customer collate "C" as customer from customer_contact where business = $1 and state = 'confirmed' order by 1`, [x.business])).rows.map((r) => String(r.customer));
+		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
+		if (!r.ok) throw new Error(`venture ${x.business}'s wind-down notice task was refused: ${r.reason}: ${r.message}`);
+	};
+}
+
 export type ControlDeps = {
 	clock: Clock;
 	ports: ExecutorPorts;
@@ -105,6 +156,9 @@ export type ControlDeps = {
 	// rehearsal's wrapper sets it, so a cycle such as runners.dispatch keeps up with the clock's hour jumps. The entry
 	// never does, and reads no variable for it.
 	cadence?: Readonly<Record<string, { everyMinutes: number; deadlineMinutes: number }>>;
+	// The processor connector manifest's disputes.window_days, which G-14 holds the policy's dispute_days to when the
+	// daily reconcile posts sales and releases holdbacks: the Stripe manifest's unless the rehearsal gives its fake's.
+	disputeDays?: number;
 	log?: (line: string) => void;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
@@ -150,6 +204,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const log = deps.log ?? ((line: string) => console.log(line));
 	const failed = (e: unknown) => log(`control: ${e instanceof Error ? e.message : String(e)}`);
 	const fetchFn = deps.fetchFn ?? fetch;
+	const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;
 	const overridden = Object.keys(deps.cadence ?? {});
 	const unknown = overridden.filter((name) => !cycleNamed(name));
 	if (unknown.length) throw new Error(`cadence override for no such cycle: ${unknown.join(", ")}`);
@@ -173,7 +228,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const staffingPolicy = parseStaffing(OPERATING);
 		const board = parseBoardPolicy(OPERATING.review_board);
 		if (!staffingPolicy.ok || !board.ok) lacking.push("operating_policy_invalid");
+		lacking.push(...deployRefusals(env));
 		if (lacking.length || !treasuryPolicy?.ok || !staffingPolicy.ok || !board.ok) throw new StartRefused(lacking);
+		if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);
 		const r = role as Record<(typeof NEEDED)[number], RoleId> & { research_lead?: RoleId };
 		const company: CompanyRoles = { ceo: r.ceo, owner: r.owner, leads: Object.fromEntries(DEPARTMENTS.flatMap((d) => (role[LEADS[d] as (typeof ROLES)[number]] ? [[d, role[LEADS[d] as (typeof ROLES)[number]]]] : []))) };
 
@@ -191,6 +248,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			tz,
 			caps: { tasks_per_role_per_day: OPERATING.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role },
 			now: () => Date.parse(clock.now()),
+			// The monthly close's acceptance closes its month (packages/control/tasks/close.ts). control's process accepts
+			// no run today, so this waits for the process that does.
+			onAccept: { "controller.monthly_close": closeMonth },
 		});
 		await tasks.sync();
 		const inf = infra({ pool, entity, authority: a, board: board.value, tz });
@@ -213,7 +273,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
 		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
 		// replaces a source, and the four the spec names no record for answer null until the owner decides.
-		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now() });
+		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now(), onWindingDown: windDownNotice(tasks.open) });
 
 		const by = r.controller;
 		const hold = (cls: "treasury" | "audit") => async (at: Instant, db: pg.PoolClient) => {
@@ -244,7 +304,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const proposeClaim = mind?.propose;
 		// QA's release check (decide with a revision) and the GM's launch plan (submit provisioning.plan) reach their owners
 		// through the same route as every other tool call.
-		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview }, provisioning: prov });
+		// A developer's preview of a green commit goes to the executor's deployer. An executor that does not answer is a
+		// refusal the developer's call records, not a call that fails unrecorded.
+		const preview: Preview = (x) => deps.ports.preview(x).catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }));
+		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
@@ -328,8 +391,16 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 
 		const table: Record<string, Producer | null> = {
 			...Object.fromEntries(elsewhere.map((name) => [name, begin(name)])),
-			// The daily reconcile: the day's matched statement lines and the suspense list, from the bank import's matching.
-			"reconcile.daily": (p) => l.run("reconcile.daily", null, p, () => reconciled(pool, entity, Date.parse(p), tz), now),
+			// The daily reconcile: each stored processor event posted once and each holdback due released, as the Controller,
+			// then the day's matched statement lines and the suspense list, from the bank import's matching.
+			"reconcile.daily": (p) =>
+				l.run(
+					"reconcile.daily",
+					null,
+					p,
+					async () => reconciled(pool, { entity, policyVersion: (await policyVersion()) as PolicyVersionId, role: r.controller }, { planned: Date.parse(p), at: now(), tz, offerOf: offerOf(pool), disputeDays }),
+					now,
+				),
 			"treasury.weekly_review": (p, at) => l.review(p, at),
 			"money.invariants": (p, at) => l.moneyCheck(p, at),
 			"improvement.weekly_review": (p, at) => l.reviewImprovements(p, at, (x) => improvement.review(x)),
@@ -392,6 +463,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			else findings.push(`cycle ${c.name}: ${MISSING[c.name] ?? "no producer"}`);
 		}
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
+		if (!env.COMMIT) findings.push("deploy record: COMMIT and IMAGE_DIGEST are unset, so this start records no platform.deployed");
 		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
 
 		// Each cycle run here is live from its first recorded run, or from now.
@@ -453,10 +525,16 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
+			// The launch plan's and each release's tasks, from the records each waits on (16's releases), and each connector a
+			// provisioning step made moved on from its first call that landed (18's connectors).
+			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
+			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
 		}
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
+		let opening: Promise<unknown> | null = null;
+		let moving: Promise<unknown> | null = null;
 		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
 		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
@@ -490,15 +568,19 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
 			}
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if ((!handler && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/signup" && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			const raw = await read(BODY_LIMIT);
 			if (raw === null) return void res.writeHead(413).end();
-			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; task?: unknown; action?: unknown; release?: unknown };
+			const body = JSON.parse(raw) as { method?: unknown; url?: unknown; body?: unknown; task?: unknown; action?: unknown; release?: unknown };
 			let answer: unknown;
 			if (handler) {
 				if (typeof body.method !== "string" || typeof body.url !== "string") return void res.writeHead(400).end();
 				answer = await handler(pool, keys.unsubscribe, { method: body.method, url: body.url }, clock.now());
+			} else if (path === "/signup") {
+				// A venture's signup form, which the executor's public host forwards with the form's body (A1).
+				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
+				answer = await signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }, clock.now());
 			} else if (path === "/releases/recheck") {
 				// G-60 at the switch, for the executor's deployer: the database's release_refusal() of the signed action for its
 				// request (holds, the owner stop and G-60's facts), or null when the release may go.
@@ -560,6 +642,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		PORT: Number(need("PORT")),
 		EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
 		...(e.SITES_DOMAIN ? { SITES_DOMAIN: e.SITES_DOMAIN } : {}),
+		...(e.COMMIT ? { COMMIT: e.COMMIT } : {}),
+		...(e.IMAGE_DIGEST ? { IMAGE_DIGEST: e.IMAGE_DIGEST } : {}),
 	};
 	const keys: ControlKeys = {
 		owner: createPublicKey(readFileSync(need("OWNER_PUBLIC_KEY"), "utf8")),

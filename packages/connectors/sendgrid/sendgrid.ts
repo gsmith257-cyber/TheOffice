@@ -65,10 +65,11 @@ export function parts(body: string): { subject: string; text: string } | null {
 export type Config = {
 	// The approved body by its hash, from `mail_body` (m365-mail/store.ts approvedBody). The digest covers the hash.
 	body: (sha256: string) => Promise<string | null> | string | null;
-	// The business's disclosure and postal address, or null when it has none on file.
-	footer: (business: BusinessId) => Omit<Footer, "unsubscribe_url"> | null;
-	// The business's sender, an address on its authenticated domain, or null when it has none.
-	sender: (business: BusinessId) => { email: string; name: string } | null;
+	// The business's disclosure and postal address, or null when it has none on file, and its sender, an address on its
+	// authenticated domain, or null when it has none. The executor reads all three from the mail_footer view
+	// (m365-mail/store.ts mailIdentity), so each may answer through a Promise.
+	footer: (business: BusinessId) => Promise<Omit<Footer, "unsubscribe_url"> | null> | Omit<Footer, "unsubscribe_url"> | null;
+	sender: (business: BusinessId) => Promise<{ email: string; name: string } | null> | { email: string; name: string } | null;
 	// The https base of the unsubscribe endpoint and of the confirmation endpoint, and the key both links are signed with.
 	unsubscribe: { base: string; key: Buffer };
 	confirm: string;
@@ -89,16 +90,16 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (a?.kind !== "mail.send" || a.thread || !("customer" in a.to)) throw new Disallowed(`${PROVIDER}: only a new message to a customer, under its capability, goes through this connector`);
 		return a as NewMessage;
 	}
-	const footerOf = (a: NewMessage): Footer | null => {
-		const f = cfg.footer(a.business);
-		return f && { ...f, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
-	};
+	// The business's footer with the recipient's unsubscribe link, or null.
+	const linked = (a: NewMessage, f: Omit<Footer, "unsubscribe_url"> | null): Footer | null =>
+		f && { ...f, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
 
 	// Why a send's body may not leave, or null. It judges the request as built, whatever built it: only the keys this
 	// connector sends, each with no key of its own beyond the adapter's, no suppression bypass, the action's one
 	// recipient, exactly the business's sender, a one-line subject, one text/plain part, and the footer with the
-	// unsubscribe link in the text and in both one-click headers (RFC 8058).
-	function problem(body: Readonly<Record<string, unknown>> | null, key: string | null, a: NewMessage): string | null {
+	// unsubscribe link in the text and in both one-click headers (RFC 8058). `from` and `f` are the business's sender and
+	// footer as Config answered them.
+	function problem(body: Readonly<Record<string, unknown>> | null, key: string | null, a: NewMessage, from: { email: string; name: string } | null, f: Footer | null): string | null {
 		const b = (body ?? {}) as Record<string, any>;
 		const settings = b.mail_settings ?? {};
 		const bypass = Object.keys(settings).find((k) => k.toLowerCase().startsWith("bypass_"));
@@ -109,10 +110,9 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (!same(b.tracking_settings, TRACKING_OFF)) return "the send turns tracking on";
 		if (!same(b.personalizations, [{ to: [{ email: a.recipients[0] }], custom_args: { [KEY_ARG]: key } }]))
 			return `the send goes to ${JSON.stringify(b.personalizations)}, not only ${JSON.stringify(a.recipients)}`;
-		if (!same(b.from, cfg.sender(a.business))) return "the send is not from the business's sender";
+		if (!same(b.from, from)) return "the send is not from the business's sender";
 		// The one line parts() takes: a CR or LF in it would start another header.
 		if (typeof b.subject !== "string" || !/^[^\r\n]{1,200}$/.test(b.subject)) return "the subject is not one line of 1 to 200 characters";
-		const f = footerOf(a);
 		if (!f) return "the business has no footer on file";
 		if (!same(b.headers, { "List-Unsubscribe": `<${f.unsubscribe_url}>`, "List-Unsubscribe-Post": ONE_CLICK })) return "the send lacks the one-click unsubscribe headers";
 		const value = b.content?.[0]?.value;
@@ -128,13 +128,13 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 			const a = message(action);
 			const flow = dataFlowProblem(a);
 			if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
-			const from = cfg.sender(a.business);
+			const from = await cfg.sender(a.business);
 			if (!from || !ADDRESS.test(from.email)) throw new Disallowed(`${PROVIDER}: the business has no sender address on file`);
 			const approved = await cfg.body(a.body_sha256);
 			if (approved === null || sha256(approved) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
 			const p = parts(approved);
 			if (!p) throw new Disallowed(`${PROVIDER}: an approved body starts with its subject line, then a blank line`);
-			const f = footerOf(a);
+			const f = linked(a, await cfg.footer(a.business));
 			if (!f) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
 			// A confirmation body's link, signed for this customer and this body, whose hash names the one contact it confirms.
 			const text = p.text.replaceAll(CONFIRM_MARKER, confirmLink(cfg.confirm, cfg.unsubscribe.key, { business: a.business, customer: a.to.customer, sha256: a.body_sha256 }));
@@ -157,10 +157,18 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 				key,
 			};
 		},
-		check(r: Request, action: Action | null): void {
+		// The executor awaits the check. A sender and footer Config answers at once are judged at once, and ones read from
+		// the mail_footer view once both answer.
+		check(r: Request, action: Action | null): void | Promise<void> {
 			if (r.path !== SEND_PATH) return;
-			const why = problem(r.body, r.key, message(action));
-			if (why) throw new Disallowed(`${PROVIDER}: ${why}`);
+			const a = message(action);
+			const judge = (from: { email: string; name: string } | null, f: Omit<Footer, "unsubscribe_url"> | null): void => {
+				const why = problem(r.body, r.key, a, from, linked(a, f));
+				if (why) throw new Disallowed(`${PROVIDER}: ${why}`);
+			};
+			const from = cfg.sender(a.business);
+			const f = cfg.footer(a.business);
+			return from instanceof Promise || f instanceof Promise ? Promise.all([from, f]).then(([x, y]) => judge(x, y)) : judge(from, f);
 		},
 		lookup(key): Call {
 			return { operation: "messages.lookup", params: {}, query: { query: `unique_args['${KEY_ARG}']="${keyOf(key)}"` }, body: null, key: null };

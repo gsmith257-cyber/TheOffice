@@ -1,0 +1,46 @@
+{
+	"name": "gm.launch_tests",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 20, "tokens": 60000, "usage_bps": 10 },
+	"tools": ["query", "submit", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"evidence": {
+				"type": "string",
+				"pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"description": "the newest event that is evidence of a launch-test area not on file when control opened the task",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": ["business", "evidence"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "launch_tests.recorded",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"tested": {
+					"type": "array",
+					"description": "every area on file once the task's launch.tests record is in, as control answered it",
+					"items": { "type": "string", "enum": ["checkout", "refund", "fulfillment", "support"], "x-data-class": "business_internal", "x-money": false }
+				},
+				"summary": { "type": "string", "maxLength": 2000, "description": "the areas this task recorded, and each area still untested with why", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["tested", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "gm/launch_tests.eval.json",
+	"playbook": "gm/launch_tests.md"
+}

@@ -160,6 +160,9 @@ test("G-50: a body without a required part, or not the approved body, is refused
 		assert.equal(w.fake.calls.length, 0, name);
 	}
 	assert.deepEqual(missingParts(`${BODY}\n${FOOTER.disclosure}`, FOOTER), ["disclosure", "postal_address", "unsubscribe_url"]);
+	// A part the database holds as null is lacking, not an error.
+	const none = { ...FOOTER, postal_address: null } as unknown as Footer;
+	assert.deepEqual(missingParts(render(BODY, none), none), ["postal_address"]);
 });
 
 test("G-16: a reply whose send answer was lost is found by its key in Sent Items, and never resent", async () => {

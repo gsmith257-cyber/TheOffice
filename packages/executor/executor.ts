@@ -21,6 +21,7 @@ import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, 
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, type RoleTitle } from "../core/authority/kinds.ts";
+import { STEP_CONNECTORS } from "../core/connector/lifecycle.ts";
 import { disputeWindowProblem, type Environment, liveProblems, type Manifest, NEW_MESSAGE_PROVIDER, NO_EFFECTS_FEED, parseManifest } from "../core/connector/manifest.ts";
 import { type BusinessId, type CapabilityId, type ConnectorId, type DecisionId, type ExternalTransactionId, type LegalEntityId, newId, type ReceiptId, type RoleId } from "../core/ids.ts";
 import type { ActionRequestEvent } from "../core/lifecycle/action-request.ts";
@@ -98,7 +99,17 @@ export type ReceiptResult = {
 
 export type Residue = { left: readonly Call[]; unnamed: number };
 
-type Live = { id: ConnectorId; business: BusinessId; provider: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
+type Live = { id: ConnectorId; business: BusinessId; provider: string; state: string; manifest: Manifest; adapter: Adapter; secrets: Map<string, string> };
+
+// The connector lifecycle (docs/spec/03-domain-model.md#connector-lifecycle): the providers whose venture connector a
+// launch plan's configure step writes `approved`. Until it is live, such a connector serves only its own venture's
+// calls, and only while that venture incubates: those calls are its launch tests, which make it `tested`.
+export const LAUNCH_TEST_PROVIDERS: readonly string[] = Object.entries(STEP_CONNECTORS)
+	.filter(([, r]) => r.step === "configure")
+	.map(([p]) => p);
+// Whether the executor may call through connector `c` of business `b` now: c is live, or it is a launch plan's partner
+// connector in approved or tested and its venture is still incubating. Every other call needs a live connector.
+export const SERVES = `(c.state = 'live' or (c.state in ('approved', 'tested') and b.state = 'incubating' and c.provider in (${LAUNCH_TEST_PROVIDERS.map((p) => `'${p}'`).join(", ")})))`;
 
 class Refused extends Error {
 	readonly result: Result & { ok: false };
@@ -140,13 +151,14 @@ export function executor(cfg: Config) {
 	const live = new Map<ConnectorId, Live>();
 	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
 
-	// G-24: load only live connectors whose manifest is valid and may be live here, with credentials for this
-	// environment (G-26). The rest are refused, each with its reasons.
+	// G-24: load only the connectors the executor may call through (SERVES) whose manifest is valid and may be live here,
+	// with credentials for this environment (G-26). The rest are refused, each with its reasons. The new set replaces the
+	// old one at once, so a call during a load sees one or the other.
 	async function load(): Promise<{ loaded: ConnectorId[]; refused: { connector: ConnectorId; problems: string[] }[] }> {
-		const sql = "select c.id, c.business, c.provider from connector c join business b on b.id = c.business where b.entity = $1 and c.state = 'live' and c.provider <> all($2) order by c.id";
+		const sql = `select c.id, c.business, c.provider, c.state from connector c join business b on b.id = c.business where b.entity = $1 and ${SERVES} and c.provider <> all($2) order by c.id`;
 		const rows = (await pool.query(sql, [entity, Object.keys(NOT_LOADED)])).rows;
 		const refused: { connector: ConnectorId; problems: string[] }[] = [];
-		live.clear();
+		const next = new Map<ConnectorId, Live>();
 		for (const r of rows) {
 			const id = r.id as ConnectorId;
 			const adapter = cfg.adapters.get(String(r.provider));
@@ -164,9 +176,22 @@ export function executor(cfg: Config) {
 					else secrets.set(ref, c.secret);
 				}
 			if (problems.length || !parsed.ok || !adapter) refused.push({ connector: id, problems });
-			else live.set(id, { id, business: r.business as BusinessId, provider: String(r.provider), manifest: parsed.value, adapter, secrets });
+			else next.set(id, { id, business: r.business as BusinessId, provider: String(r.provider), state: String(r.state), manifest: parsed.value, adapter, secrets });
 		}
+		live.clear();
+		for (const [id, c] of next) live.set(id, c);
 		return { loaded: [...live.keys()], refused };
+	}
+
+	// The connector a call goes through, loading the connectors again once when none is loaded, since control writes a
+	// venture's connector rows while the executor runs. A connector loaded before it was live serves the call only while
+	// SERVES still holds, read now: its venture still incubates.
+	async function serving(find: () => Live | undefined): Promise<Live> {
+		const conn = find() ?? (await load(), find());
+		if (!conn) return refuse("no_connector");
+		if (conn.state === "live") return conn;
+		const now = (await pool.query(`select ${SERVES} as serves from connector c join business b on b.id = c.business where c.id = $1`, [conn.id])).rows[0];
+		return now?.serves === true ? conn : refuse("no_connector");
 	}
 
 	// The connector an action runs through: the one it names, for a purchase the business's live connector for the
@@ -278,10 +303,10 @@ export function executor(cfg: Config) {
 
 	// The request a call sends, with the credential from memory, after the adapter's own check of it for the action it
 	// runs for (null for a call no capability covers).
-	function request(conn: Live, call: Call, action: Action | null): Request {
+	async function request(conn: Live, call: Call, action: Action | null): Promise<Request> {
 		const ref = conn.manifest.auth.secrets[0];
 		const req = requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
-		conn.adapter.check?.(req, action);
+		await conn.adapter.check?.(req, action);
 		return req;
 	}
 
@@ -405,13 +430,12 @@ export function executor(cfg: Config) {
 	// tickets, so that refusal, in this transaction, is its read of the hold: it rolls back to before the row and
 	// answers blocked with checkout_held through blockedBy(), with every other blocker in force.
 	async function recordCall(id: ConnectorId, c: Call): Promise<Request> {
-		const conn = live.get(id);
-		if (!conn) return refuse("no_connector");
+		const conn = await serving(() => live.get(id));
 		const op = conn.manifest.operations[c.operation];
 		const effect = op?.effect ?? "write";
 		if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
 		const checkout = op?.checkout === true;
-		const req = request(conn, c, null);
+		const req = await request(conn, c, null);
 		await tx(async (db) => {
 			// A checkout row also keeps its call's key in plain, such as Stripe's `checkout/<order>`, so the audit job can
 			// explain a charge whose feed names the order by the checkout that opened it.
@@ -531,15 +555,14 @@ export function executor(cfg: Config) {
 		if (canonical(row.payload) !== canonical(p)) return refuse("payload_mismatch");
 		const a = row.action as Action;
 		if (digestOf(a) !== p.digest || row.digest !== p.digest || a.kind !== p.kind || a.entity !== p.entity || a.business !== p.business) return refuse("digest_mismatch");
-		const conn = connectorFor(a);
-		if (!conn) return refuse("no_connector");
+		const conn = await serving(() => connectorFor(a));
 		if (row.claimed_at !== null) return refuse("already_claimed");
 		if (row.state !== "ready") return refuse("not_ready");
 		const running = { p, a, conn };
 		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const bound = conn.manifest.retry.max_landing_seconds * 1000;
 		let call = await conn.adapter.write(a, p.idempotency_key);
-		let req = request(conn, call, a);
+		let req = await request(conn, call, a);
 		let callId: string | null = await called(running, call, req, true);
 		// The write's first call, and what the making call left as this process saw its answer: the id it named, or
 		// `unnamed` when it named none.
@@ -575,7 +598,7 @@ export function executor(cfg: Config) {
 			let next: Call | null;
 			try {
 				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
-				if (next) req = request(conn, next, a);
+				if (next) req = await request(conn, next, a);
 			} catch (e) {
 				if (e instanceof Disallowed) return none("prepared");
 				throw e;
@@ -626,7 +649,7 @@ export function executor(cfg: Config) {
 			unnamed = seen ? seen.unnamed : made ? 0 : 1;
 		}
 		const once = async (call: Call, removes = false): Promise<{ answer: unknown } | null> => {
-			const req = request(run.conn, call, run.a);
+			const req = await request(run.conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);
@@ -696,7 +719,7 @@ export function executor(cfg: Config) {
 			return { state: "applied", receipt: (await final({ answer: "effect", trigger: ambiguous ? "effect_found" : "effect_confirmed", ...named })).receipt, writes, ...named };
 		};
 		const one = async (call: Step): Promise<unknown> => {
-			const req = request(conn, call, a);
+			const req = await request(conn, call, a);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
@@ -752,7 +775,7 @@ export function executor(cfg: Config) {
 		let unanswered = 0;
 		for (;;) {
 			const call = conn.adapter.lookup(p.idempotency_key, run.a);
-			const req = request(conn, call, run.a);
+			const req = await request(conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);
