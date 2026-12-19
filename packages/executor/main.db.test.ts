@@ -696,7 +696,10 @@ test("A14: control's /execute port runs an approved gitlab.create_project in GIT
 	const a: ActionOf<"gitlab.create_project"> = { kind: "gitlab.create_project", entity: ent, business, expires_at: in1d(), project: business.toLowerCase(), exceptions: ["left-pad@1.3.0"] };
 	const { request, signed } = await approved(a);
 	const kept: [string, string][] = [];
-	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async (b, t) => void kept.push([b, t]) });
+	const x = await startExecutor(
+		{ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id },
+		{ clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async (b, t) => void kept.push([b, t]), runnerTokenHeld: async (b) => kept.some(([x]) => x === b) },
+	);
 	const bare = await startExecutor(envOf(ent, path), { clock: wall, transports: { "gitlab.office.internal": gl } });
 	try {
 		await assert.rejects(executorPorts(bare.internal, async () => "internal-key-a").execute(signed), /GITLAB_VENTURES_GROUP is unset/);
@@ -712,6 +715,10 @@ test("A14: control's /execute port runs an approved gitlab.create_project in GIT
 		const sent = gl.received.length;
 		assert.deepEqual(await port.execute(signed), { ok: false, reason: "already_claimed" });
 		assert.equal(gl.received.length, sent);
+		// L49: a second approved request converges on the same project, and the keeper's token stands for its runner.
+		const again = await approved(a);
+		assert.deepEqual(await port.execute(again.signed), { ok: true, project: made.project, runner: null });
+		assert.deepEqual([gl.projects.size, gl.runners.length, kept.length], [1, 1, 1]);
 	} finally {
 		await Promise.all([x.stop(), bare.stop()]);
 	}

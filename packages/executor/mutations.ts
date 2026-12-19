@@ -131,6 +131,9 @@ const LIBRARY_PUBLISHED = "B3: control's /library/publish port runs an approved 
 const DEPLOY = "packages/executor/deploy/deploy.ts";
 const VENTURE_APP = "A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written";
 const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
+const PROJECT_CUT = "L49: a create cut off by GitLab's 503 on its runner after its project was made ends failed with its receipt, and a second approved request converges on that project with one runner";
+const PROJECT_KEPT = "L49: a create cut off after its runner's token was kept makes no second runner under a new approval, and updates the CI it had installed";
+const PROJECT_OUTSIDE = "L49: a project at the business's path that no earlier request asked GitLab for is never reused: the create is refused, and the request ends failed";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -264,6 +267,12 @@ const all: Mutation[] = [
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
 	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") return', 'if (kind !== "deploy.release") return', "maindb", PROJECT_EXECUTED),
 	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
+	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const found = asked ? (", "const found = false ? (", "projectdb", PROJECT_CUT),
+	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = asked ? (", "const found = true ? (", "projectdb", PROJECT_OUTSIDE),
+	m("L49: a project counts as asked for by a claim of another business", PROJECT, "q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1) as asked`", "q.action ->> 'kind' = 'gitlab.create_project' and $1::text is not null) as asked`", "projectdb", PROJECT_OUTSIDE),
+	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
+	m("L49: the executor hands its project maker no keeper read", MAIN, "held: deps.runnerTokenHeld,", "held: undefined,", "maindb", PROJECT_EXECUTED),
 	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),

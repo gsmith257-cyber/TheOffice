@@ -3,7 +3,9 @@
 // then the CI template with exactly the license exceptions the action's digest covers (deploy/ci.ts installCi). Every
 // call is recorded and claimed as claim.ts says: its provider.called row names the action request and commits before
 // the call (G-70), the first claims the capability's nonce, so a replay sends nothing, and an owner stop over the
-// business or the kind refuses every row.
+// business or the kind refuses every row. A run cut off after its claim records a receipt that ends the request
+// failed, and the run under a new approval converges on what it left: the same project, one runner (L49,
+// docs/spec/18-venture-infrastructure.md#the-internal-gitlab).
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import type { Action, ActionOf } from "../../core/authority/action.ts";
@@ -12,14 +14,16 @@ import { digestOf } from "../../core/authority/digest.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
-import { type Call, type Request, requestDigest } from "../connector.ts";
+import { type Call, errorStatus, type Request, requestDigest } from "../connector.ts";
 import { installCi } from "../deploy/ci.ts";
 import { capabilityCalls, type ClaimRefusal, Unclaimed } from "./claim.ts";
 import { runnerJob } from "./runners.ts";
 import type { Send } from "./send.ts";
 
-export type ProjectRefusal = "bad_capability" | "not_this_action" | "wrong_project" | "no_token_store" | ClaimRefusal;
-export type ProjectMade = { ok: true; project: number; runner: number } | { ok: false; reason: ProjectRefusal; detail?: string };
+// `failed`: the run claimed its capability and was cut off, and its receipt records that, so the request ends failed.
+export type ProjectRefusal = "bad_capability" | "not_this_action" | "wrong_project" | "no_token_store" | "failed" | ClaimRefusal;
+// runner: the runner this run made, or null when the keeper already held the business's runner token.
+export type ProjectMade = { ok: true; project: number; runner: number | null } | { ok: false; reason: ProjectRefusal; detail?: string };
 type CreateProject = ActionOf<"gitlab.create_project">;
 
 export function projectMaker(cfg: {
@@ -36,9 +40,42 @@ export function projectMaker(cfg: {
 	allowed: readonly string[];
 	// Keeps a new runner's token for its business. Without one, nothing is created.
 	keep: ((business: BusinessId, token: string) => Promise<void>) | null;
+	// Whether the keeper holds a runner token for the business. A keeper that cannot say holds none, so a run makes the
+	// runner as a first run does.
+	held?: ((business: BusinessId) => Promise<boolean>) | undefined;
 }) {
 	const iso = () => new Date(cfg.now()).toISOString() as Instant;
 	const run = capabilityCalls(cfg);
+
+	// Whether an earlier request of the business has a projects.create call row: only then can a project at its path be
+	// one the office made (L49). The executor's role reads no provider.called row, so this reads the claims: a run's first
+	// call claims its capability, and a business's first claimed run starts with projects.create, so an earlier claimed
+	// gitlab.create_project of the business is exactly an earlier projects.create row.
+	const askedBefore = async (business: BusinessId, request: string): Promise<boolean> =>
+		(
+			await cfg.pool.query(
+				`select exists (select from capability k join action_request q on q.id = k.action_request
+				where k.claimed_at is not null and q.id <> $2 and q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1) as asked`,
+				[business, request],
+			)
+		).rows[0].asked === true;
+
+	// The run's writes, converging on what an earlier run of the business left (L49): it reads the project at the
+	// business's path before it makes one when an earlier request asked for it, makes a runner only when the keeper holds
+	// no token, and installs the CI template and its variables over whatever is there.
+	async function converge(send: Send, a: CreateProject, request: string, keep: (business: BusinessId, token: string) => Promise<void>, left: { project: number | null; runner: number | null }) {
+		const asked = await askedBefore(a.business, request);
+		const found = asked ? ((await send(calls.project(a.business)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))) as { id: number } | null) : null;
+		const project = found ?? ((await send(calls.createProject(a.business, cfg.namespace))) as { id: number });
+		left.project = project.id;
+		if (!(await cfg.held?.(a.business))) {
+			const runner = (await send(calls.projectRunner(project.id, runnerJob(a.business)))) as { id: number; token: string };
+			left.runner = runner.id;
+			await keep(a.business, runner.token);
+		}
+		await installCi(send, a.business, cfg.allowed, a.exceptions);
+		return { project: project.id, runner: left.runner, reused: found !== null };
+	}
 
 	return async function create(signed: SignedCapability, a: CreateProject): Promise<ProjectMade> {
 		const v = verifyCapability(signed, cfg.controlKey, iso());
@@ -53,18 +90,25 @@ export function projectMaker(cfg: {
 			await run.called({ kind: "gitlab.create_project", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });
 			claim = null;
 		}, a);
-		let project: { id: number };
+		const left = { project: null as number | null, runner: null as number | null };
+		let made: Awaited<ReturnType<typeof converge>>;
 		try {
-			project = (await send(calls.createProject(a.business, cfg.namespace))) as { id: number };
+			made = await converge(send, a, request, keep, left);
 		} catch (e) {
-			if (e instanceof Unclaimed) return { ok: false, reason: e.reason };
-			throw e;
+			// Refused at its claim: the capability is not this run's, so the run records nothing.
+			if (claim !== null) {
+				if (e instanceof Unclaimed) return { ok: false, reason: e.reason };
+				throw e;
+			}
+			// Cut off after its claim, by an error answer, a lost one or a stop: the receipt ends the request failed, naming what
+			// the run left, and a new approval converges on it (L49).
+			const status = errorStatus(e);
+			const stop = e instanceof Unclaimed ? e.reason : null;
+			await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project", answer: stop ?? (status ? "refused" : "no_response"), ...(status ? { status } : {}), effect: null, trigger: "no_effect_confirmed", left } });
+			return { ok: false, reason: "failed", detail: e instanceof Error ? e.message : String(e) };
 		}
-		const runner = (await send(calls.projectRunner(project.id, runnerJob(a.business)))) as { id: number; token: string };
-		await keep(a.business, runner.token);
-		await installCi(send, a.business, cfg.allowed, a.exceptions);
-		await run.executed({ business: a.business, request, capability, result: { operation: "projects.create", answer: "effect", effect: null, trigger: "effect_confirmed", project: project.id, runner: runner.id, exceptions: [...a.exceptions] } });
-		return { ok: true, project: project.id, runner: runner.id };
+		await run.executed({ business: a.business, request, capability, result: { operation: "projects.create", answer: "effect", effect: null, trigger: "effect_confirmed", project: made.project, runner: made.runner, reused: made.reused, exceptions: [...a.exceptions] } });
+		return { ok: true, project: made.project, runner: made.runner };
 	};
 }
 export type ProjectMaker = ReturnType<typeof projectMaker>;

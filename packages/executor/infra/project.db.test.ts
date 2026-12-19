@@ -12,7 +12,8 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { close, type Scratch, scratch, vectors } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
-import { gitlab } from "../../connectors/gitlab/gitlab.ts";
+import { GitLabError, gitlab } from "../../connectors/gitlab/gitlab.ts";
+import type { Request } from "../connector.ts";
 import { TEMPLATE } from "../deploy/ci.ts";
 import { projectMaker } from "./project.ts";
 import { headReads } from "./runners.ts";
@@ -54,15 +55,29 @@ async function world(keep: boolean = true) {
 	const fake = new FakeGitLab({ automationToken: TOKEN });
 	const adapter = gitlab({ now: Date.now });
 	const kept: [BusinessId, string][] = [];
+	// GitLab's 503 for the next `n` requests to a route, keyed "METHOD path", as an instance under load answers them.
+	const outage = new Map<string, number>();
+	const transport = {
+		send: async (r: Request) => {
+			const k = `${r.method} ${r.path}`;
+			const n = outage.get(k) ?? 0;
+			if (n > 0) {
+				outage.set(k, n - 1);
+				throw new GitLabError(503, "503 Service Unavailable");
+			}
+			return fake.send(r);
+		},
+	};
 	const create = projectMaker({
 		pool: execPool,
 		entity,
 		controlKey: signing.publicKey,
 		now: Date.now,
 		namespace: fake.group.id,
-		gitlab: (record, action) => direct(adapter.parsed, fake, { credential: () => TOKEN, stopped: () => false, check: (r) => adapter.check?.(r, action), record }),
+		gitlab: (record, action) => direct(adapter.parsed, transport, { credential: () => TOKEN, stopped: () => false, check: (r) => adapter.check?.(r, action), record }),
 		allowed: ALLOWED,
 		keep: keep ? async (b, t) => void kept.push([b, t]) : null,
+		held: async (b) => kept.some(([x]) => x === b),
 	});
 	const action = (over: Partial<CreateProject> = {}): CreateProject => ({ kind: "gitlab.create_project", entity, business, expires_at: iso(Date.now() + 86_400_000), project: business.toLowerCase(), exceptions: ["left-pad@1.3.0", "is-odd@3.0.1"], ...over });
 	// control's ready request and its capability, signed over the action's digest.
@@ -78,7 +93,7 @@ async function world(keep: boolean = true) {
 	}
 	const rows = async (request: string) => (await s.admin.query("select type, payload from event where payload ->> 'action_request' = $1 order by chain, seq", [request])).rows as { type: string; payload: Record<string, unknown> }[];
 	const claimed = async (capability: string) => (await s.admin.query("select claimed_at is not null as claimed from capability where id = $1", [capability])).rows[0].claimed;
-	return { business, fake, kept, create, action, approved, rows, claimed };
+	return { business, fake, kept, outage, create, action, approved, rows, claimed };
 }
 
 test("A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions", async () => {
@@ -141,11 +156,9 @@ test("L45: the dispatch minute reads the heads of the ventures whose gitlab.crea
 	f.fake.reachable = () => answered++ < 1;
 	const fa = f.action();
 	const fx = await f.approved(fa);
-	await assert.rejects(f.create(fx.signed, fa), /does not answer/);
+	// Its receipt records no effect, as a run cut off after its claim records it (L49).
+	assert.deepEqual(await f.create(fx.signed, fa), { ok: false, reason: "failed", detail: "gitlab: the VM does not answer" });
 	assert.equal(await f.claimed(fx.capability), true);
-	assert.deepEqual([await heads(f.business), read], [none, []]);
-	// Nor did one whose receipt records no effect, as a run refused after its claim records it.
-	await s.admin.query("insert into receipt (id, action_request, capability, result) values ($1, $2, $3, $4)", [newId("receipt"), fx.request, fx.capability, { operation: "projects.create", answer: "refused", effect: null, trigger: "no_effect_confirmed" }]);
 	assert.deepEqual([await heads(f.business), read], [none, []]);
 	// control never moves the request past ready here: the executor's own effect_confirmed record is what it reads.
 	const a = w.action();
@@ -153,4 +166,79 @@ test("L45: the dispatch minute reads the heads of the ventures whose gitlab.crea
 	assert.ok((await w.create(signed, a)).ok);
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [request])).rows[0].state, "ready");
 	assert.deepEqual([await heads(w.business), read], [{ read: [{ business: w.business, commit: "a".repeat(40) }], unread: [] }, [w.business]]);
+});
+
+const receipts = async (request: string) => (await s.admin.query("select result from receipt where action_request = $1 order by recorded_at, id", [request])).rows.map((r) => r.result as Record<string, unknown>);
+const operations = (ev: { type: string; payload: Record<string, unknown> }[]) => ev.filter((e) => e.type === "provider.called").map((e) => e.payload.operation);
+
+test("L49: a create cut off by GitLab's 503 on its runner after its project was made ends failed with its receipt, and a second approved request converges on that project with one runner", async () => {
+	const w = await world();
+	const a = w.action();
+	const first = await w.approved(a);
+	w.outage.set("POST /api/v4/user/runners", 1);
+	assert.deepEqual(await w.create(first.signed, a), { ok: false, reason: "failed", detail: "gitlab: 503 503 Service Unavailable" });
+	const [project] = [...w.fake.projects.values()];
+	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
+	// The request ends with an outcome: a receipt naming what the run left, and action.executed, which control's tick
+	// applies (L46).
+	const ev = await w.rows(first.request);
+	assert.deepEqual(operations(ev), ["projects.create", "runners.create"]);
+	assert.deepEqual([ev.at(-1)?.type, ev.at(-1)?.payload.trigger], ["action.executed", "no_effect_confirmed"]);
+	assert.deepEqual(
+		(await receipts(first.request)).map((r) => [r.trigger, r.answer, r.status, r.left]),
+		[["no_effect_confirmed", "refused", 503, { project: project?.id, runner: null }]],
+	);
+	// G-70: a replay of the same capability is still refused at its claim and sends nothing.
+	const sent = w.fake.received.length;
+	assert.deepEqual(await w.create(first.signed, a), { ok: false, reason: "already_claimed" });
+	assert.equal(w.fake.received.length, sent);
+	// Under a new approval the run reads the project first, reuses it, makes the runner the keeper lacks, and installs CI.
+	const second = await w.approved(a);
+	const made = await w.create(second.signed, a);
+	assert.deepEqual(made, { ok: true, project: project?.id, runner: w.fake.runners[0]?.id });
+	assert.deepEqual([w.fake.projects.size, w.fake.runners.map((r) => [r.projects, r.locked]), w.kept], [1, [[[project?.id], true]], [[w.business, w.fake.runners[0]?.token]]]);
+	assert.equal(project?.branches.get("main")?.[".gitlab-ci.yml"], TEMPLATE);
+	assert.equal(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS"), JSON.stringify(["is-odd@3.0.1", "left-pad@1.3.0"]));
+	assert.equal(project?.variables?.get("OFFICE_LICENSES_ALLOWED"), ALLOWED.join(","));
+	const ev2 = await w.rows(second.request);
+	assert.deepEqual(operations(ev2).slice(0, 2), ["projects.get", "runners.create"]);
+	assert.ok(!operations(ev2).includes("projects.create"), "no second project is asked for");
+	assert.deepEqual([ev2[0]?.payload.capability, ev2.at(-1)?.type, ev2.at(-1)?.payload.trigger], [second.signed.payload.capability, "action.executed", "effect_confirmed"]);
+	assert.deepEqual((await receipts(second.request)).map((r) => [r.project, r.runner, r.reused]), [[project?.id, w.fake.runners[0]?.id, true]]);
+});
+
+test("L49: a create cut off after its runner's token was kept makes no second runner under a new approval, and updates the CI it had installed", async () => {
+	const w = await world();
+	const a = w.action();
+	const first = await w.approved(a);
+	// GitLab refuses the CI's license variable once, after the project, the runner and the template.
+	w.outage.set(`POST /api/v4/projects/${encodeURIComponent(`ventures/${w.business.toLowerCase()}`)}/variables`, 1);
+	assert.equal((await w.create(first.signed, a)).ok, false);
+	const [project] = [...w.fake.projects.values()];
+	assert.deepEqual((await receipts(first.request)).map((r) => [r.trigger, r.left]), [["no_effect_confirmed", { project: project?.id, runner: w.fake.runners[0]?.id }]]);
+	const second = await w.approved(a);
+	assert.deepEqual(await w.create(second.signed, a), { ok: true, project: project?.id, runner: null });
+	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 1, 1]);
+	assert.ok(!operations(await w.rows(second.request)).includes("runners.create"), "the keeper's token stands for the runner");
+	assert.equal(project?.branches.get("main")?.[".gitlab-ci.yml"], TEMPLATE);
+	assert.equal(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS"), JSON.stringify(["is-odd@3.0.1", "left-pad@1.3.0"]));
+	assert.equal(project?.variables?.get("OFFICE_LICENSES_ALLOWED"), ALLOWED.join(","));
+});
+
+test("L49: a project at the business's path that no earlier request asked GitLab for is never reused: the create is refused, and the request ends failed", async () => {
+	// Another venture's project was made through its own request, which names no project of this business.
+	const other = await world();
+	const oa = other.action();
+	assert.ok((await other.create((await other.approved(oa)).signed, oa)).ok);
+	const w = await world();
+	const a = w.action();
+	// Someone made the path outside the office: no request of the business has a projects.create row.
+	const path = w.business.toLowerCase();
+	await w.fake.api(TOKEN, "POST", "/api/v4/projects", {}, { name: path, path, namespace_id: w.fake.group.id, visibility: "private" });
+	const { request, signed } = await w.approved(a);
+	const out = await w.create(signed, a);
+	assert.deepEqual([out.ok, !out.ok && out.reason], [false, "failed"]);
+	assert.deepEqual(operations(await w.rows(request)), ["projects.create"]);
+	assert.deepEqual((await receipts(request)).map((r) => [r.trigger, r.status, r.left]), [["no_effect_confirmed", 400, { project: null, runner: null }]]);
+	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
 });
