@@ -42,11 +42,10 @@ type Row = { connector: string; id: string; business: BusinessId; type: string; 
 
 // The entity's policy in force. `disputeDays` is the processor connector manifest's disputes.window_days, which the
 // caller passes from the connector it runs (the rehearsal's fake keeps 7).
-async function policyOf(db: Db, entity: string, disputeDays: number | undefined): Promise<Policy> {
+async function policyOf(db: Db, entity: string, disputeDays: number): Promise<Policy> {
 	const r = await db.query("select id, document from policy_version where entity = $1 order by version desc limit 1", [entity]);
 	const p = parsePolicy(r.rows[0]?.document);
 	if (!p.ok) throw new Error(`entity ${entity} has no valid policy: ${p.errors.join("; ")}`);
-	if (disputeDays === undefined) return p.value;
 	// G-14: no holdback opens under a policy that would release a dispute holdback inside the processor's window.
 	const short = disputeWindowProblem(p.value.holdbacks.dispute_days, { provider: PARSED.provider, disputes: PARSED.disputes && { ...PARSED.disputes, window_days: disputeDays } });
 	if (short) throw new Error(`entity ${entity}'s policy: ${short}`);
@@ -182,9 +181,9 @@ export async function postProcessorEvents(db: Db, ctx: Ctx, offerOf: OfferOf, di
 }
 
 // Release every holdback due by `at`, each in its own transaction. A refund holdback's release opens the sale's
-// dispute holdback, so the two never stack. A second run releases nothing. Given `disputeDays`, it checks G-14 as
-// postProcessorEvents does before it opens any dispute holdback.
-export async function releaseHoldbacks(db: Db, ctx: Ctx, at: Instant, offerOf: OfferOf, disputeDays?: number): Promise<{ released: number }> {
+// dispute holdback, so the two never stack. A second run releases nothing. It checks G-14 against `disputeDays` as
+// postProcessorEvents does, before it releases anything.
+export async function releaseHoldbacks(db: Db, ctx: Ctx, at: Instant, offerOf: OfferOf, disputeDays: number): Promise<{ released: number }> {
 	const p = await policyOf(db, ctx.entity, disputeDays);
 	const due = await db.query<{ obligation: string; connector: string; sale: string; kind: "refund" | "dispute" }>(
 		`select h.obligation, h.connector, h.sale, h.kind from holdback h join obligation o on o.id = h.obligation

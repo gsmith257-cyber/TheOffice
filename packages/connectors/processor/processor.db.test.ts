@@ -176,9 +176,9 @@ test("Unit: a sale opens a refund holdback at refund_window_share_bps, then a di
 	const held = async () => [...(await w.t.snapshot(T0)).state.obligations.values()].reduce((x, y) => x + y, 0);
 	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.amount, o.releases_at.toISOString(), o.closed_at]), [["refund", refundHold, refundCloses, null]]);
 	assert.equal(await held(), refundHold);
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(Date.parse(refundCloses) - 1000), offerOf), { released: 0 }, "nothing releases a second early");
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf), { released: 1 });
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf), { released: 0 });
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(Date.parse(refundCloses) - 1000), offerOf, WINDOW), { released: 0 }, "nothing releases a second early");
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, WINDOW), { released: 1 });
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, WINDOW), { released: 0 });
 	// The dispute window runs dispute_days from the sale; it opens when the refund window closes, so the two never stack.
 	const dispute = iso(SALE_AT + launch.holdbacks.dispute_days * DAY);
 	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.amount, o.releases_at.toISOString(), o.closed_at?.toISOString() ?? null]), [
@@ -186,7 +186,7 @@ test("Unit: a sale opens a refund holdback at refund_window_share_bps, then a di
 		["dispute", disputeHold, dispute, null],
 	]);
 	assert.equal(await held(), disputeHold);
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, dispute, offerOf), { released: 1 });
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, dispute, offerOf, WINDOW), { released: 1 });
 	assert.equal(await held(), 0);
 });
 
@@ -1824,7 +1824,7 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, the dispute hol
 	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	// A refunded payment can still be disputed, and Stripe keeps its dispute fee (05-treasury, receipts and holdbacks).
 	assert.equal(await held(w), 3900 + FEE, "the fully refunded sale holds the dispute fee from its refund on, the other what it has left");
-	await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf);
+	await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, WINDOW);
 	// 10% of the 3,900 cents left plus the fee, and the fee for the sale refunded in full.
 	assert.equal(await held(w), 390 + FEE + FEE);
 	// A refund posted before its sale sizes the sale's holdback when the sale posts.
@@ -1856,7 +1856,7 @@ test("Holdback: a delivery after payment moves each dispute holdback's release t
 	const w = await world();
 	await w.deliver(w.fake.pay(4900));
 	await postProcessorEvents(w.db, w.ctx, deliveredOf, WINDOW);
-	await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), deliveredOf);
+	await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), deliveredOf, WINDOW);
 	assert.deepEqual(await disputes(w), [releases]);
 	// The dispute fee a sale refunded in full holds from its refund on.
 	const u = await world();
@@ -2038,10 +2038,14 @@ test("A2, B1: a sale stores the offer, the customer and a keyed payer its checko
 	assert.doesNotMatch(stored, /example\.com/i, "no billing email is stored");
 });
 
-test("G-14: postProcessorEvents holds the policy's dispute_days to the connector's window it is given", async () => {
+test("G-14: postProcessorEvents and releaseHoldbacks hold the policy's dispute_days to the connector's window they are given", async () => {
 	const w = await world();
 	await w.deliver(w.fake.pay(4900));
 	await assert.rejects(postProcessorEvents(w.db, w.ctx, offerOf, launch.holdbacks.dispute_days + 1), /shorter than/);
 	assert.deepEqual(await w.obligations(), [], "no holdback opens");
 	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, launch.holdbacks.dispute_days), { posted: 1 });
+	const refundCloses = iso(SALE_AT + REFUND_WINDOW_DAYS * DAY);
+	await assert.rejects(releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, launch.holdbacks.dispute_days + 1), /shorter than/);
+	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.closed_at]), [["refund", null]], "nothing releases and no dispute holdback opens");
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, launch.holdbacks.dispute_days), { released: 1 });
 });
