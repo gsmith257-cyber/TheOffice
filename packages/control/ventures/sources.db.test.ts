@@ -186,3 +186,16 @@ test("G-43 and G-18: each source answers a count from its own business's records
 	assert.deepEqual(await ventures({ pool: s.control, policy }).move(a.close), { ok: false, reason: "live_campaign" });
 	assert.deepEqual(await ventures({ pool: s.control, policy }).move(b.close), { ok: true, from: "winding_down", to: "commercially_closed" });
 });
+
+test("L68: an approved, unsent contact confirmation is no campaign, so it does not block commercially_closed, and an approved, unsent campaign still does", async () => {
+	const a = await winding();
+	const b = await winding();
+	// The confirmation's mail.send names no thread and no sale, as Compliance's compliance.contact_confirmation run
+	// requests it (L65), so only its task type tells it from a campaign.
+	const confirmation = await taskOf(a.business, "compliance.contact_confirmation", a.close.by);
+	await mailSend(confirmation, a.close.by, { business: a.business, customer: "cus_c", state: "approved" });
+	const work = await taskOf(b.business, "gm.daily_review", b.close.by);
+	await mailSend(work, b.close.by, { business: b.business, customer: "cus_c", state: "approved" });
+	assert.deepEqual(await ventures({ pool: s.control, policy }).move(a.close), { ok: true, from: "winding_down", to: "commercially_closed" });
+	assert.deepEqual(await ventures({ pool: s.control, policy }).move(b.close), { ok: false, reason: "live_campaign" });
+});
