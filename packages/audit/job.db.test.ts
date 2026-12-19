@@ -192,8 +192,10 @@ test("a finished run whose transcript was deleted without its record is recorded
 	const run2 = newId("agent_run");
 	s.clock.now = new Date();
 	await (await blobTranscripts(s.store).open(run2)).finish();
-	await s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, now(), $4)", [run2, s.role, s.entity, "a".repeat(64)]);
-	s.clock.now = new Date(Date.now() + 31 * 86_400_000);
+	// finished_at comes from the test's clock, not now(): now() has microseconds, so a millisecond clock set after it can
+	// fall inside the same millisecond and put the purge under 31 days past it.
+	await s.admin.query("insert into agent_run (id, role, entity, finished_at, transcript_sha256) values ($1, $2, $3, $4, $5)", [run2, s.role, s.entity, s.clock.now.toISOString(), "a".repeat(64)]);
+	s.clock.now = new Date(s.clock.now.getTime() + 31 * 86_400_000);
 	// A purge that stopped after this delete and before its record.
 	await s.store.remove("runs", transcriptName(run2));
 	const out = (await within("purge", s.clock.now)) as { type: string; run?: string }[];
