@@ -1,0 +1,17 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a preview that passes with one cosmetic finding",
+			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567", "revision": "pilot-web--0123456789ab" },
+			"output": { "revision": "pilot-web--0123456789ab", "decision": "pass", "preview_check": "12", "tickets": ["tkt_01JF0000000000000000000001"] },
+			"accepted": true
+		},
+		{
+			"name": "a check of another revision than the task's",
+			"input": { "business": "biz_01JF0000000000000000000000", "commit": "0123456789abcdef0123456789abcdef01234567", "revision": "pilot-web--0123456789ab" },
+			"output": { "revision": "pilot-web--fedcba987654", "decision": "pass", "preview_check": "13", "tickets": [] },
+			"accepted": false
+		}
+	]
+}

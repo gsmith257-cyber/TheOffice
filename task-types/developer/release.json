@@ -1,0 +1,38 @@
+{
+	"name": "developer.release",
+	"role": "worker",
+	"skill": "developer",
+	"opens_with": "/pstack:poteto-mode",
+	"sandbox": true,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 40, "tokens": 120000, "usage_bps": 20 },
+	"tools": ["query", "submit", "request_action", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "the commit whose pipeline is green", "x-data-class": "business_internal", "x-money": false },
+			"preview_check": { "type": "string", "maxLength": 40, "description": "QA's passing release check of the commit's preview, once there is one", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["business", "commit"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "release.step",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "x-data-class": "business_internal", "x-money": false },
+				"step": { "type": "string", "enum": ["previewed", "requested"], "description": "the preview this run asked for, or the deploy.release it requested", "x-data-class": "business_internal", "x-money": false },
+				"ref": { "type": "string", "maxLength": 200, "description": "the preview revision, or the deploy.release request's id", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["commit", "step", "ref"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "developer/release.eval.json",
+	"playbook": "developer/release.md"
+}

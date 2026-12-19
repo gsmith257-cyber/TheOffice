@@ -1,0 +1,17 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a plan control accepted, summarized",
+			"input": { "business": "biz_01JF0000000000000000000000" },
+			"output": { "plan": "prv_01JF0000000000000000000001", "summary": "Container Apps app, project runner and Stripe checkout in the company's accounts, $14 a month, inside the $40 stack budget." },
+			"accepted": true
+		},
+		{
+			"name": "a summary that names no stack",
+			"input": { "business": "biz_01JF0000000000000000000000" },
+			"output": { "plan": "prv_01JF0000000000000000000002", "summary": "Done." },
+			"accepted": false
+		}
+	]
+}

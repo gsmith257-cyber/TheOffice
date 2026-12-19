@@ -1,0 +1,17 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a release whose checks hold, approved",
+			"input": { "business": "biz_01JF0000000000000000000000", "request": "req_01JF0000000000000000000001" },
+			"output": { "request": "req_01JF0000000000000000000001", "outcome": "approved", "reason": "CI is green, QA passed the preview revision, the rollback is the serving revision, and no S1 or S2 ticket is open." },
+			"accepted": true
+		},
+		{
+			"name": "an approval past an open S1",
+			"input": { "business": "biz_01JF0000000000000000000000", "request": "req_01JF0000000000000000000002" },
+			"output": { "request": "req_01JF0000000000000000000002", "outcome": "approved", "reason": "Ship it; the S1 can wait." },
+			"accepted": false
+		}
+	]
+}

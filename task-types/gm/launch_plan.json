@@ -1,0 +1,33 @@
+{
+	"name": "gm.launch_plan",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 40, "tokens": 120000, "usage_bps": 30 },
+	"tools": ["query", "submit", "report"],
+	"input": {
+		"type": "object",
+		"properties": { "business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } },
+		"required": ["business"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "launch_plan.filed",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"plan": { "type": "string", "pattern": "^prv_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the provisioning plan control accepted", "x-data-class": "business_internal", "x-money": false },
+				"summary": { "type": "string", "maxLength": 2000, "description": "the stack the plan provisions and what it commits", "x-data-class": "business_internal", "x-money": true }
+			},
+			"required": ["plan", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "gm/launch_plan.eval.json",
+	"playbook": "gm/launch_plan.md"
+}

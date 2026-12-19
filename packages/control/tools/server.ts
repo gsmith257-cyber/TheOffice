@@ -46,7 +46,10 @@ const MAX_BODY = 100_000;
 // provisioning: the GM files its venture's launch provisioning plan with `submit` (provisioning.accept,
 // docs/spec/18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack).
 // Each of these writes on the call's own connection, after its agent.tool_called row, and commits with the call.
-export type DeliveryTools = { checkPreview: Releases["checkPreview"] };
+// preview: the executor's /deploy/preview port (executorPorts in packages/executor/main.ts), which the venture's
+// developer asks with `submit` record kind release.preview (docs/spec/16-objectives-and-delivery.md#releases).
+export type Preview = (r: { business: string; app: string; commit: string; image: string }) => Promise<{ ok: true; revision: string } | { ok: false; reason: string; detail?: string }>;
+export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: Preview };
 export function toolServer(cfg: {
 	pool: pg.Pool;
 	authority: Authority | null;
@@ -232,6 +235,21 @@ export function toolServer(cfg: {
 			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
+				// A preview of a green commit of the run's own venture, asked by its developer: an active worker of the venture
+				// hired with the developer skill. The executor reads the commit's CI and previews only a green one, recording
+				// ci.read and release.previewed itself. Those records take the chain heads, which this call's transaction holds
+				// from its first row, so the preview runs now, before the transaction, and the call records its answer.
+				if (rec.kind === "release.preview") {
+					const preview = cfg.delivery?.preview;
+					if (!preview) return refuse("unavailable", "control serves no previews here");
+					const business = await businessOf(run.role);
+					const developer = business !== null && (await cfg.pool.query("select from worker where role = $1 and business = $2 and skill = 'developer' and state = 'active'", [run.role, business])).rowCount;
+					if (!developer) return refuse("not_developer", "a developer of the venture asks for its preview");
+					if (Object.keys(rec).some((k) => !["kind", "app", "commit", "image"].includes(k)) || typeof rec.app !== "string" || !rec.app || typeof rec.image !== "string" || !rec.image || typeof rec.commit !== "string" || !/^[0-9a-f]{40}$/.test(rec.commit))
+						return refuse("bad_input", "a release.preview names its app, its 40-digit commit and its image");
+					const r = await preview({ business: business as string, app: rec.app, commit: rec.commit, image: rec.image });
+					return async () => (r.ok ? { ok: true, result: { revision: r.revision } } : refuse(r.reason, `the executor refused the preview: ${r.reason}${r.detail ? ` (${r.detail})` : ""}`));
+				}
 				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
 				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself, and stores the plan,
 				// its steps and its owner exceptions on the call's connection, after the agent.tool_called row (G-70).

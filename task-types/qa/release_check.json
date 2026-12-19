@@ -1,0 +1,39 @@
+{
+	"name": "qa.release_check",
+	"role": "worker",
+	"skill": "qa",
+	"opens_with": null,
+	"sandbox": true,
+	"reusable_kind": null,
+	"tier": "fast",
+	"priority": "P1",
+	"budget": { "calls": 40, "tokens": 120000, "usage_bps": 20 },
+	"tools": ["query", "decide", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "x-data-class": "business_internal", "x-money": false },
+			"revision": { "type": "string", "maxLength": 200, "description": "the preview revision, <app>--<the commit's first 12 digits>", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["business", "commit", "revision"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "release_check.signed",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"revision": { "type": "string", "maxLength": 200, "x-data-class": "business_internal", "x-money": false },
+				"decision": { "type": "string", "enum": ["pass", "fail"], "x-data-class": "business_internal", "x-money": false },
+				"preview_check": { "type": "string", "maxLength": 40, "description": "the release check control recorded", "x-data-class": "business_internal", "x-money": false },
+				"tickets": { "type": "array", "maxItems": 50, "items": { "type": "string", "pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false } }
+			},
+			"required": ["revision", "decision", "preview_check", "tickets"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "qa/release_check.eval.json",
+	"playbook": "qa/release_check.md"
+}
