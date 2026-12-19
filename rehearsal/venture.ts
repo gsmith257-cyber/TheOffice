@@ -540,7 +540,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return closeOutcome((await v.move({ entity: w.entity, business: b as never, event: "commercially_closed", by: gmOf, verifiedBy: w.roles.ceo!, at: w.now() })) as Move);
 	});
 	step(17, "close: the Controller's monthly close, and its archive", async () => {
-		// close.monthly runs on the month's first business day (2027-01-04 in a night that starts mid-December), and its
+		// close.monthly runs on the month's first business day, which nightStart puts on day 2 to 8, and its
 		// package is the Controller's agent session's report, whose script the agent-cycle stage writes.
 		const started = (await w.q("select count(*)::int as n from event where entity = $1 and type = 'cycle.started' and payload ->> 'cycle' = 'close.monthly'", [w.entity]))[0]?.n as number;
 		const out = await log(

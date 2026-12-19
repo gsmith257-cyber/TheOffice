@@ -20,7 +20,7 @@ import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
-import { addDays, CYCLES, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
+import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { openTreasury } from "../packages/control/treasury/treasury.ts";
 import { migrate } from "../packages/db/migrate.ts";
 import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
@@ -203,11 +203,18 @@ const binding = (tier: string, tool: string) => ({ tier, tool, model: `fake-${ti
 export const NIGHT_REGISTRY = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) };
 
 export const TZ = "America/Denver";
-// The night's start: 00:30 in the entity's zone on the first Saturday after the day `now` falls on. The daily cycles keep
-// their places, and each weekly cycle falls on the same virtual day of every night, whatever weekday the night runs.
+// The night's start: 00:30 in the entity's zone on the first Saturday after the day `now` falls on whose night runs
+// close.monthly, on a month's first business day, on day 2 to 8. The daily cycles keep their places, each weekly cycle
+// falls on the same virtual day of every night, whatever weekday the night runs, and the month's close runs before the
+// day-10 restore drill stops the mains.
 export function nightStart(now: number): number {
 	const today = dayOf(now, TZ);
-	return zoned(addDays(today, 7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)), "00:30", TZ);
+	const close = cycleNamed("close.monthly")!;
+	for (let saturday = addDays(today, 7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)); ; saturday = addDays(saturday, 7)) {
+		const start = zoned(saturday, "00:30", TZ);
+		const first = plan(close, TZ, start, start + 9 * DAY)[0];
+		if (first && Math.round((first.planned - start) / DAY) <= 8) return start;
+	}
 }
 const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const POLICY = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8"));
