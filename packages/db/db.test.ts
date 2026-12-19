@@ -995,6 +995,44 @@ test("event_hash gives the hash 0001's event_hash gives, for every member, code 
 	}
 });
 
+// 0048 checks an event's hash and prev_hash with a length and a character class instead of 0001's
+// '^[0-9a-f]{64}$'. That regex is the oracle: a row stores exactly when it matches, for every code point in a
+// 64-character value and for the lengths around 64, and a refused row names the column's check.
+test("event stores a hash and a prev_hash exactly when 0001's '^[0-9a-f]{64}$' matches it", () => {
+	seed();
+	const r = sql(`begin;
+		create temp table v as
+		select v from unnest(array['', repeat('0', 63), repeat('a', 65), repeat('f', 128), repeat('0', 64) || E'\\n', E'\\n' || repeat('0', 64), repeat('é', 32), repeat('é', 64)]) v
+		union all select repeat(chr(p), 64) from generate_series(1, 1114111) p where p not between 55296 and 57343 and (p < 256 or p % 997 = 0)
+		union all select repeat('0', 63) || chr(p) from generate_series(1, 1114111) p where p not between 55296 and 57343 and p <> 48 and (p < 256 or p % 991 = 0);
+		do $$
+		declare x text; i int := 0; c text; stored int := 0; differ int := 0; wrong int := 0;
+		begin
+			for x in select v from v loop
+				foreach c in array array['hash', 'prev_hash'] loop
+					i := i + 1;
+					begin
+						insert into event (id, chain, seq, type, at, entity, business, actor, policy_version, payload, prev_hash, hash)
+						values ('evt_' || lpad(i::text, 26, '9'), 'general', 900000000 + i, 'task.created', now(), '${E}', '${B}', 'test', '${P}', '{}',
+							case when c = 'prev_hash' then x else repeat('0', 64) end, case when c = 'hash' then x else md5(i::text) || md5(i::text) end);
+						stored := stored + 1;
+						if not x ~ '^[0-9a-f]{64}$' then differ := differ + 1; end if;
+					exception when check_violation then
+						if x ~ '^[0-9a-f]{64}$' then differ := differ + 1; end if;
+						declare k text; begin get stacked diagnostics k = constraint_name; if k <> 'event_' || c || '_check' then wrong := wrong + 1; end if; end;
+					end;
+				end loop;
+			end loop;
+			raise notice 'checked=% stored=% differ=% wrong=%', i, stored, differ, wrong;
+		end $$;
+		rollback;`);
+	ok(r);
+	const [, checked, stored, differ, wrong] = (/checked=(\d+) stored=(\d+) differ=(\d+) wrong=(\d+)/.exec(r.stderr) ?? []).map(Number);
+	assert.ok(checked && checked > 5000, r.stderr);
+	// The 16 values of one hex digit 64 times and the 15 of 63 zeros and another hex digit, each in both columns.
+	assert.deepEqual({ stored, differ, wrong }, { stored: 2 * (16 + 15), differ: 0, wrong: 0 }, "a row stores only with 64 of 0 to 9 and a to f, and a refusal names its column's check");
+});
+
 test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
 	seed();
 	ok(sql(appendSql("task.created"), as("office_control")));

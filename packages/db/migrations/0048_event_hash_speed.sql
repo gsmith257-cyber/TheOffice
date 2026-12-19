@@ -108,4 +108,13 @@ begin
 	return query select * from unnest(es);
 end $$;
 
+-- 0001's checks on an event's hash and prev_hash, as a length and a character class: '^[0-9a-f]{64}$' took about 5
+-- microseconds a row, since the regex engine builds a state for each of the 64 places on every match. The same rows
+-- pass: exactly 64 characters, each a digit or a to f.
+alter table event
+	drop constraint event_hash_check,
+	drop constraint event_prev_hash_check,
+	add constraint event_hash_check check (length(hash) = 64 and hash ~ '^[0-9a-f]*$'),
+	add constraint event_prev_hash_check check (length(prev_hash) = 64 and prev_hash ~ '^[0-9a-f]*$');
+
 reset role;
