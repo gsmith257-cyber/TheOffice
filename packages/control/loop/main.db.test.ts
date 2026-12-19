@@ -15,7 +15,7 @@ import { after, before, test } from "../../db/db-test.ts";
 import { append as auditAppend } from "../../audit/trail.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
 import { recordContact } from "../../connectors/sendgrid/contact.ts";
 import { runLaunchGate } from "../compliance/gate.ts";
@@ -761,7 +761,7 @@ test("L63: the owner's acceptance of a mail.inbound task whose report names a co
 		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'mail.handled', $3, $4)", [run, o.task, body, createHash("sha256").update(body).digest("hex")]);
 		const accept = async () => tasks.acceptByPerson({ task: o.task, run, by: owner, accepted: true, reason: null });
 		assert.deepEqual(await accept(), { ok: true });
-		return { graph, accept };
+		return { graph, accept, task: o.task, run };
 	};
 	const changes = async () => (await s.admin.query("select t.owner_role, t.input, t.deadline from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change' and t.business = $1", [business])).rows.map((r) => [r.owner_role, r.input, at((r.deadline as Date).getTime())]);
 	const named = await handled("ord-L63-1");
@@ -769,6 +769,14 @@ test("L63: the owner's acceptance of a mail.inbound task whose report names a co
 	assert.deepEqual(await changes(), opened);
 	assert.equal(((await named.accept()) as { reason?: string }).reason, "already_judged");
 	assert.deepEqual(await changes(), opened, "a second acceptance is refused already_judged and opens no second task");
+	// The opener itself is idempotent: run again for the same accepted result, as a retried transaction would, it opens none.
+	const again = await s.control.connect();
+	try {
+		await accepting((o, c) => tasks.open(o, c), () => Date.parse("2026-12-15T09:00:00.000Z"))["mail.inbound"]!(again, { task: named.task as TaskId, task_type: "mail.inbound", input: {}, run: named.run });
+	} finally {
+		again.release();
+	}
+	assert.deepEqual(await changes(), opened, "the opener, run again for the same result, opens no second task");
 	await handled("ord-L63-none");
 	await handled("ord-L63-2");
 	await handled(null);
