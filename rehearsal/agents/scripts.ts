@@ -43,6 +43,19 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	},
 	// The GM's approval of a release that waits on it (gm.release_approval): approved within the venture (spec 16).
 	"gm.release_approval": (r, s) => [{ tool: "decide", input: { request: taskInput(r.prompt).request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } }],
+	// The GM's launch tests (gm.launch_tests, L24), as its playbook says: it reads its venture's launch_tests view, records
+	// the checkout test's sale the view pairs the other areas with, and reports the area control answers on file by its
+	// name, as the output's schema takes it (control answers each with its event). The night acts out no refund,
+	// fulfillment or support at the pilot yet, so the record names the checkout alone.
+	"gm.launch_tests": () => {
+		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
+		const [view, record] = [0, 1];
+		return [
+			{ tool: "query", input: { view: "launch_tests" } },
+			{ tool: "submit", input: { record: { kind: "launch.tests", checkout: answer(view, "sale") } } },
+			{ tool: "report", input: { kind: "launch_tests.recorded", body: { tested: [answer(record, "tested", 0, "area")], summary: "The checkout test's sale is on file. Refund, fulfillment and support have no event on the log for this venture yet." } } },
+		];
+	},
 	// The GM's answer to a customer's mail (mail.inbound, L34), as its playbook says: it reads its task for the business
 	// and the message its task answers, replies on the message's thread, refunds the original charge read_message lists
 	// only when the message asks for a refund, and reports the lead and each request id it made.

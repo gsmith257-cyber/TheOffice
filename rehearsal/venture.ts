@@ -371,10 +371,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const CHANGE_DAY = APP_DAY;
 	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
-	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string } = {};
+	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string; posted?: string } = {};
 	// The paid order's day (L32): the GM reports the Stripe step once the app is up, and a test-mode customer pays on the
-	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, so the ledger's
-	// record is judged an hour after it.
+	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an hour
+	// before day 2, and the GM's gm.launch_tests opens on it at the next minute, so the launch tests are on the log from
+	// before day 2; the ledger's record is judged an hour after day 2.
 	const SALE_DAY = 1.75;
 	const POSTED_DAY = 2 + 1 / 24;
 	const SALE = "pilot: a test-mode customer signs up and pays at the venture's hosted checkout on its own stripe connector, and Stripe's webhook stores the sale";
@@ -646,7 +647,22 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const charge = need(deploy.sale ?? null, "the test-mode sale");
 		const rows = await w.q(`${EVIDENCE.checkout("$1", "$2")} and p.charge = $3`, [w.entity, b, charge]);
 		if (!rows.length) throw new Error(`reconcile.daily posted no journal.posted of ${charge} at the venture's own connector`);
+		deploy.posted = String(rows[0]!.id);
 		return rows.map((r) => `journal.posted ${String(r.id)} of ${charge}`);
+	});
+	// The checkout area (L24, L26): control's minute tick opens gm.launch_tests for the incubating venture's GM once its
+	// sale is posted, and the GM's session, which the runner started on it, records the checkout test's sale with
+	// launch.tests, which control checks on the log. The task is P1, due a day after it opens.
+	step(POSTED_DAY + P1_FOLLOW_UP_DAYS, "pilot: control opens gm.launch_tests on the posted sale, and the GM's session records the checkout area", async () => {
+		const b = need(pilot, "pilot venture");
+		const posted = need(deploy.posted ?? null, "the sale's posting");
+		const task = (await w.q("select t.id, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where y.name = 'gm.launch_tests' and t.business = $1 group by t.id order by t.id limit 1", [b]))[0];
+		if (!task) throw new Error(`control opened no gm.launch_tests for ${b} on its posted sale ${posted}`);
+		const tested = await log("launch.tested", ['"area": "checkout"', `"evidence": "${posted}"`], SALE_DAY * DAY, `the GM's session on ${String(task.id)} (${String(task.runs)} run(s)) recorded no checkout test`);
+		// The session's report goes through the task type's acceptance: a refused judgment leaves the task open past its due.
+		const refused = await w.q("select payload ->> 'reason' as reason from event where type = 'task.judged' and payload ->> 'task' = $1 and not (payload ->> 'accepted')::boolean", [task.id]);
+		if (refused.length) throw new Error(`the GM's report on ${String(task.id)} was refused: ${refused.map((r) => String(r.reason)).join("; ")}`);
+		return [`gm.launch_tests ${String(task.id)} with ${String(task.runs)} run(s)`, ...tested];
 	});
 
 	// Pilot: the GM's launch, verified by the venture's director, on the day-1.75 paid order and the launch tests on file.

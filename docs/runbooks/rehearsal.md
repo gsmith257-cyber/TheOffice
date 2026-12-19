@@ -66,7 +66,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 94 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 97 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -141,6 +141,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 2.5 | memory claim | a claim is proposed through the brain's claim publisher and verified | pass | `claim.proposed`, and the claim's verify `claim.transitioned` | |
 | 2.71 | preview | the executor reads the merged commit's CI on its dispatch minute, its green `ci_result` opens `developer.release`, and the developer's session asks for the preview | not in night 5, whose preview was seeded | `ci.read` of the commit, the `developer.release` task, `release.previewed` | |
 | 3 | four signups, recorded | each customer's first address is recorded | fail, 4 rows | `task.created` naming the address | `first-contact` |
+| 3.04 | launch tests: checkout | `control`'s minute tick opens `gm.launch_tests` for the incubating venture's GM once its sale is posted, and the GM's session, which the runner started on it, records the checkout test's sale with `launch.tests`, which `control` checks on the log. Refund, fulfillment and support have no event at the pilot: its plan has no mailbox for inbound mail and no domain for a SendGrid sender | not in night 5 | the `gm.launch_tests` task and its run; `launch.tested` for the checkout, naming the sale's `journal.posted` | |
 | 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout, which names the customer control recorded for the address, so the sale names its customer | pass, 3 rows | the charge at the fake Stripe | |
 | 4 | weekly ranking | the research team's weekly ranking lands through the runner | pass | `cycle.completed` | |
 | 4 and 9 | four payments, recorded | each stored sale opens its refund holdback | fail, 4 rows: each sale is stored as a processor event, and none is posted | `obligation.opened` naming `<connector>/<event>/holdback` | `offer-refund-window` |

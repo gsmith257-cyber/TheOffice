@@ -105,11 +105,22 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, report: { report: 1 } }[m.params.name];
 	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
 });`;
-function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}): { name: string; input: Record<string, unknown> }[] {
+// The GM's launch tests: control's launch_tests view with the checkout test's sale and no other candidate, and the areas
+// control answers on file once the record is in.
+const LAUNCH_SERVER = `
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+	const m = JSON.parse(l);
+	const out = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+	if (m.method === "initialize") return out({});
+	if (m.method === "tools/list") return out({ tools: ["query", "submit", "report"].map((name) => ({ name })) });
+	const r = { query: { tested: [], sale: "evt_a", candidates: { checkout: [], refund: [], fulfillment: [], support: [] } }, submit: { tested: [{ area: "checkout", evidence: "evt_a" }] }, report: { report: 1 } }[m.params.name];
+	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
+});`;
+function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}, server = MAIL_SERVER): { name: string; input: Record<string, unknown> }[] {
 	const dir = mkdtempSync(join(tmpdir(), "mail-inbound-"));
 	try {
 		const config = join(dir, "mcp.json");
-		writeFileSync(config, JSON.stringify({ mcpServers: { office: { command: process.execPath, args: ["-e", MAIL_SERVER], env: { SUBJECT: subject } } } }));
+		writeFileSync(config, JSON.stringify({ mcpServers: { office: { command: process.execPath, args: ["-e", server], env: { SUBJECT: subject } } } }));
 		const r = scripted({ task: "task_a", task_type, prompt: `playbook\n\n## Task task_a\n\n${JSON.stringify(input)}` }, Date.parse("2027-01-01T08:30:00Z"), "ent_a");
 		const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CLAUDE_CONFIG_DIR" && k !== "NODE_TEST_CONTEXT"));
 		const out = spawnSync(process.execPath, [join(ROOT, "packages/runner/fake-cli.ts"), "-p", r.prompt, "--mcp-config", config], { encoding: "utf8", env, cwd: dir, timeout: 30_000 });
@@ -136,6 +147,20 @@ test("L34: the GM's mail.inbound session replies to the lead read_message names,
 	const question = mailSession("Where is my download?");
 	assert.deepEqual(question.map((c) => c.name), ["query", "read_message", "request_action", "report"], "a question is answered with no refund");
 	assert.deepEqual((question[3]!.input as { body: { requests: string[] } }).body.requests, ["req_00000000000000000000000001"]);
+});
+
+test("L32: the GM's launch tests session records the checkout test's sale its launch_tests view names, and reports the areas control answers in the task type's output", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.launch_tests")!.output;
+	const calls = mailSession("", "gm.launch_tests", { business: "biz_a", evidence: "evt_a" }, LAUNCH_SERVER);
+	assert.deepEqual(calls.map((c) => c.name), ["query", "submit", "report"]);
+	assert.deepEqual(calls[0]!.input, { view: "launch_tests" });
+	assert.deepEqual(calls[1]!.input, { record: { kind: "launch.tests", checkout: "evt_a" } }, "the record names the sale the view pairs the other areas with");
+	const report = calls[2]!.input as { kind: string; body: { tested: string[]; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.tested, ["checkout"], "the report names the area control answered, by name, as the output's schema takes it");
+	const areas = (output.schema as unknown as { properties: { tested: { items: { enum: string[] } } } }).properties.tested.items.enum;
+	assert.ok(report.body.tested.every((a) => areas.includes(a)), "each reported area is one the schema allows");
+	assert.ok(report.body.summary.length > 0 && report.body.summary.length <= 2000);
 });
 
 test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {
