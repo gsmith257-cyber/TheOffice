@@ -2,7 +2,7 @@
 
 Screened on 19 December 2026 for build plan R-01. Archived: many states treat paid help with a charity's grant seeking as fundraising counsel, which must register before giving any service, and the fees and bonds across those states are beyond the company's cash.
 
-The offer: a small nonprofit describes its programs and location, and agents return a ranked list of 25 private foundations that have funded similar work, built from public Form 990-PF filings, for $149. Each number below carries a label. **Observed** means read from the cited page on 19 December 2026. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
+The offer: a small nonprofit describes its programs and location, and agents return a ranked list of 25 private foundations that have funded similar work, built from public Form 990-PF filings, for $149. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 
 ## Screen
 

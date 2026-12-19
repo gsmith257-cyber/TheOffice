@@ -2,7 +2,7 @@
 
 Screened on 19 December 2026 for build plan R-01. Archived: the offer processes faces, and the charter excludes biometrics.
 
-The offer: a customer uploads 10 to 20 selfies, and agents return 40 professional headshots generated from them, for $39. Each number below carries a label. **Observed** means read from the cited page on 19 December 2026. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
+The offer: a customer uploads 10 to 20 selfies, and agents return 40 professional headshots generated from them, for $39. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 
 ## Screen
 

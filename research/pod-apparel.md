@@ -2,7 +2,7 @@
 
 Screened on 19 December 2026 for build plan R-01. Archived: a physical offer needs counsel's product-safety review and the accountant's sales-tax set-up before its first listing, and O-6 has named neither person, so no case can be decided before a test.
 
-The offer: agents design niche-hobby T-shirts, list them on a Shopify store, and Printful prints and ships each order. Each number below carries a label. **Observed** means read from the cited page on 19 December 2026. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
+The offer: agents design niche-hobby T-shirts, list them on a Shopify store, and Printful prints and ships each order. Each number below carries a label. **Observed** means read on 19 December 2026 in a web search's extract of the cited page, not always in the full page. **Forecast** means my estimate. **Unverifiable** means nobody can check it before a test.
 
 ## Screen
 
