@@ -68,7 +68,7 @@ test("Unit: a reply to a recipient outside the data-flow table is rejected befor
 		["customer data to a lead", { data: ["business_internal", "customer_personal"] }],
 		["payment references to a customer", { to: { customer: "cus_1" }, data: ["payment_reference"] }],
 		// L47: the address comes only from the executor, and only the one whose hash the approval bound.
-		["no address from the executor", { address: undefined }],
+		["no address from the executor", { address: undefined } as unknown as Partial<Addressed>],
 		["an address the approval did not bind", { recipient_sha256: sha256("other@elsewhere.example.net") }],
 		["a recipient that is not an address", { address: "pat@sender.example.net, other@elsewhere.example.net" }],
 		["a comma inside the local part", { address: "a,b@sender.example.net" }],
