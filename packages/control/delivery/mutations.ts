@@ -15,6 +15,7 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const SUITES = {
 	core: ["packages/core/objectives/objectives.test.ts", "packages/core/tickets/tickets.test.ts", "packages/core/tasks/accept.test.ts", "packages/core/tasks/registry.test.ts"],
 	delivery: ["packages/control/delivery/delivery.db.test.ts"],
+	release: ["packages/control/delivery/release-tasks.db.test.ts"],
 	board: ["packages/console/board/board.db.test.ts"],
 	unit: ["packages/console/board/board.unit.test.ts"],
 };
@@ -27,6 +28,7 @@ const TKT = "packages/core/tickets/tickets.ts";
 const DEL = "packages/control/delivery/delivery.ts";
 const BRD = "packages/console/board/board.ts";
 const JDG = "packages/core/accountability/followups.ts";
+const REL = "packages/control/delivery/release-tasks.ts";
 const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
@@ -129,6 +131,10 @@ const all: Mutation[] = [
 	m("the database lets a reopened S1 keep its ended P0 task", MIG, "\n\t\tor new.severity = 'S1' and new.state = 'triaged' and old.state in ('verifying', 'closed')) and not exists (", ") and not exists (", "delivery"),
 	m("a reopened ticket of any severity needs a live P0 task", MIG, "or new.severity = 'S1' and new.state = 'triaged' and old.state", "or new.state = 'triaged' and old.state", "delivery"),
 	m("only a reopening from closed is checked", MIG, "and old.state in ('verifying', 'closed')) and not exists (", "and old.state = 'closed') and not exists (", "delivery"),
+	// A15: each release task opens from the record it waits on, once.
+	m("a15 a release task opens again", REL, "where d.owner is not null and not exists (", "where d.owner is not null and true or not exists (", "release"),
+	m("a15 a commit previewed outside a task opens developer.release", REL, "\n\t\t\tand not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)", "", "release"),
+	m("a15 gm.release_approval opens for a hop that names the CEO", REL, "(select 'gm' = any(h.approvers)", "(select 'ceo' = any(h.approvers)", "release"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
@@ -195,7 +201,7 @@ if (check) {
 	process.exit(bad.length ? 1 : 0);
 }
 const baseline = copy();
-const broken = await suites(baseline, ["core", "delivery", "board", "unit"]).finally(() => rmSync(baseline, { recursive: true, force: true }));
+const broken = await suites(baseline, ["core", "delivery", "release", "board", "unit"]).finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
 	console.log(unmutatedFails(broken));
 	process.exit(1);
