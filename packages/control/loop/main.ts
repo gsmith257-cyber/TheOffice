@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
-import type { ConnectorId, LegalEntityId, MemoryClaimId, RoleId } from "../../core/ids.ts";
+import type { ConnectorId, LegalEntityId, MemoryClaimId, PolicyVersionId, RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
@@ -23,6 +23,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { parsePolicy as parseTreasury } from "../../core/treasury/policy.ts";
 import { openTasks } from "../../connectors/m365-mail/store.ts";
 import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
+import { PARSED } from "../../connectors/processor/stripe.ts";
 import { confirmEndpoint } from "../../connectors/sendgrid/contact.ts";
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
 import { delivery } from "../delivery/delivery.ts";
@@ -33,6 +34,7 @@ import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
+import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
 import { library } from "../library/library.ts";
@@ -105,6 +107,9 @@ export type ControlDeps = {
 	// rehearsal's wrapper sets it, so a cycle such as runners.dispatch keeps up with the clock's hour jumps. The entry
 	// never does, and reads no variable for it.
 	cadence?: Readonly<Record<string, { everyMinutes: number; deadlineMinutes: number }>>;
+	// The processor connector manifest's disputes.window_days, which G-14 holds the policy's dispute_days to when the
+	// daily reconcile posts sales and releases holdbacks: the Stripe manifest's unless the rehearsal gives its fake's.
+	disputeDays?: number;
 	log?: (line: string) => void;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
@@ -150,6 +155,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const log = deps.log ?? ((line: string) => console.log(line));
 	const failed = (e: unknown) => log(`control: ${e instanceof Error ? e.message : String(e)}`);
 	const fetchFn = deps.fetchFn ?? fetch;
+	const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;
 	const overridden = Object.keys(deps.cadence ?? {});
 	const unknown = overridden.filter((name) => !cycleNamed(name));
 	if (unknown.length) throw new Error(`cadence override for no such cycle: ${unknown.join(", ")}`);
@@ -328,8 +334,16 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 
 		const table: Record<string, Producer | null> = {
 			...Object.fromEntries(elsewhere.map((name) => [name, begin(name)])),
-			// The daily reconcile: the day's matched statement lines and the suspense list, from the bank import's matching.
-			"reconcile.daily": (p) => l.run("reconcile.daily", null, p, () => reconciled(pool, entity, Date.parse(p), tz), now),
+			// The daily reconcile: each stored processor event posted once and each holdback due released, as the Controller,
+			// then the day's matched statement lines and the suspense list, from the bank import's matching.
+			"reconcile.daily": (p) =>
+				l.run(
+					"reconcile.daily",
+					null,
+					p,
+					async () => reconciled(pool, { entity, policyVersion: (await policyVersion()) as PolicyVersionId, role: r.controller }, { planned: Date.parse(p), at: now(), tz, offerOf: offerOf(pool), disputeDays }),
+					now,
+				),
 			"treasury.weekly_review": (p, at) => l.review(p, at),
 			"money.invariants": (p, at) => l.moneyCheck(p, at),
 			"improvement.weekly_review": (p, at) => l.reviewImprovements(p, at, (x) => improvement.review(x)),

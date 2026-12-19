@@ -17,7 +17,7 @@ All times are in the entity's local time. A daily cycle's deadline is a local ti
 
 | Cycle | Trigger | Reads | Produces | Deadline | Owner |
 |---|---|---|---|---|---|
-| Daily reconcile | the bank feed sync | bank feed, processor events | `reconciliation.daily`: matched items and the suspense list | 07:00 | Controller. Code does the matching. |
+| Daily reconcile | the bank feed sync | bank feed, processor events | `reconciliation.daily`: matched items and the suspense list. Each run first posts, as the Controller, each processor event the executor stored that is not posted yet, with each sale's refund holdback from its offer's window, then releases each holdback due, both under the processor connector manifest's dispute window, as [receipts and holdbacks](05-treasury.md#receipts-and-holdbacks) says. A policy whose `dispute_days` falls short of that window fails the run | 07:00 | Controller. Code does the matching. |
 | Daily venture review | `reconciliation.daily` | the venture briefing | `venture.daily_report`: state, metric changes, exceptions, the tasks planned with their budgets, hires and retirements, staffing requests, the decisions requested | 09:00 | GM |
 | Task execution | a planned task | the task and its briefing | an accepted artifact or receipt | the task's own deadline | the assigned role |
 | Weekly treasury review | Monday 06:00 | ledger and policy | `treasury.reviewed`, which waits until suspense is empty, as [treasury review](05-treasury.md#treasury-review) says | 06:30 | `control`. No agent. |

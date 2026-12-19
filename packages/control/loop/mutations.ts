@@ -83,6 +83,12 @@ const all: Mutation[] = [
 	m("A6: another entity's hold refuses this entity's run", STORE, "(scope = 'entity' and scope_ref = $1)) order by class", "(scope = 'entity' and $1::text is not null)) order by class", "A6", "loop"),
 	m("A6: an audit hold refuses the version check, which only reads", "packages/control/loop/cycles.ts", 'held: { output: { upgrades: [], tasks: [] }, by: ["stop"] }', 'held: { output: { upgrades: [], tasks: [] }, by: ["stop", "audit"] }', "A6", "unit"),
 	m("A6: the output's refused is required", "packages/control/loop/cycles.ts", 'if (v === undefined && spec.endsWith("?")) return [];', "", "A6", "unit"),
+	// Batch 6, A2: the daily reconcile posts each stored processor event and releases each holdback due, under the dispute
+	// window control is given.
+	m("A2: reconcile.daily posts no stored sale", ELSEWHERE, "await postProcessorEvents(c, ctx, x.offerOf, x.disputeDays);", "", "A2", "main"),
+	m("A2: reconcile.daily releases no holdback due", ELSEWHERE, "await releaseHoldbacks(c, ctx, x.at, x.offerOf, x.disputeDays);", "", "A2", "main"),
+	m("A2: control ignores the dispute window it is given", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = PARSED.disputes!.window_days;", "A2", "main"),
+	m("A2: control holds the policy to the fake's window, not the manifest's", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = deps.disputeDays ?? 7;", "A2", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 ];

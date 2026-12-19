@@ -19,7 +19,7 @@ import { type LegalEntityId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { authority } from "../authority/authority.ts";
-import { type Scratch, scratch, world as treasuryWorld } from "../treasury/fixture.ts";
+import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
@@ -316,6 +316,75 @@ test("PR-17: each inbound message the executor stored opens its mail.inbound tas
 	} finally {
 		await c.stop();
 	}
+});
+
+// A2: a business with a live Stripe connector. `sale` stores a sale of it paid at `when`, as the executor does.
+async function storedSales(entity: LegalEntityId) {
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture R')", [business, entity]);
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	return {
+		sale: (n: number, when: number) =>
+			s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, country, occurred_at) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, 'US', $6)", [connector, `evt_r${n}`, entity, business, `ch_r${n}`, at(when)]),
+		// Each sale's postings and the refund holdbacks treasury opened for it.
+		posted: async () => (await s.admin.query("select event from processor_posting where connector = $1 order by event", [connector])).rows.map((r) => r.event),
+		holdbacks: async () => (await s.admin.query("select payload ->> 'id' as id from event where entity = $1 and type = 'obligation.opened' order by seq", [entity])).rows.map((r) => r.id),
+		connector,
+	};
+}
+
+test("A2: reconcile.daily posts each stored sale once: the day's run posts each sale with its refund holdback and releases the holdback due, and the next day's run posts only the sale stored since", async () => {
+	const entity = await world();
+	const x = await storedSales(entity);
+	const midnight = zoned("2026-12-14", "00:00", TZ);
+	// Paid 20 days ago, so its 14-day refund window has closed: the run posts it, then releases its refund holdback into
+	// its dispute holdback.
+	await x.sale(0, midnight - 20 * 24 * 60 * MIN);
+	await x.sale(1, midnight - 2 * 60 * MIN);
+	let t = midnight + 30_000;
+	const ticks: (() => void)[] = [];
+	const log: string[] = [];
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) }, keys, ports: fakePorts, log: (l) => void log.push(l) });
+	const runs = async () => (await s.admin.query("select planned_at, state from cycle_run where entity = $1 and loop = 'reconcile.daily' order by planned_at", [entity])).rows.map((r) => [at((r.planned_at as Date).getTime()), r.state]);
+	try {
+		await c.settled();
+		assert.deepEqual(await runs(), [[at(midnight), "completed"]], log.join("\n"));
+		assert.deepEqual(await x.posted(), ["evt_r0", "evt_r1"]);
+		const first = [`${x.connector}/evt_r0/holdback.refund`, `${x.connector}/evt_r1/holdback.refund`, `${x.connector}/evt_r0/holdback.dispute`];
+		assert.deepEqual(await x.holdbacks(), first);
+		await x.sale(2, midnight + 12 * 60 * MIN);
+		t += 24 * 60 * MIN;
+		ticks[0]?.();
+		await c.settled();
+		assert.deepEqual(await runs(), [[at(midnight), "completed"], [at(midnight + 24 * 60 * MIN), "completed"]], log.join("\n"));
+		assert.deepEqual(await x.posted(), ["evt_r0", "evt_r1", "evt_r2"], "each sale posts once");
+		assert.deepEqual(await x.holdbacks(), [...first, `${x.connector}/evt_r2/holdback.refund`], "and each holdback opens once");
+	} finally {
+		await c.stop();
+	}
+});
+
+test("A2: reconcile.daily holds the policy's dispute_days to the window control is given: the Stripe manifest's 120 days unless the rehearsal gives its fake's 7", async () => {
+	const entity = await world();
+	const policy = vectors.policy as { holdbacks: Record<string, unknown> };
+	await s.admin.query("insert into policy_version values ($1, $2, 2, $3, 'fixture')", [newId("policy_version"), entity, { ...policy, holdbacks: { ...policy.holdbacks, dispute_days: 7 } }]);
+	const x = await storedSales(entity);
+	const midnight = zoned("2026-12-14", "00:00", TZ);
+	await x.sale(1, midnight - 2 * 60 * MIN);
+	const t = midnight + 30_000;
+	const once = async (deps: Partial<ControlDeps>) => {
+		const log: string[] = [];
+		const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, log: (l) => void log.push(l), ...deps });
+		await c.settled();
+		await c.stop();
+		return log;
+	};
+	const refused = await once({});
+	assert.deepEqual(await x.posted(), [], "a 7-day policy under the manifest's 120 days posts nothing");
+	assert.ok(refused.some((l) => l.includes("dispute")), refused.join("\n"));
+	await once({ disputeDays: 7 });
+	assert.deepEqual(await x.posted(), ["evt_r1"], "under the fake's 7 days the sale posts");
 });
 
 test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {
