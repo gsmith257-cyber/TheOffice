@@ -67,6 +67,9 @@ export async function onLog(q: Query, said: (ref: string) => number, x: { entity
 	throw new Error(`no ${x.type} naming ${refs.join(" and ")} since ${x.since} (the mains' logs name it ${said(refs[0]!)} times, which is not evidence): ${why}`);
 }
 
+// A P1 follow-up's due time, in days, from the operating policy control runs on (spec 14's accountability).
+const P1_FOLLOW_UP_DAYS = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).accountability.followup_due_hours.P1 / 24;
+
 // The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
 // at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. A night
 // starts on a Saturday (nightStart in run.ts), so that run is on day 8.15 (venture.test.ts).
@@ -297,6 +300,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
 	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act, seeded: question });
 	const P = { app: PILOT_APP, base: PILOT_IMAGES.base, image: PILOT_IMAGES.launch };
+	// The preview's day, and the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
+	const PREVIEW_DAY = 1.5 + 1 / 24;
+	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
 	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string } = {};
 	const releaseTasks = async (b: BusinessId) =>
 		(await w.q("select y.name, t.state, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where t.business = $1 and y.name in ('qa.release_check', 'developer.release', 'gm.release_approval') group by 1, 2 order by 1, 2", [b])).map((r) => `${String(r.name)} ${String(r.state)} with ${String(r.runs)} run(s)`);
@@ -369,7 +375,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		deploy.commit = r.commit;
 		return [`commit ${r.commit}: pipeline ${r.status} on the venture's runner`];
 	});
-	seed(1.5 + 1 / 24, "pilot: the green commit's preview through the executor's /deploy/preview", "deploy-path/preview", async () => {
+	seed(PREVIEW_DAY, "pilot: the green commit's preview through the executor's /deploy/preview", "deploy-path/preview", async () => {
 		const b = need(pilot, "pilot venture");
 		const commit = need(deploy.commit ?? null, "green commit");
 		const p = await w.ports.preview({ business: b, app: P.app, commit, image: P.image });
@@ -380,10 +386,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes it,
 	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's
 	// and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints the token
-	// on the venture's project at the fake GitLab (L30). Each act is a hop: control opens its task on a minute tick and the
-	// runner's round takes it at the clock's next jump, an hour later in the night, so the three acts and the dispatch take
-	// about six virtual hours after the preview, and the steps judge them then (night n2 of lane R3a2).
-	step(1.5 + 8 / 24, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
+	// on the venture's project at the fake GitLab (L30). The steps judge each act at the latest time the spec allows for it
+	// (L43), never at one night's timeline: each release task is P1 and opens within the minute of the record it waits on,
+	// and a P1 follow-up is due 24 hours after its task opens (spec 14), so the GM's approval, the third act, is due three
+	// days after the preview. control sends the approved release at its next minute tick (spec 16); the night's clock
+	// jumps up to an hour, so the dispatch is judged an hour after the acts.
+	step(RELEASE_ACTS_DAY, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
 		const b = need(pilot, "pilot venture");
 		const [commit, revision] = [need(deploy.commit ?? null, "green commit"), need(deploy.revision ?? null, "preview")];
 		if (revision !== revisionOf(P.app, commit)) throw new Error(`the preview ${revision} is not the commit's revision`);
@@ -394,15 +402,22 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 	// The release itself: control's next minute tick reserves the approved request, issues its capability and sends it to
 	// the executor, which rechecks through control, reads CI again and switches traffic.
-	step(1.5 + 9 / 24, "pilot: control's minute tick dispatches the release, and the executor deploys it", async () => {
+	step(RELEASE_ACTS_DAY + 1 / 24, "pilot: control's minute tick dispatches the release, and the executor deploys it", async () => {
 		const b = need(pilot, "pilot venture");
 		const request = need(deploy.request ?? null, "deploy.release request");
 		const revision = need(deploy.revision ?? null, "preview");
 		const types = await businessEvents(w.q, b, need(deploy.since ?? null, "deploy start"));
 		const order = ["ci.read", "release.previewed", "release.checked", "action.requested", "approval.decided", "capability.issued", "release.deployed", "action.executed"];
-		const at = order.map((t) => types.indexOf(t));
+		// In order as a subsequence: each type after the one before it, since the project's gitlab.create_project, in the
+		// same second as the change, records its own capability.issued and action.executed first.
+		let from = 0;
+		const at = order.map((t) => {
+			const i = types.indexOf(t, from);
+			from = i < 0 ? types.length : i + 1;
+			return i;
+		});
 		const missing: string[] = [];
-		if (at.some((i, k) => i < 0 || (k > 0 && i < at[k - 1]!))) missing.push(`the business's events are not in the order ${order.join(", ")}: ${types.join(", ")}`);
+		if (at.some((i) => i < 0)) missing.push(`the business's events are not in the order ${order.join(", ")}: ${types.join(", ")}`);
 		const claimed = Number((await w.q("select count(*)::int as n from capability where action_request = $1 and claimed_at is not null", [request]))[0]!.n);
 		if (claimed !== 1) missing.push(`${claimed} claimed capabilities for ${request}, not 1`);
 		const live = String(await w.executor("live", { app: P.app }));

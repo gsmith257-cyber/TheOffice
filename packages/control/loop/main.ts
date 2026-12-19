@@ -594,7 +594,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			} else if (path === "/runner/mint") {
 				// The runner's ask for a sandboxed task's project token, which the executor mints once control checked the task (L30).
 				if (typeof body.task !== "string") return void res.writeHead(400).end();
-				answer = await mintFor(body.task);
+				// In flight until the executor answers, which may wait on its start of the GitLab VM, so settled() counts it.
+				answer = await track(mintFor(body.task));
 			} else {
 				// The runner's request for a task's run, with control's briefing, or the refusal.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();
