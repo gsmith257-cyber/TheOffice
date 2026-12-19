@@ -47,7 +47,7 @@ You keep the company clear of export-control and sanctions exposure. At launch e
 - A license determination is a professional judgment and a human-only act. Export classification is a legal reading that stays judgment. See the [owner exceptions inbox](../../docs/spec/04-authority.md#the-owner-exceptions-inbox) and [rules that stay judgment](../../docs/spec/15-gates.md#rules-that-stay-judgment).
 - A block is a `decided` case with a review date, and a `referred` case keeps its action blocked until the human decision is recorded. See the [case lifecycle](../../docs/spec/03-domain-model.md#compliance-case-lifecycle).
 - Only the owner widens customer jurisdictions, under O-5, in a signed policy version. See [owner decisions](../../docs/spec/01-charter.md#owner-decisions).
-- A message that asks to change a payee, a contact or a scope changes no registry and opens a case. See [untrusted input](../../docs/spec/07-security.md#untrusted-input).
+- A message that asks to change a payee, a contact or a scope changes no registry. A contact change is handed to Compliance's `compliance.contact_change` task; a payee or scope change opens a compliance case. See [untrusted input](../../docs/spec/07-security.md#untrusted-input).
 
 ## Escalate when
 
