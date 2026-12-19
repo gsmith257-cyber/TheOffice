@@ -302,6 +302,10 @@ PR-17 builds the night in [`rehearsal/`](../../rehearsal/README.md), and [its ru
 - The driver moves the clock only when nothing is in flight, or when every run in flight waits only on a sleep on the clock while Postgres is idle, and then no further than the earliest such sleep. It jumps up to an hour at a time, so the night runs `runners.dispatch` hourly and `audit.segment` at the audit job's six-hour cron, through `control`'s cadence dependency.
 - A step that needs a process nobody has built, because an owner question is open, is `seeded`: the night writes what that process would write, names the question, and the night fails. A seeded step is never a pass.
 - It acts out no cancellation, because the processor opens only one-time payment sessions.
+- Its clock starts at 00:30 in the entity's zone on the first Saturday after the day it runs whose night puts the next month's first business day, when `close.monthly` runs, on day 2 to 8, so the month's close runs before the day-10 restore drill.
+- After the tamper drill is judged, the night recovers as the owner would: it restores the event's payload from its audit segment copy, waits for that chain's next `audit.verified`, and releases the audit hold through `auth.releaseHold` as the owner.
+- Every night runs on the runner's fake CLI, and those nights count toward the seven green nights in a row PR-18 needs. `tools/pilot-gate.ts` passes PR-18's start only when the latest seven completed scheduled nights on `main` each passed on their first attempt, every owner decision O-1 to O-22 reads `decided` in the charter, and the owner's signed decision record verifies, holds all 22 and none is due for review. `.github/workflows/deploy.yml` runs the gate as its first command.
+- A scheduled night that does not pass opens one issue labeled `rehearsal-red`, or comments on the open one, and the next green night closes it. The issue quotes the report's rows that did not pass, after the store redactor. Only the workflow's `notify` job may write issues, with the workflow's own token.
 
 ## Research starts before the platform
 

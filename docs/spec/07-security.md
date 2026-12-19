@@ -58,7 +58,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `obligation` | `control` | `control`, only `closed_at` |
 | `external_transaction` | `executor`, from a provider's answer to a call or from its feed | nobody |
 | `receipt` | `executor`, after each provider call | nobody |
-| `mail_message` | `executor`, from a mail connector's delta answers | `control`, only `task`, when it opens the message's task |
+| `mail_message` | `executor`, from a mail connector's delta answers. Its `from_address` holds the sender's address as the mail connector gave it. G-25 allows a customer's address here and in `customer_contact.address` | `control`, only `task`, when it opens the message's task |
 | `mail_cursor` | `executor`, when a delta round completes or stops at its page limit | `executor`, only `deltatoken`, `skiptoken` and `updated_at`, when the next round does |
 | `mail_subscription` | `executor`, from Graph's answer when it creates a subscription | `executor`, only `expires_at`, when it renews one |
 | `mail_suppression` | `control`, when a recipient confirms an unsubscribe link with a POST. A GET only shows the form. | nobody. G-50 refuses a send to it. |
