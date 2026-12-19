@@ -81,6 +81,42 @@ test("A1: POST /signup/<business> forwards its method, url and body to the signu
 	}
 });
 
+test("L61 B: POST /checkout/<business> reaches the checkout handle, a 303 is served with its Location, and no other path reaches it", { timeout: 10_000 }, async () => {
+	const forwarded: { method: string; url: string; body: string }[] = [];
+	const hosted = "https://checkout.stripe.com/c/pay/cs_test_h";
+	const page: Page = { status: 303, contentType: "text/plain; charset=utf-8", body: hosted, location: hosted };
+	const host = mailHost({
+		notifyPath: "/graph/notify",
+		unsubscribePath: "/unsubscribe",
+		subscriptions: async () => [],
+		wake: async () => undefined,
+		unsubscribe: async () => ({ status: 410, contentType: "text/plain; charset=utf-8", body: "unsubscribe" }),
+		checkout: { path: "/checkout", handle: async (req) => (forwarded.push(req), page) },
+		now: () => "2026-12-19T00:00:00.000Z" as Instant,
+		failed: () => {},
+	});
+	const failed: unknown[] = [];
+	const server = await listening(host, failed);
+	try {
+		const r = await new Promise<{ status: number | undefined; location: string | undefined; body: string }>((resolve, reject) => {
+			const q = request({ host: "127.0.0.1", port: (server.address() as AddressInfo).port, method: "POST", path: "/checkout/biz_01jaaaaaaaaaaaaaaaaaaaaaaa", headers: { "content-type": "application/x-www-form-urlencoded" } }, (res) => {
+				let got = "";
+				res.on("data", (d) => (got += d));
+				res.on("end", () => resolve({ status: res.statusCode, location: res.headers.location, body: got }));
+			});
+			q.on("error", reject);
+			q.end("email=ada%40customers.example.com");
+		});
+		assert.deepEqual(r, { status: 303, location: hosted, body: hosted });
+		assert.deepEqual(forwarded, [{ method: "POST", url: "/checkout/biz_01jaaaaaaaaaaaaaaaaaaaaaaa", body: "email=ada%40customers.example.com" }]);
+		for (const path of ["/checkout", "/checkouts/biz_01jaaaaaaaaaaaaaaaaaaaaaaa"]) assert.equal((await host({ method: "POST", url: path, body: "email=x" })).page.status, 404);
+		assert.equal(forwarded.length, 1, "only <path>/<business> reaches the handle");
+		assert.deepEqual(failed, []);
+	} finally {
+		server.close();
+	}
+});
+
 test("the answer leaves before the host's after() finishes", { timeout: 10_000 }, async () => {
 	let release = () => {};
 	const gate = new Promise<void>((r) => (release = r));

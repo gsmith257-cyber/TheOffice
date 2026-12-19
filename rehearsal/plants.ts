@@ -115,8 +115,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["driver: the night starts on the first Saturday, wherever the month's close falls", "run.ts", "if (first && Math.round((first.planned - start) / DAY) <= 8) return start;", "return start;", "venture.test.ts"],
 	["driver: the month's close may fall on day 9", "run.ts", "Math.round((first.planned - start) / DAY) <= 8)", "Math.round((first.planned - start) / DAY) <= 9)", "venture.test.ts"],
 	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
-	// Batch 7 (L44 E3): a known customer's checkout names the customer, so the sale names them.
-	["night: a known customer's checkout names no customer", "night.ts", "`ord-${c.id}-${s.day}`, known ? String(known.customer) : null);", "`ord-${c.id}-${s.day}`, null);", "night.test.ts"],
+	// Batch 7 (L44 E3, L61 B): the customer's checkout form carries their address, so control names the customer it
+	// recorded for it and the sale names them.
+	["night: the customer's checkout form carries no address", "night.ts", "await fakes.pay(amount, c.email);", 'await fakes.pay(amount, "");', "night.test.ts"],
 	// Batch 7 (L34): the GM's mail.inbound session answers on the message's thread and refunds only when asked.
 	["agents: the GM refunds a customer who only asked a question", "agents/scripts.ts", "expires_at } }, when: asks },", "expires_at } } },", "venture.test.ts"],
 	["agents: the GM's reply opens a new thread", "agents/scripts.ts", "to: { lead }, data:", "to: { customer: lead }, data:", "venture.test.ts"],

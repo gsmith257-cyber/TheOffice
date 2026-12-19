@@ -34,7 +34,7 @@ import { keepSubscriptions } from "../control/loop/mail.ts";
 import { type Check, isolationReport } from "../connectors/m365-mail/isolation.ts";
 import { LOGIN } from "../connectors/m365-mail/transport.ts";
 import { armTransport } from "./arm.ts";
-import type { Adapter, Clock, Transport } from "./connector.ts";
+import type { Adapter, Call, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
 import type { SignedCapability } from "../core/authority/capability.ts";
 import type { BusinessId } from "../core/ids.ts";
@@ -42,7 +42,7 @@ import { type CiStatus, headOf, installCi } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
-import { SERVES } from "./executor.ts";
+import { type Answer, SERVES } from "./executor.ts";
 import type { Applied, ApplyCall } from "../core/infra/grant.ts";
 import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
@@ -134,6 +134,9 @@ export const NOTIFY_PATH = "/graph/notify";
 export const STRIPE_PATH = "/stripe";
 // A venture's signup form posts to <PUBLIC_BASE>/signup/<business>, which the host forwards to control's /signup.
 export const SIGNUP_PATH = "/signup";
+// A customer's checkout posts to <PUBLIC_BASE>/checkout/<business>, which the host forwards to control's /checkout with
+// the absolute URL, so the session's return pages, /checkout/<business>/paid and /cancelled, are on this host (L61 B).
+export const CHECKOUT_PATH = "/checkout";
 export const DAY_MS = 86_400_000;
 // audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
 const RECONCILE_MS = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { audit: { reconcile_interval_hours: number } }).audit.reconcile_interval_hours * 3_600_000;
@@ -214,12 +217,14 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
+	// A hosted checkout session, which control asks for once the launch gate and the checkout hold let the offer sell (L61 B).
+	const checkout = (x: { connector: ConnectorId; call: Call }) => post<Answer>(CHECKOUT_PATH, x);
 	// control/infra's apply driver (L45, L48): one resource's change, and the lookups of changes whose answer was lost.
 	const infraApply = {
 		apply: (call: ApplyCall) => post<Applied>("/infra/apply", { call }),
 		reconcile: (attempts: readonly { call: ApplyCall; started_at: number }[]) => post<Reconciled[]>("/infra/reconcile", { attempts }),
 	};
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply };
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout };
 }
 
 // The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
@@ -506,6 +511,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
 			// A venture's signup form posts to SIGNUP_PATH/<business>; control's signupEndpoint records the address (A1).
 			signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },
+			// A customer's checkout goes to control's checkoutEndpoint, which runs the launch gate first (L61 B).
+			checkout: { path: CHECKOUT_PATH, handle: env.CONTROL_URL ? ((forward) => (req: HostRequest) => forward({ ...req, url: `${env.PUBLIC_BASE}${req.url}` }))(controlForward(env.CONTROL_URL, internalKey, CHECKOUT_PATH, fetchFn)) : unavailable },
 			stripe: { path: STRIPE_PATH, handle: stripeWebhook },
 			now: () => iso(now()),
 			failed,
@@ -578,6 +585,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				},
 				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of changes whose
 				// answer was lost (L45, L48).
+				// One hosted checkout session on a Stripe connector this executor serves, through its `call`, for control's
+				// checkoutEndpoint once the gate passed (L61 B). No other operation runs here.
+				[CHECKOUT_PATH]: async (b) => ((b.call as Call | undefined)?.operation === "checkout" ? ex.call(String(b.connector) as ConnectorId, b.call as Call) : { ok: false, reason: "disallowed" }),
 				"/infra/apply": (b) => changes.apply(b.call),
 				"/infra/reconcile": (b) => changes.reconcile(b.attempts),
 				// Without the mail connector there is nothing to keep.

@@ -103,12 +103,16 @@ export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Recei
 // business with no registered offer has nothing a campaign may send under.
 export function launchOf(pool: pg.Pool, environment: Receiver["environment"]): (business: BusinessId) => Promise<string[]> {
 	return async (business) => {
-		const r = (await pool.query("select kind, name, price_cents, refund_window_days, delivery_days, terms from offer where business = $1 order by registered_at desc, id desc limit 1", [business])).rows[0];
-		if (!r) return ["no_offer"];
-		// The terms hold the renewal only when the offer named one, as the digest covered it.
-		const o = { business, kind: r.kind, name: r.name, price_cents: Number(r.price_cents), refund_window_days: r.refund_window_days, shipping_days: r.delivery_days, ...r.terms } as Offer;
-		return launchBlockers(pool, o, environment);
+		const o = await latestOffer(pool, business);
+		return o ? launchBlockers(pool, o, environment) : ["no_offer"];
 	};
+}
+
+// The business's latest registered offer, rebuilt whole from its row, or null when no gate run passed one.
+export async function latestOffer(pool: pg.Pool, business: BusinessId): Promise<Offer | null> {
+	const r = (await pool.query("select kind, name, price_cents, refund_window_days, delivery_days, terms from offer where business = $1 order by registered_at desc, id desc limit 1", [business])).rows[0];
+	// The terms hold the renewal only when the offer named one, as the digest covered it.
+	return r ? ({ business, kind: r.kind, name: r.name, price_cents: Number(r.price_cents), refund_window_days: r.refund_window_days, shipping_days: r.delivery_days, ...r.terms } as Offer) : null;
 }
 
 export type Checkout =

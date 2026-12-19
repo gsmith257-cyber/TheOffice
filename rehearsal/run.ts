@@ -22,7 +22,12 @@ import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
 import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { openTreasury } from "../packages/control/treasury/treasury.ts";
+import { runLaunchGate } from "../packages/control/compliance/gate.ts";
+import { loadPlaybooks, mergePatch } from "../packages/control/compliance/playbook.ts";
+import type { Venture } from "../packages/control/compliance/venture.ts";
+import type { Receiver } from "../packages/connectors/processor/receive.ts";
 import { migrate } from "../packages/db/migrate.ts";
+import { SCRIPT } from "./customers.ts";
 import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
 import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
 import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
@@ -278,7 +283,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		// Microsoft 365 connectors. Every key is made now and kept in work/.
 		const entity = newId("legal_entity") as LegalEntityId;
 		await admin.query("insert into entity values ($1, 'Rehearsal LLC')", [entity]);
-		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [newId("policy_version"), entity, POLICY]);
+		const policyVersion = newId("policy_version");
+		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [policyVersion, entity, POLICY]);
 		const role: Record<string, RoleId> = {};
 		// Every role an entity cycle's task goes to (control/loop/main.ts agents): the research lead's weekly review and the
 		// independent reviewer's monthly scoring open nothing without theirs, and the watchdog records them missed.
@@ -297,6 +303,15 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		await admin.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'hello@venture.rehearsal.example.com', 'Rehearsal venture', 'This message was written and sent by an AI agent for Rehearsal venture.', now(), $2)", [business, role.platform_lead]);
 		await admin.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, '100 Rehearsal Way, Suite 1, Salt Lake City, UT 84101', now(), $2)", [entity, role.owner]);
 		await openTreasury(asControl, entity);
+		// The operating venture's offer, which its site sells at /checkout/<business> through control's gated checkout
+		// (spec 08, L61 B): the standard digital offer sold once at the script's price, with O-10's 14-day refund window,
+		// which its sales posted with before any offer was registered. The launch gate registers it on its pass.
+		const prices = [...new Set(SCRIPT.flatMap((s) => (s.act.kind === "pay" ? [s.act.amount_cents] : [])))];
+		if (prices.length !== 1) throw new Error(`the script pays ${prices.join(", ")}: the operating venture sells one offer at one price`);
+		const fourteen = { refund_window_days: 14 };
+		const sold = mergePatch(loadPlaybooks().bases.digital, { offer: { business, price_cents: prices[0], ...fourteen, renewal: null, documents: { renewal_terms: null, refund_policy: { vars: { refund_window_days: "14" } } } }, processor: fourteen, holdback: fourteen }) as Venture;
+		const gate = await runLaunchGate(asControl, { entity, policyVersion, role: role.compliance!, tz: "UTC" }, { environment: "development" } as Receiver, sold, "night-setup", new Date().toISOString() as Instant);
+		if (!gate.passed) throw new Error(`the launch gate blocked the operating venture's offer: ${gate.failures.map((f) => `${f.check} ${f.reason}`).join("; ")}`);
 
 		const key = (name: string, text: string) => (writeFileSync(join(work, "keys", name), text, { mode: 0o600 }), join(work, "keys", name));
 		const owner = generateKeyPairSync("ed25519");
@@ -456,7 +471,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, order, customer) => String(await ask("pay", { amount_cents: amount, order, customer })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
+			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,

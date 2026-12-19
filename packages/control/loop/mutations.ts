@@ -34,6 +34,7 @@ type Suite = keyof typeof SUITES;
 type Mutation = { name: string; file: string; from: string; to: string; suites: Suite[]; only: string };
 const MAIN = "packages/control/loop/main.ts";
 const STORE = "packages/control/loop/store.ts";
+const CHECKOUT = "packages/control/compliance/checkout.ts";
 const WATCH = "packages/control/loop/watchdog.ts";
 const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
@@ -104,7 +105,7 @@ const all: Mutation[] = [
 	m("A11: control's tool server serves no preview", MAIN, "delivery: { checkPreview: rel.checkPreview, preview }", "delivery: { checkPreview: rel.checkPreview }", "A11", "main"),
 	m("A11: an executor that fails a preview fails the call unrecorded", MAIN, '.catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }))', "", "A11", "main"),
 	m("A1: control's port serves no /signup", MAIN, 'path !== "/signup" && ', "", "A1:", "main"),
-	m("A1: control forwards a signup without its form's body", MAIN, "{ method: body.method, url: body.url, body: body.body }", '{ method: body.method, url: body.url, body: "" }', "A1:", "main"),
+	m("A1: control forwards a signup without its form's body", MAIN, "signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }", 'signupEndpoint(pool, { method: body.method, url: body.url, body: "" }', "A1:", "main"),
 	m("G-43: the wind-down notice lists an unconfirmed contact too", MAIN, "and state = 'confirmed' order by 1", "order by 1", "G-43", "main"),
 	m("G-43: the wind-down notice opens outside the move's transaction", MAIN, "deadline: iso(Date.parse(x.at) + 86_400_000) }, c);", "deadline: iso(Date.parse(x.at) + 86_400_000) });", "G-43", "main"),
 	// Item 4: 17's platform.deployed at control's start.
@@ -129,7 +130,17 @@ const all: Mutation[] = [
 	m("L41: the wind-down notice task names no order", MAIN, "input: { business: x.business, customers, orders },", "input: { business: x.business, customers, orders: [] },", "G-43", "main"),
 	m("L41: the wind-down notice task names each customer's first order", MAIN, "order by customer, occurred_at desc, id desc) latest", "order by customer, occurred_at, id) latest", "G-43", "main"),
 	m("L41: the wind-down notice task names a sale with no order", MAIN, "and order_ref is not null and customer = any($3)", "and customer = any($3)", "G-43", "main"),
-	m("L41: a business with no registered offer may send a campaign", "packages/control/compliance/gate.ts", 'if (!r) return ["no_offer"];', "if (!r) return [];", "^L41: ", "compliance"),
+	m("L41: a business with no registered offer may send a campaign", "packages/control/compliance/gate.ts", ': ["no_offer"];', ": [];", "^L41: ", "compliance"),
+	// L61 B: a customer's checkout runs the gate's openCheckout on the business's latest offer at control's /checkout.
+	m("L61 B: the checkout opens in development whatever the receiver's environment", CHECKOUT, "environment: x.environment, now:", 'environment: "development", now:', "^L61 B: ", "compliance"),
+	m("L61 B: a return page answers any method", CHECKOUT, 'return req.method === "GET" ? text(200, RETURNED[returned]) : text(405, "method not allowed");', "return text(200, RETURNED[returned]);", "^L61 B: ", "compliance"),
+	m("L61 B: an unknown business's return page answers", CHECKOUT, 'if (!known) return text(404, "no such business");', 'if (!known && !m[2]) return text(404, "no such business");', "^L61 B: ", "compliance"),
+	m("L61 B: the checkout path takes anything after the business", CHECKOUT, "(?:\\/(paid|cancelled))?$/;", "(?:\\/(paid|cancelled))?/;", "^L61 B: ", "compliance"),
+	m("L61 B: the form's address names its customer only in lower case", CHECKOUT, "and address = lower($2) order by seq desc", "and address = $2 order by seq desc", "^L61 B: ", "compliance"),
+	m("L61 B: every checkout is the same order", CHECKOUT, "order: `ord_${ulid(Date.parse(x.now()))}`", 'order: "ord_0000000000000000000000000A"', "^L61 B: ", "compliance"),
+	m("L61 B: the return pages are not on the public host", CHECKOUT, "const back = `${url.origin}/checkout/${business}`;", "const back = `/checkout/${business}`;", "^L61 B: ", "compliance"),
+	m("L61 B: control's /checkout answers without its endpoint", MAIN, "answer = await checkout({ method: body.method, url: body.url, body: body.body });", 'answer = { status: 404, contentType: "text/plain; charset=utf-8", body: "nothing is for sale here" };', "^L61 B: ", "main"),
+	m("L61 B: control's port has no /checkout", MAIN, ' && path !== "/checkout" && ', " && ", "^L61 B: ", "main"),
 	// L46: control's tick moves each request past ready from the executor's claim and outcome events.
 	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
 	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),

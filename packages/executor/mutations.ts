@@ -109,6 +109,8 @@ const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
 const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
 const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it";
+const CHECKOUT_FORWARD = "L61 B: a customer's checkout the executor serves reaches control's /checkout with its absolute url and the key, a signed 303 sends the customer to the processor's page, and the internal /checkout opens only a checkout";
+const CHECKOUT_HOST = "L61 B: POST /checkout/<business> reaches the checkout handle, a 303 is served with its Location, and no other path reaches it";
 const MAIL_FOOTER = "B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call";
 const SENDGRID_FOOTER = "B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built";
 const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider";
@@ -251,6 +253,13 @@ const all: Mutation[] = [
 	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	// Batch 7 (lane R3a, L61 B). A customer's checkout reaches control's gated /checkout through the public host, and the
+	// internal /checkout opens a hosted checkout and nothing else.
+	m("L61 B: the public host mounts no checkout route", MAIN, "checkout: { path: CHECKOUT_PATH, handle: env.CONTROL_URL ?", 'checkout: { path: "/checkout-off", handle: env.CONTROL_URL ?', "maindb", CHECKOUT_FORWARD),
+	m("L61 B: the forward names the path, not the URL on the public base", MAIN, "forward({ ...req, url: `${env.PUBLIC_BASE}${req.url}` })", "forward(req)", "maindb", CHECKOUT_FORWARD),
+	m("L61 B: the internal /checkout runs any operation", MAIN, '(b.call as Call | undefined)?.operation === "checkout" ?', "true ?", "maindb", CHECKOUT_FORWARD),
+	m("L61 B: the host serves a 303 without its Location", HOST, "...(page.location ? { location: page.location } : {})", "", "host", CHECKOUT_HOST),
+	m("L61 B: the host's checkout route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.checkout.path}/`)", "url.pathname.startsWith(cfg.checkout.path)", "host", CHECKOUT_HOST),
 	m("A1: a signup path that does not decode throws", "packages/connectors/sendgrid/contact.ts", "const business = decoded(new URL(", "const business = decodeURIComponent(new URL(", "contactdb", "A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing"),
 	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
 	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),

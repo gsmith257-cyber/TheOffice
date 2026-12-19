@@ -7,6 +7,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
+import type { CheckoutPort } from "../compliance/checkout.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import type { InfraPort } from "../infra/infra.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
@@ -99,6 +100,8 @@ export type ExecutorPorts = {
 	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was lost,
 	// for control/infra's minute driver (L45, L48).
 	infraApply?: InfraPort;
+	// A customer's hosted checkout session, which control's checkoutEndpoint asks for once the gate passed (L61 B).
+	checkout?: CheckoutPort;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.

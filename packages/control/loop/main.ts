@@ -38,6 +38,7 @@ import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
+import { checkoutEndpoint } from "../compliance/checkout.ts";
 import { launchOf } from "../compliance/gate.ts";
 import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
@@ -561,6 +562,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
 		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
+		const checkout = checkoutEndpoint(pool, { entity, environment: env.OFFICE_ENV, open: deps.ports.checkout ?? null, now: () => clock.now() });
 		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: ${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));
 		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
@@ -591,7 +593,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
 			}
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if ((!handler && path !== "/signup" && path !== "/runner/request" && path !== "/runner/mint" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/signup" && path !== "/checkout" && path !== "/runner/request" && path !== "/runner/mint" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			const raw = await read(BODY_LIMIT);
 			if (raw === null) return void res.writeHead(413).end();
@@ -604,6 +606,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				// A venture's signup form, which the executor's public host forwards with the form's body (A1).
 				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
 				answer = await signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }, clock.now());
+			} else if (path === "/checkout") {
+				// A customer's checkout, which the executor's public host forwards with its absolute URL and body: the launch gate
+				// and the checkout hold run before the executor opens any session (L61 B).
+				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
+				answer = await checkout({ method: body.method, url: body.url, body: body.body });
 			} else if (path === "/releases/recheck") {
 				// G-60 at the switch, for the executor's deployer: the database's release_refusal() of the signed action for its
 				// request (holds, the owner stop and G-60's facts), or null when the release may go.

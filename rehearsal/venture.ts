@@ -13,7 +13,7 @@ import { brain } from "../packages/control/brain/brain.ts";
 import { fakeWorker } from "../packages/control/brain/worker.ts";
 import { runLaunchGate } from "../packages/control/compliance/gate.ts";
 import { delivery } from "../packages/control/delivery/delivery.ts";
-import { loadPlaybooks } from "../packages/control/compliance/playbook.ts";
+import { loadPlaybooks, mergePatch } from "../packages/control/compliance/playbook.ts";
 import type { Venture as Offered } from "../packages/control/compliance/venture.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "../packages/control/research/capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf } from "../packages/control/research/incubate.ts";
@@ -343,11 +343,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...(await log("funding.decided", id, 0, "decideFunding recorded nothing")), ...(await log("venture.transitioned", pilot, 0, "incubate opened no venture"))];
 	});
 
-	// Pilot: the launch gate, which runs only in the rehearsal environment (spec 11), on the standard digital offer.
+	// Pilot: the launch gate, which runs only in the rehearsal environment (spec 11), on the standard digital offer sold
+	// once: hosted checkout cannot bill a renewal, so the gated checkout refuses an offer with one (spec 08, L61 B).
 	step(1, "pilot: the launch gate runs in the rehearsal environment", async () => {
 		const b = need(pilot, "pilot venture");
-		const base = loadPlaybooks().bases.digital as Offered;
-		const offer = { ...base, offer: { ...base.offer, business: b } } as Offered;
+		const offer = mergePatch(loadPlaybooks().bases.digital, { offer: { business: b, renewal: null, documents: { renewal_terms: null } } }) as Offered;
 		const run = await runLaunchGate(w.control, { ...(await ctx(w.roles.compliance!)), tz: "UTC" } as never, { environment: "development" } as never, offer, `night-${w.iso(0)}`, w.now());
 		if (!run.passed) throw new Error(`the gate blocked the offer: ${run.failures.map((f) => `${f.check} ${f.reason}`).join("; ")}`);
 		return log("case.decided", run.case, 0, "the gate decided no case");
@@ -619,10 +619,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		deploy.stripe = String(await w.executor("stripeAccount", { connector }));
 		return [...done, ...approved, `the operator's restricted key and webhook secret for ${connector} in the vault`];
 	});
-	// The paid order (L32): a test-mode customer signs up at the venture's form, then pays at the hosted checkout the
-	// executor opened through its `call` on the venture's own stripe connector, for the offer the day-1 gate registered.
-	// Stripe's signed webhook reaches the executor's /stripe/<connector>, which serves it while the venture incubates
-	// (spec 08), and the executor stores the sale under the connector's business.
+	// The paid order (L32): a test-mode customer signs up at the venture's form, then posts its checkout form to the
+	// executor's public host at /checkout/<business> (L61 B). Control runs the gate's openCheckout on the offer the day-1
+	// gate registered and asks the executor's internal /checkout to open the session on the venture's own stripe
+	// connector, and the host sends the customer to Stripe's page, where they pay. Stripe's signed webhook reaches the
+	// executor's /stripe/<connector>, which serves it while the venture incubates (spec 08), and the executor stores the
+	// sale under the connector's business with the order control minted.
 	step(SALE_DAY, SALE, async () => {
 		const b = need(pilot, "pilot venture");
 		const connector = need(deploy.stripe ?? null, "the venture's stripe connector");
@@ -631,14 +633,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!form.startsWith("200 ")) throw new Error(`the venture's signup form answered ${form}`);
 		const contact = await log("contact.recorded", b, SALE_DAY * DAY, "the signup recorded no customer");
 		const customer = String((await w.q("select payload ->> 'customer' as customer from event where business = $1 and type = 'contact.recorded' order by chain, seq limit 1", [b]))[0]!.customer);
-		const offer = (await w.q("select digest, name, price_cents from offer where business = $1 order by registered_at desc limit 1", [b]))[0];
+		const offer = (await w.q("select digest, price_cents from offer where business = $1 order by registered_at desc limit 1", [b]))[0];
 		if (!offer) throw new Error(`no offer of ${b} is registered, which the day-1 gate's pass registers`);
-		const order = `ord_pilot_${String(b).slice(-10).toLowerCase()}`;
-		const charge = String(await w.executor("pay", { connector, order, offer: offer.digest, customer, email, name: offer.name, amount_cents: Number(offer.price_cents) }));
-		const sale = await w.q("select id from processor_event where connector = $1 and business = $2 and type = 'charge.succeeded' and charge = $3", [connector, b, charge]);
-		if (!sale.length) throw new Error(`the executor stored no charge.succeeded of ${charge} at ${connector} for ${b}`);
+		const charge = String(await w.executor("pay", { business: b, email, amount_cents: Number(offer.price_cents) }));
+		const sale = (await w.q("select id, order_ref, offer, customer from processor_event where connector = $1 and business = $2 and type = 'charge.succeeded' and charge = $3", [connector, b, charge]))[0];
+		if (!sale) throw new Error(`the executor stored no charge.succeeded of ${charge} at ${connector} for ${b}`);
+		if (sale.offer !== offer.digest || sale.customer !== customer) throw new Error(`the sale names offer ${String(sale.offer)} and customer ${String(sale.customer)}, not ${String(offer.digest)} and ${customer}`);
 		deploy.sale = charge;
-		return [...contact, `checkout/${order} at ${connector}`, `charge ${charge} stored as processor_event ${String(sale[0]!.id)}`];
+		return [...contact, `POST /checkout/${b} opened checkout/${String(sale.order_ref)} at ${connector} for offer ${String(offer.digest)} and ${customer}`, `charge ${charge} stored as processor_event ${String(sale.id)}`];
 	});
 	// The ledger's record: reconcile.daily posts each stored processor event (spec 05), so the sale's journal.posted names
 	// its connector and event, which is the checkout area's evidence (packages/control/tools/launch.ts EVIDENCE).

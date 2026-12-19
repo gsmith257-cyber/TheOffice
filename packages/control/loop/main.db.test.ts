@@ -606,6 +606,31 @@ test("A1: control's /signup refuses a request without the internal key, and with
 	}
 });
 
+// L61 B: control's /checkout runs compliance/checkout.ts's endpoint on what the executor's host forwards, so a customer's
+// checkout reaches the gate only with the internal key, and its answer is signed as the other forwards' are.
+test("L61 B: control's /checkout refuses a request without the internal key, and with it runs the gated checkout and signs the answer", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture K')", [business, entity]);
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
+	const form = { method: "POST", url: `https://hooks.rehearsal.example.com/checkout/${business}`, body: "email=ada%40customers.example.com" };
+	const post = (auth: string | null, body: unknown = form) => fetch(`${x.c.url}/checkout`, { method: "POST", headers: { "content-type": "application/json", ...(auth === null ? {} : { authorization: auth }) }, body: JSON.stringify(body) });
+	try {
+		assert.equal((await post(null)).status, 401, "without the key");
+		assert.equal((await post(`Bearer ${INTERNAL}x`)).status, 401, "with another key");
+		assert.equal((await post(`Bearer ${INTERNAL}`, { method: "POST", url: form.url })).status, 400, "a forward without the form's body");
+		const r = await post(`Bearer ${INTERNAL}`);
+		const text = await r.text();
+		assert.equal(r.status, 200);
+		assert.equal(r.headers.get(MAC_HEADER), macOf(INTERNAL, "/checkout", text), "the answer is signed with the key");
+		assert.deepEqual(JSON.parse(text), { status: 404, contentType: "text/plain; charset=utf-8", body: "nothing is for sale here" }, "no gate run has registered the business's offer");
+		const malformed = await (await post(`Bearer ${INTERNAL}`, { ...form, url: "https://hooks.rehearsal.example.com/checkout/not-a-business" })).json();
+		assert.deepEqual(malformed, { status: 404, contentType: "text/plain; charset=utf-8", body: "not found" }, "the endpoint reads the forwarded path");
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on the move's connection with each confirmed customer, and refuses a venture with no GM", async () => {
 	const entity = await world();
 	const tasks = taskControl({

@@ -23,7 +23,6 @@ import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
 import { approvedBody, mailIdentity } from "../../packages/connectors/m365-mail/store.ts";
 import pg from "pg";
 import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
-import { openCheckout } from "../../packages/connectors/processor/receive.ts";
 import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/stripe.ts";
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { MANIFEST as SENDGRID, sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
@@ -32,7 +31,7 @@ import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
 import { runnerJob } from "../../packages/executor/infra/runners.ts";
-import { type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { CHECKOUT_PATH, type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { type FileEntry, fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
 import { executorClock, offsetClock } from "../clock.ts";
 import { fakeFetch, withControl } from "../fetch.ts";
@@ -63,7 +62,20 @@ for (const k of VAULTED.filter((x) => x.ref === "stripe-restricted-key" && x.con
 	const hook = VAULTED.find((x) => x.connector === k.connector && x.ref === "stripe-webhook-secret");
 	if (hook) openAccount(k.connector, k.secret, new FakeStripe(hook.secret, c.nowMs));
 }
-const stripeHost: Transport = { send: (r: Request) => (accounts.get(r.credential) ?? stripe).send(r) };
+// Each hosted checkout session the executor opens, by the page Stripe answers, with the account it opened at and what
+// it charges, so the customer the host sends to that page pays at that account for that order.
+const sessions = new Map<string, { account: FakeStripe; amount: number; metadata: Record<string, string> }>();
+const stripeHost: Transport = {
+	send: async (r: Request) => {
+		const account = accounts.get(r.credential) ?? stripe;
+		const answer = await account.send(r);
+		if (r.method === "POST" && r.path === "/v1/checkout/sessions") {
+			const b = r.body as { metadata?: Record<string, string>; line_items?: { price_data?: { unit_amount?: number } }[] };
+			sessions.set(String((answer as { url?: unknown }).url), { account, amount: Number(b.line_items?.[0]?.price_data?.unit_amount), metadata: b.metadata ?? {} });
+		}
+		return answer;
+	},
+};
 const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
 // Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
 // the tenant's directory.
@@ -186,28 +198,25 @@ try {
 		return d;
 	};
 	answer({
-		// A customer pays at the hosted checkout the executor opened for the order through its `call` on the business's
-		// Stripe connector (receive.ts openCheckout), so the call's provider.called row keeps `checkout/<order>` and the
-		// reconcile explains the sale. With a null order a person charges a card in Stripe's dashboard, with no checkout.
+		// A customer posts the business's checkout form, with their address, to the executor's public host at
+		// /checkout/<business>, which forwards it to control's gated /checkout (L61 B). Control asks the internal /checkout
+		// to open the session on the business's own Stripe connector, so the call's provider.called row keeps
+		// `checkout/<order>` and the reconcile explains the sale, and the host answers 303 to Stripe's page. The customer
+		// pays there, at the account the session was opened at, and Stripe carries the session's metadata (order, offer,
+		// customer) onto the charge. With a null order a person charges a card in Stripe's dashboard, with no checkout.
 		pay: async (a) => {
 			const amount = Number(a.amount_cents);
-			// A venture's test-mode customer pays at the checkout opened through the executor's `call` on that venture's own
-			// connector, for the offer the gate registered, at the venture's own account (L32).
-			if (typeof a.connector === "string") {
-				const connector = a.connector as ConnectorId;
-				const account = ventureStripe.get(connector);
-				if (!account) throw new Error(`the operator set up no Stripe account for ${connector}`);
-				const [order, offer] = [String(a.order), String(a.offer)];
-				const customer = typeof a.customer === "string" ? (a.customer as CustomerId) : null;
-				await openCheckout(x.receiver(connector), { order, offer, customer, name: String(a.name), amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
-				return (await signed(account.pay(amount, "US", order, { offer, ...(customer ? { customer } : {}), ...(typeof a.email === "string" ? { email: a.email } : {}) }), connector)).charge;
-			}
 			if (a.order === null) return (await signed(stripe.pay(amount, "US", null))).charge;
-			const order = String(a.order);
-			// A known customer's checkout names them, and Stripe carries the session's metadata onto the charge.
-			const customer = typeof a.customer === "string" ? (a.customer as CustomerId) : null;
-			await openCheckout(x.receiver(await stripeConnector()), { order, customer, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
-			return (await signed(stripe.pay(amount, "US", order, customer ? { customer } : {}))).charge;
+			const email = typeof a.email === "string" ? a.email : "";
+			const r = await fetch(`${x.url}${CHECKOUT_PATH}/${encodeURIComponent(String(a.business))}`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(email ? { email } : {}).toString() });
+			const page = r.headers.get("location");
+			if (r.status !== 303 || !page) throw new Error(`the executor's host answered ${r.status} to the checkout of ${String(a.business)}: ${await r.text()}`);
+			const session = sessions.get(page);
+			if (!session) throw new Error(`no checkout session at the fake Stripe serves ${page}`);
+			if (session.amount !== amount) throw new Error(`the checkout charges ${session.amount}, and the customer came to pay ${amount}`);
+			const { order, offer, customer } = session.metadata;
+			const connector = ([...ventureStripe].find(([, account]) => account === session.account)?.[0] as ConnectorId | undefined) ?? (await stripeConnector());
+			return (await signed(session.account.pay(amount, "US", String(order), { ...(offer ? { offer } : {}), ...(customer ? { customer } : {}), ...(email ? { email } : {}) }), connector)).charge;
 		},
 		dispute: async (a) => (await signed(stripe.dispute(String(a.charge), Number(a.amount_cents)))).body,
 		// The operator's setup of a venture's stripe connector once its launch plan's Stripe step wrote it: a restricted key

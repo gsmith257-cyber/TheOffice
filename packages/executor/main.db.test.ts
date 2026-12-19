@@ -18,7 +18,7 @@ import { FakeGitLab } from "../connectors/gitlab/fake.ts";
 import { LIBRARY_SECRET, projectPath, SANDBOX_TOKEN_DAYS } from "../connectors/gitlab/gitlab.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
-import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
+import { checkoutCall, MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
 import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { withInboundWrites } from "./entry.ts";
@@ -484,6 +484,73 @@ test("A1: a venture's signup form the executor serves reaches control's signupEn
 		assert.equal(refused.status, 500, "an answer control did not sign is not served");
 		assert.doesNotMatch(await refused.text(), /signed up/);
 		assert.equal((await fetch(`${closed.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form)).status, 503, "without control's address the route stays closed");
+	} finally {
+		await Promise.all([x.stop(), closed.stop()]);
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
+});
+
+// L61 B (docs/spec/08-connectors.md#launch-connectors): a customer's checkout posts to the executor's public host, which
+// forwards it to control's /checkout with the URL the customer used, so control can name the processor's return pages.
+// Control runs the gate and asks the internal /checkout to open the session, which opens a checkout and nothing else.
+test("L61 B: a customer's checkout the executor serves reaches control's /checkout with its absolute url and the key, a signed 303 sends the customer to the processor's page, and the internal /checkout opens only a checkout", async () => {
+	const ent = await entity();
+	const business = newId("business");
+	const connector = newId("connector");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture K')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-k" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret: "webhook-signing-fixture-k" });
+	writeFileSync(path, JSON.stringify(entries));
+	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const stripe = new FakeStripe("webhook-signing-fixture-k", () => T0);
+	const sent: Request[] = [];
+	const stripeApi: Transport = { send: (r) => (sent.push(r), stripe.send(r)) };
+	const hosted = "https://checkout.stripe.com/c/pay/cs_test_k";
+	const got: { path: string; auth: string; req: { method: string; url: string; body: string } }[] = [];
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let text = "";
+			for await (const chunk of req) text += String(chunk);
+			got.push({ path: req.url ?? "", auth: req.headers.authorization ?? "", req: JSON.parse(text) });
+			const answer = JSON.stringify({ status: 303, contentType: "text/plain; charset=utf-8", body: hosted, location: hosted });
+			res.writeHead(200, { "content-type": "application/json", ...(sign ? { [MAC_HEADER]: macOf("internal-key-a", req.url ?? "", answer) } : {}) }).end(answer);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	const deps = { clock: clock(), adapters: () => new Map([["stripe", verified]]), transports: { "api.stripe.com": stripeApi } };
+	const x = await startExecutor({ ...envOf(ent, path), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, deps);
+	const closed = await startExecutor(envOf(ent, path), { ...deps, clock: clock() });
+	const form = { method: "POST", redirect: "manual" as const, headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=ada%40customers.example.com" };
+	const called = async () => Number((await s.admin.query("select count(*) as n from event where type = 'provider.called' and payload ->> 'connector' = $1", [connector])).rows[0].n);
+	try {
+		const r = await fetch(`${x.url}/checkout/${business}`, form);
+		assert.deepEqual([r.status, r.headers.get("location"), await r.text()], [303, hosted, hosted], "control's 303 is served with its Location");
+		assert.deepEqual(
+			got.map((g) => [g.path, g.auth, g.req.method, g.req.url, g.req.body]),
+			[["/checkout", "Bearer internal-key-a", "POST", `https://hooks.example.com/checkout/${business}`, "email=ada%40customers.example.com"]],
+			"the forward carries the URL on the public base, so control can name the return pages",
+		);
+		sign = false;
+		const refused = await fetch(`${x.url}/checkout/${business}`, form);
+		assert.equal(refused.status, 500, "an answer control did not sign is not served");
+		assert.equal(refused.headers.get("location"), null);
+		assert.equal((await fetch(`${closed.url}/checkout/${business}`, form)).status, 503, "without control's address the route stays closed");
+		// The internal /checkout opens a hosted checkout through the connector and refuses any other operation unsent.
+		const ports = executorPorts(x.internal, async () => "internal-key-a");
+		const refund = { operation: "refund", params: {}, query: {}, body: { charge: "ch_k", amount: 100 }, key: "refund/ch_k" };
+		assert.deepEqual(await ports.checkout({ connector, call: refund }), { ok: false, reason: "disallowed" });
+		const read = { operation: "refunds", params: {}, query: { limit: "100" }, body: null, key: null };
+		assert.deepEqual(await ports.checkout({ connector, call: read }), { ok: false, reason: "disallowed" }, "a read the executor's call would allow is not a checkout");
+		assert.deepEqual([sent.length, await called()], [0, 0], "a refused operation reaches neither the trail nor the provider");
+		const opened = await ports.checkout({ connector, call: checkoutCall({ order: "ord_k", name: "Fixture guide", amount_cents: 2900, success_url: "https://hooks.example.com/checkout/k/paid", cancel_url: "https://hooks.example.com/checkout/k/cancelled" }, "checkout/ord_k") });
+		assert.equal(opened.ok, true, JSON.stringify(opened));
+		assert.match(String((opened as { answer: { url: string } }).answer.url), /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_/);
+		assert.deepEqual([sent.map((q) => [q.method, q.path]), await called()], [[["POST", "/v1/checkout/sessions"]], 1]);
+		const anyone = await fetch(`${x.internal}/checkout`, { method: "POST", body: JSON.stringify({ connector, call: refund }) });
+		assert.equal(anyone.status, 401, "the internal port needs the key");
 	} finally {
 		await Promise.all([x.stop(), closed.stop()]);
 		await new Promise<void>((resolve) => control.close(() => resolve()));

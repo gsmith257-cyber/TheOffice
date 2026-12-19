@@ -19,6 +19,8 @@ import { append, CaseRefused, caseState, decideCase, openCase, referCase, reopen
 import { CHECKS } from "./checks.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { type CountryRun, refundCountryCases } from "./country.ts";
+import { signupEndpoint } from "../../connectors/sendgrid/contact.ts";
+import { type CheckoutPort, checkoutEndpoint } from "./checkout.ts";
 import { launchBlockers, launchOf, openCheckout, runLaunchGate } from "./gate.ts";
 import { offerOf as offerOf_ } from "./offers.ts";
 import { evaluate, LAUNCH, loadPlaybooks, mergePatch, ref } from "./playbook.ts";
@@ -182,6 +184,77 @@ test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a ty
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_h4"))).ok, true);
 	assert.equal(checkouts(w), 1);
 	assert.equal(await rows(), 1);
+});
+
+test("L61 B: a customer's checkout at control's endpoint opens a session only when the gate and the hold let the offer sell, through the business's own connector, and a malformed or unknown path writes nothing", async () => {
+	const w = await world();
+	const opened: { connector: string; operation: string }[] = [];
+	const open: CheckoutPort = async (x) => (opened.push({ connector: x.connector, operation: x.call.operation }), w.receiver.call(x.call));
+	const endpoint = (environment: "development" | "production" = "development") => checkoutEndpoint(s.control, { entity: w.entity, environment, open, now: () => T1 });
+	const base = "https://hooks.rehearsal.example.com";
+	const post = (path: string, body = "", environment?: "development" | "production") => endpoint(environment)({ method: "POST", url: `${base}${path}`, body });
+	const writes = async () => Number((await s.admin.query("select count(*)::int as n from event where entity = $1", [w.entity])).rows[0].n);
+	const calls = async () => Number((await s.admin.query("select count(*)::int as n from event where business = $1 and type = 'provider.called'", [w.business])).rows[0].n);
+	const quiet = async (why: string, page: Promise<{ status: number }>, status: number) => {
+		const [n, c] = [await writes(), checkouts(w)];
+		assert.equal((await page).status, status, why);
+		assert.deepEqual([await writes(), checkouts(w), opened.length], [n, c, 0], `${why}: nothing is written and no session opens`);
+	};
+	const malformed = ["/checkout/not-a-business", `/checkout/${newId("business")}`, "/checkout/", `/checkout/${w.business}/later`, `/checkout/${w.business}%`, `/checkouts/${w.business}`, `/x/checkout/${w.business}`];
+	for (const path of malformed) await quiet(path, post(path), 404);
+	await quiet("before any gate run there is nothing to sell", post(`/checkout/${w.business}`), 404);
+	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, ventureOf(w, { checkout: { consent: "terms_link_only" } }), "rehearsal_L61a", T1)).passed, false);
+	await quiet("a failed gate run registers nothing to sell", post(`/checkout/${w.business}`), 404);
+
+	const once = onceOf(w);
+	const run = await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_L61b", T1);
+	assert.ok(run.passed);
+	// A blocked offer: in production the sources and templates counsel has not confirmed stand as launch blockers.
+	const blocked = await post(`/checkout/${w.business}`, "", "production");
+	assert.deepEqual([blocked.status, blocked.body], [409, "checkout is closed (launch_gate)"]);
+	assert.deepEqual([checkouts(w), opened.length, await calls()], [0, 0, 0], "a blocked offer opens no session and calls no provider");
+	// A held checkout: an open S1 that breaks checkout.
+	const s1 = newId("ticket");
+	await s.admin.query("insert into ticket (id, business, owner_role, severity, breaks) select $1, $2, (select id from role where business = $2 order by id limit 1), 'S1', '{checkout}'", [s1, w.business]);
+	const held = await post(`/checkout/${w.business}`);
+	assert.deepEqual([held.status, held.body], [409, "checkout is closed (checkout_held)"]);
+	assert.deepEqual([checkouts(w), opened.length, await calls()], [0, 0, 0], "a held checkout opens no session and calls no provider");
+	await s.admin.query(`begin; set local session_replication_role = replica; update ticket set state = 'verifying', due_at = now(), claimed_by = owner_role, pull_request = 'PR 1', released_in = 'rel_1' where id = '${s1}'; commit`);
+
+	// The offer sells: one session, through the business's own Stripe connector, at the registered price, naming the offer,
+	// a new order and the customer the business recorded for the address, with the return pages on the public host.
+	const signup = await signupEndpoint(s.control, { method: "POST", url: `/signup/${w.business}`, body: "email=ada%40customers.example.com" }, T1);
+	assert.equal(signup.status, 200);
+	const customer = (await s.admin.query("select customer from customer_contact where business = $1", [w.business])).rows[0].customer as string;
+	const sold = await post(`/checkout/${w.business}`, "email=Ada%40Customers.example.com");
+	assert.equal(sold.status, 303);
+	assert.ok(sold.location?.startsWith("https://checkout.stripe.com/") && sold.body === sold.location, JSON.stringify(sold));
+	assert.deepEqual(opened, [{ connector: w.connector, operation: "checkout" }]);
+	const session = w.fake.received.filter((r) => r.path === "/v1/checkout/sessions").at(-1)?.body as { metadata: Record<string, string>; success_url: string; cancel_url: string; line_items: { price_data: { unit_amount: number } }[] };
+	assert.match(session.metadata.order ?? "", /^ord_[0-9A-HJKMNP-TV-Z]{26}$/);
+	assert.deepEqual({ ...session.metadata, order: "" }, { order: "", offer: run.digest, customer });
+	assert.deepEqual([session.success_url, session.cancel_url, session.line_items[0]!.price_data.unit_amount], [`${base}/checkout/${w.business}/paid`, `${base}/checkout/${w.business}/cancelled`, once.offer.price_cents]);
+	assert.equal(await calls(), 1, "the executor's call recorded the session first");
+	// An address the business never recorded names no customer.
+	assert.equal((await post(`/checkout/${w.business}`, "email=bob%40customers.example.com")).status, 303);
+	const second = w.fake.received.filter((r) => r.path === "/v1/checkout/sessions").at(-1)?.body as { metadata: Record<string, string> };
+	assert.deepEqual(Object.keys(second.metadata).sort(), ["offer", "order"]);
+	assert.notEqual(second.metadata.order, session.metadata.order, "each checkout is a new order");
+	// The return pages answer and write nothing; any other method on them, or a GET of the checkout, does neither.
+	const get = (path: string) => endpoint()({ method: "GET", url: `${base}${path}`, body: "" });
+	assert.deepEqual([(await get(`/checkout/${w.business}/paid`)).status, (await get(`/checkout/${w.business}/cancelled`)).status], [200, 200]);
+	opened.length = 0;
+	await quiet("a POST to a return page", post(`/checkout/${w.business}/paid`), 405);
+	await quiet("a GET of the checkout", get(`/checkout/${w.business}`), 405);
+	await quiet("a return page of an unknown business", get(`/checkout/${newId("business")}/paid`), 404);
+	// While the offer sells, a malformed or unknown path still opens nothing.
+	for (const path of malformed) await quiet(`${path} while the offer sells`, post(path), 404);
+	// A renewal offer registered later is the one the site sells, and Stripe's one-time checkout cannot bill it.
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, ventureOf(w), "rehearsal_L61c", T1)).passed);
+	const renewal = await post(`/checkout/${w.business}`);
+	assert.deepEqual([renewal.status, renewal.body, opened.length], [409, "checkout is closed (no_subscription_checkout)", 0]);
+	// Without the executor's port nothing opens.
+	assert.equal((await checkoutEndpoint(s.control, { entity: w.entity, environment: "development", open: null, now: () => T1 })({ method: "POST", url: `${base}/checkout/${w.business}`, body: "" })).status, 503);
 });
 
 test("Result in production: checkout also needs counsel's confirmation of every source and template, and the environment is the processor connector's own", async () => {

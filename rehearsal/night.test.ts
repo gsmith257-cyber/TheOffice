@@ -45,7 +45,7 @@ test("a failure names control's finding, the owner question the step waits on wi
 test("the script acts on its day at the fakes and checks a day and ten hours later, on the charge, its stored sale and the message", async () => {
 	const done: string[] = [];
 	const fakes = {
-		pay: async (n: number, order: string, customer: string | null) => (done.push(`pay ${n} ${order} ${customer}`), "ch_a"),
+		pay: async (n: number, email: string) => (done.push(`pay ${n} ${email}`), "ch_a"),
 		dispute: async (c: string) => done.push(`dispute ${c}`),
 		mail: async (from: string, subject: string) => (done.push(`mail ${from} ${subject}`), "msg-a, 1 notification"),
 		signup: async (email: string) => (done.push(`signup ${email}`), "201"),
@@ -75,12 +75,11 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 		],
 	);
 	for (const s of [...steps].sort((a, b) => a.at - b.at)) await s.act();
-	// E3: the checkout names the customer control recorded for the payer's address, so the sale names its customer.
-	assert.deepEqual(done, ["pay 2900 ord-cus-a-4 cust_a", "mail ada@customers.example.com Where?", "dispute ch_a"]);
+	// E3, L61 B: the customer posts the checkout form with their address, and control names the customer it recorded for it.
+	assert.deepEqual(done, ["pay 2900 ada@customers.example.com", "mail ada@customers.example.com Where?", "dispute ch_a"]);
 	assert.deepEqual(
 		seen.map((a) => (a.length === 2 ? a : [a[1], a[2], a[3]])),
 		[
-			["ent_a", "ada@customers.example.com"],
 			["ent_a", "ch_a"],
 			["obligation.opened", new Date(96 * HOUR).toISOString(), "con_a/evt_s/holdback"],
 			["task.created", new Date(120 * HOUR).toISOString(), "msg-a"],
@@ -93,8 +92,8 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 test("a step that waits on an owner question fails with the question's text, and a sale never stored is a defect", async () => {
 	const ctx: Ctx = { q: async () => [], entity: "ent_a", findings: () => [], said: () => 0 };
 	const signed: string[] = [];
-	const payers: (string | null)[] = [];
-	const fakes = { pay: async (_n: number, _o: string, customer: string | null) => (payers.push(customer), "ch_a"), dispute: async () => null, mail: async () => "msg-a", signup: async (email: string) => (signed.push(email), "201 thanks") };
+	const payers: string[] = [];
+	const fakes = { pay: async (_n: number, email: string) => (payers.push(email), "ch_a"), dispute: async () => null, mail: async () => "msg-a", signup: async (email: string) => (signed.push(email), "201 thanks") };
 	const steps = scriptSteps(ctx, fakes, (t) => new Date(t).toISOString(), [
 		{ day: 3, customer: "cus-a", act: { kind: "signup" } },
 		{ day: 4, customer: "cus-a", act: { kind: "pay", amount_cents: 2900 } },
@@ -104,7 +103,7 @@ test("a step that waits on an owner question fails with the question's text, and
 	assert.deepEqual(signed, ["ada@customers.example.com"], "the visitor signs up with the customer's address");
 	await assert.rejects(step("day 3: cus-a signs up, recorded"), (e: Error) => e.message.startsWith("no contact.recorded naming ada@customers.example.com") && e.message.includes("no customer_contact holds the address") && e.message.endsWith("a defect: control lacks none of port signup"));
 	await step("day 4: cus-a pays 2900");
-	assert.deepEqual(payers, [null], "a payer control never recorded checks out naming no customer");
+	assert.deepEqual(payers, ["ada@customers.example.com"], "the payer checks out with their address, whether or not control recorded it");
 	await assert.rejects(step("day 4: cus-a pays 2900, recorded"), /ch_a was never stored as a processor event .*a defect: control lacks none of port backfill/);
 });
 

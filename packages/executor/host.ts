@@ -8,7 +8,8 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Instant } from "../core/treasury/keys.ts";
 import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";
 
-export type Page = { status: number; contentType: string; body: string };
+// `location`, on a 303 control signed, sends the customer to a processor's hosted checkout page.
+export type Page = { status: number; contentType: string; body: string; location?: string };
 // `signature` is the Stripe-Signature header, the one header a route reads.
 export type HostRequest = { method: string; url: string; body: string; signature?: string };
 
@@ -27,6 +28,9 @@ export type HostConfig<S extends Subscription> = {
 	// A venture's signup form, at <path>/<business>, such as /signup (A1, docs/spec/07-security.md). Its handle is
 	// control's signupEndpoint behind control's port, which records the address and answers the page.
 	signup?: { path: string; handle: (req: { method: string; url: string; body: string }, at: Instant) => Promise<Page> };
+	// A customer's hosted checkout, at <path>/<business> and its two return pages, such as /checkout (L61 B). Its handle
+	// is control's checkoutEndpoint behind control's port, which runs the launch gate before any session opens.
+	checkout?: { path: string; handle: (req: { method: string; url: string; body: string }) => Promise<Page> };
 	now: () => Instant;
 	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly
 	// mail.subscriptions cycle and the next notification's delta round recover what it missed.
@@ -55,6 +59,7 @@ export function mailHost<S extends Subscription>(cfg: HostConfig<S>): (req: Host
 		if (cfg.confirm && url.pathname.startsWith(`${cfg.confirm.path}/`)) return { page: await cfg.confirm.handle(req, cfg.now()), after: none };
 		if (cfg.stripe && url.pathname.startsWith(`${cfg.stripe.path}/`)) return { page: await cfg.stripe.handle(req), after: none };
 		if (cfg.signup && url.pathname.startsWith(`${cfg.signup.path}/`)) return { page: await cfg.signup.handle({ method: req.method, url: req.url, body: req.body }, cfg.now()), after: none };
+		if (cfg.checkout && url.pathname.startsWith(`${cfg.checkout.path}/`)) return { page: await cfg.checkout.handle({ method: req.method, url: req.url, body: req.body }), after: none };
 		return { page: text(404, "not found"), after: none };
 	};
 }
@@ -79,7 +84,7 @@ export function serve(handle: ReturnType<typeof mailHost>, failed: (e: unknown) 
 		(async () => {
 			const body = await bodyOf(req);
 			const { page, after } = body === null ? { page: text(413, "too large"), after: async () => {} } : await handle({ method: req.method ?? "GET", url: req.url ?? "/", body, signature: [req.headers["stripe-signature"]].flat()[0] ?? "" });
-			res.writeHead(page.status, { "content-type": page.contentType });
+			res.writeHead(page.status, { "content-type": page.contentType, ...(page.location ? { location: page.location } : {}) });
 			res.end(page.body);
 			await after();
 		})().catch((e) => {
