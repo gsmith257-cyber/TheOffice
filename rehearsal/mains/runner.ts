@@ -1,19 +1,17 @@
 // The night's runner (lead decision L23). It reads packages/runner/main.ts's environment, plus OFFICE_CLOCK_FILE, and
 // starts the runner on the offset clock with packages/runner/fake-cli.ts as its CLI: the night never runs a real agent
 // CLI, so a RUNNER_CLI naming anything else stops it. Its one ready line is the entry's runner.started line.
-import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import type { Environment } from "../../packages/core/connector/manifest.ts";
 import type { LegalEntityId } from "../../packages/core/ids.ts";
 import type { AccountConfig } from "../../packages/runner/ledger.ts";
-import { controlRequest, startRunner } from "../../packages/runner/main.ts";
+import { controlMint, controlRequest, startRunner } from "../../packages/runner/main.ts";
 import { parseRegistry } from "../../packages/runner/registry.ts";
 import { PINS, pinDir } from "../../packages/runner/third-party.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
-import { DAY_MS, scripted } from "../agents/scripts.ts";
+import { scripted } from "../agents/scripts.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { need } from "./ipc.ts";
 
@@ -58,11 +56,9 @@ const runner = await startRunner(
 			timeoutMs: file.timeoutMs ?? 30 * 60_000,
 			...(file.pollMs ? { pollMs: file.pollMs } : {}),
 			request,
-			// A shortcut, the night's owner question deploy-path/release-tasks: no main mints a sandbox token, so the
-			// runner refuses every sandboxed task (qa.release_check, developer.release) as no_sandbox. The night mints a
-			// token for the venture's own project, as the executor's tokens.create would, and the night's release row
-			// stays seeded until a main does.
-			mint: async (business) => ({ project: projectPath(business), value: `night-sandbox-${randomBytes(12).toString("hex")}`, expires_at: new Date(clock.nowMs() + DAY_MS).toISOString().slice(0, 10) }),
+			// A sandboxed task's project token through control's port, which the executor mints on the venture's
+			// project with tokens.create at the fake GitLab (L30), as the production entry's runner asks for it.
+			mint: controlMint(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
 		},
 	},
 );

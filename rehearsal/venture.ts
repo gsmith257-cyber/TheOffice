@@ -379,8 +379,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes it,
 	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's
-	// and the developer's tasks are sandboxed, and only the night's runner mints a sandbox token, so the row is seeded.
-	seed(1.5 + 4 / 24, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", "deploy-path/release-tasks", async () => {
+	// and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints the token
+	// on the venture's project at the fake GitLab (L30).
+	step(1.5 + 4 / 24, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
 		const b = need(pilot, "pilot venture");
 		const [commit, revision] = [need(deploy.commit ?? null, "green commit"), need(deploy.revision ?? null, "preview")];
 		if (revision !== revisionOf(P.app, commit)) throw new Error(`the preview ${revision} is not the commit's revision`);

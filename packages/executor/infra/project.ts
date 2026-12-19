@@ -11,7 +11,7 @@ import { type SignedCapability, verifyCapability } from "../../core/authority/ca
 import { digestOf } from "../../core/authority/digest.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { calls } from "../../connectors/gitlab/gitlab.ts";
+import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
 import { type Call, type Request, requestDigest } from "../connector.ts";
 import { installCi } from "../deploy/ci.ts";
 import { capabilityCalls, type ClaimRefusal, Unclaimed } from "./claim.ts";
@@ -68,3 +68,19 @@ export function projectMaker(cfg: {
 	};
 }
 export type ProjectMaker = ReturnType<typeof projectMaker>;
+
+// A sandboxed task's project access token (L30, docs/spec/18-venture-infrastructure.md#the-internal-gitlab): control
+// asks for one on its port for a task it checked, and the executor, which alone holds the automation token, mints it on
+// that venture's own project, Developer at most, with the sandbox's scopes, expiring within SANDBOX_TOKEN_DAYS, named
+// for the task. A business of another entity is refused before any call. Nothing keeps the token: control relays it to
+// the runner, whose sandbox holds it.
+export type SandboxToken = { project: string; value: string; expires_at: string };
+export function sandboxTokenMinter(cfg: { pool: pg.Pool; entity: LegalEntityId; send: Send; now: () => number; use?: <T>(holder: string, body: () => Promise<T>) => Promise<T> }) {
+	return async (x: { business: BusinessId; task: string }): Promise<SandboxToken> => {
+		if (!(await cfg.pool.query("select from business where id = $1 and entity = $2", [x.business, cfg.entity])).rowCount) throw new Error(`${x.business} is no venture of ${cfg.entity}`);
+		const expires = new Date(cfg.now() + SANDBOX_TOKEN_DAYS * 86_400_000).toISOString().slice(0, 10);
+		const mint = () => cfg.send(calls.sandboxToken(x.business, `sandbox-${x.task}`, expires));
+		const t = (await (cfg.use ? cfg.use("sandbox_token", mint) : mint())) as { token: string };
+		return { project: projectPath(x.business), value: t.token, expires_at: expires };
+	};
+}

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { projectPath } from "../connectors/gitlab/gitlab.ts";
 import type { Environment } from "../core/connector/manifest.ts";
 import type { BusinessId, LegalEntityId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
@@ -30,8 +31,9 @@ export type Refusal = { ok: false; reason: string; message: string };
 export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" | "accounts" | "store" | "mcp" | "timeoutMs"> & {
 	// control's run request for a task, with its briefing.
 	request(task: string): Promise<RunRequest | Refusal>;
-	// The executor's project token for a sandboxed task's venture (PR-12e); a sandboxed task waits without it.
-	mint?: (business: BusinessId) => Promise<SandboxToken>;
+	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint, L30); a
+	// sandboxed task waits without it.
+	mint?: (business: BusinessId, task: string) => Promise<SandboxToken>;
 	passedEvaluation?: Deps["passedEvaluation"];
 	pollMs?: number;
 };
@@ -73,8 +75,13 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 				if ((await lock.query("select from agent_run where task = $1", [req.task])).rowCount) return null;
 				if (req.sandbox) {
 					const kind = SANDBOX_KINDS.find((k) => k === req.skill) as SandboxKind | undefined;
-					if (!kind || !req.business || !setup?.mint) return { ok: false, reason: "no_sandbox", message: `${req.task} needs a ${req.skill} sandbox for ${req.business}, which this runner cannot open` };
-					await openSandbox(setup.mint, { kind, business: req.business as BusinessId }, now);
+					const mint = setup?.mint;
+					if (!kind || !req.business || !mint) return { ok: false, reason: "no_sandbox", message: `${req.task} needs a ${req.skill} sandbox for ${req.business}, which this runner cannot open` };
+					try {
+						await openSandbox((b) => mint(b, req.task), { kind, business: req.business as BusinessId }, now);
+					} catch (e) {
+						return { ok: false, reason: "no_sandbox", message: `${req.task}'s ${req.skill} sandbox for ${req.business} did not open: ${(e as Error).message}` };
+					}
 				}
 				return await runAgent(req, run);
 			} finally {
@@ -147,6 +154,22 @@ export function controlRequest(control: string, key: string, fetchFn: typeof fet
 	};
 }
 
+// A sandboxed task's project token, from control's port (POST /runner/mint, L30): the runner's only egress is control,
+// which checks the task and asks the executor to mint the token on the task's venture's project. An answer the key did
+// not sign, a refusal, or a token for another project throws, and the task waits.
+export function controlMint(control: string, key: string, fetchFn: typeof fetch = fetch): NonNullable<RunnerSetup["mint"]> {
+	const path = "/runner/mint";
+	return async (business, task) => {
+		const r = await fetchFn(`${control.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ task }) });
+		const text = await r.text();
+		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control's answer to ${path} does not carry the key (${r.status})`);
+		const a = (r.ok ? JSON.parse(text) : { ok: false, reason: `control answered ${r.status}` }) as SandboxToken | Refusal;
+		if ("ok" in a) throw new Error(`control refused ${task}'s sandbox token: ${a.reason}`);
+		if (a.project !== projectPath(business)) throw new Error(`control's token for ${task} is on ${a.project}, not ${projectPath(business)}`);
+		return a;
+	};
+}
+
 // The CLI as a command: a TypeScript file, such as fake-cli.ts, runs through this Node.
 function executable(cli: string, dir: string): string {
 	if (!cli.endsWith(".ts")) return cli;
@@ -176,6 +199,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 					timeoutMs: file.timeoutMs ?? 30 * 60_000,
 					...(file.pollMs ? { pollMs: file.pollMs } : {}),
 					request: controlRequest(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
+					mint: controlMint(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
 				}
 			: undefined;
 	const clock: LoopClock = e.OFFICE_CLOCK_FILE

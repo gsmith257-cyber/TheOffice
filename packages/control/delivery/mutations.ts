@@ -30,6 +30,7 @@ const DEL = "packages/control/delivery/delivery.ts";
 const BRD = "packages/console/board/board.ts";
 const JDG = "packages/core/accountability/followups.ts";
 const REL = "packages/control/delivery/release-tasks.ts";
+const SBX = "packages/control/delivery/sandbox.ts";
 const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
@@ -145,6 +146,10 @@ const all: Mutation[] = [
 	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
 	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
 	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')", "q.action ->> 'kind' = 'deploy.release'", "authority"),
+	// L30: control asks the executor for a sandbox token only for an open sandboxed task of its entity with no run.
+	m("sb1 a sandbox token for a task type outside a sandbox", SBX, "if (!SANDBOXED.has(t.name)) return refuse(", "if (false) return refuse(", "release"),
+	m("sb2 a sandbox token for a task that is not open", SBX, 'if (t.state !== "open" || t.ran) return refuse(', "if (t.ran) return refuse(", "release"),
+	m("sb3 a sandbox token for another entity's task", SBX, "where t.id = $1 and b.entity = $2`", "where t.id = $1 and $2::text is not null`", "release"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

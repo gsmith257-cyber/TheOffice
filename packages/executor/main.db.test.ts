@@ -15,7 +15,7 @@ import type { ActionOf } from "../core/authority/action.ts";
 import { signCapability } from "../core/authority/capability.ts";
 import { digestOf } from "../core/authority/digest.ts";
 import { FakeGitLab } from "../connectors/gitlab/fake.ts";
-import { LIBRARY_SECRET } from "../connectors/gitlab/gitlab.ts";
+import { LIBRARY_SECRET, projectPath, SANDBOX_TOKEN_DAYS } from "../connectors/gitlab/gitlab.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
@@ -712,6 +712,30 @@ test("A14: control's /execute port runs an approved gitlab.create_project in GIT
 		assert.equal(gl.received.length, sent);
 	} finally {
 		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+test("L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business", async () => {
+	const ent = await entity();
+	const { path, business, approved } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
+	const { signed } = await approved({ kind: "gitlab.create_project", entity: ent, business, expires_at: in1d(), project: business.toLowerCase(), exceptions: [] });
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async () => undefined });
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		assert.ok(((await port.execute(signed)) as unknown as { ok: boolean }).ok);
+		const t = await port.sandboxToken({ business, task: "task_sandbox_a" });
+		assert.equal(t.project, projectPath(business));
+		const days = (Date.parse(`${t.expires_at}T00:00:00Z`) - Date.now()) / 86_400_000;
+		assert.ok(days > 0 && days <= SANDBOX_TOKEN_DAYS, t.expires_at);
+		// The token reaches the venture's project, and is the fake's own Developer token named for the task.
+		assert.ok(gl.clone(t.value, projectPath(business)).get("main"));
+		const called = (await s.admin.query("select payload from event where type = 'provider.called' and entity = $1 and payload ->> 'operation' = 'tokens.create'", [ent])).rows;
+		assert.deepEqual(called.map((r) => r.payload.tool), ["gitlab"]);
+		assert.ok(!JSON.stringify(called).includes(t.value), "the record names no token");
+		await assert.rejects(port.sandboxToken({ business: newId("business") as BusinessId, task: "task_sandbox_b" }), /is no venture of/);
+	} finally {
+		await x.stop();
 	}
 });
 

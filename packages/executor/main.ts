@@ -47,7 +47,7 @@ import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
-import { projectMaker } from "./infra/project.ts";
+import { projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
 import { dispatchPort, runners, venturesOf } from "./infra/runners.ts";
@@ -198,6 +198,8 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const readCi = (r: { business: string; commit: string }) => post<CiStatus>("/deploy/ci", r);
 	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
 	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
+	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
+	const sandboxToken = (r: { business: string; task: string }) => post<SandboxToken>("/sandbox/token", r);
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
 	// An approved library.publish's capability (B3), which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
@@ -205,7 +207,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, execute, libraryPublish, mailSubscriptions, mailIsolation };
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation };
 }
 
 // The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
@@ -395,6 +397,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		const glAdapter = gitlab({ now });
 		const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
 		const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
+		// A sandboxed task's project token (L30), minted with the automation token on the venture's own project, after the
+		// company GitLab's VM is started when GITLAB_VM names one.
+		let inUse: <T>(holder: string, body: () => Promise<T>) => Promise<T> = (_holder, body) => body();
+		const mintSandbox = sandboxTokenMinter({ pool, entity: env.ENTITY, send: glSend, now, use: (holder, body) => inUse(holder, body) });
 		// The ventures' releases (PR-12e): the deployer asks control's port for G-60's recheck right before a switch, and
 		// acts only on control's signed answer. Its rollback is the synthetic checks' (/rollback).
 		const [appsSubscription, appsGroup] = (env.VENTURE_APPS ?? "").split("/");
@@ -454,6 +460,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			});
 			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
 			dispatch = dispatchPort(ci, tool);
+			inUse = (holder, body) => tool.use(holder, body);
 			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
 			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
 			versions = versionCheck({ releases, current, policy: { max_minor_releases_behind: policy.self_hosted_max_minor_releases_behind, security_patch_days: policy.self_hosted_security_patch_days }, now });
@@ -508,6 +515,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				// A preview of a CI-green commit on one of the venture's apps. It takes no capability: no customer reaches it.
 				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
 				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
+				// A sandboxed task's project token, which control asks for once it checked the task (L30).
+				"/sandbox/token": (b) => mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) }),
 				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
 				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
 				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).

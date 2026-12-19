@@ -39,6 +39,7 @@ const SUITES = {
 	thirdparty: ["packages/runner/third-party.unit.test.ts"],
 };
 const THIRD_PARTY = "packages/runner/third-party.ts";
+const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
@@ -246,6 +247,9 @@ const all: Mutation[] = [
 	// L29: the runner image's pinned third-party copies.
 	m("L29: the image check takes a copy at any commit", THIRD_PARTY, "return head === p.commit ? [] :", "return head !== null ? [] :", "thirdparty", THIRD_PARTY_TEST),
 	m("L29: the install places a checkout that is not the pinned commit", THIRD_PARTY, "if (head !== p.commit) throw", "if (head === null) throw", "thirdparty", THIRD_PARTY_TEST),
+	// L30: a sandboxed task's project token.
+	m("L30: the executor mints on a business of another entity", "packages/executor/infra/project.ts", "select from business where id = $1 and entity = $2", "select from business where entity = $2 or id = $1", "maindb", SANDBOX_TOKEN),
+	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

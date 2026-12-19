@@ -14,6 +14,7 @@ import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
 import { openReleaseTasks } from "./release-tasks.ts";
+import { sandboxTokens } from "./sandbox.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
@@ -172,4 +173,26 @@ test("L24: gm.launch_tests opens for an incubating venture's GM once it has a po
 	await posted(business, connector, "ch_Launch2");
 	assert.equal(await open(), 0);
 	assert.deepEqual((await s.admin.query("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1", [operating])).rows, [], "the operating venture's GM has none");
+});
+
+test("L30: control asks the executor for a sandbox token only for an open sandboxed task of its own entity with no run yet", async () => {
+	const minted: { business: BusinessId; task: string }[] = [];
+	const mint = sandboxTokens({ pool: s.control, entity, mint: async (x) => (minted.push(x), { project: `ventures/${x.business.toLowerCase()}`, value: "glpat-sandbox-a", expires_at: "2026-12-31" }) });
+	const opened = async (type: string, owner: RoleId, input: object) => {
+		const r = await tc.open({ type, entity, business, owner, creator: null, input, deadline: new Date(Date.now() + 86_400_000).toISOString() });
+		assert.ok(r.ok, JSON.stringify(r));
+		return r.task as string;
+	};
+	const qa = await opened("qa.release_check", role.qa, { business, commit: COMMIT, revision: "sandbox-web--0123456789ab" });
+	assert.deepEqual(await mint(qa), { project: `ventures/${business.toLowerCase()}`, value: "glpat-sandbox-a", expires_at: "2026-12-31" });
+	assert.deepEqual(minted, [{ business, task: qa }]);
+	// The GM's tasks run outside a sandbox.
+	const plan = (await s.admin.query("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_plan' and t.business = $1 limit 1", [business])).rows[0]!.id;
+	assert.equal(((await mint(plan)) as { reason: string }).reason, "not_sandboxed");
+	// A task another entity's runner names, and a task that is not open, get nothing.
+	assert.equal(((await sandboxTokens({ pool: s.control, entity: newId("legal_entity") as LegalEntityId, mint: async () => assert.fail("minted") })(qa)) as { reason: string }).reason, "unknown_task");
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [qa]);
+	assert.equal(((await mint(qa)) as { reason: string }).reason, "not_open");
+	assert.equal(((await sandboxTokens({ pool: s.control, entity, mint: undefined })(await opened("qa.release_check", role.qa, { business, commit: COMMIT, revision: "sandbox-web--0123456789ac" }))) as { reason: string }).reason, "no_mint");
+	assert.equal(minted.length, 1);
 });
