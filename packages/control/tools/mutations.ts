@@ -73,6 +73,7 @@ const all: Mutation[] = [
 	{ name: "l7: a venture's worker records launch tests", file: SERVER, from: "where id = $1 and name = 'gm' and business is not null", to: "where id = $1 and business is not null" },
 	{ name: "l8: a launch test is recorded without launch.tested", file: LAUNCH, from: "if (r.rowCount)\n", to: "if (false)\n" },
 	{ name: "l9: an area named again fails the call", file: LAUNCH, from: " on conflict (business, area) do nothing", to: "" },
+	{ name: "c1: a configure step's report reaches configured without its sender", file: SERVER, from: "...(sender ? { sender: { email: sender.email as string, name: sender.name as string } } : {})", to: "...{}" },
 	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
 	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
 ];

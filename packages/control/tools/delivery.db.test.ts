@@ -27,6 +27,7 @@ const role = {} as Record<RoleTitle, RoleId>;
 const runs = {} as Record<RoleTitle, { run: string; key: string }>;
 const checks: Parameters<DeliveryTools["checkPreview"]>[0][] = [];
 const plans: { by: RoleId; plan: unknown }[] = [];
+const steps: unknown[] = [];
 let checkAnswer: Awaited<ReturnType<DeliveryTools["checkPreview"]>> = { ok: true, preview_check: "pchk_fixture", tickets: ["tkt_fixture"] };
 let server: ReturnType<typeof toolServer>;
 before(async () => {
@@ -51,7 +52,10 @@ before(async () => {
 		authority: null,
 		now,
 		delivery: { checkPreview: async (x) => (checks.push(x), checkAnswer) },
-		provisioning: { accept: async (r) => (plans.push({ by: r.by, plan: r.plan }), r.plan === "bad" ? { ok: false, reason: "plan_rejected", problems: [{ step: "s1", code: "no_teardown" }] } : { ok: true, value: { plan: "prov_fixture" as never, committed_cents: 1200, owner_minutes: 30 } }) },
+		provisioning: {
+			accept: async (r) => (plans.push({ by: r.by, plan: r.plan }), r.plan === "bad" ? { ok: false, reason: "plan_rejected", problems: [{ step: "s1", code: "no_teardown" }] } : { ok: true, value: { plan: "prov_fixture" as never, committed_cents: 1200, owner_minutes: 30 } }),
+			configured: async (r) => (steps.push(r), r.step === "mail" && !r.sender ? { ok: false, reason: "sender_required" } : { ok: true, value: null }),
+		},
 	});
 });
 after(async () => {
@@ -84,6 +88,28 @@ test("PR-17: the GM's provisioning plan with submit reaches accept as the run's 
 	assert.deepEqual(plans, [{ by: role.gm, plan: { steps: [] } }]);
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: no_teardown" });
 	assert.deepEqual(await answers("gm"), ["true", "true"]);
+});
+
+// B2 (docs/spec/08-connectors.md#microsoft-365-mail): the GM reports a configure step done with submit, and the sending
+// step names the business's sender. provisioning.configured checks both as the run's role.
+test("B2: the GM's configure step report with submit reaches configured as the run's role with its sender, and control's refusal is the call's answer", async () => {
+	const sender = { email: "hello@pilot.example.com", name: "Pilot" };
+	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail", sender } }), { ok: true, result: { plan: "prov_a", step: "mail", configured: true } });
+	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "mail" } }), { ok: false, refused: "sender_required", message: "control refused the step: sender_required" });
+	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.configured", plan: "prov_a", step: "repo" } }), { ok: true, result: { plan: "prov_a", step: "repo", configured: true } });
+	const strip = (r: unknown) => {
+		const { at, ...rest } = r as { at: string };
+		assert.ok(at);
+		return rest;
+	};
+	assert.deepEqual(steps.map(strip), [
+		{ plan: "prov_a", step: "mail", by: role.gm, sender },
+		{ plan: "prov_a", step: "mail", by: role.gm },
+		{ plan: "prov_a", step: "repo", by: role.gm },
+	]);
+	for (const bad of [{ plan: "prov_a" }, { plan: "prov_a", step: "mail", sender: "hello@pilot.example.com" }, { plan: "prov_a", step: "mail", sender: { email: "hello@pilot.example.com" } }, { plan: "prov_a", step: "mail", to: "x" }])
+		assert.equal((await call("gm", "submit", { record: { kind: "provisioning.configured", ...bad } }) as { refused?: string }).refused, "bad_input");
+	assert.equal(steps.length, 3, "a malformed report reaches nothing");
 });
 
 test("G-70: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all", async () => {

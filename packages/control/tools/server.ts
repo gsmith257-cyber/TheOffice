@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
-import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
@@ -58,7 +58,7 @@ export function toolServer(cfg: {
 	accountability?: Pick<Accountability, "act"> | null;
 	limits?: Pick<OwnerCapitalLimits, "entity" | "setByCeo"> | null;
 	delivery?: DeliveryTools | null;
-	provisioning?: Pick<Provisioning, "accept"> | null;
+	provisioning?: Pick<Provisioning, "accept" | "configured"> | null;
 	brain?: Pick<Brain, "propose"> | null;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
@@ -263,6 +263,20 @@ export function toolServer(cfg: {
 						return refuse("bad_input", "a release.preview names its app, its 40-digit commit and its image");
 					const r = await preview({ business: business as string, app: rec.app, commit: rec.commit, image: rec.image });
 					return async () => (r.ok ? { ok: true, result: { revision: r.revision } } : refuse(r.reason, `the executor refused the preview: ${r.reason}${r.detail ? ` (${r.detail})` : ""}`));
+				}
+				// A configure step of a provisioning plan, reported done as the run's role: provisioning.configured checks that the
+				// role is the step's accountable role, and the sending step's sender, an address on the business's own domain
+				// (docs/spec/08-connectors.md#microsoft-365-mail). It writes in its own transaction, which takes the chain heads
+				// this call's transaction holds from its first row, so it runs now, before the transaction, and the call records
+				// its answer.
+				if (rec.kind === "provisioning.configured") {
+					const provisioning = cfg.provisioning;
+					if (!provisioning) return refuse("unavailable", "control serves no provisioning plans here");
+					const sender = rec.sender as { email?: unknown; name?: unknown } | undefined;
+					if (Object.keys(rec).some((k) => !["kind", "plan", "step", "sender"].includes(k)) || typeof rec.plan !== "string" || typeof rec.step !== "string" || (sender !== undefined && (typeof sender !== "object" || sender === null || typeof sender.email !== "string" || typeof sender.name !== "string")))
+						return refuse("bad_input", "a provisioning.configured names its plan and step, and the sending step its sender {email, name}");
+					const r = await provisioning.configured({ plan: rec.plan as ProvisioningPlanId, step: rec.step, by: run.role, at, ...(sender ? { sender: { email: sender.email as string, name: sender.name as string } } : {}) });
+					return async () => (r.ok ? { ok: true, result: { plan: rec.plan, step: rec.step, configured: true } } : refuse(r.reason, `control refused the step: ${r.reason}`));
 				}
 				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself, and stores the plan,
 				// its steps and its owner exceptions on the call's connection, after the agent.tool_called row (G-70).
