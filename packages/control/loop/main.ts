@@ -47,7 +47,7 @@ import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
-import { taskControl } from "../tasks/tasks.ts";
+import { type OnAccept, taskControl } from "../tasks/tasks.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
@@ -152,6 +152,36 @@ export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): No
 	};
 }
 
+// L63's contact change (04's data-flow table): the owner's acceptance of a mail.inbound task whose mail.handled report
+// names `contact_change: { order }` opens Compliance's compliance.contact_change task on the acceptance's own
+// connection, for the customer whose sale of the message's business names that order (L41's lookup) and the lead of
+// the message the task answers, due a day later. An order no sale of the business names opens none, and a lead that
+// already has its task opens no second one: task.judged's chain-head lock orders two acceptances. A task the registry
+// refuses refuses the acceptance.
+function contactChangeTask(open: ReturnType<typeof taskControl>["open"], now: () => number): OnAccept {
+	return async (c, x) => {
+		const order = (await c.query(`select body -> 'contact_change' ->> 'order' as "order" from task_report where task = $1 and kind = 'mail.handled' order by run collate "C" desc, n desc limit 1`, [x.task])).rows[0]?.order;
+		if (typeof order !== "string") return;
+		const m = (await c.query("select b.entity, m.business, m.graph_id from task t join business b on b.id = t.business join mail_message m on m.task = t.id and m.business = t.business where t.id = $1 and m.from_address is not null", [x.task])).rows[0];
+		if (!m) return;
+		const customer = (await c.query("select customer from processor_event where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref = $3 and customer is not null order by occurred_at, id limit 1", [m.entity, m.business, order])).rows[0]?.customer;
+		if (!customer) return;
+		const opened = await c.query("select from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change' and t.business = $1 and t.input ->> 'lead' = $2", [m.business, m.graph_id]);
+		if (opened.rowCount) return;
+		const compliance = (await c.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0]?.id;
+		if (!compliance) throw new Error("the company has no compliance role to open a contact change");
+		const r = await open({ type: "compliance.contact_change", entity: m.entity, business: m.business, owner: compliance, creator: null, input: { customer, lead: m.graph_id }, deadline: iso(now() + 86_400_000) }, c);
+		if (!r.ok) throw new Error(`the contact change task of task ${x.task} was refused: ${r.reason}: ${r.message}`);
+	};
+}
+
+// What an accepted result does, in the transaction that records its acceptance: the monthly close's acceptance closes
+// its month (packages/control/tasks/close.ts), and the owner's acceptance of a mail.inbound task that hands a contact
+// change to Compliance opens Compliance's task (L63). Every process that builds taskControl passes this.
+export function accepting(open: ReturnType<typeof taskControl>["open"], now: () => number): Record<string, OnAccept> {
+	return { "controller.monthly_close": closeMonth, "mail.inbound": contactChangeTask(open, now) };
+}
+
 export type ControlDeps = {
 	clock: Clock;
 	ports: ExecutorPorts;
@@ -249,7 +279,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 
 		const registry = loadTaskTypes();
 		staffing({ pool, entity, authority: a, registry, policy: staffingPolicy.value });
-		const tasks = taskControl({
+		const tasks: ReturnType<typeof taskControl> = taskControl({
 			pool,
 			registry,
 			policy: OPERATING.loop.ladder,
@@ -259,9 +289,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			tz,
 			caps: { tasks_per_role_per_day: OPERATING.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role },
 			now: () => Date.parse(clock.now()),
-			// The monthly close's acceptance closes its month (packages/control/tasks/close.ts), in the transaction that
-			// records the reviewer's verdict on it.
-			onAccept: { "controller.monthly_close": closeMonth },
+			onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse(clock.now())),
 		});
 		await tasks.sync();
 		const inf = infra({ pool, entity, authority: a, board: board.value, tz });

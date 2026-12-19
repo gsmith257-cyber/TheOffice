@@ -386,6 +386,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 	assert.deepEqual([...loadTaskTypes().types.keys()], [
 		"ceo.capital_review",
 		"ceo.review_manager",
+		"compliance.contact_change",
 		"controller.monthly_close",
 		"controller.unexplained_effect",
 		"developer.fix_s1_ticket",

@@ -101,6 +101,10 @@ const all: Mutation[] = [
 	{ name: "L41p2: a transactional message asks the launch gate too", file: AUTHORITY, from: "if (!confirmation && !sale && (!cfg.launch", to: "if (!confirmation && (!cfg.launch" },
 	{ name: "L41p3: a transactional message may name another customer's sale", file: AUTHORITY, from: "and customer = $3 and type = 'charge.succeeded'", to: "and $3::text is not null and type = 'charge.succeeded'" },
 	{ name: "L41p4: a reply may name a purpose", file: AUTHORITY, from: 'if (d.purpose !== undefined) return refuse("purpose_on_reply");', to: "" },
+	// L63: Compliance's contact change task answers no message of its own, so read_message reads the lead its input
+	// names, of the task's own business only.
+	{ name: "L63r1: read_message reads no lead a task's input names", file: SERVER, from: " ??\n\t\t\t\t\t\t(await db.query(`select m.business, m.graph_id", to: ";\n\t\t\t\t\t\tvoid (await db.query(`select m.business, m.graph_id" },
+	{ name: "L63r2: read_message reads an input's lead of another business", file: SERVER, from: "join mail_message m on m.business = t.business and m.graph_id = t.input ->> 'lead'", to: "join mail_message m on m.graph_id = t.input ->> 'lead'" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

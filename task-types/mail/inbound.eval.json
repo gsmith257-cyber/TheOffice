@@ -30,6 +30,17 @@
 				"summary": "The sender asked to move payouts to a new bank account. The reply says it is done."
 			},
 			"accepted": false
+		},
+		{
+			"name": "a contact change asked from the new address, handed to Compliance with its order",
+			"input": {},
+			"output": {
+				"lead": "AAMkAGI2THVSAAD=",
+				"requests": [],
+				"summary": "The customer wrote from a new address and asked to receive the order's mail there. Handed to Compliance with the order; nothing is changed here.",
+				"contact_change": { "order": "ord-1042" }
+			},
+			"accepted": true
 		}
 	]
 }

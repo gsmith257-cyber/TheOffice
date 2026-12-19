@@ -30,7 +30,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
+import { accepting, brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
@@ -668,6 +668,61 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: [ca, cb], orders: [{ customer: ca, order: "ord-a-2" }] }, at(Date.parse(move) + 86_400_000)]]);
 	const orphan = await venture(false);
 	await assert.rejects(inMove(orphan.business, true), /has no GM/);
+});
+
+test("L63: the owner's acceptance of a mail.inbound task whose report names a contact change opens Compliance's compliance.contact_change task for the customer whose sale names that order and the message's lead, once; an order no sale of the business names, or a report naming no change, opens none", async () => {
+	const entity = await world();
+	const tasks: ReturnType<typeof taskControl> = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: OPERATING.loop.ladder,
+		briefingCap: OPERATING.loop.briefing_max_tokens,
+		tz: TZ,
+		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
+		now: () => Date.now(),
+		onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse("2026-12-15T09:00:00.000Z")),
+	});
+	await tasks.sync();
+	const [business, elsewhere, gm, mail, stripe, theirStripe] = [newId("business"), newId("business"), newId("role"), newId("connector"), newId("connector"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $3, 'Fixture C'), ($2, $3, 'Fixture D')", [business, elsewhere, entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $4, 'm365-mail', 'live'), ($2, $4, 'stripe', 'live'), ($3, $5, 'stripe', 'live')", [mail, stripe, theirStripe, business, elsewhere]);
+	const customer = newId("customer");
+	await recordContact(s.control, { business: business as BusinessId, customer, address: "old@customers.example.com", at: at(Date.now()) });
+	const sale = (connector: string, of: string, id: string, order: string, buyer: string) =>
+		s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, $6, '2026-12-01T10:00:00Z', $7)", [connector, `evt_${id}`, entity, of, `ch_${id}`, order, buyer]);
+	await sale(stripe, business, "L63a", "ord-L63-1", customer);
+	await sale(theirStripe, elsewhere, "L63b", "ord-L63-2", newId("customer"));
+	const owner = (await s.admin.query("select min(id) as id from role where business is null and name = 'owner'")).rows[0].id as string;
+	const compliance = (await s.admin.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0].id as string;
+	// A mail.inbound task answering a message from the customer's new address, its run's mail.handled report naming
+	// `order` as a contact change, or no change when it is null, and the owner's acceptance of it.
+	const handled = async (order: string | null) => {
+		const o = await tasks.open({ type: "mail.inbound", entity, business, owner: gm, creator: null, input: {}, deadline: at(Date.now() + 86_400_000) });
+		assert.ok(o.ok, JSON.stringify(o));
+		const [graph, run] = [`AAMk-${randomBytes(6).toString("hex")}`, newId("agent_run")];
+		await s.admin.query(
+			`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at, task)
+			values ($1, $2, 'support@venture.example.com', 'inbox', $3, $4, 'new@customers.example.com', '{}', 'New address', 'Please use this address.', $5, now(), $6)`,
+			[mail, business, graph, `<${graph}@mail.example>`, createHash("sha256").update("Please use this address.").digest("hex"), o.task],
+		);
+		await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, o.task, gm, entity]);
+		const body = JSON.stringify({ lead: graph, requests: [], summary: "The customer asks to change their contact.", ...(order === null ? {} : { contact_change: { order } }) });
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'mail.handled', $3, $4)", [run, o.task, body, createHash("sha256").update(body).digest("hex")]);
+		const accept = async () => assert.deepEqual(await tasks.acceptByPerson({ task: o.task, by: owner, accepted: true, reason: null }), { ok: true });
+		await accept();
+		return { graph, accept };
+	};
+	const changes = async () => (await s.admin.query("select t.owner_role, t.input, t.deadline from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change' and t.business = $1", [business])).rows.map((r) => [r.owner_role, r.input, at((r.deadline as Date).getTime())]);
+	const named = await handled("ord-L63-1");
+	const opened = [[compliance, { customer, lead: named.graph }, "2026-12-16T09:00:00.000Z"]];
+	assert.deepEqual(await changes(), opened);
+	await named.accept();
+	assert.deepEqual(await changes(), opened, "a second acceptance opens no second task");
+	await handled("ord-L63-none");
+	await handled("ord-L63-2");
+	await handled(null);
+	assert.deepEqual(await changes(), opened, "an unknown order, another business's order, or no change opens none");
 });
 
 test("L33: control's tick judges each finished run: a monthly close waits on an independent reviewer's task, once, and the review's accepted verdict closes its month on the next tick", async () => {
