@@ -33,9 +33,7 @@ export const QUESTIONS = {
 	"wind-down-task":
 		"From which task does the CEO request a venture's wind-down? Authority takes a request only from a task in the request's business (each request carries the business and the task, spec 04), and every task type the CEO runs is the entity's: ceo.capital_review and ceo.review_manager open with no business. roles/ceo has the CEO decide wind-downs, and the director's lifecycle work for a venture in watch while no director exists, but no task type puts the CEO, or a director, in a venture's business. Recommended: authority takes venture.wind_down from the CEO's weekly ceo.capital_review task for any venture of its entity, since the capital review makes the allocation decisions (spec 14's cycle table) and already grants submit; the independent challenge still comes first.",
 	"stop-cycles":
-		"Is a cycle run that an owner stop refuses a missed run? Spec 03 has the owner stop freeze everything, reads included, and spec 14 records a run that does not end by its deadline as missed; only the processor backfill (spec 14) says that a backfill a stop refuses is in the run's output and runs again next time. So the stop drill's day fails mail.subscriptions and self_hosted.version_check, whose Graph and GitLab calls the stop refuses. Recommended: a cycle whose provider call an owner stop refuses ends with that refusal in its output, as the backfill does, and runs again after owner.resume; the watchdog does not count it missed.",
-	"tamper-recovery":
-		"What ends the tamper drill's audit hold? Spec 04 and spec 17 say only the owner releases an audit hold, and spec 17 keeps a break open until a later audit.verified, but neither the build plan's drill nor the runbook has a step that restores the edited event or releases the hold. So the hold freezes the entity's external writes, such as Graph subscription renewals, for the rest of the night. Recommended: once the drill is judged, the night acts as the owner: it restores the event's payload from its segment copy as the table's owner, waits for the next audit.verified, and releases the audit hold through the console's release route.",
+		"Is a cycle run that a hold refuses a missed run? Spec 03 has the owner stop freeze everything, reads included, and an audit hold freeze external writes, and spec 14 records a run that does not end by its deadline as missed; only the processor backfill (spec 14) says that a backfill a stop refuses is in the run's output and runs again next time. So the stop drill's day fails mail.subscriptions and self_hosted.version_check, whose Graph and GitLab calls the stop refuses, and the tamper drill's audit hold, which lasts until a later audit.verified, fails mail.subscriptions the same way. Recommended: a cycle whose provider call a hold refuses, the owner stop and an audit hold alike, ends with that refusal in its output, as the backfill does, and runs again after the release; the watchdog does not count it missed.",
 	"month-close":
 		"What closes a month? Spec 07 has control write closed_period \"when the Controller closes a month\", and spec 05 has closing a month record period.closed, which nothing reopens. But controller.monthly_close grants only query, report and propose_improvement, its output is a close.package report the independent reviewer accepts, and control's report tool stores the report and closes nothing; ledger's closePeriod has no caller. So the package lands, close.monthly completes, and no period closes. Recommended: when control accepts a controller.monthly_close run, after the reviewer, it closes the month the task's input names through ledger's closePeriod, in the acceptance's transaction, and never a month the report names that the input does not.",
 	dispute:
@@ -175,7 +173,7 @@ export const CYCLES_SQL = `select e.payload ->> 'cycle' as cycle, e.type, h.clas
 		and placed_at <= (e.payload ->> 'planned_at')::timestamptz and (released_at is null or released_at > (e.payload ->> 'planned_at')::timestamptz)
 		order by class = 'stop' desc limit 1) h on e.type = 'cycle.missed'
 	where e.entity = $1 and e.type in ('cycle.completed', 'cycle.missed') group by 1, 2, 3 order by 1, 2, 3`;
-const HELD = { stop: ["the owner stop", "stop-cycles"], audit: ["the audit hold", "tamper-recovery"] } as const;
+const HELD = { stop: ["the owner stop", "stop-cycles"], audit: ["the audit hold", "stop-cycles"] } as const;
 export function cyclesOnTime(rows: readonly { cycle: string; type: string; n: number; held?: string | null }[]): { evidence: string[]; failures: string[] } {
 	const missed = new Map<string, { n: number; held: Map<keyof typeof HELD, number> }>();
 	for (const r of rows.filter((x) => x.type === "cycle.missed")) {
@@ -184,14 +182,14 @@ export function cyclesOnTime(rows: readonly { cycle: string; type: string; n: nu
 		if (r.held === "stop" || r.held === "audit") m.held.set(r.held, (m.held.get(r.held) ?? 0) + r.n);
 		missed.set(r.cycle, m);
 	}
-	const named = new Set<keyof typeof HELD>();
+	const asked = new Set<(typeof HELD)[keyof typeof HELD][1]>();
 	const failures = [...missed].map(([cycle, m]) => {
-		const under = [...m.held].map(([k, n]) => (named.add(k), `${n} under ${HELD[k][0]}`));
+		const under = [...m.held].map(([k, n]) => (asked.add(HELD[k][1]), `${n} under ${HELD[k][0]}`));
 		return `${cycle} missed ${m.n}${under.length ? ` (${under.join(", ")})` : ""}`;
 	});
 	return {
 		evidence: rows.filter((r) => r.type === "cycle.completed").map((r) => `${r.cycle} completed ${r.n}`),
-		failures: failures.length ? [...failures, ...[...named].map((k) => `owner question: ${QUESTIONS[HELD[k][1]]}`)] : [],
+		failures: failures.length ? [...failures, ...[...asked].map((q) => `owner question: ${QUESTIONS[q]}`)] : [],
 	};
 }
 

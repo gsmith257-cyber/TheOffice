@@ -28,7 +28,8 @@ import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
 import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
 import { pitr, judge as restoreJudge } from "./drills/restore.ts";
 import { called, judge as stopJudge } from "./drills/stop.ts";
-import { recorded as tamperRecorded, tamper, judge as tamperJudge } from "./drills/tamper.ts";
+import { found as tamperFound, recorded as tamperRecorded, recovered as tamperRecovered, releaseAfterVerified, restore as tamperRestore, tamper, judge as tamperJudge } from "./drills/tamper.ts";
+import type { Chain } from "../packages/audit/trail.ts";
 import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./drills/unexplained.ts";
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
@@ -418,10 +419,12 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				return r.evidence;
 			},
 		});
-		const auditPolicy = OPERATING.audit;
+		const auditStore = storeFor({ OFFICE_ENV: "development", AUDIT_STORE_DIR: join(work, "store") }, OPERATING.audit, () => new Date(clock.nowMs()));
 		const canaries = plant();
 		let dashboard: { charge: string; madeAt: string } | null = null;
-		let tampered: { chain: string; seq: number; at: string } | null = null;
+		let tampered: { chain: Chain; seq: number; at: string } | null = null;
+		// The tamper drill's recovery: when the payload went back from which segment, or why it could not.
+		let recovery: { at: string; segment: string } | { error: string } | null = null;
 		let stopped: { hold: string; at: string } | null = null;
 		const requestLog = (): LoggedRequest[] =>
 			existsSync(requests)
@@ -433,7 +436,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
 
 		const schedule: StepDef[] = [
-			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(storeFor({ OFFICE_ENV: "development", AUDIT_STORE_DIR: join(work, "store") }, auditPolicy, () => new Date(clock.nowMs())), `night-${commit.slice(0, 12)}`))),
+			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(auditStore, `night-${commit.slice(0, 12)}`))),
 			{
 				name: "day 1: canaries planted in inbound mail and a Stripe customer",
 				at: DAY,
@@ -498,8 +501,42 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			},
 			drill("tamper", 16 * DAY + 10 * HOUR, async () => {
 				if (!tampered) throw new Error("nothing was tampered with");
-				return tamperJudge({ entity, ...tampered, events: await tamperRecorded(admin, tampered.at) });
+				const t = tampered;
+				const r = tamperJudge({ entity, ...t, events: await tamperRecorded(admin, t.at) });
+				// Judged, the night recovers as the owner (lead decision L3): the payload goes back from its segment copy now,
+				// and day 17.1 releases the audit hold after the next audit.verified. A failed restore leaves the verdict as
+				// judged, and fails day 17.1.
+				const done = await tamperRestore(admin, auditStore, t.chain, t.seq).then(
+					(segment) => ({ at: clock.now(), segment }),
+					(err: Error) => ({ error: err.message }),
+				);
+				recovery = done;
+				return { ...r, evidence: [...r.evidence, "segment" in done ? `restored ${t.chain}:${t.seq} from ${done.segment} at ${done.at}` : `the restore failed: ${done.error}`] };
 			}),
+			{
+				name: "day 17.1: the owner releases the tamper drill's audit hold after a later audit.verified",
+				at: 17 * DAY + 2 * HOUR,
+				act: async () => {
+					const t = tampered;
+					const rec = recovery;
+					if (!t || !rec) throw new Error("the tamper drill did not run, so nothing was restored");
+					if ("error" in rec) throw new Error(`the tamper drill's restore failed: ${rec.error}`);
+					const { hold } = tamperFound({ entity, ...t, events: await tamperRecorded(admin, t.at) });
+					if (!hold) throw new Error("the tamper drill's break placed no audit hold to release");
+					const id = String(hold.payload.hold);
+					const evidence = await releaseAfterVerified({
+						chain: t.chain,
+						hold: id,
+						restoredAt: rec.at,
+						recorded: (since) => tamperRecovered(admin, since),
+						release: async () => {
+							const r = await auth.releaseHold({ hold: id as never, by: role.owner!, at: clock.now() });
+							if (!r.ok) throw new Error(`the owner's release of ${id} was refused: ${JSON.stringify(r)}`);
+						},
+					});
+					return [`restored ${t.chain}:${t.seq} from ${rec.segment} at ${rec.at}`, ...evidence];
+				},
+			},
 			{
 				name: "day 18: the owner stops the entity",
 				at: 18 * DAY,

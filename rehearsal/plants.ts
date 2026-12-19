@@ -28,6 +28,12 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["restore: frozen writes pass", "drills/restore.ts", "if (r.frozen) failures.push", "if (false) failures.push", "drills/drills.test.ts"],
 	["tamper: no hold passes", "drills/tamper.ts", "if (broken && !hold)", "if (false)", "drills/drills.test.ts"],
 	["tamper: a break anywhere passes", "drills/tamper.ts", " && Number(e.payload.seq) === r.seq", "", "drills/drills.test.ts"],
+	// Batch 6 (A7): the tamper drill's recovery releases the audit hold only after a later audit.verified.
+	["tamper recovery: the hold is released with no audit.verified", "drills/tamper.ts", "if (!verified) throw new Error(", "if (false) throw new Error(", "drills/drills.test.ts"],
+	["tamper recovery: the other chain's audit.verified counts", "drills/tamper.ts", 'e.type === "audit.verified" && e.payload.chain === r.chain', 'e.type === "audit.verified"', "drills/drills.test.ts"],
+	["tamper recovery: an audit.verified before the restore counts", "drills/tamper.ts", "(await r.recorded(r.restoredAt))", '(await r.recorded("1970-01-01T00:00:00Z"))', "drills/drills.test.ts"],
+	["tamper recovery: a release that records nothing passes", "drills/tamper.ts", "if (!released) throw new Error(", "if (false) throw new Error(", "drills/drills.test.ts"],
+	["tamper recovery: the restore takes another event's payload", "drills/tamper.ts", ".events.find((e) => e.seq === seq)", ".events.find(() => true)", "drills/drills.test.ts"],
 	["effect.unexplained: a late record passes", "drills/unexplained.ts", "> DAY", "> 30 * DAY", "drills/drills.test.ts"],
 	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
 	["canary: a hit passes", "drills/canary.ts", "hits.filter((h) => !kept(h)).map(", "hits.filter(() => false).map(", "drills/drills.test.ts"],
