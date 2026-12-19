@@ -17,7 +17,7 @@
 //     needs the Email Activity history add-on, which keeps 30 days of events (ui/analytics-and-reporting/
 //     email-activity-feed).
 import { readFileSync } from "node:fs";
-import type { Action, ActionOf } from "../../core/authority/action.ts";
+import type { Action, Addressed } from "../../core/authority/action.ts";
 import { canonical } from "../../core/authority/digest.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Manifest, NEW_MESSAGE_PROVIDER, parseManifest } from "../../core/connector/manifest.ts";
@@ -78,7 +78,9 @@ export type Config = {
 	manifest?: Record<string, unknown>;
 };
 
-type NewMessage = ActionOf<"mail.send"> & { to: { customer: string } };
+// L47: the executor hands the adapter the stored action with the address it read from the bound contact row, once
+// that address hashed to recipient_sha256 (m365-mail's dataFlowProblem checks it again before any call is built).
+type NewMessage = Addressed & { to: { customer: string } };
 
 export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
@@ -92,7 +94,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	}
 	// The business's footer with the recipient's unsubscribe link, or null.
 	const linked = (a: NewMessage, f: Omit<Footer, "unsubscribe_url"> | null): Footer | null =>
-		f && { ...f, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
+		f && { ...f, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.address }) };
 
 	// Why a send's body may not leave, or null. It judges the request as built, whatever built it: only the keys this
 	// connector sends, each with no key of its own beyond the adapter's, no suppression bypass, the action's one
@@ -108,8 +110,8 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (extra.length) return `the send sets ${extra.join(", ")}`;
 		if (!same(settings, { sandbox_mode: { enable: sandbox }, footer: { enable: false } })) return `the mail settings are ${JSON.stringify(settings)}`;
 		if (!same(b.tracking_settings, TRACKING_OFF)) return "the send turns tracking on";
-		if (!same(b.personalizations, [{ to: [{ email: a.recipients[0] }], custom_args: { [KEY_ARG]: key } }]))
-			return `the send goes to ${JSON.stringify(b.personalizations)}, not only ${JSON.stringify(a.recipients)}`;
+		if (!same(b.personalizations, [{ to: [{ email: a.address }], custom_args: { [KEY_ARG]: key } }]))
+			return `the send goes to ${JSON.stringify(b.personalizations)}, not only ${JSON.stringify([a.address])}`;
 		if (!same(b.from, from)) return "the send is not from the business's sender";
 		// The one line parts() takes: a CR or LF in it would start another header.
 		if (typeof b.subject !== "string" || !/^[^\r\n]{1,200}$/.test(b.subject)) return "the subject is not one line of 1 to 200 characters";
@@ -146,7 +148,7 @@ export function sendgrid(cfg: Config): Adapter & { readonly parsed: Manifest } {
 				params: {},
 				query: {},
 				body: {
-					personalizations: [{ to: [{ email: a.recipients[0] }], custom_args: { [KEY_ARG]: keyOf(key) } }],
+					personalizations: [{ to: [{ email: a.address }], custom_args: { [KEY_ARG]: keyOf(key) } }],
 					from,
 					subject: p.subject,
 					content: [{ type: "text/plain", value }],

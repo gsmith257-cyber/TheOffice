@@ -7,7 +7,7 @@
 //             footer before it builds the call, so a refused reply never reaches Graph (G-50).
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { Action, ActionOf } from "../../core/authority/action.ts";
+import type { Action, ActionOf, Addressed } from "../../core/authority/action.ts";
 import type { DataClass } from "../../core/authority/kinds.ts";
 import type { BusinessId } from "../../core/ids.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
@@ -78,10 +78,15 @@ export const ADDRESS = new RegExp(String.raw`^${ADDRESS_PART}@${ADDRESS_PART}\.(
 // and six digits.
 export const storableTime = (t: string): boolean => /^\d{4}-/.test(t) && !t.startsWith("0000");
 
+// L47 (G-25): the stored action holds no address. The executor reads the one row it binds at send time and hands the
+// adapter that address with the action, so a mail connector takes its recipient only from the executor, and only one
+// that hashes to the approved recipient_sha256.
 export function dataFlowProblem(a: ActionOf<"mail.send">): string | null {
 	const to = "lead" in a.to ? "lead" : "customer";
-	if (a.recipients.length !== 1) return `a reply goes to exactly one recipient, not ${a.recipients.length}`;
-	if (!ADDRESS.test(a.recipients[0] ?? "")) return "the recipient is not one mail address";
+	const address = (a as Partial<Addressed>).address;
+	if (typeof address !== "string") return "the executor handed over no recipient";
+	if (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";
+	if (!ADDRESS.test(address)) return "the recipient is not one mail address";
 	const barred = a.data.filter((d) => !MAY_RECEIVE[to].includes(d));
 	return barred.length ? `the data-flow table does not let ${barred.join(", ")} go to a ${to}` : null;
 }
@@ -158,7 +163,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
 		const parts = await cfg.footer(a.business);
 		if (!parts) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
-		const f = { ...parts, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
+		const f = { ...parts, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: (a as Addressed).address }) };
 		const rendered = render(body, f);
 		const missing = missingParts(rendered, f);
 		if (missing.length) throw new Disallowed(`${PROVIDER}: the body lacks ${missing.join(", ")}`);
@@ -187,7 +192,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 					// Every recipient field is set, so the draft goes only to the resolved recipient and never to the Reply-To
 					// Graph addressed it to.
 					body: {
-						toRecipients: a.recipients.map((address) => ({ emailAddress: { address } })),
+						toRecipients: [{ emailAddress: { address: (a as Addressed).address } }],
 						ccRecipients: [],
 						bccRecipients: [],
 						body: { contentType: "text", content: await content(a) },
@@ -199,7 +204,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 			if (call.operation === "draft.update") {
 				const m = answer as { isDraft?: unknown; toRecipients?: unknown; ccRecipients?: unknown; bccRecipients?: unknown };
 				const to = [...addresses(m?.toRecipients), ...addresses(m?.ccRecipients), ...addresses(m?.bccRecipients)];
-				const want = a.recipients.map((r) => r.toLowerCase());
+				const want = [(a as Addressed).address.toLowerCase()];
 				if (m?.isDraft !== true || to.length !== want.length || !to.every((r, i) => r === want[i])) throw new Disallowed(`${PROVIDER}: the draft goes to ${JSON.stringify(to)}, not only ${JSON.stringify(want)}`);
 				return { operation: "draft.send", params: { mailbox, message: call.params.message ?? "" }, query: {}, body: null, key: call.key };
 			}

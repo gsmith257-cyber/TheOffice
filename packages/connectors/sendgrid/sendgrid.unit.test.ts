@@ -27,7 +27,7 @@ const DEV = { environment: "development", account: { ...(MANIFEST.account as obj
 
 const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net", REF)].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, ...over });
 const action = (over: Record<string, unknown> = {}): Action =>
-	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipients: [TO], in_pattern: true, thread: null, ...over }) as unknown as Action;
+	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipient_sha256: sha256(TO), in_pattern: true, thread: null, contact: "1", address: TO, ...over }) as unknown as Action;
 // The request the executor builds for a send, then the adapter's check of it, as the executor runs it.
 async function built(a = action(), over: Partial<Config> = {}): Promise<Request> {
 	const s = adapter(over);
@@ -164,6 +164,10 @@ test("only a new message to a customer, with a subject line, goes through this c
 	await assert.rejects(built(action({ data: ["payment_reference"] })), /data-flow table/);
 	await assert.rejects(built(action(), { sender: () => null }), /no sender address/);
 	await assert.rejects(built(action({ body_sha256: sha256("another body") })), /no body with the approved hash/);
+	// L47: the address comes only from the executor, and only the one whose hash the approval bound.
+	await assert.rejects(built(action({ address: undefined })), /no recipient/);
+	await assert.rejects(built(action({ recipient_sha256: sha256("other@elsewhere.example.net") })), /not the address the approval bound/);
+	refusedFor(await built(), /goes to/, action({ address: "other@elsewhere.example.net", recipient_sha256: sha256("other@elsewhere.example.net") }));
 	const noSubject = "It arrives on Friday.";
 	await assert.rejects(built(action({ body_sha256: sha256(noSubject) }), { body: () => noSubject }), /subject line/);
 	assert.deepEqual(parts("Hi\r\n\r\nthere"), { subject: "Hi", text: "there" });

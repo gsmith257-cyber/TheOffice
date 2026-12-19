@@ -62,11 +62,11 @@ A contact change is the action kind `customer.change_contact`. Compliance alone 
 Every external effect is a typed `ActionRequest`. Its digest is the SHA-256 of its canonical JSON, after every reference is resolved. The digest covers every field the executor will use:
 
 - the business, the action kind and the amount with its currency, term and maximum volume
-- the resolved destination: the merchant and checkout domain, the recipient addresses, the refund's original charge id, or the connector scopes
+- the resolved destination: the merchant and checkout domain, a message's recipient, bound by its row and its address's SHA-256 as below, the refund's original charge id, or the connector scopes
 - the content reference, such as a message body hash
 - the expiry
 
-The executor uses only the fields in the approved action. It resolves nothing at execution time. A changed field means a new digest, and an approval covers exactly one digest.
+The executor uses only the fields in the approved action. It resolves nothing at execution time, with one exception: a message's recipient address, which a stored `mail.send` never holds (gate G-25). A `mail.send` binds its one recipient by an immutable row: a reply binds its lead's `mail_message` by connector, mailbox and Graph id in `thread`, and a new message binds the `customer_contact` row that resolution chose, by its `seq` in `contact`. It also binds `recipient_sha256`, the SHA-256 of that row's address, which the digest covers. The executor reads that one row at send time and sends only when its address hashes to `recipient_sha256`. A missing row or another address is refused, `recipient_missing` or `recipient_mismatch`, with no provider call. Neither table rewrites or removes an address, so a contact change recorded after the approval leaves the approved message bound to the address its approver approved. A changed field means a new digest, and an approval covers exactly one digest.
 
 Payment details have their own gate:
 

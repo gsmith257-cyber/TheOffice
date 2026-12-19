@@ -33,6 +33,10 @@ const SUITES = {
 	auditjobdb: ["packages/audit/job.db.test.ts"],
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
+	// L47: the mail.send path end to end, and each mail connector's check of the address the executor hands it.
+	sendgriddb: ["packages/connectors/sendgrid/sendgrid.db.test.ts"],
+	mailunit: ["packages/connectors/m365-mail/mail.unit.test.ts"],
+	sendgridunit: ["packages/connectors/sendgrid/sendgrid.unit.test.ts"],
 	projectdb: ["packages/executor/infra/project.db.test.ts"],
 	deploy: ["packages/executor/deploy/deploy.unit.test.ts"],
 	executor: ["packages/executor/executor.unit.test.ts"],
@@ -108,6 +112,17 @@ const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as S
 const DIRECT_CHECK_AWAITED = "B2: a check that refuses through a Promise leaves the call unrecorded and unsent";
 const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
 const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
+const AUTHORITY = "packages/control/authority/authority.ts";
+const MAIL = "packages/connectors/m365-mail/mail.ts";
+const L47_BOUND = "L47 (G-25): a new message's stored action binds the contact row control chose and its address's SHA-256, which the digest covers";
+const L47_CHANGED =
+	"L47 (G-23): a contact change after the approval leaves the approved message bound to the approved address, and while it is pending only its confirmation leaves, to the confirmed address";
+const L47_REFUSED = "L47: a contact row that no longer holds the approved address, or is gone, makes no provider call";
+const L47_REPLY_REFUSED = "L47: a reply whose bound message no longer holds the approved sender, or is gone, makes no provider call";
+const L51_GRANT = "L51: the executor's role reads only a contact row's business, customer, seq and address, and changes none";
+const REPLY_RESULT = "Result: mail to the business's shared mailbox opens a task, and an approved reply sends with the outbound footer";
+const SENDGRID_RESULT = "Result: a new message to a customer sends through SendGrid with PR-11's footer, its one-click headers and its key";
+const SENDGRID_SUPPRESSED = "G-50: a new message's one-click unsubscribe link writes a suppression row, and the next send is refused before the provider call";
 const PROJECT = "packages/executor/infra/project.ts";
 const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
 const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
@@ -294,6 +309,22 @@ const all: Mutation[] = [
 	m("L45: the executor's /infra/apply deploys under an owner stop", INFRA_PORT, 'return hold ? { reason: "blocked", blockers: [{ blocker: "owner_stop", hold }] } : null;', "return null;", "infraport", PORT_STOP),
 	m("L45: the executor's /infra/apply takes a call that names no Azure resource", INFRA_PORT, "if (!resource.ok) throw new Error(`the change's ${resource.errors.join(\"; \")}`);", "", "infraport", PORT_STOP),
 	m("L45: the executor's /infra/reconcile withdraws a change still inside the landing bound", INFRA_PORT, "pending: async () => attempts, record: async () => {}, now: cfg.now", "pending: async () => attempts, record: async () => {}, now: cfg.now, landingMs: 0", "infraport", PORT_LOOKUP),
+	// L47 (G-25): a mail.send stores no address. It binds one row and its address's SHA-256, and the executor reads the
+	// row at send time and hands the address to the adapter only when it hashes to the approval's.
+	m("L47: authority stores a new message's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(to?.address)),", "return { ...d, recipients: [String(to?.address)], recipient_sha256: recipientSha256(String(to?.address)),", "sendgriddb", L47_BOUND),
+	m("L47: authority stores a reply's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(m.from_address)),", "return { ...d, recipients: [String(m.from_address)], recipient_sha256: recipientSha256(String(m.from_address)),", "maildb", REPLY_RESULT),
+	m("L47: a new message binds no contact row", AUTHORITY, "contact: String(to?.seq)", "contact: null", "sendgriddb", L47_BOUND),
+	m("L47: a reply binds another address's hash than its sender's", AUTHORITY, "recipientSha256(String(m.from_address))", "recipientSha256(String(m.mailbox))", "maildb", REPLY_RESULT),
+	m("L47: the executor hands the adapter the stored action without its address", EXECUTOR, "const a = await addressed(stored);", "const a = stored;", "sendgriddb", SENDGRID_RESULT),
+	m("L47: the executor reads the customer's latest contact, not the bound row", EXECUTOR, "from customer_contact where business = $1 and customer = $2 and seq = $3", "from customer_contact where business = $1 and customer = $2 and $3::bigint > 0 order by seq desc limit 1", "sendgriddb", L47_CHANGED),
+	m("L47: the executor sends to a contact row that no longer hashes to the approval", EXECUTOR, '\t\tif (recipientSha256(address) !== a.recipient_sha256) return refuse("recipient_mismatch");\n', "", "sendgriddb", L47_REFUSED),
+	m("L47: the executor sends to a lead message that no longer hashes to the approval", EXECUTOR, '\t\tif (recipientSha256(address) !== a.recipient_sha256) return refuse("recipient_mismatch");\n', "", "maildb", L47_REPLY_REFUSED),
+	m("L47: a missing contact row passes the stored action on", EXECUTOR, 'if (typeof address !== "string") return refuse("recipient_missing");', 'if (typeof address !== "string") return a;', "sendgriddb", L47_REFUSED),
+	m("L47: a missing lead message passes the stored action on", EXECUTOR, 'if (typeof address !== "string") return refuse("recipient_missing");', 'if (typeof address !== "string") return a;', "maildb", L47_REPLY_REFUSED),
+	m("L47: the suppression check reads the stored action, not the bound address", EXECUTOR, '[a.business, (a as Addressed).address])).rowCount) refuse("suppressed");', '[a.business, (a as unknown as { recipients?: string[] }).recipients?.[0]])).rowCount) refuse("suppressed");', "sendgriddb", SENDGRID_SUPPRESSED),
+	m("L47: the reply adapter sends to an address the approval did not bind", MAIL, '\tif (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";\n', "", "mailunit", "Unit: a reply to a recipient outside the data-flow table is rejected before the provider call"),
+	m("L47: SendGrid sends to an address the approval did not bind", MAIL, '\tif (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";\n', "", "sendgridunit", "only a new message to a customer, with a subject line, goes through this connector"),
+	m("L51: the executor's role reads every column of a contact row", "packages/db/grants.sql", "grant select (business, customer, seq, address) on table customer_contact to office_executor;", "grant select on table customer_contact to office_executor;", "sendgriddb", L51_GRANT),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
