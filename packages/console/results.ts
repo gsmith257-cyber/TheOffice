@@ -150,6 +150,6 @@ ${withheld.length ? h`<p class="withheld">Withheld: ${withheld.map((f, i) => h`$
 
 export function resultsPage(rows: readonly Waiting[] | null, csrf: string): Html {
 	if (!rows) return h`<p class="empty">This console is not wired to the task-type registry, so it cannot list the results you accept.</p>`;
-	return h`<p class="meta">Results only you accept: a task type whose file names the owner, and work of a type outside the registry. Oldest first. Each shows its fields, those of a class the console may show you, and what accepting runs.</p>
+	return h`<p class="meta intro">Results only you accept: a task type whose file names the owner, and work of a type outside the registry. Oldest first. Each shows its fields, those of a class the console may show you, and what accepting runs.</p>
 ${rows.length ? h`<ol class="results">${rows.map((w) => result(w, csrf))}</ol>` : h`<p class="empty">Nothing waits on your acceptance. A result lands here when the run of a task you accept finishes with it.</p>`}`;
 }
