@@ -307,4 +307,4 @@ Screening ideas spends no cash. Until the `runner` exists, the owner runs the re
 - estimated owner touches per month
 - the model-stage numbers and the cheapest disproving test, with its `spec/research/power.ts` error rates
 
-Build plan PR-15 imports these files, in the format its [README](../../packages/control/research/README.md#the-memo-format) gives: a `research-memo` block with these fields, and no raw HTML. The first pilot can then be chosen by the time the rehearsal passes, not after.
+Build plan PR-15 imports these files, in the format its [README](../../packages/control/research/README.md#the-memo-format) gives: a `research-memo` block with these fields, and no raw HTML. [`research/README.md`](../../research/README.md) holds the blank template and says how to fill it. A unit test fails on a memo the importer would refuse, and on a test whose error rates are above the registration limits, as build plan [R-01](13-build-plan.md#r-01-research-track) asks. The first pilot can then be chosen by the time the rehearsal passes, not after.

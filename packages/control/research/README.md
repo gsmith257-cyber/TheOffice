@@ -20,7 +20,7 @@ Incubate](#funding-and-incubation).
 | `terms.ts` | `termsAllow`: whether an onboarding packet's terms review allows it, for `incubate` and provisioning's `accept` |
 
 ```sh
-pnpm --filter @theoffice/control-research test       # tsc, the power port against the script, the memo format, the ranking
+pnpm --filter @theoffice/control-research test       # tsc, the power port against the script, the memo format, R-01's memos, the ranking
 DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-research test:db
 DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts
 ```
@@ -91,6 +91,15 @@ before it is matched (`invalid_field`, on `source`), and text that is not a stri
 again changes nothing and returns the same records, and a changed file at an imported path is refused
 (`memo_changed`), since its forecast is archived.
 
+### The template and R-01's check
+
+[`research/README.md`](../../../research/README.md) holds the blank template, with every field `null`, inside a
+` ~~~markdown ` fence. So `parseMemo` finds no memo block in that README, and an unfilled template is refused as
+`missing_field`. `memos.unit.test.ts` is R-01's check. It runs every other `research/*.md` file through `SOURCE`, the
+path pattern of `importMemo`, and `parseMemo`. It fails on any refusal and on a test with either rate above the
+`experiments` limits, which the import does not check. It also fills the template with the data digest's values and
+parses the result.
+
 ## Rules and where each is enforced
 
 | Rule | Enforced by |
@@ -98,7 +107,7 @@ again changes nothing and returns the same records, and a changed file at an imp
 | The error rates come from code (G-41) | `registerExperiment` computes both from the test of the idea's latest model record. A registration that names a rate is refused (`rate_supplied`), as is a metric with no power function. It computes them before it takes the chain heads, so no other write waits on the sum, and refuses the registration (`memo_changed`) if the idea's facts differ once it holds the idea. |
 | The registration is the model record's test | `registerExperiment` takes the hypothesis, metric, pass rule, spend ceiling, window and refund policy from the test of the idea's latest model record, which Simulate evaluated. A registration may leave them out, and one that gives any of them with another value is refused (`test_changed`). |
 | A design needs and expects at most 10,000 sales | `parseRegistration` refuses a pass rule above 10,000 sales, and `fileModelRecord` a test whose spend ceiling expects more than 10,000 at its good acquisition cost, both as `design_out_of_range`. The model record's schema caps its pass rule at 10,000. `parseMemo` refuses either in a memo. The sum takes one step per sale needed, and `node spec/research/power.ts --check` checks it against exact sums up to this size. |
-| A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given |
+| A rate above `experiments.max_false_fail_bps` or `max_false_pass_bps` is refused | `registerExperiment`, with the limits from the operating policy it is given. `importMemo` does not check them, so R-01's `memos.unit.test.ts` holds each memo in `research/` to the launch policy's limits |
 | Every registered experiment has its forecast (G-41) | `registerExperiment` inserts both in one transaction, and a deferred constraint trigger refuses the commit otherwise |
 | The loss cap is a treasury ceiling (G-12) | `registerExperiment` sets it through the treasury's `within` in the same transaction |
 | An idea's experiment runs under its entity's one research business | `registerExperiment` finds or opens it, and the database allows one per entity and keeps its state at `incubating`. See [the research business](#the-research-business). |
