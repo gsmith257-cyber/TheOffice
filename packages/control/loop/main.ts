@@ -51,6 +51,7 @@ import { taskControl } from "../tasks/tasks.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
+import { SERVES } from "../../executor/executor.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
@@ -422,7 +423,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
 			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the hourly
-			// renewals, and the weekly isolation test, whose failed check holds every live mail connector for Compliance (G-27).
+			// renewals, and the weekly isolation test, whose failed check holds for Compliance every mail connector the executor
+			// serves (SERVES), an incubating venture's approved or tested one as well as a live one (G-27, L64).
 			"mail.subscriptions": (p) => l.run("mail.subscriptions", null, p, () => deps.ports.mailSubscriptions(now()), now),
 			"mail.isolation_test": (p) =>
 				l.run(
@@ -430,7 +432,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 					null,
 					p,
 					async () => {
-						const mail = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [entity])).rows.map((x) => x.id as ConnectorId);
+						const mail = (await pool.query(`select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and ${SERVES} order by c.id`, [entity])).rows.map((x) => x.id as ConnectorId);
 						const held = async (connector: ConnectorId) => {
 							const h = await a.placeHold({ scope: { scope: "connector", connector }, class: "compliance", by: r.compliance, at: now() });
 							if (!h.ok) throw new Error(`the hold on ${connector} was refused: ${JSON.stringify(h)}`);

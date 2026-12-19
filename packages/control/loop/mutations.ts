@@ -138,6 +138,7 @@ const all: Mutation[] = [
 	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
 	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
 	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
+	m("L64: a failed isolation test holds only live mail connectors", MAIN, "and c.provider = 'm365-mail' and ${SERVES} order by c.id`", "and c.provider = 'm365-mail' and c.state = 'live' order by c.id`", "L64: a failed weekly isolation", "main"),
 	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 ];
 
