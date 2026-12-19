@@ -510,7 +510,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
 				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
 				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
-				// policy, and the exceptions control's decided license_exception cases allow (exceptionsOf).
+				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).
 				"/deploy/install": async (b) => {
 					const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];
 					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);
