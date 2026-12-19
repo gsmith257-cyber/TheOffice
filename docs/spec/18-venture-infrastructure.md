@@ -69,7 +69,7 @@ The example plan commits $110.58 at the horizon. Two owner exceptions take 25 mi
 | DNS and certificates | an Azure DNS zone and managed certificates | change plan |
 | Email sending | the company's email service, with an authenticated sending domain for the venture | inside an account |
 | Support mailbox | a shared mailbox in the owner's tenant, under O-17 | owner exception |
-| Payments | products and prices in the company's Stripe account, under O-3. A venture whose bill of materials chooses Shopify as its storefront uses Shopify's checkout and payments, with the store plan and its apps as subscriptions, once its connector passes the processor checks. | inside an account. A Shopify store is a new vendor. |
+| Payments | the venture's own Stripe account under the company's Stripe login, under O-3, with its products and prices. The launch plan's `stripe` configure step writes the venture's `stripe` connector, and the operator activates the account, makes its restricted key and its webhook endpoint, and puts both secrets in the vault under the connector's scope, since the processor's code reads one account per connector. A venture whose bill of materials chooses Shopify as its storefront uses Shopify's checkout and payments, with the store plan and its apps as subscriptions, once its connector passes the processor checks. | inside an account. A Shopify store is a new vendor. |
 | Monitoring | synthetic checks and error logs, under [QA and tickets](16-objectives-and-delivery.md#qa-and-tickets) | inside an account |
 | Paid tools, data and licenses | only what the bill lists | purchase, or a new vendor |
 
