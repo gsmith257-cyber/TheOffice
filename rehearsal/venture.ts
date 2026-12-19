@@ -601,7 +601,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	step(13.5, "wind-down notice: the routed approver decides each customer's notice", async () => {
 		const b = w.operating;
 		const task = (await w.q("select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'gm.wind_down_notice' order by t.id desc limit 1", [b]))[0]?.id;
-		if (!task) throw new Error(`control opened no gm.wind_down_notice task for ${b}, because the day-13 wind-down failed: ${after(WIND_DOWN)}`);
+		if (!task) throw new Error(`control opened no gm.wind_down_notice task for ${b}, since the day-13 wind-down failed: ${after(WIND_DOWN)}`);
 		const decided = await decidePending(String(task), b, 13.5);
 		if (!decided.length) throw new Error(`the GM's notice task ${String(task)} has no request waiting on an approver: its run requested no mail.send`);
 		return (await Promise.all(decided.map((r) => log("approval.decided", r, 13.5 * DAY, "the approval recorded nothing")))).flat();
