@@ -18,7 +18,6 @@ import { newId } from "../packages/core/ids.ts";
 import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
-import { contactChange } from "../packages/control/tools/contact.ts";
 import { CONTACT_CHANGE } from "./customers.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
@@ -445,8 +444,6 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 						.map((l, i) => ({ line: i + 1, ...(JSON.parse(l) as Omit<LoggedRequest, "line">) }))
 				: [];
 		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
-		// The GM's approval of a contact change records the new address pending (L53), with control's link key.
-		contactChange({ pool: asControl, authority: auth, linkKey: Buffer.from(unsubscribe, "utf8") });
 
 		const schedule: StepDef[] = [
 			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(auditStore, `night-${commit.slice(0, 12)}`))),
@@ -468,7 +465,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			},
 			...scriptSteps(ctx, { pay: async (amount, order, customer) => String(await ask("pay", { amount_cents: amount, order, customer })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
-				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
+				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, linkKey: Buffer.from(unsubscribe, "utf8"), now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
 				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),

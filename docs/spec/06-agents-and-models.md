@@ -80,6 +80,7 @@ Each route's weekly usage, after the builder share, splits by use. The split is 
 | Nightly rehearsal | 5% |
 
 - The `runner` estimates each run's usage before dispatch from its task type's history, reserves it against the route, and reconciles it with the usage the tool reports.
+- A runner round that fails, such as one whose run start a deadlock rolled back, ends only that round. The next poll starts a new round, which asks for the task again. In night r3h-n2 one failed round stopped every later one, and no run started for the rest of the night.
 - Caps apply per task, per role per day, per business and per route.
 - The priority classes and fan-out caps are in the [operating loop](14-operating-loop.md#scheduling-and-usage).
 

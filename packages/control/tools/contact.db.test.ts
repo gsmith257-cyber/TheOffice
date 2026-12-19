@@ -37,6 +37,8 @@ const role = {} as Record<RoleTitle, RoleId>;
 const runs = {} as Record<RoleTitle, { run: string; key: string }>;
 let a: ReturnType<typeof authority>;
 let route: ReturnType<typeof contactChange>;
+const opened: { type: string; owner: string; business: string | null; input: unknown; due: number; within: boolean }[] = [];
+let refuseOpen = false;
 let server: ReturnType<typeof toolServer>;
 const inbox = newId("connector");
 const other = { business: newId("business") as BusinessId, connector: newId("connector") };
@@ -61,7 +63,18 @@ before(async () => {
 	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, now());
 	a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
 	for (const t of TITLES) for (const k of ["spend", "data", "scope"]) assert.equal((await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
-	route = contactChange({ pool: s.control, authority: a, linkKey: LINK_KEY });
+	// The confirmation task the apply opens (L65): recorded with whether it came on the decision's connection, and
+	// refused while `refuseOpen` is set, as a registry that refuses it would.
+	route = contactChange({
+		pool: s.control,
+		authority: a,
+		linkKey: LINK_KEY,
+		open: async (o, within) => {
+			if (refuseOpen) return { ok: false, reason: "bad_input", message: "the registry refuses it" };
+			opened.push({ type: o.type, owner: o.owner, business: o.business, input: o.input, due: Date.parse(o.deadline), within: within !== undefined });
+			return { ok: true, task: newId("task") };
+		},
+	});
 	server = toolServer({ pool: s.control, authority: a, now });
 	// The business sends new messages through its live SendGrid connector.
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [newId("connector"), business]);
@@ -123,8 +136,17 @@ test("G-23 and L60: Compliance requests a contact change naming the lead the cus
 	assert.notEqual(digestOf({ ...q.action, requested: { ...q.action.requested, sha256: sha256("pat.other@customer.example.org") } }), q.digest);
 	assert.deepEqual(await contacts("cus_a"), [`${OLD} confirmed`], "nothing changes before the approval");
 	// The approval records the lead's address pending, and its answer to the GM's run names no address.
+	const [from, asking] = [opened.length, Date.now()];
 	const decided = ok(await approve(asked.request));
+	const done = Date.now();
 	assert.equal(JSON.stringify(decided).includes("@"), false);
+	// L65: the approval opens Compliance's confirmation task for the customer, on the decision's own connection, due a
+	// day after the decision.
+	const task = opened.slice(from);
+	assert.deepEqual(
+		task.map((t) => ({ ...t, due: t.due >= asking + 86_400_000 && t.due <= done + 86_400_000 })),
+		[{ type: "compliance.contact_confirmation", owner: role.compliance, business, input: { customer: "cus_a" }, due: true, within: true }],
+	);
 	const pending = (decided.applied as { contact: { state: string; confirmation_sha256: string } }).contact;
 	assert.equal(pending.state, "pending");
 	assert.deepEqual(await contacts("cus_a"), [`${OLD} confirmed`, `${NEW} pending`]);
@@ -251,4 +273,18 @@ test("G-23: a contact change's approval does not land without its apply, and a r
 	assert.deepEqual(await bare.decide({ request, approver: role.gm, outcome: { outcome: "approved", expires_at: LATER }, at: now() }), { ok: false, reason: "apply_missing" });
 	ok(await call("gm", "decide", { request, decision: { outcome: "rejected", reason: "the customer did not ask" } }));
 	assert.deepEqual(await contacts("cus_d"), [`${OLD} confirmed`]);
+});
+
+test("L65: a confirmation task the registry refuses undoes the GM's approval, and records no pending contact", async () => {
+	await recordContact(s.control, { business, customer: "cus_g", address: OLD, at: now() });
+	const asked = ok(await call("compliance", "request_action", { draft: change("cus_g", await leadFrom(NEW)) }));
+	refuseOpen = true;
+	try {
+		const r = await approve(asked.request).catch((e: Error) => ({ ok: false, thrown: e.message }));
+		assert.equal(r.ok, false, JSON.stringify(r));
+	} finally {
+		refuseOpen = false;
+	}
+	assert.deepEqual(await contacts("cus_g"), [`${OLD} confirmed`]);
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [asked.request])).rows[0].state, "pending_approval");
 });

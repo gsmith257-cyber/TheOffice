@@ -105,6 +105,11 @@ const all: Mutation[] = [
 	// names, of the task's own business only.
 	{ name: "L63r1: read_message reads no lead a task's input names", file: SERVER, from: " ??\n\t\t\t\t\t\t(await db.query(`select m.business, m.graph_id", to: ";\n\t\t\t\t\t\tvoid (await db.query(`select m.business, m.graph_id" },
 	{ name: "L63r2: read_message reads an input's lead of another business", file: SERVER, from: "join mail_message m on m.business = t.business and m.graph_id = t.input ->> 'lead'", to: "join mail_message m on m.graph_id = t.input ->> 'lead'" },
+	// L65: the approval opens Compliance's confirmation task for the customer, in the decision's transaction, or lands not.
+	{ name: "L65c1: the approval opens no confirmation task", file: CONTACT, from: "const opened = await cfg.open(", to: "const opened = { ok: true } || await cfg.open(" },
+	{ name: "L65c2: the confirmation task opens outside the decision's transaction", file: CONTACT, from: "+ DAY_MS).toISOString() }, c);", to: "+ DAY_MS).toISOString() });" },
+	{ name: "L65c3: the confirmation task goes to the CEO", file: CONTACT, from: `name = 'compliance'")).rows[0]?.id;`, to: `name = 'ceo'")).rows[0]?.id;` },
+	{ name: "L65c4: a refused confirmation task lands the approval", file: CONTACT, from: "if (!opened.ok) throw new Error(", to: "if (!opened.ok && false) throw new Error(" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

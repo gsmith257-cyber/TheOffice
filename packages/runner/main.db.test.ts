@@ -145,6 +145,33 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 	}
 });
 
+// Night r3h-n2 (L65): one round was a deadlock's victim, and every round after it failed with the same error and asked
+// control for nothing, so no run started for the rest of the night.
+test("R3i: a round that fails, as a deadlock's victim does, ends only itself, and the next tick's round runs", async () => {
+	const task = await openTask();
+	let t = Date.parse("2027-01-09T07:30:00.000Z");
+	const ticks: (() => void)[] = [];
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => (ticks.push(f), () => undefined) };
+	let asked = 0;
+	const request = async (x: string) => {
+		if (x === task && asked++ === 0) throw new Error("deadlock detected");
+		return { ok: false as const, reason: "unknown_task", message: "refused in the test" };
+	};
+	const lines: string[] = [];
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: setup([], { pollMs: 2_000, request: request as never }), log: (l) => lines.push(l) });
+	try {
+		await assert.rejects(runner.round(), /deadlock detected/);
+		t += 2_000;
+		ticks[0]?.();
+		await runner.round();
+		assert.equal(asked, 3, "the failed round, the tick's round and the explicit round each asked control for the task");
+		assert.deepEqual(lines.filter((l) => l.startsWith("runner round failed")), [], "no round after the failed one failed");
+	} finally {
+		await runner.stop();
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+	}
+});
+
 // Two runners: the late one reads the queue, then waits in control's request while the other runs the task to its end
 // and lets go of the lock. The late one then gets the lock, and its check of agent_run under it is all that stops a
 // second run.

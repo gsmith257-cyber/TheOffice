@@ -91,6 +91,18 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "contact_change.requested", body: { requests: [answer(2, "request")], summary: "The customer asks to change their contact: the change is requested, naming the customer and the lead." } } },
 		];
 	},
+	// Compliance's confirmation (compliance.contact_confirmation, L65), as its playbook says: it reads its task for the
+	// business, requests a mail.send with no body to the input's customer, which control sends as the pending contact's
+	// confirmation to the old address, and reports the request.
+	"compliance.contact_confirmation": (r, s) => {
+		const i = taskInput(r.prompt);
+		const draft = { kind: "mail.send", entity: s.entity, business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "contact_confirmation.requested", body: { requests: [{ $answer: 1, path: ["result", "request"] }], summary: "The GM approved the customer's contact change: its confirmation is requested as a mail.send with no body." } } },
+		];
+	},
 	// The GM's wind-down notice (gm.wind_down_notice, L35), as its playbook says: one notice to each customer its input
 	// lists, transactional and naming the customer's order where the input gives one and a campaign otherwise, then the
 	// report of each request id in the input's order.

@@ -48,6 +48,7 @@ import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { type OnAccept, taskControl } from "../tasks/tasks.ts";
+import { contactChange } from "../tools/contact.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
@@ -292,6 +293,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse(clock.now())),
 		});
 		await tasks.sync();
+		// G-23: the GM's approval of a customer.change_contact records the new address pending, in the decision's
+		// transaction (L65), and opens Compliance's compliance.contact_confirmation task there. control's port serves the
+		// link's /confirm below.
+		contactChange({ pool, authority: a, linkKey: keys.unsubscribe, open: tasks.open });
 		const inf = infra({ pool, entity, authority: a, board: board.value, tz });
 		const prov = provisioning({
 			pool,

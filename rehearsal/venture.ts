@@ -23,6 +23,7 @@ import { fileModelRecord, gradeExperiment, overrideBudget } from "../packages/co
 import { accepting, windDownNotice } from "../packages/control/loop/main.ts";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { taskControl } from "../packages/control/tasks/tasks.ts";
+import { contactChange } from "../packages/control/tools/contact.ts";
 import { closeSources } from "../packages/control/ventures/sources.ts";
 import { ventures } from "../packages/control/ventures/ventures.ts";
 import { treasury } from "../packages/control/treasury/treasury.ts";
@@ -122,6 +123,8 @@ export type VentureWorld = {
 	// The night's operating venture, the customers' (run.ts).
 	operating: string;
 	auth: Authority;
+	// control's unsubscribe key, which a contact change's confirmation link is derived from (run.ts).
+	linkKey: Buffer;
 	now(): Instant;
 	said(ref: string): number;
 	clockFile: string;
@@ -158,6 +161,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		now: () => Date.parse(w.now()),
 		onAccept: accepting((o, c) => night.open(o, c), () => Date.parse(w.now())),
 	});
+	// The GM's approval of a contact change records the new address pending (L53) and opens Compliance's
+	// compliance.contact_confirmation task on the night's task control (L65), as control's main registers it.
+	contactChange({ pool: w.control, authority: w.auth, linkKey: w.linkKey, open: night.open });
 	const v = ventures({ pool: w.control, policy: (operating as unknown as { ventures: never }).ventures, sources: closeSources(w.control), now: w.now, onWindingDown: windDownNotice(night.open) });
 	const policyVersion = async () => String((await w.q("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0]!.id) as PolicyVersionId;
 	const ctx = async (role: RoleId): Promise<Ctx> => ({ entity: w.entity, policyVersion: await policyVersion(), role });
@@ -655,6 +661,43 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const latest = (await w.q("select state from customer_contact where business = $1 and customer = $2 order by recorded_at desc, seq desc limit 1", [b, await changeFor()]))[0];
 		if (latest?.state !== "pending") throw new Error(`the approval left ${CONTACT_CHANGE.customer}'s latest contact ${String(latest?.state)}, not pending`);
 		return log("approval.decided", String(q.id), 13.75 * DAY, "the approval recorded nothing");
+	});
+	// The confirmation (L65): the GM's approval opened Compliance's compliance.contact_confirmation task in its own
+	// transaction, and Compliance's run requests a mail.send with no body to the customer, which binds the old address's
+	// row and the pending contact's confirmation body. It is decided after the commercial close of day 14, which counts
+	// an approved message with no sale as a live campaign. The routed approver decides it, control's minute dispatch sends
+	// it through the executor's SendGrid connector, and the customer posts the link from the old address's inbox.
+	const confirmation = async (b: string) => {
+		const tasks = await w.q("select t.id, t.input from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'compliance.contact_confirmation' order by t.id", [b]);
+		const requests = await w.q("select q.id, q.state, q.action from action_request q join task t on t.id = q.task join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'compliance.contact_confirmation' order by q.id", [b]);
+		return { tasks, request: requests.length === 1 ? requests[0] : undefined, requests: requests.length };
+	};
+	const CONFIRMATION_DECIDED = "contact change: Compliance's confirmation run requests the mail with no body, bound to the old address, and its routed approver decides it";
+	step(14.25, CONFIRMATION_DECIDED, async () => {
+		const b = w.operating;
+		const customer = await changeFor();
+		const { tasks, request: q, requests } = await confirmation(b);
+		if (tasks.length !== 1 || JSON.stringify(tasks[0]!.input) !== JSON.stringify({ customer })) throw new Error(`the GM's approval opened ${tasks.length} compliance.contact_confirmation tasks for ${b}, with ${JSON.stringify(tasks.map((t) => t.input))}, not one for ${CONTACT_CHANGE.customer}'s customer`);
+		if (!q) throw new Error(`Compliance's compliance.contact_confirmation run of ${b} made ${requests} requests, not one mail.send`);
+		const action = q.action as { kind?: string; to?: { customer?: string }; contact?: string; body_sha256?: string };
+		const row = async (state: string) => (await w.q("select seq::text as seq, confirmation_sha256 from customer_contact where business = $1 and customer = $2 and state = $3 order by recorded_at desc, seq desc limit 1", [b, customer, state]))[0];
+		const [old, pending] = [await row("confirmed"), await row("pending")];
+		const bound = action.kind === "mail.send" && action.to?.customer === customer && action.contact === old?.seq && action.body_sha256 === pending?.confirmation_sha256;
+		if (q.state !== "pending_approval" || !bound || JSON.stringify(action).includes("@")) throw new Error(`request ${String(q.id)} is ${String(q.state)}, and its action ${bound ? "holds an address" : "does not bind the old address's row and the pending contact's confirmation body"}`);
+		const decided = await decidePending(String(tasks[0]!.id), b, 14.25);
+		if (!decided.includes(String(q.id))) throw new Error(`request ${String(q.id)} was not waiting on an approver`);
+		return [...(await log("task.created", String(tasks[0]!.id), 13.75 * DAY, "the approval opened no task")), ...(await log("approval.decided", String(q.id), 14.25 * DAY, "the approval recorded nothing"))];
+	});
+	step(14.5, "contact change: dispatch sends the confirmation to the old address, and the customer's POST of its link confirms the new address", async () => {
+		const b = w.operating;
+		const { request: q } = await confirmation(b);
+		if (!q) throw new Error(`no confirmation of ${b} was requested: ${after(CONFIRMATION_DECIDED)}`);
+		if (q.state !== "succeeded") throw new Error(`the confirmation ${String(q.id)} is ${String(q.state)}: control's dispatch did not send it through the executor`);
+		const posted = (await w.executor("confirm", {})) as { links: number; status: number | null };
+		if (posted.links !== 1 || posted.status !== 200) throw new Error(`the fake SendGrid holds ${posted.links} confirmation links, and the POST of the latest answered ${String(posted.status)}`);
+		const latest = (await w.q("select state from customer_contact where business = $1 and customer = $2 order by recorded_at desc, seq desc limit 1", [b, await changeFor()]))[0];
+		if (latest?.state !== "confirmed") throw new Error(`the POST left ${CONTACT_CHANGE.customer}'s latest contact ${String(latest?.state)}, not confirmed`);
+		return [...(await log("action.executed", String(q.id), 14.25 * DAY, "the executor recorded no executed confirmation")), `the link's POST answered ${posted.status}`];
 	});
 
 	// Wind-down (lead decision L21): the venture's GM requests venture.wind_down from a task of its venture, the
