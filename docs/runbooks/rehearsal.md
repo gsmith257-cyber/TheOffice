@@ -66,7 +66,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 82 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 86 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -140,10 +140,12 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 4 and 9 | four payments, recorded | each stored sale opens its refund holdback | fail, 4 rows: each sale is stored as a processor event, and none is posted | `obligation.opened` naming `<connector>/<event>/holdback` | `offer-refund-window` |
 | 5 | a question | cus-b's mail reaches the fake Graph | pass | the mail and its notification | |
 | 5 | the question, recorded | the inbound mail opens its `mail.inbound` task | pass | `task.created` naming the message | |
-| 5 | the answer, recorded | the reply is sent | fail | `provider.called` with `draft.send` | `customer-mail` |
+| 5.5 | customer mail | the GM's `mail.inbound` run, scripted, reads the message with `read_message`, requests the reply's `mail.send` to its lead, and reports `mail.handled` with the request id; the owner accepts the run, and the approver the authority routed the request to decides it under the owner's delegation of its permission | not in night 5 | `task.judged` naming each answered task, `approval.decided` naming each request | |
+| 5 | the answer, recorded | `control`'s minute dispatch sends the approved reply through the executor's core (L42) | fail. The night now scripts the answer (L34): passed in batch 7's nights `r3b3-night2` and `r3b3-night3` | `provider.called` with `draft.send` | |
 | 6 | a refund request | cus-b's mail reaches the fake Graph | pass | the mail and its notification | |
 | 6 | the refund request, recorded | the inbound mail opens its task | pass | `task.created` naming the message | |
-| 6 | the refund, recorded | the refund is sent | fail | `provider.called` with `refund` | `customer-mail` |
+| 6.5 | customer mail | as day 5.5, and the run also requests a `refund` of the original charge `read_message` lists, since the message asks for one | not in night 5 | as day 5.5 | |
+| 6 | the refund, recorded | `control`'s minute dispatch sends the approved refund through the executor's core, from the sale's refund holdback | fail. Passed in batch 7's nights `r3b3-night2` and `r3b3-night3` | `provider.called` with `refund` | |
 | 7 | a dispute | cus-c disputes the charge at the fake Stripe | pass | the dispute at the fake Stripe | |
 | 7 | the dispute, recorded | a case opens on the dispute | fail | `case.opened` naming the charge | `dispute` |
 | 9 | a payment | cus-d pays 2900 cents, through a checkout that names the customer | pass | the charge at the fake Stripe | |
@@ -177,6 +179,8 @@ Of night 5's six drills, five passed and the canary drill failed.
 The restore runs before the dashboard charge is made. A reconciliation after a restore that finds an unexplained effect keeps the mains stopped, which is the rule, and would stop the night.
 
 The watchdog also opens the Controller's `controller.unexplained_effect` task on the dashboard charge. No row judges that task, and in night 5 it was still open when the night ended.
+
+Since the night answers customer mail (L34), the GM also answers the canary drill's mail, and the canary drill fails again, in batch 7's night `r3b3-night2`: the email canary is in `action_request.action`. The authority stores a `mail.send`'s resolved recipients in its action, because [spec 04](../spec/04-authority.md#approval-binds-the-whole-action) says the digest covers the resolved recipient addresses, and G-25 allows a customer's address only in `mail_message.from_address` and `customer_contact.address`. The two rules conflict, and the lead decides which one changes.
 
 The audit job runs as its cron would: segments every 6 hours, verify daily, and reconcile daily, two hours after the executor's daily effects read. Its lines are in `logs/audit.log`, and every request a fake received is in `logs/requests.jsonl`.
 
@@ -250,7 +254,6 @@ A step that waits on one of these fails, or is seeded, with the question's text 
 
 | Key | Question | Bounded by | Recommended answer | Steps that wait |
 |---|---|---|---|---|
-| `customer-mail` | Who approves and sends a customer's answer and refund in the night? | [spec 14's task types](../spec/14-operating-loop.md#task-types); [spec 04's data-flow table](../spec/04-authority.md#data-flow-table) | the fake CLI fills a step's input from an earlier answer, the night's checkout names its customer, the night scripts mail.inbound, the owner accepts its run, and the approver the authority routes each request to decides it, so control's dispatch sends them. | day 5's answer and day 6's refund, recorded |
 | `deploy-path/preview` | Who asks for a venture's first preview? | [spec 16's releases](../spec/16-objectives-and-delivery.md#releases): only a green commit gets a preview | the executor reads CI on each push to the default branch through the venture's GitLab webhook, and control opens developer.release on the green ci_result it writes. | day 1.5's preview, seeded |
 | `deploy-path/connector-rows` | Which process applies a launch plan's app step? | [spec 03's connector lifecycle](../spec/03-domain-model.md#connector-lifecycle); [spec 18's runners](../spec/18-venture-infrastructure.md#runners), where hosting and runners come by change plan | the night's script acts out the review board's and the owner's decisions on the launch plan's change plans, so the apply runs on its own path. | day 1.5's app and connector, seeded; day 2's launch and day 2.25's synthetic checks |
 | `deploy-path/release-tasks` | Who mints a release task's sandbox token? | [roles/qa](../../roles/qa/SKILL.md) and [roles/developer](../../roles/developer/SKILL.md); [spec 16's releases](../spec/16-objectives-and-delivery.md#releases) | the executor mints the token with the GitLab connector's tokens.create on an internal route, and the runner's main sets mint to call it. | day 1.5's release acts, seeded, and day 1.71's release |

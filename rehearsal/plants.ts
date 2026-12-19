@@ -106,6 +106,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
 	// Batch 7 (L44 E3): a known customer's checkout names the customer, so the sale names them.
 	["night: a known customer's checkout names no customer", "night.ts", "`ord-${c.id}-${s.day}`, known ? String(known.customer) : null);", "`ord-${c.id}-${s.day}`, null);", "night.test.ts"],
+	// Batch 7 (L34): the GM's mail.inbound session answers on the message's thread and refunds only when asked.
+	["agents: the GM refunds a customer who only asked a question", "agents/scripts.ts", "expires_at } }, when: asks },", "expires_at } } },", "venture.test.ts"],
+	["agents: the GM's reply opens a new thread", "agents/scripts.ts", "to: { lead }, data:", "to: { customer: lead }, data:", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

@@ -24,8 +24,6 @@ export const EVIDENCE_SQL = `select chain || ':' || seq || ' ' || id as ev from 
 // The owner's and lead's open questions a step waits on: the spec states no path that records the step, so the step
 // fails with the question until it is decided. Each is asked in the night's report as written here.
 export const QUESTIONS = {
-	"customer-mail":
-		"Who approves and sends a customer's answer and refund in the night? task-types/mail/inbound.json gives the GM read_message and request_action, and its output names the reply's mail.send and the refund's request, but the night acts out none of it: it has no mail.inbound script, so the runner refuses the task no_evaluation. A script cannot be written yet: the fake CLI's steps are fixed before the session starts, so none can reply to the lead or refund the charge that read_message answers, and the night's checkout names no customer, so read_message lists no charge. control's minute dispatch would send an approved mail.send and refund (L42), but nothing requests or approves them. Recommended: the fake CLI fills a step's input from an earlier answer, the night's checkout names its customer, the night scripts mail.inbound, the owner accepts its run, and the approver the authority routes each request to decides it, so control's dispatch sends them.",
 	// A new venture's deploy path (stage B5's spec questions 1 to 5, and release-tasks from stage B6). Until each is
 	// decided the night creates the state it waits for in setup, and shows that state as a seeded row, never a pass.
 	"deploy-path": {
@@ -143,12 +141,14 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 			case "ask":
 				act("asks a question", mail("ask", s.act.subject, s.act.body));
 				check("asks a question", opensTask("ask"));
-				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["question customer-mail"] }));
+				// The GM's mail.inbound run requests the reply, the owner accepts the run, its routed approver decides the
+				// request (venture.ts), and control's minute dispatch sends it through the executor (L34, L42).
+				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["cycle mail.subscriptions"] }));
 				break;
 			case "refund_request":
 				act("asks for a refund", mail("refund", "Refund, please", `Please refund my order of ${s.act.amount_cents} cents.`));
 				check("asks for a refund", opensTask("refund"));
-				check("is refunded", async () => ({ type: "provider.called", ref: '"operation": "refund",', needs: ["question customer-mail"] }));
+				check("is refunded", async () => ({ type: "provider.called", ref: '"operation": "refund",', needs: ["cycle mail.subscriptions"] }));
 				break;
 			case "dispute":
 				act("disputes the charge", async () => {
