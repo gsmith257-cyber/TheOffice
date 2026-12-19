@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import pg from "pg";
 import { FakeStripe } from "../../connectors/processor/fake.ts";
-import { checkoutCall } from "../../connectors/processor/stripe.ts";
+import { checkoutCall, PARSED } from "../../connectors/processor/stripe.ts";
 import { processorWorld } from "../../connectors/processor/world.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { newId, type TaskId } from "../../core/ids.ts";
@@ -20,6 +20,7 @@ import { CHECKS } from "./checks.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { type CountryRun, refundCountryCases } from "./country.ts";
 import { launchBlockers, openCheckout, runLaunchGate } from "./gate.ts";
+import { offerOf as offerOf_ } from "./offers.ts";
 import { evaluate, LAUNCH, loadPlaybooks, mergePatch, ref } from "./playbook.ts";
 import { offerDigest, type Venture } from "./venture.ts";
 
@@ -674,7 +675,7 @@ test("G-48: a case review run after its 08:00 deadline still reopens the case, a
 const caSale = async (w: W) => {
 	const sale = w.fake.pay(4900, "CA");
 	await w.deliver(sale);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, PARSED.disputes!.window_days);
 	const [opened] = (await s.admin.query("select payload from event where entity = $1 and type = 'case.opened' and payload ->> 'charge' = $2", [w.entity, sale.charge])).rows.map((r) => r.payload);
 	assert.equal(opened?.reason, "billing_country_outside_checkout_countries");
 	return { sale, id: String(opened.case) };
@@ -688,7 +689,7 @@ test("Unit, G-51: the case PR-10 opens for a sale billed outside the checkout co
 	// A partial refund already went out, so the case refunds what is left.
 	ok(await w.ex.execute(ok(await w.refundRequest(sale.charge, 1000)).cap));
 	await w.deliver(w.fake.refundedDelivery(sale.charge));
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, PARSED.disputes!.window_days);
 
 	// A refund the authority refuses leaves the case open for the next run.
 	const refused = await refundCountryCases(s.control, w.cx, w.a, { task: () => "task_00000000000000000000000000" as TaskId, at: T1, expires_at: WEEK });
@@ -802,11 +803,41 @@ test("G-51: a case whose charge the processor never reported stays open with the
 	const request = ok(await w.refundRequest(sale.charge, 1000));
 	charge.refunded = 4900;
 	await w.deliver(w.fake.refundedDelivery(sale.charge));
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, PARSED.disputes!.window_days);
 	assert.equal(ok(await w.ex.execute(request.cap)).state, "failed");
 	ok(await w.a.claimed({ request: request.request }));
 	assert.deepEqual(ok(await w.a.finish({ request: request.request, at: T1 })), { state: "failed" });
 	const run = await refundCountryCases(s.control, w.cx, w.a, o);
 	assert.deepEqual([run.submitted, run.decided, run.refused.map((r) => r.case)], [[], [id], [unreported.case]]);
 	assert.deepEqual((await events(w, "case.decided", id)).map((d) => d.conditions), [[`${sale.charge} has nothing left to refund`]], "the failed request is not named as covering it");
+});
+
+test("G-49, A2: a gate pass registers its offer once, the checkout names its digest, and a sale posts its refund holdback from that offer's window, or O-10's 14 days when it names none", async () => {
+	const w = await world();
+	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, onceOf(w, { offer: { refund_window_days: 3 } }), "rehearsal_f", T1)).passed, false);
+	const once = onceOf(w);
+	const run = await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_r1", T1);
+	assert.ok(run.passed);
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_r2", T1)).passed);
+	const registered = (await s.admin.query("select payload from event where entity = $1 and type = 'offer.registered'", [w.entity])).rows.map((r) => r.payload);
+	assert.deepEqual(
+		registered.map((p) => [p.digest, p.case, p.refund_window_days, p.price_cents]),
+		[[run.digest, run.case, 30, once.offer.price_cents]],
+		"a failed run registers nothing, and a second pass of the digest nothing more",
+	);
+	assert.deepEqual((await s.admin.query("select digest, refund_window_days from offer where business = $1", [w.business])).rows, [{ digest: run.digest, refund_window_days: 30 }]);
+	assert.ok((await openCheckout(s.control, w.receiver, once.offer, order("ord_r1"))).ok);
+	const body = w.fake.received.find((r) => r.path === "/v1/checkout/sessions")?.body as { metadata?: Record<string, string> } | undefined;
+	assert.equal(body?.metadata?.offer, run.digest, "the checkout names the offer it sells");
+	// A sale naming the offer, one naming a digest nobody registered, and a dashboard charge naming nothing.
+	const named = w.fake.pay(1900, "US", "ord_r1", { offer: run.digest });
+	const unknown = w.fake.pay(1900, "US", "ord_r2", { offer: "b".repeat(64) });
+	const bare = w.fake.pay(1900, "US", null);
+	for (const d of [named, unknown, bare]) await w.deliver(d);
+	await postProcessorEvents(w.db, w.ctx, offerOf_(s.control), PARSED.disputes!.window_days);
+	const releases = new Map(
+		(await s.admin.query("select s.charge, h.releases_at from holdback h join processor_event s on s.connector = h.connector and s.id = h.sale where s.entity = $1 and h.kind = 'refund'", [w.entity])).rows.map((r) => [r.charge, r.releases_at.toISOString()]),
+	);
+	const after = (days: number) => new Date(SALE_AT + days * DAY).toISOString();
+	assert.deepEqual([named, unknown, bare].map((d) => releases.get(d.charge)), [after(30), after(14), after(14)]);
 });
