@@ -925,7 +925,7 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 
 test("L50: a one-off purchase step whose request the executor ends with no effect fails once control's tick moves the request to failed", async () => {
 	const w = await world();
-	const step = w.plan.steps.find((x) => x.id === "data_plan")!;
+	const step = w.plan.steps.find((x: { id: string }) => x.id === "data_plan")!;
 	Object.assign(step, { setup_cents: 2900, monthly_cents: 0, min_term_months: 0 });
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1 and p.step = 'data_account'", [plan, hoursAfter(T1, 1)]);
