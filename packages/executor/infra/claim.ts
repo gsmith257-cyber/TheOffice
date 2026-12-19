@@ -2,8 +2,8 @@
 // provider.called row names the action request and commits before the call, under the chain heads. The first row
 // claims the capability's nonce in the same transaction, with executor.ts's claim statement, so a replay sends nothing.
 // An owner stop over the business or the kind refuses every row. The run ends with a receipt and action.executed,
-// which authority's finish reads. infra/project.ts records that receipt for a call that fails after its claim too, so
-// its request ends with an outcome (L49). A run that stops before it can record one, such as a crashed executor, stays
+// which authority's finish reads. Both runs below record that receipt for a call that fails after its claim too, so
+// the request ends with an outcome (L49). A run that stops before it can record one, such as a crashed executor, stays
 // executing, for the watchdog. infra/project.ts (gitlab.create_project) and library/publish.ts (library.publish) run
 // this way.
 import type pg from "pg";

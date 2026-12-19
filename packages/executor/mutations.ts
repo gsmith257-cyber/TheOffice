@@ -128,6 +128,7 @@ const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's
 const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
 const PUBLISH = "packages/executor/library/publish.ts";
 const LIBRARY_PUBLISHED = "B3: control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign";
+const PUBLISH_CUT = "L49: a library.publish cut off by GitLab's 503 on its protection after its tag was made ends failed with its receipt, and a second approved request protects that tag with no second one";
 const DEPLOY = "packages/executor/deploy/deploy.ts";
 const VENTURE_APP = "A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written";
 const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
@@ -272,10 +273,13 @@ const all: Mutation[] = [
 	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = asked ? (", "const found = true ? (", "projectdb", PROJECT_OUTSIDE),
 	m("L49: a project counts as asked for by a claim of another business", PROJECT, "q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1) as asked`", "q.action ->> 'kind' = 'gitlab.create_project' and $1::text is not null) as asked`", "projectdb", PROJECT_OUTSIDE),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
+	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),
 	m("L49: the executor hands its project maker no keeper read", MAIN, "held: deps.runnerTokenHeld,", "held: undefined,", "maindb", PROJECT_EXECUTED),
 	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),
+	m("L49: a publish cut off after its claim records no receipt", PUBLISH, 'await run.executed({ business: a.business, request, capability, result: { operation: "library.publish",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "library.publish",', "maindb", PUBLISH_CUT),
+	m("L49: a publish refused at its claim records a receipt for the run that holds it", PUBLISH, "if (claim !== null) {", "if (false) {", "maindb", PUBLISH_CUT),
 	m("B3: the executor serves no /library/publish route", MAIN, '"/library/publish": async (b) => {', '"/library/unpublished": async (b) => {', "maindb", LIBRARY_PUBLISHED),
 	m("A10: a preview does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(x.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
 	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),

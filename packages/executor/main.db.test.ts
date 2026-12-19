@@ -15,7 +15,7 @@ import type { ActionOf } from "../core/authority/action.ts";
 import { signCapability } from "../core/authority/capability.ts";
 import { digestOf } from "../core/authority/digest.ts";
 import { FakeGitLab } from "../connectors/gitlab/fake.ts";
-import { LIBRARY_SECRET, projectPath, SANDBOX_TOKEN_DAYS } from "../connectors/gitlab/gitlab.ts";
+import { GitLabError, LIBRARY_SECRET, projectPath, SANDBOX_TOKEN_DAYS } from "../connectors/gitlab/gitlab.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
@@ -824,6 +824,48 @@ test("B3: control's /library/publish port runs an approved library.publish once,
 		const sent = gl.received.length;
 		assert.deepEqual(await port.libraryPublish(signed), { ok: false, reason: "already_claimed" });
 		assert.equal(gl.received.length, sent);
+	} finally {
+		await x.stop();
+	}
+});
+
+test("L49: a library.publish cut off by GitLab's 503 on its protection after its tag was made ends failed with its receipt, and a second approved request protects that tag with no second one", async () => {
+	const ent = await entity();
+	const { path, business, approved, events } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
+	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n" });
+	const repo = gl.repos.get(starter.id)!;
+	// GitLab answers the first protection 503, as an instance under load does.
+	let outage = 1;
+	const flaky: Transport = {
+		send: async (r: Request) => {
+			if (r.method === "POST" && r.path.endsWith("/protected_tags") && outage-- > 0) throw new GitLabError(503, "503 Service Unavailable");
+			return gl.send(r);
+		},
+	};
+	const a = { kind: "library.publish", entity: ent, business, expires_at: in1d(), item: newId("library_item"), version: "1.2.0", slug: "site-starter", commit: starter.commit } as ActionOf<"library.publish">;
+	const first = await approved(a);
+	const x = await startExecutor(envOf(ent, path), { clock: wall, transports: { "gitlab.office.internal": flaky } });
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		assert.deepEqual(await port.libraryPublish(first.signed), { ok: false, reason: "failed", detail: "gitlab: 503 503 Service Unavailable" });
+		assert.deepEqual([repo.tags.get("v1.2.0"), repo.protectedTags.has("v1.2.0")], [starter.commit, false]);
+		// The run ends with its receipt, so control's tick moves the request to failed.
+		const ev = await events(first.request);
+		assert.deepEqual([ev.at(-1)?.type, ev.at(-1)?.payload.trigger], ["action.executed", "no_effect_confirmed"]);
+		const receipt = (await s.admin.query("select result from receipt where action_request = $1", [first.request])).rows.map((r) => r.result);
+		assert.deepEqual(receipt.map((r) => [r.operation, r.answer, r.status, r.trigger]), [["library.publish", "refused", 503, "no_effect_confirmed"]]);
+		// A replay of the same capability is still refused at its claim and sends nothing.
+		const sent = gl.received.length;
+		assert.deepEqual(await port.libraryPublish(first.signed), { ok: false, reason: "already_claimed" });
+		assert.equal(gl.received.length, sent);
+		// A new approval of the same version reads the tag the first run made, and protects it.
+		const second = await approved(a);
+		const out = await port.libraryPublish(second.signed);
+		assert.ok(out.ok, JSON.stringify(out));
+		assert.deepEqual([repo.tags.get("v1.2.0"), repo.protectedTags.get("v1.2.0"), repo.tags.size], [starter.commit, 0, 1]);
+		const ops = (await events(second.request)).filter((e) => e.type === "provider.called").map((e) => e.payload.operation);
+		assert.deepEqual(ops, ["library.tags.get", "library.protected_tags.get", "library.protected_tags.create"]);
 	} finally {
 		await x.stop();
 	}
