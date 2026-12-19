@@ -1,0 +1,92 @@
+// Plant one reviewer-acceptance defect at a time (lead decision L33) in a copy of the repository, and check that this
+// package's database tests fail on each. `--check` only checks that each target text appears once. Arguments, if any,
+// run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/tasks/mutations.ts [--check] [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const TESTS = ["packages/control/tasks/tasks.db.test.ts"];
+const TASKS = "packages/control/tasks/tasks.ts";
+type Mutation = { name: string; file: string; from: string; to: string };
+
+const MUTATIONS: Mutation[] = [
+	{ name: "L33 an accepted review records nothing on the run it reviews", file: TASKS, from: "if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(", to: "if (false) await reviewed(" },
+	{ name: "L33 the review may go to the claimant", file: TASKS, from: "where business is null and name = 'independent_reviewer' and id <> $1 order by id", to: "where business is null and name = 'independent_reviewer' and $1::text is not null order by id" },
+	{ name: "L33 a second judgment opens a second review", file: TASKS, from: "if (had) return { ok: true as const, review: String(had.id) };", to: "" },
+	{ name: "L33 the judging pass judges a parked run again", file: TASKS, from: "and not exists (select from task v join task_type vy on vy.id = v.task_type where vy.name = $3 and v.input ->> 'run' = a.id)", to: "and $3::text is not null" },
+	{ name: "L33 a rejecting verdict accepts the run", file: TASKS, from: "accepted: x.verdict.accepted, reason: x.verdict.reason, reviewer: x.reviewer", to: "accepted: true, reason: x.verdict.reason, reviewer: x.reviewer" },
+];
+
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "tasks-mutant-"));
+	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
+	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
+	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
+	return dir;
+}
+
+async function suite(dir: string): Promise<Failure | null> {
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...TESTS], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+function planted(x: Mutation): string {
+	const source = readFileSync(join(repo, x.file), "utf8");
+	const count = source.split(x.from).length - 1;
+	if (count !== 1) throw new Error(`the target text appears ${count} times in ${x.file}, not once`);
+	return source.replace(x.from, () => x.to);
+}
+
+const args = process.argv.slice(2);
+const names = args.filter((a) => a !== "--check");
+const chosen = MUTATIONS.filter((m) => !names.length || names.some((n) => m.name.includes(n)));
+if (args.includes("--check")) {
+	const bad = chosen.flatMap((m) => {
+		try {
+			planted(m);
+			return [];
+		} catch (e) {
+			return [`FAIL ${m.name}: ${(e as Error).message}`];
+		}
+	});
+	console.log(bad.length ? bad.join("\n") : `all ${chosen.length} targets appear once`);
+	process.exit(bad.length ? 1 : 0);
+}
+const dir = copy();
+try {
+	const broken = await suite(dir);
+	if (broken) {
+		console.log(unmutatedFails(broken));
+		process.exit(1);
+	}
+	const lines: string[] = [];
+	for (const m of chosen) {
+		const original = readFileSync(join(dir, m.file), "utf8");
+		try {
+			writeFileSync(join(dir, m.file), planted(m));
+			const failed = await judged(() => suite(dir));
+			lines.push(failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`);
+		} catch (e) {
+			lines.push(`FAIL ${m.name}: ${(e as Error).message}`);
+		} finally {
+			writeFileSync(join(dir, m.file), original);
+		}
+		console.log(lines[lines.length - 1]);
+	}
+	const failed = lines.filter(failsSuite).length;
+	console.log(failed ? `${failed} of ${chosen.length} mutations survived or broke the copy` : `all ${chosen.length} mutations caught`);
+	process.exitCode = failed ? 1 : 0;
+} finally {
+	rmSync(dir, { recursive: true, force: true });
+}

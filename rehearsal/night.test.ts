@@ -100,7 +100,7 @@ test("every cycle on time: completed runs are the evidence and a missed run fail
 	assert.deepEqual(cyclesOnTime([{ cycle: "runners.dispatch", type: "cycle.missed", n: 2 }]).failures, ["runners.dispatch missed 2"]);
 });
 
-test("every cycle on time: a run missed under the owner stop or the audit hold names that hold and stop-cycles once, and still fails", () => {
+test("L36: every cycle on time: a run missed under the owner stop or the audit hold is a defect: it fails naming the hold, and asks no owner question", () => {
 	const r = cyclesOnTime([
 		{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 },
 		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 3, held: null },
@@ -111,10 +111,10 @@ test("every cycle on time: a run missed under the owner stop or the audit hold n
 	assert.deepEqual(r.failures, [
 		"mail.subscriptions missed 65 (15 under the owner stop, 47 under the audit hold)",
 		"self_hosted.version_check missed 1 (1 under the owner stop)",
-		`owner question: ${QUESTIONS["stop-cycles"]}`,
 	]);
-	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.missed", n: 24, held: "audit" }]).failures, ["mail.subscriptions missed 24 (24 under the audit hold)", `owner question: ${QUESTIONS["stop-cycles"]}`], "a run missed under the audit hold alone names stop-cycles (lead decision L1)");
-	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 }]).failures, [], "no missed run, no question");
+	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.missed", n: 24, held: "audit" }]).failures, ["mail.subscriptions missed 24 (24 under the audit hold)"], "a run missed under the audit hold alone fails the step");
+	assert.deepEqual(cyclesOnTime([{ cycle: "self_hosted.version_check", type: "cycle.missed", n: 1, held: "stop" }]).failures, ["self_hosted.version_check missed 1 (1 under the owner stop)"], "a run missed under the owner stop alone fails the step");
+	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 }]).failures, [], "no missed run, no failure");
 });
 
 test("the clock never jumps while control has a cycle in flight, even when Postgres is idle", async () => {
