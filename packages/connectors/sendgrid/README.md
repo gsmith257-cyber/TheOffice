@@ -51,7 +51,7 @@ A builder holds no SendGrid key, so the sandbox send is an operator step. Builde
 3. Add the Email Activity history add-on. Without it, a send whose answer was lost stays ambiguous until a person checks.
 4. Create an API key with only Mail Send and Email Activity read, and store it in the vault as `sendgrid/api-key`.
 5. Run the sandbox check: `SENDGRID_API_KEY=<key> node packages/connectors/sendgrid/live-sandbox.ts --from <sender> --to <a test address>`. It sends a new message and a confirmation link with sandbox mode on, through a transport that refuses any other send, and passes when SendGrid validates both with 200. SendGrid delivers nothing. Its JSON report holds each request as it left, without the key, and SendGrid's answer to it, which the build plan's Live item asks to record. Attach the report to the go-live.
-6. Set the connector `live`. Control then stops refusing that business's customer mail with `no_sender`.
+6. Set the connector `live`. Control refuses that business's customer mail with `no_sender` only while the business has no SendGrid connector the executor serves: a `live` one, or, while the venture incubates, its `approved` or `tested` one (L69).
 
 G-23's flow runs outside tests since build plan [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal): [authority's](../../../docs/spec/04-authority.md#data-flow-table) contact change is the action kind `customer.change_contact`, and the GM's approval records the pending contact through `recordContact` ([`packages/control/tools/contact.ts`](../../control/tools/contact.ts)). The executor's public host forwards `/confirm` to control's port, where `confirmEndpoint` answers: a GET shows the form, and only a POST confirms.
 
