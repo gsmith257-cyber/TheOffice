@@ -23,6 +23,7 @@ import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
+import type { Instant } from "../core/treasury/keys.ts";
 import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -348,6 +349,56 @@ test("PR-17: a confirmation or unsubscribe link the executor serves reaches cont
 		assert.equal(refused.status, 500, "an answer control did not sign is not served");
 		assert.doesNotMatch(await refused.text(), /control's page/);
 		assert.equal((await fetch(`${closed.url}/confirm/token-a`)).status, 503, "without control's address the route stays closed");
+	} finally {
+		await Promise.all([x.stop(), closed.stop()]);
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
+});
+
+// lane M's signupEndpoint (packages/connectors/sendgrid/contact.ts) as frozen for batch 6: control's port runs it on
+// what the host forwards. It is not on this branch's base yet, so control's side here is a double with its signature.
+type SignupEndpoint = (pool: pg.Pool, req: { method: string; url: string; body: string }, at: Instant) => Promise<{ status: number; contentType: string; body: string }>;
+
+test("A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served", async () => {
+	const got: { auth: string; req: { method: string; url: string; body: string } }[] = [];
+	const signupEndpoint: SignupEndpoint = async (_pool, req) => {
+		const address = new URLSearchParams(req.body).get("email");
+		return address ? { status: 200, contentType: "text/html; charset=utf-8", body: "you are signed up" } : { status: 400, contentType: "text/plain; charset=utf-8", body: "no address" };
+	};
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let text = "";
+			for await (const chunk of req) text += String(chunk);
+			const forwarded = JSON.parse(text) as { method: string; url: string; body: string };
+			got.push({ auth: req.headers.authorization ?? "", req: forwarded });
+			const page = req.url === "/signup" ? await signupEndpoint(s.control as unknown as pg.Pool, forwarded, "2026-12-17T09:00:00.000Z" as Instant) : { status: 404, contentType: "text/plain", body: "" };
+			const answer = JSON.stringify(page);
+			res.writeHead(200, { "content-type": "application/json", ...(sign ? { [MAC_HEADER]: macOf("internal-key-a", req.url ?? "", answer) } : {}) }).end(answer);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	const id = await entity();
+	const x = await startExecutor({ ...envOf(id, vaultFile()), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, { clock: clock() });
+	const closed = await startExecutor(envOf(id, vaultFile()), { clock: clock() });
+	const form = { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=ada%40customers.example.com" };
+	try {
+		const r = await fetch(`${x.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form);
+		assert.deepEqual([r.status, r.headers.get("content-type"), await r.text()], [200, "text/html; charset=utf-8", "you are signed up"]);
+		const bad = await fetch(`${x.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, { ...form, body: "name=ada" });
+		assert.deepEqual([bad.status, await bad.text()], [400, "no address"], "control's page is served as control answered it");
+		assert.deepEqual(
+			got.map((g) => [g.auth, g.req.method, g.req.url, g.req.body]),
+			[
+				["Bearer internal-key-a", "POST", "/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa", "email=ada%40customers.example.com"],
+				["Bearer internal-key-a", "POST", "/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa", "name=ada"],
+			],
+		);
+		sign = false;
+		const refused = await fetch(`${x.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form);
+		assert.equal(refused.status, 500, "an answer control did not sign is not served");
+		assert.doesNotMatch(await refused.text(), /signed up/);
+		assert.equal((await fetch(`${closed.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form)).status, 503, "without control's address the route stays closed");
 	} finally {
 		await Promise.all([x.stop(), closed.stop()]);
 		await new Promise<void>((resolve) => control.close(() => resolve()));

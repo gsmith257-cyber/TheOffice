@@ -2,7 +2,7 @@
 // credential problem (G-26), starts the executor and recovers every capability a crash left claimed before it takes
 // another (entry.ts start), then serves two listeners:
 //   public    the mail connectors' endpoints (host.ts): Graph's change notifications at /graph/notify, the unsubscribe
-//             route at /unsubscribe and SendGrid's confirmation route at /confirm
+//             route at /unsubscribe, SendGrid's confirmation route at /confirm, and a venture's signup form at /signup
 //   internal  the control process's port, which answers only a request carrying the internal key and signs each
 //             answer with it, so control's client (executorPorts) refuses an answer that did not come from here
 // and runs the daily effects read over every live connector whose adapter has an effects feed (G-71). It writes the
@@ -111,6 +111,8 @@ const GRAPH = "https://graph.microsoft.com";
 export const NOTIFY_PATH = "/graph/notify";
 // Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
 export const STRIPE_PATH = "/stripe";
+// A venture's signup form posts to <PUBLIC_BASE>/signup/<business>, which the host forwards to control's /signup.
+export const SIGNUP_PATH = "/signup";
 export const DAY_MS = 86_400_000;
 // audit.reconcile_interval_hours (17): how often the effects feeds are read and reconciled.
 const RECONCILE_MS = (JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) as { audit: { reconcile_interval_hours: number } }).audit.reconcile_interval_hours * 3_600_000;
@@ -208,12 +210,13 @@ export function controlPort(control: string, key: string, fetchFn: typeof fetch 
 	return { post, recheck };
 }
 
-// The public host's forward to control's port for the unsubscribe and confirmation routes: control writes what a link
-// changes and answers its page, signed with the internal key. An answer the key did not sign is refused, so the host
-// answers 500 rather than serve it.
+// The public host's forward to control's port for the unsubscribe, confirmation and signup routes: control writes what a
+// link or a form changes and answers its page, signed with the internal key. The forward carries the request's method,
+// URL and body, which a signup form posts. An answer the key did not sign is refused, so the host answers 500 rather
+// than serve it.
 export function controlForward(control: string, key: string, path: string, fetchFn: typeof fetch = fetch) {
 	const port = controlPort(control, key, fetchFn);
-	return (req: { method: string; url: string }): Promise<Page> => port.post<Page>(path, { method: req.method, url: req.url });
+	return (req: { method: string; url: string; body?: string }): Promise<Page> => port.post<Page>(path, { method: req.method, url: req.url, body: req.body ?? "" });
 }
 
 // A token for Graph by the client credentials grant, for the isolation test's two apps.
@@ -412,6 +415,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			// Without control's address the routes answer 503: nothing here may write a suppression or a confirmation.
 			unsubscribe: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/unsubscribe", fetchFn) : unavailable,
 			confirm: { path: "/confirm", handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable },
+			// A venture's signup form posts to SIGNUP_PATH/<business>; control's signupEndpoint records the address (A1).
+			signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },
 			stripe: { path: STRIPE_PATH, handle: stripeWebhook },
 			now: () => iso(now()),
 			failed,

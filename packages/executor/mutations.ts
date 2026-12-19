@@ -20,6 +20,7 @@ const SUITES = {
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
 	runners: ["packages/executor/infra/runners.unit.test.ts"],
 	main: ["packages/executor/main.unit.test.ts"],
+	host: ["packages/executor/host.unit.test.ts"],
 	maindb: ["packages/executor/main.db.test.ts"],
 	entry: ["packages/executor/entry.db.test.ts"],
 	executordb: ["packages/executor/executor.db.test.ts"],
@@ -71,6 +72,8 @@ const RESTORE_LOST = "a restore rebuilds the anchored events a point-in-time res
 const RECORD = "packages/executor/infra/record.ts";
 const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's";
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
+const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
+const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page; no other path reaches it";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -183,6 +186,11 @@ const all: Mutation[] = [
 	m("record: the company tools ignore the portfolio's stop", RECORD, "(scope = 'portfolio' or scope = 'entity' and scope_ref = $1)", "(scope = 'entity' and scope_ref = $1)", "maindb", TOOLS_STOP),
 	m("record: a released stop still stops the company tools", RECORD, "class = 'stop' and released_at is null and", "class = 'stop' and", "maindb", TOOLS_STOP),
 	m("record: another entity's stop stops the company tools", RECORD, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "maindb", TOOLS_STOP),
+	// Batch 6 (lane E). A1: a venture's signup form reaches control's signupEndpoint through the public host.
+	m("A1: the public host mounts no signup route", MAIN, "signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },", "", "maindb", SIGNUP_FORWARD),
+	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
+	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
+	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
