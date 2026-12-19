@@ -2,9 +2,9 @@ name: nightly
 
 # The nightly rehearsal (build plan PR-17; docs/spec/14-operating-loop.md#nightly-rehearsal) and the database-backed
 # mutation suites that ci.yml does not run. docs/runbooks/rehearsal.md says how to read a night and rerun a red one.
-# No secret and no write permission: the night runs on fakes, and `rehearsal/gate.ts` reads these runs with the
-# deploy job's own token. Actions minutes cost the owner, so the night runs on the daily schedule only and the suites
-# on their own weekly one or by hand (lead decision L26).
+# No secret, and no write permission but the notify job's `issues: write`: the night runs on fakes, and
+# `rehearsal/gate.ts` reads these runs with the deploy job's own token. Actions minutes cost the owner, so the night runs
+# on the daily schedule only and the suites on their own weekly one or by hand (lead decision L26).
 
 on:
   schedule:
@@ -93,6 +93,58 @@ jobs:
           else
             echo "The night wrote no report. Read the Run the night step's log and the rehearsal-out artifact, if there is one." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # A red scheduled night opens one issue labeled rehearsal-red, or comments on the open one, and a green night closes
+  # it (lead decision L10; rehearsal/notify.ts decides). Only this job may write issues, and it runs gh with the
+  # workflow's own token, which no builder reads.
+  notify:
+    name: Notify
+    needs: rehearsal
+    if: always() && github.event.schedule == '17 3 * * *'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Open, comment on or close the rehearsal-red issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.rehearsal.result }}
+          ARTIFACT: rehearsal-out-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir rehearsal-out || echo "The night left no rehearsal-out artifact."
+          gh issue list --repo "$GITHUB_REPOSITORY" --label rehearsal-red --state open --json number,title --limit 20 > issues.json
+          decision=$(node rehearsal/notify.ts --result "$RESULT" --run-url "$RUN_URL" --report rehearsal-out/report.md --body body.md < issues.json)
+          echo "decision: $decision"
+          set -- $decision
+          case "$1" in
+            open)
+              gh label create rehearsal-red --repo "$GITHUB_REPOSITORY" --color B60205 --description "The latest scheduled nightly rehearsal is red" --force
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "Nightly rehearsal is red" --label rehearsal-red --body-file body.md
+              ;;
+            comment)
+              gh issue comment "$2" --repo "$GITHUB_REPOSITORY" --body-file body.md
+              ;;
+            close)
+              shift
+              for n in "$@"; do
+                gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body-file body.md
+                gh issue close "$n" --repo "$GITHUB_REPOSITORY"
+              done
+              ;;
+            none) ;;
+            *)
+              echo "unexpected decision: $decision"
+              exit 1
+              ;;
+          esac
 
   # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
   # from minutes to hours, so they run here and not on every pull request. The first four caps were set from each

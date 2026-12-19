@@ -96,7 +96,7 @@ test("every cycle on time: completed runs are the evidence and a missed run fail
 	assert.deepEqual(cyclesOnTime([{ cycle: "runners.dispatch", type: "cycle.missed", n: 2 }]).failures, ["runners.dispatch missed 2"]);
 });
 
-test("every cycle on time: a run missed under the owner stop or the audit hold names that hold and its owner question, and still fails", () => {
+test("every cycle on time: a run missed under the owner stop or the audit hold names that hold and stop-cycles once, and still fails", () => {
 	const r = cyclesOnTime([
 		{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 },
 		{ cycle: "mail.subscriptions", type: "cycle.missed", n: 3, held: null },
@@ -108,8 +108,8 @@ test("every cycle on time: a run missed under the owner stop or the audit hold n
 		"mail.subscriptions missed 65 (15 under the owner stop, 47 under the audit hold)",
 		"self_hosted.version_check missed 1 (1 under the owner stop)",
 		`owner question: ${QUESTIONS["stop-cycles"]}`,
-		`owner question: ${QUESTIONS["tamper-recovery"]}`,
 	]);
+	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.missed", n: 24, held: "audit" }]).failures, ["mail.subscriptions missed 24 (24 under the audit hold)", `owner question: ${QUESTIONS["stop-cycles"]}`], "a run missed under the audit hold alone names stop-cycles (lead decision L1)");
 	assert.deepEqual(cyclesOnTime([{ cycle: "mail.subscriptions", type: "cycle.completed", n: 400 }]).failures, [], "no missed run, no question");
 });
 

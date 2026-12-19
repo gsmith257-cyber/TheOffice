@@ -1,0 +1,62 @@
+name: deploy
+
+# A control-plane deploy (lead decision L11; docs/runbooks/rehearsal.md#the-deploy-gate). It runs only by hand, and its
+# first command is the deploy gate: rehearsal/gate.ts passes only when the latest completed night on main succeeded and
+# tested exactly the commit being deployed. The job waits on the production environment's required reviewers, which the
+# owner sets. It holds no secret: it reads the runs with the workflow's own token, and it will sign in to Azure only
+# through OpenID Connect, with the federated credential the owner creates and the repository variables
+# AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. Until the client id exists it stops as not configured,
+# and the deploy steps themselves stay a stub that fails until the PR-18 runbook fills them.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write
+
+defaults:
+  run:
+    shell: bash
+
+# One deploy at a time, and never one cancelled part way.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 22.23.5
+
+jobs:
+  deploy:
+    name: Deploy the control plane
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: The deploy gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&exclude_pull_requests=true&per_page=20" \
+            | node rehearsal/gate.ts --commit "$GITHUB_SHA"
+      - name: Stop unless the owner's Azure sign-in is configured
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+        run: |
+          if [ -z "$AZURE_CLIENT_ID" ]; then
+            echo "not configured: the repository variable AZURE_CLIENT_ID is empty. The owner creates the federated credential and the AZURE_* variables first (docs/runbooks/first-pilot.md)."
+            exit 1
+          fi
+          echo "configured: AZURE_CLIENT_ID is set"
+      # The PR-18 runbook replaces this step with azure/login, pinned by commit, signing in with OpenID Connect from the
+      # AZURE_* variables, and the Container Apps updates for the executor, control and the runner.
+      - name: Deploy the control plane (not built)
+        run: |
+          echo "The deploy steps are not built: the PR-18 runbook (docs/runbooks/first-pilot.md) fills them. Nothing was deployed."
+          exit 1

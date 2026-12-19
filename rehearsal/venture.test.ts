@@ -21,21 +21,26 @@ import { DAY, HOUR, QUESTIONS } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
 
-// Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, and day 4 the
-// Research lead's Monday review. The cycles run on their own schedule, so these steps hold only when the night starts on
-// a weekday that puts each cycle before its step: nightStart picks the same one whatever day the night runs.
-test("night start: a night run at any time of any weekday starts at 00:30 on a Saturday, so a brain.reverify expires the day 2.5 claim by day 9.5, day 9 runs a brain.bundle, and the research review runs by day 4", () => {
+// Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, day 4 the Research
+// lead's Monday review, and day 17 the month's close. The cycles run on their own schedule, so these steps hold only
+// when the night starts on a weekday that puts each weekly cycle before its step, and in a week that puts the month's
+// first business day, close.monthly's run, on day 2 to 8, before the day-10 restore drill stops the mains.
+test("night start: a night run at any time on any day from 2026-12-20 to 2027-12-31 starts at 00:30 on a Saturday, so close.monthly runs on day 2 to 8, a brain.reverify expires the day 2.5 claim by day 9.5, day 9 runs a brain.bundle, and the research review runs by day 4", () => {
 	const reverify = cycleNamed("brain.reverify")!;
 	const bundle = cycleNamed("brain.bundle")!;
 	const research = cycleNamed("research.weekly_review")!;
+	const close = cycleNamed("close.monthly")!;
 	const local = new Intl.DateTimeFormat("en-US", { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: TZ });
 	const fails: string[] = [];
-	for (let k = 0; k < 7; k++)
+	for (let day = "2026-12-20"; day <= "2027-12-31"; day = addDays(day, 1))
 		for (const hm of ["00:10", "23:50"]) {
-			const run = zoned(addDays("2027-01-03", k), hm, TZ);
+			const run = zoned(day, hm, TZ);
 			const start = nightStart(run);
-			const at = `a night run ${local.format(run)}`;
-			if (local.format(start) !== "Sat 00:30" || start - run < 0.5 * HOUR || start - run > 8 * DAY) fails.push(`${at} starts ${local.format(start)}, ${((start - run) / DAY).toFixed(2)} days later`);
+			const at = `a night run ${day} ${hm}`;
+			if (local.format(start) !== "Sat 00:30" || start - run < 0.5 * HOUR || start - run > 36 * DAY) fails.push(`${at} starts ${local.format(start)}, ${((start - run) / DAY).toFixed(2)} days later`);
+			const closes = plan(close, TZ, start, start + 21 * DAY);
+			const first = closes.length ? Math.round((closes[0]!.planned - start) / DAY) : null;
+			if (first === null || first < 2 || first > 8) fails.push(`${at}: close.monthly runs on day ${first ?? "none of the night"}, not day 2 to 8`);
 			const due = Date.parse(deadlineOf(claimReviewBy(new Date(start + 2.5 * DAY).toISOString()) as Day));
 			assert.ok(due > start + 2.5 * DAY, "the claim is current when it is proposed");
 			if (!plan(reverify, TZ, due, start + 9.5 * DAY).length) fails.push(`${at}: no brain.reverify from the claim's due time to day 9.5`);

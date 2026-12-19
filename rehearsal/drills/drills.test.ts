@@ -8,12 +8,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileStore } from "../../packages/audit/store.ts";
 import { redact } from "../../packages/core/redact/redact.ts";
-import { QUESTIONS } from "../night.ts";
 import { judge as canaryJudge, plant, scanText, scanTree } from "./canary.ts";
 import type { Row } from "./drill.ts";
 import { judge as restoreJudge, type RestoreRecord } from "./restore.ts";
 import { judge as stopJudge, STOP_RUNBOOK } from "./stop.ts";
-import { judge as tamperJudge } from "./tamper.ts";
+import { segmentName } from "../../packages/audit/trail.ts";
+import { anchoredPayload, releaseAfterVerified, judge as tamperJudge } from "./tamper.ts";
 import { judge as unexplainedJudge } from "./unexplained.ts";
 import { judge as writeOnceJudge, writeOnce } from "./write-once.ts";
 
@@ -56,6 +56,38 @@ test("the tamper drill needs the break at the tampered seq and the entity's audi
 	assert.match(tamperJudge({ ...r, events: [broken, { ...hold, entity: "ent_b" }] }).failures.join(), /no audit hold on ent_a/);
 });
 
+test("the tamper recovery releases the audit hold only after an audit.verified of the tampered chain recorded after the restore, and cites the hold.released", async () => {
+	const log: Row[] = [];
+	const released: string[] = [];
+	const r = {
+		chain: "general",
+		hold: "hld_a",
+		restoredAt: "2027-01-03T10:00:00Z",
+		recorded: async (since: string) => log.filter((e) => Date.parse(e.at) >= Date.parse(since)),
+		release: async () => {
+			released.push("hld_a");
+			log.push(row({ type: "hold.released", seq: 60, at: "2027-01-04T02:00:00Z", payload: { hold: "hld_a" } }));
+		},
+	};
+	log.push(row({ type: "audit.verified", seq: 40, at: "2027-01-03T00:30:00Z", payload: { chain: "general" } }));
+	log.push(row({ type: "audit.verified", seq: 50, at: "2027-01-04T00:30:00Z", payload: { chain: "accounting" } }));
+	await assert.rejects(releaseAfterVerified(r), /no audit\.verified of general since the restore at 2027-01-03T10:00:00Z, so the audit hold hld_a stays/);
+	assert.deepEqual(released, [], "a verdict before the restore, or of the other chain, releases nothing");
+	log.push(row({ type: "audit.verified", seq: 55, at: "2027-01-04T00:30:00Z", payload: { chain: "general" } }));
+	assert.deepEqual(await releaseAfterVerified(r), ["audit.verified general:55 evt_audit.verified_55", "hold.released general:60 evt_hold.released_60"]);
+	assert.deepEqual(released, ["hld_a"]);
+	await assert.rejects(releaseAfterVerified({ ...r, hold: "hld_b", release: async () => {} }), /the release of hld_b recorded no hold\.released/);
+});
+
+test("the tamper recovery takes the tampered event's payload from the audit store's segment that holds its seq", async () => {
+	const store = fileStore(mkdtempSync(join(tmpdir(), "segments-")), { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 });
+	const segment = (from: number, to: number) => Buffer.from(JSON.stringify({ from_seq: from, to_seq: to, head_hash: "h", events: Array.from({ length: to - from + 1 }, (_, i) => ({ seq: from + i, payload: { step: from + i } })) }));
+	await store.create("general", segmentName("general", 1, 3), segment(1, 3));
+	await store.create("general", segmentName("general", 4, 6), segment(4, 6));
+	assert.deepEqual(await anchoredPayload(store, "general", 5), { segment: segmentName("general", 4, 6), payload: { step: 5 } });
+	await assert.rejects(anchoredPayload(store, "general", 7), /no segment of the audit store holds general:7/);
+});
+
 test("the effect.unexplained drill needs the dashboard charge recorded within one virtual day", () => {
 	const made = { charge: "ch_a", madeAt: "2027-01-04T10:00:00Z" };
 	const found = (at: string, ref = "ch_a") => row({ type: "effect.unexplained", at, payload: { ref, provider: "stripe" } });
@@ -90,14 +122,52 @@ test("the canary scan finds each planted canary wherever it lands, and nothing i
 	assert.equal(canaryJudge(["dir"], []).verdict, "pass");
 });
 
-test("a canary in a dump's row names its table, and a sender's address in mail_message names its owner question, still failing", () => {
+test("an email canary in mail_message.from_address or customer_contact.address passes, since G-25 allows a customer's address where the spec keeps it to reach the customer", () => {
 	const c = plant();
-	const dump = ["COPY public.mail_message (connector, from_address, body) FROM stdin;", `con_a\t${c.email}\t[redacted:card]`, "\\.", "", "COPY public.task_report (body) FROM stdin;", `card ${c.card}`, "\\.", `-- ${c.phone}`].join("\n");
+	const dump = [
+		"COPY public.mail_message (connector, business, from_address, reply_to, subject, body) FROM stdin;",
+		`con_a\tbiz_a\t${c.email}\t{}\tAccount question\tMy card is [redacted:card]`,
+		"\\.",
+		"",
+		"COPY public.customer_contact (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256, seq) FROM stdin;",
+		`biz_a\tcus_a\t${c.email}\tconfirmed\t2027-01-02 00:00:00+00\t2027-01-02 00:00:00+00\t\\N\t1`,
+		"\\.",
+	].join("\n");
 	const hits = scanText(c, "dump.sql", dump);
-	assert.deepEqual(hits.map((h) => `${h.canary} ${h.line} ${h.table ?? "-"}`).sort(), ["card 6 task_report", "email 2 mail_message", "phone 8 -"]);
-	const r = canaryJudge(["dump"], hits);
+	assert.deepEqual(hits.map((h) => `${h.canary} ${h.line} ${h.table}.${h.column}`), ["email 2 mail_message.from_address", "email 6 customer_contact.address"]);
+	const r = canaryJudge(["the database dump"], hits);
+	assert.equal(r.verdict, "pass", r.failures.join("; "));
+	assert.deepEqual(r.evidence, [
+		"scanned the database dump",
+		"the email canary is kept in dump.sql at line 2 (mail_message.from_address), where G-25 allows a customer's address",
+		"the email canary is kept in dump.sql at line 6 (customer_contact.address), where G-25 allows a customer's address",
+	]);
+});
+
+test("the email canary in any other column, table, log or transcript fails, and so does any other canary in a kept column", () => {
+	const c = plant();
+	const dump = [
+		"COPY public.mail_message (connector, business, from_address, reply_to, subject, body) FROM stdin;",
+		`con_a\tbiz_a\t${c.email}\t{${c.email}}\tre\twrite to ${c.email}`,
+		`con_a\tbiz_a\t${c.phone}\t{}\tre\tok`,
+		"\\.",
+		"",
+		'COPY public.event (id, chain, seq, type, "at", entity, payload) FROM stdin;',
+		`evt_a\tgeneral\t7\ttask.created\t2027-01-02 00:00:00+00\tent_a\t{"from": "${c.email}"}`,
+		"\\.",
+		`-- ${c.email}`,
+	].join("\n");
+	const hits = [...scanText(c, "dump.sql", dump), { canary: "email" as const, source: "logs/executor.log", line: 4 }, { canary: "email" as const, source: "transcripts/tsk_a.jsonl", line: 1 }];
+	const r = canaryJudge(["the database dump", "logs", "transcripts"], hits);
 	assert.equal(r.verdict, "fail");
-	assert.deepEqual(r.failures.slice(0, 3).sort(), ["the card canary is in dump.sql at line 6 (task_report)", "the email canary is in dump.sql at line 2 (mail_message)", "the phone canary is in dump.sql at line 8"]);
-	assert.deepEqual(r.failures.slice(3), [`owner question: ${QUESTIONS["mail-sender"]}`]);
-	assert.ok(!canaryJudge(["dump"], hits.filter((h) => h.canary !== "email")).failures.some((f) => f.startsWith("owner question")), "only a sender's address in mail_message asks it");
+	assert.deepEqual(r.failures.sort(), [
+		"the email canary is in dump.sql at line 2 (mail_message.body)",
+		"the email canary is in dump.sql at line 2 (mail_message.reply_to)",
+		"the email canary is in dump.sql at line 7 (event.payload)",
+		"the email canary is in dump.sql at line 9",
+		"the email canary is in logs/executor.log at line 4",
+		"the email canary is in transcripts/tsk_a.jsonl at line 1",
+		"the phone canary is in dump.sql at line 3 (mail_message.from_address)",
+	]);
+	assert.deepEqual(r.evidence.slice(3), ["the email canary is kept in dump.sql at line 2 (mail_message.from_address), where G-25 allows a customer's address"]);
 });

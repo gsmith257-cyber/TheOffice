@@ -28,12 +28,21 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["restore: frozen writes pass", "drills/restore.ts", "if (r.frozen) failures.push", "if (false) failures.push", "drills/drills.test.ts"],
 	["tamper: no hold passes", "drills/tamper.ts", "if (broken && !hold)", "if (false)", "drills/drills.test.ts"],
 	["tamper: a break anywhere passes", "drills/tamper.ts", " && Number(e.payload.seq) === r.seq", "", "drills/drills.test.ts"],
+	// Batch 6 (A7): the tamper drill's recovery releases the audit hold only after a later audit.verified.
+	["tamper recovery: the hold is released with no audit.verified", "drills/tamper.ts", "if (!verified) throw new Error(", "if (false) throw new Error(", "drills/drills.test.ts"],
+	["tamper recovery: the other chain's audit.verified counts", "drills/tamper.ts", 'e.type === "audit.verified" && e.payload.chain === r.chain', 'e.type === "audit.verified"', "drills/drills.test.ts"],
+	["tamper recovery: an audit.verified before the restore counts", "drills/tamper.ts", "(await r.recorded(r.restoredAt))", '(await r.recorded("1970-01-01T00:00:00Z"))', "drills/drills.test.ts"],
+	["tamper recovery: a release that records nothing passes", "drills/tamper.ts", "if (!released) throw new Error(", "if (false) throw new Error(", "drills/drills.test.ts"],
+	["tamper recovery: the restore takes another event's payload", "drills/tamper.ts", ".events.find((e) => e.seq === seq)", ".events.find(() => true)", "drills/drills.test.ts"],
 	["effect.unexplained: a late record passes", "drills/unexplained.ts", "> DAY", "> 30 * DAY", "drills/drills.test.ts"],
 	["write-once: an overwrite passes", "drills/write-once.ts", 'if (r.overwrite !== "exists")', "if (false)", "drills/drills.test.ts"],
-	["canary: a hit passes", "drills/canary.ts", "hits.map((h) => `the ${h.canary}", "hits.filter(() => false).map((h) => `the ${h.canary}", "drills/drills.test.ts"],
-	["canary: a dump's hit names no table", "drills/canary.ts", "...(tables[i] ? { table: tables[i] } : {})", "", "drills/drills.test.ts"],
-	["canary: a sender's address in mail_message asks no owner question", "drills/canary.ts", "...asked.map((s) => `owner question: ${QUESTIONS[s.question]}`)", "", "drills/drills.test.ts"],
-	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
+	["canary: a hit passes", "drills/canary.ts", "hits.filter((h) => !kept(h)).map(", "hits.filter(() => false).map(", "drills/drills.test.ts"],
+	["canary: a dump's hit names no table", "drills/canary.ts", "hits.push({ ...at, table: row.table, column });", "hits.push({ ...at, column });", "drills/drills.test.ts"],
+	// Batch 6 (A4): G-25 allows the email canary only where the spec keeps a customer's address.
+	["canary: the email canary in mail_message.from_address fails", "drills/canary.ts", 'const kept = (h: Hit) => h.canary === "email" &&', 'const kept = (h: Hit) => false && h.canary === "email" &&', "drills/drills.test.ts"],
+	["canary: the email canary in any column of a kept table passes", "drills/canary.ts", "k.table === h.table && k.column === h.column", "k.table === h.table", "drills/drills.test.ts"],
+	["canary: any canary in a kept column passes", "drills/canary.ts", 'h.canary === "email" && ADDRESS_KEPT', "ADDRESS_KEPT", "drills/drills.test.ts"],
+	["canary: a row's hit names only its first column", "drills/canary.ts", "row.columns.filter((_, k) => re.test(values[k]!))", "row.columns.filter((_, k) => re.test(values[k]!)).slice(0, 1)", "drills/drills.test.ts"],	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
 	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
 	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],
 	["report: a failed drill leaves the night green", "report.ts", "[...n.steps, ...n.drills].every(", "[...n.steps].every(", "report.test.ts"],
@@ -43,6 +52,16 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
 	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
 	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
+	// Batch 6 (B4): the red-night issue.
+	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],
+	["notify: a green night leaves the issue open", "notify.ts", 'if (o.result === "success") return open.length ?', 'if (o.result === "success") return false ?', "notify.test.ts"],
+	["notify: a cancelled night closes the issue", "notify.ts", 'if (o.result === "success")', 'if (o.result !== "failure")', "notify.test.ts"],
+	["notify: a skipped job opens an issue", "notify.ts", 'if (o.result === "skipped") return { action: "none" };', "", "notify.test.ts"],
+	["notify: the comment goes to the newest issue", "notify.ts", "issue: open[0]!", "issue: open.at(-1)!", "notify.test.ts"],
+	["notify: the body keeps the passing rows", "notify.ts", '.trim() !== "pass")', ".trim() !== null)", "notify.test.ts"],
+	["notify: the body skips the redactor", "notify.ts", "const body = redact(", "const body = ((s: string, _p: string) => s)(", "notify.test.ts"],
+	["notify: the body is never cut", "notify.ts", "if (out.length + l.length + 1 > MAX_REPORT)", "if (false)", "notify.test.ts"],
+	["notify: an API error reads as no issue", "notify.ts", "if (!Array.isArray(v) || !v.every(", "if (false && !v.every(", "notify.test.ts"],
 	["night: a step judged by a main's log", "night.ts", "if (rows.length) return rows.map", "if (rows.length || ctx.said(x.ref) > 0) return rows.map", "night.test.ts"],
 	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait o.settled();\n", "", "night.test.ts"],
 	["night: the mains start before the post-restore reconciliation passes", "night.ts", "\tconst reconciled = record.frozen", "\tawait s.startMains();\n\tconst reconciled = record.frozen", "night.test.ts"],
@@ -79,6 +98,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Stage C2: the release's dispatch order, and the one verdict rule every drill shares.
 	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
 	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
+	// Batch 6: the night's start puts the month's close on day 2 to 8.
+	["driver: the night starts on the first Saturday, wherever the month's close falls", "run.ts", "if (first && Math.round((first.planned - start) / DAY) <= 8) return start;", "return start;", "venture.test.ts"],
+	["driver: the month's close may fall on day 9", "run.ts", "Math.round((first.planned - start) / DAY) <= 8)", "Math.round((first.planned - start) / DAY) <= 9)", "venture.test.ts"],
 	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
 ];
 
@@ -87,7 +109,7 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
 	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
 	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
-	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks"]) symlinkSync(join(ROOT, n), join(dir, n));
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github"]) symlinkSync(join(ROOT, n), join(dir, n));
 	return dir;
 }
 

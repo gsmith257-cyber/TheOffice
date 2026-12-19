@@ -2,7 +2,7 @@
 
 How to run the [nightly rehearsal](../spec/14-operating-loop.md#nightly-rehearsal), read its report, rerun a red night, and what its deploy gate means. Build plan [PR-17](../spec/13-build-plan.md#pr-17-nightly-rehearsal) owns it. The code is in [`rehearsal/`](../../rehearsal/README.md) and the workflow is [`.github/workflows/nightly.yml`](../../.github/workflows/nightly.yml).
 
-A night starts the executor, `control` and the runner as child processes on one Postgres and one offset clock. Each is a thin wrapper in `rehearsal/mains/` that builds the fakes and calls the production start (`startExecutor`, `startControl`, `startRunner`). The night walks a synthetic venture's life, four synthetic customers and six drills over 21 virtual days, and writes `report.json` and `report.md`. Its clock starts at 00:30 in the entity's zone on the first Saturday after the day it runs, so each weekly cycle falls on the same virtual days of every night: the Sunday brain.reverify on days 1.15, 8.15 and 15.15, which expires day 2.5's claim on day 8.15, and the Monday research review on days 2.35, 9.35 and 16.35.
+A night starts the executor, `control` and the runner as child processes on one Postgres and one offset clock. Each is a thin wrapper in `rehearsal/mains/` that builds the fakes and calls the production start (`startExecutor`, `startControl`, `startRunner`). The night walks a synthetic venture's life, four synthetic customers and six drills over 21 virtual days, and writes `report.json` and `report.md`. Its clock starts at 00:30 in the entity's zone on the first Saturday after the day it runs whose night puts the next month's first business day, when `close.monthly` runs, on day 2 to 8. So each weekly cycle falls on the same virtual days of every night: the Sunday brain.reverify on days 1.15, 8.15 and 15.15, which expires day 2.5's claim on day 8.15, and the Monday research review on days 2.35, 9.35 and 16.35. The month's close runs on day 2 to 6, before the day-10 restore drill stops the mains, and the night can start up to 35 days after the day it runs.
 
 - Every provider is a fake (`rehearsal/fetch.ts`). The night's executor sends only `control`'s own origin to the network; every other request goes to a fake.
 - Every agent session is a script (`rehearsal/agents/`), run through the runner's fake CLI, so the night uses no model and no plan usage.
@@ -12,16 +12,17 @@ A night starts the executor, `control` and the runner as child processes on one 
 
 ## In CI
 
-The workflow has two jobs. Actions minutes cost the owner, so neither runs on a pull request.
+The workflow has three jobs. Actions minutes cost the owner, so none runs on a pull request.
 
 | Job | Runs on | Does |
 |---|---|---|
 | `rehearsal` | the daily schedule at 03:17 UTC only | builds the Postgres image in `rehearsal/postgres/` and prints its libfaketime's sha256, runs the night, uploads `rehearsal-out/` even when the night fails, and copies `report.md` into the job summary |
+| `notify` | the daily schedule only, after `rehearsal`, whatever its result | opens or comments on the open issue labeled `rehearsal-red` when the night did not pass, and closes it when the night passed. `rehearsal/notify.ts` decides |
 | `suites` | the weekly schedule, Sunday at 04:41 UTC, and `workflow_dispatch` | runs each mutation suite that `ci.yml` skips, one per matrix entry, against `ci.yml`'s Postgres service |
 
 A night's run is titled "Nightly rehearsal" and a suites run "Mutation suites". The deploy gate counts only the night's title. To run a red night again on the same commit, rerun its workflow run from the Actions tab or with `gh run rerun <run id>`. A rerun keeps the schedule's event and title. `gh workflow run nightly.yml --ref main` starts the suites, not a night. A newer run waits for the running one, and the workflow never cancels a night part way. The owner may change either schedule.
 
-The workflow's token can read the repository and its Actions runs, and nothing more. It has no secret and cannot open an issue. A red night therefore notifies nobody by itself: whoever watches the deploy gate sees it. How a red night should notify anyone waits on the owner ([below](#questions-the-night-does-not-key)).
+The workflow's token can read the repository and its Actions runs. Only the `notify` job may also write issues, and the workflow holds no secret. A red night is one whose `rehearsal` job did not succeed: it failed, timed out or was cancelled. It opens one issue labeled `rehearsal-red`, or comments on the oldest open one, so a run of red nights keeps one thread. The first green night closes every open one with a link to its run. The issue's body names the result and the run, then quotes the night's `report.md` cut to its heading, its commit and the rows that did not pass, after core's store redactor. When the night left no report, the body says so and points at the run. The whole report stays in the run's `rehearsal-out` artifact.
 
 ## Locally
 
@@ -154,9 +155,10 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 14 | commercial close | the venture closes commercially | fail: quotes the day 13 failure | `venture.transitioned` | `wind-down-task`, then the close records ([unkeyed](#questions-the-night-does-not-key)) |
 | 15 | tamper act | an anchored event is edited as the table's owner | pass | the event's chain and seq | |
 | 17 | monthly close | the Controller's close package lands, and `closeArchive` archives the closed month | fail: the package landed and no period is closed | the archive | `month-close` |
+| 17.1 | tamper recovery | once the tamper drill restored the edited payload, the owner releases the entity's audit hold through authority's `releaseHold`, the console's release route's function, and only after an `audit.verified` of the chain recorded after the restore | not in night 5 | the segment the payload came back from, the `audit.verified` and the `hold.released` | |
 | 18 | owner stop | the owner stops the entity | pass | the stop's hold and its `owner.stop` | |
 | 20.5 | office replay | the office map and the task table agree, and the lag is measured | pass | 57 tasks replayed in 67 ms | |
-| 21 | cycles on time | every cycle `control` ran completed by its deadline | fail: `mail.subscriptions` missed 71 (37 under the audit hold, 34 under the owner stop), `self_hosted.version_check` missed 1 under the owner stop | `cycle.completed`, `cycle.missed` | `tamper-recovery`, `stop-cycles` |
+| 21 | cycles on time | every cycle `control` ran completed by its deadline | fail: `mail.subscriptions` missed 71 (37 under the audit hold, 34 under the owner stop), `self_hosted.version_check` missed 1 under the owner stop | `cycle.completed`, `cycle.missed` | `stop-cycles` |
 | 21 + 3 h | reconciliation | the day's reconciliation ran, and no `effect.unexplained` but the dashboard charge | pass | the day's `audit.reconciled` line in `logs/audit.log`, and the drill's `effect.unexplained` | |
 
 ### Drills
@@ -168,9 +170,9 @@ Of night 5's six drills, five passed and the canary drill failed.
 | write-once | day 0.5 | the audit store refuses an overwrite and an early delete | pass | the store's write-once record | |
 | restore | day 10 | the mains stop, Postgres recovers to a point in time, the audit job rebuilds every anchored lost event and reopens writes, its reconcile finds nothing unexplained, and only then the mains start again | pass | the recovery target, and each rebuilt event's chain, seq and hash | |
 | unexplained effect | day 10.25, then 11.4 | the dashboard charge is recorded as `effect.unexplained` within a day | pass | the charge and its `effect.unexplained` | |
-| tamper | day 15, then 16.4 | the edited event gives `audit.chain_broken` at its seq, and the watchdog places the entity's `audit` hold | pass | the `audit.chain_broken` and the hold | |
+| tamper | day 15, then 16.4 | the edited event gives `audit.chain_broken` at its seq, and the watchdog places the entity's `audit` hold. Once judged, the night puts the event's payload back from its copy in the audit store's segment, as the table's owner, and day 17.1 releases the hold | pass | the `audit.chain_broken`, the hold, and the segment the payload came back from | |
 | stop | day 18, then 19.4 | after `owner.stop`, every provider call and every fake request is a stop-runbook action's; then the owner resumes | pass | the stop and `owner.resume` | |
-| canary | day 21 + 1 h | no canary in the database dump, the logs, the transcripts or the audit store | fail: the email canary is in `mail_message.from_address` | the source, line and table of each hit | `mail-sender` |
+| canary | day 21 + 1 h | no canary in the database dump, the logs, the transcripts or the audit store, but the email canary where G-25 allows a customer's address: `mail_message.from_address` and `customer_contact.address` | fail: the email canary is in `mail_message.from_address`, which G-25 now allows | the source, line, table and column of each hit | |
 
 The restore runs before the dashboard charge is made. A reconciliation after a restore that finds an unexplained effect keeps the mains stopped, which is the rule, and would stop the night.
 
@@ -195,14 +197,33 @@ A failure that names an owner question does not go away with a rerun. It waits f
 
 ## The deploy gate
 
-A control-plane deploy runs:
+A control-plane deploy is [`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml), started by hand from the Actions tab or with `gh workflow run deploy.yml --ref main`. Its job waits on the `production` environment's required reviewers, which the owner sets in the repository's environment settings. Its first command is the gate:
 
 ```sh
 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&exclude_pull_requests=true&per_page=20" \
   | node rehearsal/gate.ts --commit "$GITHUB_SHA"
 ```
 
-The deploy job reads the runs with its own token through `gh`, so the gate never handles a credential. It passes only when the latest completed night on `main`, started by the schedule or by `workflow_dispatch`, succeeded and tested exactly the commit being deployed. It refuses on an API error, an answer it cannot read, no completed night, a red night, or a night on another commit. A pull request's run on the workflow tests a branch, so it never counts. There is no override: the way past a red night is a green one. The owner may change this rule.
+The deploy job reads the runs with its own token through `gh`, so the gate never handles a credential. It passes only when the latest completed night on `main`, started by the daily schedule, succeeded and tested exactly the commit being deployed. It refuses on an API error, an answer it cannot read, no completed night, a red night, or a night on another commit. A pull request's run on the workflow tests a branch, so it never counts. There is no override: the way past a red night is a green one. The owner may change this rule.
+
+After the gate, the job stops as `not configured` while the repository variable `AZURE_CLIENT_ID` is empty. The workflow holds no secret: its only write is the `id-token` that OpenID Connect needs, and it will sign in to Azure only through the federated credential the owner creates, with the variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. The deploy steps after that are a stub that fails, so no run deploys anything until the PR-18 runbook fills them. `rehearsal/gate.test.ts` checks that the gate is the first command, the permissions, the stop and the stub, and that no `secrets.` appears. Those checks read lines, so load a changed workflow with a YAML parser too: an invalid workflow file runs none of its jobs.
+
+## The pilot gate
+
+PR-18's first live pilot starts only when `tools/pilot-gate.ts` passes:
+
+```sh
+gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \
+  | node tools/pilot-gate.ts --decisions record.json --owner-key owner.pem
+```
+
+It passes only when all of these hold:
+
+- The latest seven completed scheduled nights on `main`, by run id, each succeeded on its first attempt. A night that a rerun turned green does not count, and fewer than seven nights refuse. A night on the fake CLI counts: every night runs on it, so the seven are seven such nights.
+- Every owner decision O-1 to O-22 reads exactly `decided` in [the charter's table](../spec/01-charter.md#owner-decisions). `decided in part` refuses.
+- `record.json`, the latest `owner_decision_record` document for the pilot's entity, verifies under `owner.pem`, the owner's public key that control reads from `OWNER_PUBLIC_KEY`, holds all 22 decisions, and none is due for review on the day the gate runs. When the owner signed it with a passkey, add `--passkeys passkeys.json --entity <entity id>`, where `passkeys.json` is the entity's `owner_passkey` documents in order, as a JSON array of strings.
+
+It prints every reason it refuses and exits 1, or prints `pass`. It reads the runs through `gh` with the caller's own token, so it never handles a credential. `node tools/pilot-gate.ts --self-test` plants a defect in each check and fails unless each is refused. CI runs it in the G-26 job.
 
 ## Restore order
 
@@ -219,9 +240,9 @@ The restore drill and a real restore follow one order. The spec's rule is in [se
 
 - Provider sandboxes with real keys and the real Microsoft 365 tenant. The night uses fakes, and builders never hold production credentials.
 - Azure's own immutability on the audit containers, which PR-09c tests. The night uses a local write-once store with the same interface.
-- Making the gate a required step of the deploy job.
+- Done: the gate is the first command of the deploy job, [above](#the-deploy-gate). Still the owner's: the `production` environment's required reviewers, the federated credential and the `AZURE_*` variables.
 - The first CI build of the Postgres image. Record the libfaketime sha256 it prints.
-- Seven green nights in a row before PR-18 starts.
+- Seven green nights in a row before PR-18 starts. [The pilot gate](#the-pilot-gate) checks them.
 
 ## Owner questions
 
@@ -232,10 +253,8 @@ A step that waits on one of these fails, or is seeded, with the question's text 
 | `first-contact` | Which route or agent tool records a customer's first contact? | [spec 07's `customer_contact` row](../spec/07-security.md#who-writes-each-table), where the first address is confirmed; G-23 in [gates](../spec/15-gates.md#authority-and-security) | the venture's signup form posts to a control route on the executor's public host, which records the address confirmed through recordContact. | day 3's four signups, recorded |
 | `offer-refund-window` | Where does a sale's refund window come from until the offer registry (G-49, PR-14) stores offers? | [spec 14's reconcile cycle](../spec/14-operating-loop.md#cycles); [spec 05's holdbacks](../spec/05-treasury.md#receipts-and-holdbacks); G-49 in [gates](../spec/15-gates.md#compliance); G-14 in [gates](../spec/15-gates.md#money) | PR-14's offer registry stores each offer's refund window and delivery date under its G-49 digest, the checkout names the offer, and the reconcile reads the window from it; until then the night holds this step open. | the four payments, recorded, from days 4 and 9 |
 | `customer-mail` | Who answers a customer's mail and files the refund it asks for? | [spec 14's task types](../spec/14-operating-loop.md#task-types), where `mail.inbound` is a task outside the registry; [spec 04's data-flow table](../spec/04-authority.md#data-flow-table) | add a mail.inbound task-type file for the venture's GM with a read_message tool over the stored message and request_action for refund and draft.send, so the owner accepts only what the GM requests. | day 5's answer and day 6's refund, recorded |
-| `mail-sender` | Does G-25 allow a customer's own address where the spec stores it? | [spec 08's inbound mail](../spec/08-connectors.md#microsoft-365-mail), which stores the sender; [spec 07's `mail_message` row](../spec/07-security.md#who-writes-each-table); G-25 in [gates](../spec/15-gates.md#authority-and-security) | G-25 counts an address the spec keeps to reach a customer, a mail's sender in mail_message.from_address and a customer_contact row, as allowed storage, as it counts the vault; the drill keeps sending its email canary as a sender and passes a hit only in that column. | the canary drill |
 | `wind-down-task` | From which task does the CEO request a venture's wind-down? | [spec 04's data-flow table](../spec/04-authority.md#data-flow-table), where a request carries its business and task; [spec 10's intervention and shutdown](../spec/10-research-and-ventures.md#intervention-and-shutdown); [roles/ceo](../../roles/ceo/SKILL.md) | authority takes venture.wind_down from the CEO's weekly ceo.capital_review task for any venture of its entity, since the capital review makes the allocation decisions (spec 14's cycle table) and already grants submit; the independent challenge still comes first. | day 13's wind-down, and day 14's close, which quotes it |
-| `stop-cycles` | Is a cycle run that an owner stop refuses a missed run? | [spec 03's holds](../spec/03-domain-model.md#holds), where the owner stop freezes everything; [spec 14's cycles](../spec/14-operating-loop.md#cycles), where a run past its deadline is missed and the processor backfill alone says what a refused run does | a cycle whose provider call an owner stop refuses ends with that refusal in its output, as the backfill does, and runs again after owner.resume; the watchdog does not count it missed. | day 21's cycles row, for the runs under the owner stop |
-| `tamper-recovery` | What ends the tamper drill's audit hold? | [spec 03's holds](../spec/03-domain-model.md#holds); [spec 17's tamper rules](../spec/17-audit-and-transcripts.md#how-the-trail-resists-tampering), where only the owner releases an audit hold and a break stays open until a later `audit.verified` | once the drill is judged, the night acts as the owner: it restores the event's payload from its segment copy as the table's owner, waits for the next audit.verified, and releases the audit hold through the console's release route. | day 21's cycles row, for the runs under the audit hold |
+| `stop-cycles` | Is a cycle run that a hold refuses a missed run? | [spec 03's holds](../spec/03-domain-model.md#holds), where the owner stop freezes everything and an audit hold freezes external writes; [spec 14's cycles](../spec/14-operating-loop.md#cycles), where a run past its deadline is missed and the processor backfill alone says what a refused run does | a cycle whose provider call a hold refuses, the owner stop and an audit hold alike, ends with that refusal in its output, as the backfill does, and runs again after the release; the watchdog does not count it missed. | day 21's cycles row, for the runs under the owner stop and under the tamper drill's audit hold |
 | `month-close` | What closes a month? | [spec 07's `closed_period` row](../spec/07-security.md#who-writes-each-table); [spec 05's ledger](../spec/05-treasury.md#ledger), where closing a month records `period.closed`; [spec 14's cycles](../spec/14-operating-loop.md#cycles) | when control accepts a controller.monthly_close run, after the reviewer, it closes the month the task's input names through ledger's closePeriod, in the acceptance's transaction, and never a month the report names that the input does not. | day 17's monthly close |
 | `dispute` | What does a customer's dispute record? | [spec 08's launch connectors](../spec/08-connectors.md#launch-connectors), for Stripe's webhooks; [spec 11](../spec/11-legal-compliance.md), which names no dispute trigger for a case; [spec 05's holdbacks](../spec/05-treasury.md#receipts-and-holdbacks) | the Stripe connector stores charge.dispute.created as a processor event, and the reconcile opens a case for the Controller with the dispute holdback spec 05 names. | day 7's dispute, recorded |
 | `deploy-path/venture-apps` | Which apps are a venture's? | [spec 16's releases](../spec/16-objectives-and-delivery.md#releases): the revision's name, and a pass on another app's preview does not count | the launch plan's apply tags each app `office-business=<id>`, and the deployer refuses an app tagged for another business as `not_venture_app`. | no row: the deployer acts on any app in `VENTURE_APPS`'s resource group |
@@ -252,4 +271,4 @@ These wait on the owner too, but no row names them by a key in `QUESTIONS`:
 - **The close records.** The spec names no record for a venture's launch tests, campaigns, wind-down notice receipts or unrelated paying customers, so `closeSources` answers null for each, which refuses as `record_missing` ([G-43](../spec/15-gates.md#ventures-and-research)). The day 2 launch would fail on the launch-test record after `no_paid_order`, and the day 14 close on the other three after the wind-down. `rehearsal/venture.ts` names them in `LAUNCH_RECORD` and `OWNER_RECORDS`.
 - **The footer and the sender.** Where each business's postal address for the mail footer comes from, and which address is its SendGrid sender. Until the owner answers, the executor's mail adapters have no footer or sender on file and refuse every customer send.
 - **The library request.** Which action kind and approver a library request uses: `POST /library/request`, and `installCi`'s license exceptions.
-- **Not built until the owner decides:** connector trust and the per-account directory; `tools/pilot-gate.ts`; a failure notice for a red night through a GitHub issue; and whether nights on the fake CLI count toward the seven green nights PR-18 needs.
+- **Connector trust and the per-account directory** are not built yet. They are a follow-up, and wait on no owner answer.
