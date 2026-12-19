@@ -135,6 +135,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// support mailbox's connector comes from a configure step.
 	["launch: the SendGrid step waits for no domain", "agents/launch.ts", 'const needs = p === NEW_MESSAGE_PROVIDER ? ["domain"] : [];', "const needs: string[] = [];", "venture.test.ts"],
 	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'on_no_decision: "renew", after_dispute_window: true', 'on_no_decision: "cancel", after_dispute_window: true', "venture.test.ts"],
+	// Batch 7 (L74): the night's operator clears the pilot's m365-mail vault exception, which records the bootstrap. Without
+	// the clear the connector never goes live, and the launch refuses connector_not_live.
+	["venture: the operator's vault clear clears nothing (L74)", "venture.ts", "const r = await x.auth.clearException({ exception, owner: x.owner, minutes: x.minutes, at: x.at });", "const r = { ok: true } as const;", "venture.test.ts"],
 	["launch: the mailbox's connector rides on an owner exception", "agents/launch.ts", '{ id: "mailbox", kind: "configure",', '{ id: "mailbox", kind: "owner_exception",', "venture.test.ts"],
 	["venture: the domain template turns privacy off", "venture.ts", "privacy: true,", "privacy: false,", "venture.test.ts"],
 	// Batch 7 (L64): the GM's launch tests session names each area's newest candidate and reports every area on file.

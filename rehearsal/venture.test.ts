@@ -22,6 +22,10 @@ import { CONTACT_CHANGE, SCRIPT } from "./customers.ts";
 import { DAY, HOUR } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
+import { BOOTSTRAP_MINUTES, clearVault } from "./venture.ts";
+import type { Query } from "./night.ts";
+import type { RoleId } from "../packages/core/ids.ts";
+import type { Instant } from "../packages/core/treasury/keys.ts";
 
 // Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, day 4 the Research
 // lead's Monday review, and day 17 the month's close. The cycles run on their own schedule, so these steps hold only
@@ -356,6 +360,28 @@ test("venture: the launch's launch_untested names each area with no launch test 
 	assert.throws(() => launchRefused("launch_untested", ["checkout"]), (e: Error) => e.message === `the launch was refused launch_untested: refund, fulfillment, support untested, checkout on file; ${LAUNCH_TESTS}`);
 	assert.throws(() => launchRefused("launch_untested", []), (e: Error) => e.message.startsWith("the launch was refused launch_untested: checkout, refund, fulfillment, support untested, none on file;"));
 	assert.throws(() => launchRefused("record_missing", []), (e: Error) => e.message === "the launch was refused record_missing");
+});
+
+test("L74: the operator's clear of a connector's vault exception clears the one its step opened, with the bootstrap's owner minutes, and fails while it stays open", async () => {
+	const at = "2026-12-27T17:30:00.000Z" as Instant;
+	const open = new Set<string>();
+	const q: Query = async (sql, args) => {
+		if (sql.includes("'owner.exception_opened'")) return args[1] === "con_mail" ? [{ id: "oex_mail" }] : [];
+		if (sql.includes("from owner_exception")) return [{ n: open.has(String(args[0])) ? 1 : 0 }];
+		throw new Error(`unexpected query: ${sql}`);
+	};
+	const calls: unknown[] = [];
+	const clears = { clearException: async (r: { exception: string }) => (calls.push(r), open.delete(r.exception), { ok: true as const, value: null }) };
+	const x = { q, auth: clears as never, entity: "ent_a", owner: "role_owner" as RoleId, connector: "con_mail", minutes: BOOTSTRAP_MINUTES, at };
+	open.add("oex_mail");
+	assert.equal(await clearVault(x), "oex_mail");
+	assert.deepEqual(calls, [{ exception: "oex_mail", owner: "role_owner", minutes: BOOTSTRAP_MINUTES, at }]);
+	assert.equal(open.size, 0);
+	// The step fails on a refused clear, on a clear that leaves the exception open, and with no exception to clear.
+	open.add("oex_mail");
+	await assert.rejects(clearVault({ ...x, auth: { clearException: async () => ({ ok: false as const, reason: "not_owner" }) } as never }), /refused: not_owner/);
+	await assert.rejects(clearVault({ ...x, auth: { clearException: async () => ({ ok: true as const, value: null }) } as never }), /still open after the operator cleared it/);
+	await assert.rejects(clearVault({ ...x, connector: "con_other" }), /no owner exception asks for the vault secrets of con_other/);
 });
 
 test("venture: the office replay fails when its map and table disagree", () => {

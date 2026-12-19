@@ -61,6 +61,23 @@ const TRANCHE_CENTS = 8_000;
 // The owner minutes the operator records for the vault step: making a connector's restricted key and webhook endpoint at
 // the provider and putting both secrets in the vault (L67).
 const VAULT_STEP_MINUTES = 10;
+// The owner minutes of the M365 bootstrap's step 1 for one business (docs/runbooks/m365-bootstrap.md): the shared
+// mailbox and its scope, 10 as spec 18's example mailbox step counts them (spec/provisioning/example.json), and the
+// business's own Entra app with its three vault entries, 10 as the vault step above.
+export const BOOTSTRAP_MINUTES = 20;
+
+// The operator's clear of the owner exception that a connector's step opened for its vault secrets (L61 C), with owner
+// minutes, as the console's Done does (L67). For a provider that needs the owner's bootstrap, the clear records it, so
+// the connector goes live once a landed call makes it tested (L74). Returns the exception, cleared.
+export async function clearVault(x: { q: Query; auth: Pick<Authority, "clearException">; entity: string; owner: RoleId; connector: string; minutes: number; at: Instant }): Promise<OwnerExceptionId> {
+	const exception = String((await x.q("select payload ->> 'owner_exception' as id from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'connector' = $2", [x.entity, x.connector]))[0]?.id ?? "") as OwnerExceptionId;
+	if (!exception) throw new Error(`no owner exception asks for the vault secrets of ${x.connector}`);
+	const r = await x.auth.clearException({ exception, owner: x.owner, minutes: x.minutes, at: x.at });
+	if (!r.ok) throw new Error(`the operator's clear of the vault exception ${exception} was refused: ${r.reason}`);
+	const open = (await x.q("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [exception]))[0]?.n;
+	if (open !== 0) throw new Error(`the vault exception ${exception} of ${x.connector} is still open after the operator cleared it`);
+	return exception;
+}
 // The pilot's pitch (agents/launch.ts), which the GM's launch plan session plans from.
 export { PILOT_PITCH };
 
@@ -596,7 +613,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// writes the venture's m365-mail connector, and the operator registers the venture's app and writes its id, secret
 	// and mailbox into the vault (m365 bootstrap step 1), which mains/executor.ts acts out at the fake tenant. The GM then
 	// reports the SendGrid step with its sender on the new domain, which control writes as the venture's mail identity.
-	const site: { template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; mailbox?: string } = {};
+	const site: { template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; mailbox?: string; mail?: { connector: string; cleared: string } } = {};
 	const DOMAIN_ACCEPTED_AT = "2026-12-19T00:00:00Z";
 	step(1.5, "pilot: the Platform lead submits the venture domain's infra template to the company library, and the Controller approves it", async () => {
 		const at = w.now();
@@ -663,7 +680,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...applied, ...done, `domain ${d!.domain} registered, tagged office-business ${b}, auto-renew and privacy on`];
 	});
-	step(APP_DAY, "pilot: the GM reports the launch plan's mailbox step, which writes the venture's m365-mail connector approved, and the operator puts the venture's app and mailbox in the vault", async () => {
+	// The operator then clears the vault exception the step opened, with the bootstrap's owner minutes, which is the
+	// owner's record of the bootstrap (L74), so the connector goes live once its first landed call makes it tested.
+	step(APP_DAY, "pilot: the GM reports the launch plan's mailbox step, which writes the venture's m365-mail connector approved, and the operator puts the venture's app and mailbox in the vault and clears the owner exception that asked for them, which records the bootstrap", async () => {
 		const b = need(pilot, "pilot venture");
 		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'mailbox' order by s.plan limit 1", [b]))[0];
 		if (!s) throw new Error(`no mailbox step in a launch plan of ${b}`);
@@ -673,8 +692,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const connector = String((await w.q("select id from connector where business = $1 and provider = 'm365-mail' and state = 'approved'", [b]))[0]?.id ?? "");
 		if (!connector) throw new Error(`no approved m365-mail connector of ${b}`);
 		site.mailbox = PILOT_MAILBOX;
+		const asked = await log("owner.exception_opened", [`"connector": "${connector}"`, '"m365-mail/mailbox"'], APP_DAY * DAY, "the mailbox step opened no owner exception for the connector's vault secrets");
 		await w.executor("mailboxApp", { connector, mailbox: PILOT_MAILBOX });
-		return [...done, ...approved, `the operator's app id, secret and mailbox ${PILOT_MAILBOX} for ${connector} in the vault`];
+		const exception = await clearVault({ q: w.q, auth: w.auth, entity: w.entity, owner: w.roles.owner!, connector, minutes: BOOTSTRAP_MINUTES, at: w.now() });
+		const cleared = await log("owner.exception_cleared", [`"owner_exception": "${exception}"`, `"minutes": ${BOOTSTRAP_MINUTES}`], APP_DAY * DAY, "the operator's clear recorded no owner.exception_cleared");
+		site.mail = { connector, cleared: cleared[0]!.split(" ").pop()! };
+		return [...done, ...approved, ...asked, `the operator's app id, secret and mailbox ${PILOT_MAILBOX} for ${connector} in the vault`, ...cleared];
 	});
 	step(APP_DAY, "pilot: the GM reports the launch plan's SendGrid step with its sender on the new domain, which control writes as the venture's mail identity and which writes its sendgrid connector approved", async () => {
 		const b = need(pilot, "pilot venture");
@@ -832,12 +855,30 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [`gm.launch_tests ${String(task.id)} with ${String(task.runs)} run(s)`, ...tested];
 	});
 
+	// Pilot: the venture's m365-mail connector is live before the launch (L74). Its first landed call, the GM's reply on
+	// day 1.88, made it tested, and the connectors pass moved it on to live in the same transaction, naming the operator's
+	// clear of its vault exception as the evidence, since that clear records the bootstrap.
+	const MAIL_LIVE = "pilot: the venture's m365-mail connector goes live once its first landed call makes it tested, on the operator's clear of its vault exception";
+	step(LAUNCH_DAY - 1 / 24, MAIL_LIVE, async () => {
+		const mail = need(site.mail ?? null, "the operator's clear of the mailbox's vault exception");
+		const state = String((await w.q("select state from connector where id = $1", [mail.connector]))[0]?.state ?? "none");
+		const tested = await log("connector.transitioned", [`"connector": "${mail.connector}"`, '"to": "tested"'], APP_DAY * DAY, `the venture's m365-mail connector ${mail.connector} is ${state}: no call through it landed`);
+		const live = await log("connector.transitioned", [`"connector": "${mail.connector}"`, '"to": "live"', `"evidence": "${mail.cleared}"`], APP_DAY * DAY, `the venture's m365-mail connector ${mail.connector} is ${state}, and no move to live names the operator's clear ${mail.cleared}`);
+		if (state !== "live") throw new Error(`the venture's m365-mail connector ${mail.connector} is ${state} after its move to live`);
+		return [...tested, ...live];
+	});
+
 	// Pilot: the GM's launch, verified by the venture's director, on the day-1.75 paid order and the launch tests on file.
+	// L74: it refuses connector_not_live while a connector a launch plan step made is not live, naming them.
 	step(LAUNCH_DAY, LAUNCH, async () => {
 		const b = need(pilot, "pilot venture");
 		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
 		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
 		if (r.reason === "no_paid_order") throw new Error(`the launch was refused no_paid_order: ${after(SALE)}`);
+		if (r.reason === "connector_not_live") {
+			const waiting = (await w.q("select provider || ' ' || id || ' ' || state as k from connector where id = any($1) order by id", [r.connectors ?? []])).map((k) => String(k.k));
+			throw new Error(`the launch was refused connector_not_live: ${waiting.join(", ")}${waiting.some((k) => k.startsWith("m365-mail ")) ? `; the mailbox's row: ${after(MAIL_LIVE)}` : ""}`);
+		}
 		launchRefused(r.reason, (await w.q("select area from launch_test where business = $1 order by area", [b])).map((t) => String(t.area)));
 	});
 
