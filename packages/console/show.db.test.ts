@@ -81,3 +81,57 @@ test("control's showResult returns a waiting result's customer personal field on
 	assert.deepEqual(await show({ task: w.task, run: plain }), { ok: false, reason: "nothing_withheld" });
 	assert.equal(await events(), before);
 });
+
+test("without Show no console page renders a withheld value: the Results page names the field and offers Show, and a query string, a refused judge post and every other page show none of it", async () => {
+	const biz = w.businesses[0] as BusinessId;
+	const row = await ran(biz, w.role.gm, "AAMk-show-pages");
+	const c = client(w.base);
+	await c.signIn();
+	const page = await c.get("/results");
+	assert.ok(page.html.includes(`data-task="${row.task}"`));
+	assert.match(page.html, /Withheld: summary, customer personal data/);
+	assert.ok(page.html.includes(`<form method="post" action="/results/show"`), "a row with a withheld field offers Show");
+	const seen: string[] = [];
+	for (const path of ["/", "/approvals", "/batch", "/loop", "/task-types", "/standing", "/policy", "/decisions", "/staffing", "/ventures", "/audit", "/results", `/results?task=${row.task}&run=${row.run}&show=1`]) {
+		const r = await c.get(path);
+		assert.equal(r.status, 200, path);
+		if (r.html.includes(ADDRESS)) seen.push(path);
+	}
+	const judged = await c.post("/results/judge", { task: row.task, run: row.run, outcome: "rejected", reason: " " });
+	if (judged.html.includes(ADDRESS)) seen.push("/results/judge");
+	assert.deepEqual(seen, []);
+	assert.equal((await viewed()).filter((v) => v.payload.task === row.task).length, 0);
+});
+
+test("Show: signed out is 401 and without the CSRF token 403, both recording nothing; Show records result.viewed with the owner's session and shows the summary, escaped, in its own response only; the next page withholds it again, a second Show records a second read, and a result that no longer waits is refused", async () => {
+	const biz = w.businesses[0] as BusinessId;
+	const row = await ran(biz, w.role.gm, "AAMk-show-page");
+	const reads = async () => (await viewed()).filter((v) => v.payload.task === row.task);
+	assert.equal((await client(w.base).post("/results/show", { task: row.task, run: row.run })).status, 401);
+	const c = client(w.base);
+	await c.signIn();
+	c.forgetCsrf();
+	assert.equal((await c.post("/results/show", { task: row.task, run: row.run })).status, 403);
+	await c.signIn();
+	assert.equal((await reads()).length, 0);
+
+	const shown = await c.post("/results/show", { task: row.task, run: row.run });
+	assert.equal(shown.status, 200);
+	assert.ok(shown.html.includes(`${ADDRESS} &lt;script&gt;alert(1)&lt;/script&gt; asks about AAMk-show-page.`), "the summary is on the page, escaped");
+	assert.ok(!shown.html.includes("<script>alert(1)"));
+	assert.match(banner(shown.html) ?? "", /recorded as result\.viewed/);
+	assert.ok(!shown.url.includes(ADDRESS) && !shown.url.includes("AAMk"), "no value in the URL");
+	const [first] = await reads();
+	assert.deepEqual([first.payload.fields, first.payload.session.oid, first.actor], [["summary"], OWNER.oid, `${w.role.owner}@office_control`]);
+	assert.match(first.payload.session.id, /^[A-Za-z0-9_-]{22}$/);
+
+	assert.ok(!(await c.get("/results")).html.includes(ADDRESS), "reloading the page shows it no more");
+	assert.ok((await c.post("/results/show", { task: row.task, run: row.run })).html.includes(ADDRESS));
+	assert.equal((await reads()).length, 2, "a second Show records a second read");
+
+	await report(row.task, w.role.gm, w.entity, { lead: "AAMk-show-page", requests: [], summary: "a redo" });
+	const refused = await c.post("/results/show", { task: row.task, run: row.run });
+	assert.match(banner(refused.html) ?? "", /no longer waits on you/);
+	assert.ok(!refused.html.includes(ADDRESS));
+	assert.equal((await reads()).length, 2);
+});

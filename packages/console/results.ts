@@ -9,7 +9,7 @@ import type { AgentRunId, BusinessId, TaskId } from "../core/ids.ts";
 import type { Registry } from "../core/tasks/registry.ts";
 import type { Schema } from "../core/tasks/schema.ts";
 import type { Instant } from "../core/treasury/keys.ts";
-import { leavesOf, waiting } from "../control/tasks/waiting.ts";
+import { type Leaf, leavesOf, VIEWABLE, type Viewed, waiting } from "../control/tasks/waiting.ts";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { type Html, h, when } from "./page.ts";
 
@@ -118,7 +118,7 @@ function result(w: Waiting, csrf: string): Html {
 	const withheld = w.fields.filter((f) => f.value === null);
 	return h`<li class="result" data-task="${w.task}"><div class="head"><span class="kind">${w.taskType}</span><span class="sub">${w.businessName ?? "Entity-wide"} · recorded ${when(w.recordedAt)}</span></div>
 ${shown.length ? h`<dl class="item">${shown.map((f) => h`<div><dt>${label(f.path)}</dt><dd>${f.value}</dd></div>`)}</dl>` : ""}
-${withheld.length ? h`<p class="withheld">Withheld: ${withheld.map((f, i) => h`${i ? "; " : ""}${label(f.path)}, ${f.dataClass ? CLASS[f.dataClass] : "no declared data class"}`)}. The spec does not yet let the console show this class to the owner.</p>` : ""}
+${withheld.length ? h`<p class="withheld">Withheld: ${withheld.map((f, i) => h`${i ? "; " : ""}${label(f.path)}, ${f.dataClass ? CLASS[f.dataClass] : "no declared data class"}`)}. ${viewable(w) ? "Show reads the customer personal and payment fields through control, which records the read with your session." : "The console does not show this class."}</p>` : ""}${viewable(w) ? showForm(w, csrf) : ""}
 <p class="next">${w.next}</p>${decide(w, csrf)}</li>`;
 }
 
@@ -126,4 +126,22 @@ export function resultsPage(rows: readonly Waiting[] | null, csrf: string): Html
 	if (!rows) return h`<p class="empty">This console is not wired to the task-type registry, so it cannot list the results you accept.</p>`;
 	return h`<p class="meta intro">Results only you accept: a task type whose file names the owner, and work of a type outside the registry. Oldest first. Each shows its fields, those of a class the console may show you, and what accepting runs.</p>
 ${rows.length ? h`<ol class="results">${rows.map((w) => result(w, csrf))}</ol>` : h`<p class="empty">Nothing waits on your acceptance. A result lands here when the run of a task you accept finishes with it.</p>`}`;
+}
+
+// The owner's read of a row's withheld fields: control's showResult, with the owner's role and this session.
+export type WithheldPort = { read(by: OwnerSession, task: string, run: string): Promise<Viewed> };
+
+// A row offers Show while it withholds a field of a class that control's recorded read returns.
+const viewable = (w: Waiting) => w.fields.some((f) => f.value === null && f.dataClass !== null && VIEWABLE.has(f.dataClass));
+
+// Show names the row's task and run, so control reads exactly the result the row shows.
+function showForm(w: Waiting, csrf: string): Html {
+	return h`<form method="post" action="/results/show" class="show"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="task" value="${w.task}"><input type="hidden" name="run" value="${w.run}"><button aria-label="${`Show the withheld fields of ${w.taskType} for ${w.businessName ?? "the entity"}`}">Show</button></form>`;
+}
+
+// The rows, with the fields control returned for one of them filled in. Only Show's own response renders them, so a
+// value never reaches a URL, the session or a later page.
+export function withShown(rows: readonly Waiting[], task: string, run: string, fields: readonly Leaf[]): Waiting[] {
+	const text = new Map(fields.map((f) => [f.path, f.text]));
+	return rows.map((w) => (w.task === task && w.run === run ? { ...w, fields: w.fields.map((f) => (f.value === null && text.has(f.path) ? { ...f, value: text.get(f.path) ?? null } : f)) } : w));
 }
