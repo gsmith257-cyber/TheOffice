@@ -160,6 +160,43 @@ test("L53: an approval applies its own contact_request row, and nothing when tha
 	assert.deepEqual(await contacts("cus_e"), [`${OLD} confirmed`, `${NEW} pending`]);
 });
 
+// L58: the contact_request row is written in the transaction that records its request, so a submit that does not
+// record leaves no row that no request binds.
+const complianceTask = async () => (await s.admin.query("select task from agent_run where id = $1", [runs.compliance.run])).rows[0].task;
+
+test("L58: a submit refused after its draft resolved leaves no contact_request row", async () => {
+	await recordContact(s.control, { business, customer: "cus_f", address: OLD, at: now() });
+	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_f", NEW), at: now() });
+	if (!ready.ok) assert.fail(ready.reason);
+	assert.deepEqual(await requests("cus_f"), [], "resolving the draft writes no row");
+	// Before the request is recorded the customer's latest contact becomes the requested address, so the submit is
+	// refused in the transaction that would record it, and writes nothing.
+	await recordContact(s.control, { business, customer: "cus_f", address: NEW, at: now() });
+	assert.deepEqual(await ready.value(), { ok: false, reason: "no_change" });
+	assert.deepEqual(await requests("cus_f"), []);
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'customer' = 'cus_f'")).rows[0].n, 0);
+});
+
+test("L58: a failure between the contact_request row and its request leaves no row, though the caller commits", async () => {
+	await recordContact(s.control, { business, customer: "cus_g", address: OLD, at: now() });
+	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_g", NEW), at: now() });
+	if (!ready.ok) assert.fail(ready.reason);
+	// The caller's transaction, as a tool call's: the request's insert fails after the row was written.
+	const client = await s.control.connect();
+	try {
+		await client.query("begin");
+		const crashing = { query: (text: string, values?: unknown[]) => (text.startsWith("insert into action_request") ? Promise.reject(new Error("the process failed before the request")) : client.query(text, values)) };
+		await assert.rejects(ready.value(crashing as never), /failed before the request/);
+		await client.query("commit");
+	} finally {
+		client.release();
+	}
+	assert.deepEqual(await requests("cus_g"), []);
+	// The same draft submitted again records its request and its one row.
+	ok(await call("compliance", "request_action", { draft: change("cus_g", NEW) }));
+	assert.deepEqual((await requests("cus_g")).map((r) => r.address), [NEW]);
+});
+
 test("G-23: a contact change's approval does not land without its apply, and a rejection records nothing", async () => {
 	await recordContact(s.control, { business, customer: "cus_d", address: OLD, at: now() });
 	const bare = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });

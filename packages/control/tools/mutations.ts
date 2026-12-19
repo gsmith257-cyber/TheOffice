@@ -27,6 +27,10 @@ const all: Mutation[] = [
 	// L53: the action holds no address. It binds the contact_request row the draft wrote, which only a resolved draft writes.
 	{ name: "c2: the resolved action holds the new address", file: AUTHORITY, from: "return { ...kept, requested:", to: "return { ...d, requested:" },
 	{ name: "c11: a refused draft writes its contact_request row", file: AUTHORITY, from: 'if (!now || !confirmed) return refuse("unknown_customer");', to: 'await one(pool, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4)", [d.business, d.customer, d.address, at]);\n\t\tif (!now || !confirmed) return refuse("unknown_customer");' },
+	// L58: the row is written in the transaction that records its request, which checks the draft again, and nowhere else.
+	{ name: "c16: the contact_request row is written outside its request's transaction", file: AUTHORITY, from: 'into ? await one(into, "insert into contact_request', to: 'into ? await one(pool, "insert into contact_request' },
+	{ name: "c17: resolving a draft for routing writes its contact_request row", file: AUTHORITY, from: "return resolveContactChange(d, at, null);", to: "return resolveContactChange(d, at, pool as never);" },
+	{ name: "c18: the transaction that records a contact change does not resolve it again", file: AUTHORITY, from: ': d.kind === "customer.change_contact" ? resolveContactChange(d, r.at, c) : action', to: ": action" },
 	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "sha256: recipientSha256(String(confirmed.address))", to: "sha256: recipientSha256(String(now.address))" },
 	// Only the role the spec names starts it.
 	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
