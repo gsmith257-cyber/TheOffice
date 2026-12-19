@@ -14,7 +14,7 @@ import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
 import { close } from "../treasury/fixture.ts";
 import { openTreasury, treasury, within } from "../treasury/treasury.ts";
 import { type AccountCode, CHART } from "./chart.ts";
-import { closePeriod, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
+import { closePeriod, closePeriodIn, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
 import { type IsoDate, parseStatement, type StatementLine } from "./statement.ts";
 
 const admin = process.env.DATABASE_URL ?? DEFAULT_URL;
@@ -334,6 +334,19 @@ test("Unit: a posting into a closed period fails, and so does adding a posting t
 	const late = db.query("insert into posting values ($1, 3, '5400', null, 1), ($1, 4, '1000', null, -1)", [october]);
 	await assert.rejects(late, { code: "55000", message: /is posted and immutable/ });
 	assert.deepEqual(await balances(b.entity), { "1000": -200, "5400": 200 });
+});
+
+test("closePeriodIn closes a month inside the caller's transaction, so the caller's rollback leaves it open", async () => {
+	const b = await books();
+	const db = await connect();
+	await db.query("begin");
+	await closePeriodIn(db, b.ctx, "2026-10");
+	await db.query("rollback");
+	assert.deepEqual((await su.query("select period from closed_period where entity = $1", [b.entity])).rows, [], "the rollback undoes the close");
+	await db.query("begin");
+	const event = await closePeriodIn(db, b.ctx, "2026-10");
+	await db.query("commit");
+	assert.deepEqual((await su.query("select period, event from closed_period where entity = $1", [b.entity])).rows, [{ period: "2026-10", event }]);
 });
 
 test("G-10: a line dated in a closed period goes to suspense on the first open day, and the lines after it still post", async () => {

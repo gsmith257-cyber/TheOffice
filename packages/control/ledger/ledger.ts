@@ -121,12 +121,14 @@ export async function correctEntry(db: Db, ctx: Ctx, original: JournalEntryId, r
 	});
 }
 
-export const closePeriod = (db: Db, ctx: Ctx, period: string) =>
-	transaction(db, async () => {
-		const event = await appendEvent(db, ctx, "period.closed", { period });
-		await db.query("insert into closed_period (entity, period, event) values ($1, $2, $3)", [ctx.entity, period, event]);
-		return event;
-	});
+// Closes a month inside the caller's transaction, which commits or rolls back the close with its own work.
+export async function closePeriodIn(db: Db, ctx: Ctx, period: string): Promise<EventId> {
+	const event = await appendEvent(db, ctx, "period.closed", { period });
+	await db.query("insert into closed_period (entity, period, event) values ($1, $2, $3)", [ctx.entity, period, event]);
+	return event;
+}
+
+export const closePeriod = (db: Db, ctx: Ctx, period: string) => transaction(db, () => closePeriodIn(db, ctx, period));
 
 // The owner's financing decision, recorded at bootstrap and for each later deposit. The financing
 // chain matches the deposit whose description carries the reference, such as the sender's name as

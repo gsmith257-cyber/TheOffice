@@ -95,6 +95,7 @@ const mutations: Mutation[] = [
 	["a treasury key spent by another import is not a lost race", `${LEDGER}/ledger.ts`, ['if (outcome.kind === "duplicate") throw new Stale(', 'if (false) throw new Stale(']],
 	["clearing leaves the treasury's suspense item open", `${TREASURY}/treasury.ts`, ["type in ('suspense.opened', 'suspense.cleared')", "type in ('suspense.opened')"]],
 	["the import does not retry a lost race", `${LEDGER}/ledger.ts`, ["if (!raced || attempt === 3) throw e;", "throw e;"]],
+	["closePeriodIn commits the caller's transaction", `${LEDGER}/ledger.ts`, ["[ctx.entity, period, event]);\n\treturn event;", '[ctx.entity, period, event]);\n\tawait db.query("commit");\n\treturn event;']],
 	["the import does not retry a period closed under it", `${LEDGER}/ledger.ts`, [' || (code === "55000" && table === "closed_period")', ""]],
 	["a line dated in a closed period posts on its own day", `${LEDGER}/ledger.ts`, ["const on = await firstOpenDay(db, ctx.entity, line.postedOn);", "const on = line.postedOn;"]],
 	["a line dated in a closed period still matches", `${LEDGER}/ledger.ts`, ['m.kind === "matched" && on === line.postedOn ? m : null', 'm.kind === "matched" ? m : null']],
