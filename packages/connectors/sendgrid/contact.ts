@@ -8,7 +8,7 @@
 // gateways fetch links; posting the form confirms that contact while it is the latest, as office_control.
 import { hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import type pg from "pg";
-import type { BusinessId } from "../../core/ids.ts";
+import { type BusinessId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { ADDRESS, sha256 } from "../m365-mail/mail.ts";
 import { tx } from "../m365-mail/store.ts";
@@ -60,20 +60,58 @@ export async function recordContact(pool: pg.Pool, c: { business: BusinessId; cu
 	if (!ADDRESS.test(c.address)) throw new Error("recordContact: not one mail address");
 	return tx(pool, async (db) => {
 		await db.query("select lock_chain_heads()");
-		const address = String((await db.query("select lower($1) as a", [c.address])).rows[0].a);
-		const latest = async (): Promise<Recorded | undefined> =>
-			(await db.query(`select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
-		const before = await latest();
-		if (!before) {
-			await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, 'confirmed', $4, $4)", [c.business, c.customer, address, c.at]);
-		} else if (before.address !== address) {
-			const body = confirmationBody(address, randomBytes(16).toString("base64url"));
-			const hash = sha256(body);
-			await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3)", [hash, body, c.at]);
-			await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmation_sha256) values ($1, $2, $3, 'pending', $4, $5)", [c.business, c.customer, address, c.at, hash]);
-		}
-		return (await latest()) as Recorded;
+		return record(db, c);
 	});
+}
+
+// recordContact's body, in a transaction that holds the chain heads.
+async function record(db: pg.ClientBase, c: { business: BusinessId; customer: string; address: string; at: Instant }): Promise<Recorded> {
+	const address = String((await db.query("select lower($1) as a", [c.address])).rows[0].a);
+	const latest = async (): Promise<Recorded | undefined> =>
+		(await db.query(`select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2 ${LATEST_FIRST} limit 1`, [c.business, c.customer])).rows[0];
+	const before = await latest();
+	if (!before) {
+		await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, 'confirmed', $4, $4)", [c.business, c.customer, address, c.at]);
+	} else if (before.address !== address) {
+		const body = confirmationBody(address, randomBytes(16).toString("base64url"));
+		const hash = sha256(body);
+		await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3)", [hash, body, c.at]);
+		await db.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmation_sha256) values ($1, $2, $3, 'pending', $4, $5)", [c.business, c.customer, address, c.at, hash]);
+	}
+	return (await latest()) as Recorded;
+}
+
+const SIGNED_UP = "Thanks. You're signed up.";
+
+// A customer's first contact, from a venture's signup form (spec 07's customer_contact row, A1): the executor's public
+// host forwards `POST /signup/<business>` with the form's body, `email=<address>`, to control, which answers here as
+// office_control. An address already on file for the business, in any customer's contacts, records nothing more. A new
+// one mints a customer id, records the address as that customer's confirmed first contact, and appends contact.recorded
+// naming the customer and never the address (G-25), all in one transaction under the chain heads, so two posts of one
+// address mint one customer. Both answers read the same, so the form never tells whether an address is on file. A
+// malformed address answers 400, an unknown business 404 and any other method 405, each writing nothing.
+export async function signupEndpoint(pool: pg.Pool, req: { method: string; url: string; body: string }, at: Instant): Promise<{ status: number; contentType: string; body: string }> {
+	const text = (status: number, body: string) => ({ status, contentType: "text/plain; charset=utf-8", body });
+	if (req.method !== "POST") return text(405, "method not allowed");
+	const business = decodeURIComponent(new URL(req.url, "https://signup.invalid").pathname.split("/").at(-1) ?? "");
+	const address = new URLSearchParams(req.body).get("email")?.trim() ?? "";
+	if (!ADDRESS.test(address)) return text(400, "that is not one email address");
+	const known = await tx(pool, async (db) => {
+		await db.query("select lock_chain_heads()");
+		const b = (await db.query("select entity from business where id = $1", [business])).rows[0];
+		if (!b) return false;
+		if ((await db.query("select from customer_contact where business = $1 and address = lower($2) limit 1", [business, address])).rowCount) return true;
+		const customer = newId("customer");
+		const r = await record(db, { business: business as BusinessId, customer, address, at });
+		await db.query("select append_event($1, 'contact.recorded', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4::jsonb)", [
+			newId("event"),
+			b.entity,
+			business,
+			JSON.stringify({ business, customer, state: r.state }),
+		]);
+		return true;
+	});
+	return known ? text(200, SIGNED_UP) : text(404, "no such business");
 }
 
 const FORM = `<!doctype html><meta charset="utf-8"><title>Confirm your new address</title><form method="post"><p>Send this business's mail to your new address from now on?</p><button type="submit">Confirm</button></form>`;
