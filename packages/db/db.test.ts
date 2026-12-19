@@ -929,6 +929,58 @@ test("canonical_json gives the text 0001's canonical_json gives, for every code 
 	}
 });
 
+// 0048 writes an event's members in place instead of building event_json() and canonicalizing it. 0001's event_json
+// and event_hash, read from its migration, are the oracle: the same hash for every stored event, for every code point
+// in every text member, for a null in each member, for nested payloads and for any at and seq, and the same refusal,
+// with the same message, for each seq that is not a safe integer.
+test("event_hash gives the hash 0001's event_hash gives, for every member, code point and null, and refuses the same seqs", () => {
+	seed();
+	ok(sql(appendSql("task.created"), as("office_control")));
+	const src = readFileSync(new URL("migrations/0001_schema.sql", import.meta.url), "utf8");
+	const body = (fn: string) => src.match(new RegExp(`^create function ${fn}\\(e event\\)[\\s\\S]*?;$`, "m"))?.[0] ?? "";
+	const oracle = `${body("event_json")}\n${body("event_hash")}`
+		.replace("create function event_json(", "create function pg_temp.event_json_0001(")
+		.replace("create function event_hash(", "create function pg_temp.event_hash_0001(")
+		.replace("canonical_json(event_json(e)", "canonical_json(pg_temp.event_json_0001(e)");
+	assert.equal(oracle.match(/pg_temp\.event_json_0001\(/g)?.length, 2, "the oracle hashes with 0001's event_json, not event_json");
+	const text = ["id", "chain", "type", "entity", "business", "actor", "correlation", "causation", "policy_version", "external_ref", "prev_hash"];
+	const columns = json<string[]>(sql("select json_agg(attname order by attnum) from pg_attribute where attrelid = 'event'::regclass and attnum > 0 and not attisdropped;"));
+	assert.deepEqual(columns.filter((c) => !text.includes(c)).sort(), ["at", "hash", "payload", "seq"], "every text member is in the corpus");
+	const corpus = sql(`${oracle}
+		create function pg_temp.refusal(f text, e event) returns text language plpgsql as $f$
+		begin
+			execute format('select %s($1)', f) using e;
+			return 'none';
+		exception when others then
+			return sqlstate || ' ' || sqlerrm;
+		end $f$;
+		create temp table base as select row('evt_x', 'general', 7, 'task.created', '2026-11-29 10:00:00+00', 'ent_x', 'biz_x', 'office_control', 'task_x', 'evt_y', 'pol_x', 'ref', '{"n": 1}', repeat('0', 64), repeat('f', 64))::event as e;
+		create temp table ev as
+		select e from event e
+		union all select jsonb_populate_record(b.e, (select jsonb_object_agg(c, s) from unnest(array[${text.map((c) => `'${c}'`).join(", ")}]) c)) from base b,
+			(select string_agg(chr(p), '' order by p) as s from generate_series(1, 1114111) p where p not between 55296 and 57343 group by p / 128) x
+		union all select jsonb_populate_record(b.e, jsonb_build_object(c, null)) from base b, unnest(array[${columns.map((c) => `'${c}'`).join(", ")}]) c
+		union all select jsonb_populate_record(b.e, jsonb_build_object('payload', v)) from base b, (select jsonb_build_object('k', jsonb_build_array(1, -1, 'é\t"\\', true, null, '{}'::jsonb, '[]'::jsonb), 'z', jsonb_build_object('😀', '！', '', i)) as v from generate_series(1, 50) i) p
+		union all select jsonb_populate_record(b.e, jsonb_build_object('at', a)) from base b, unnest(array['0044-03-15 12:00:00+00 BC', '1970-01-01 00:00:00+00', '2026-03-08 09:30:00-07', '9999-12-31 23:59:59+00']) a
+		union all select jsonb_populate_record(b.e, jsonb_build_object('seq', s)) from base b, unnest(array[0, 1, -1, 9007199254740991, -9007199254740991]::bigint[]) s;
+		select json_build_object('n', count(*), 'stored', count(*) filter (where (e).hash is not null and (e).hash = pg_temp.event_hash_0001(e)), 'differ', count(*) filter (where event_hash(e) is distinct from pg_temp.event_hash_0001(e))) from ev;
+		select json_agg(json_build_array(pg_temp.refusal('event_hash', r), pg_temp.refusal('pg_temp.event_hash_0001', r)) order by s)
+		from base b, unnest(array[9007199254740992, -9007199254740992, 9223372036854775807, -9223372036854775808]::bigint[]) s, jsonb_populate_record(b.e, jsonb_build_object('seq', s)) r;`);
+	ok(corpus);
+	const [counts, refusals] = corpus.stdout.trim().split("\n");
+	const runs = new Set<number>();
+	for (let p = 1; p <= 0x10ffff; p++) if (p < 0xd800 || p > 0xdfff) runs.add(p >> 7);
+	const stored = json<number>(sql("select count(*) from event;"));
+	assert.ok(stored > 0);
+	assert.deepEqual(JSON.parse(counts ?? ""), { n: stored + runs.size + columns.length + 50 + 4 + 5, stored, differ: 0 }, "every stored event's hash is 0001's, and no event hashes differently");
+	const pairs = JSON.parse(refusals ?? "") as [string, string][];
+	assert.equal(pairs.length, 4);
+	for (const [now, then] of pairs) {
+		assert.match(now, /^22023 canonical_json: \S+ is not a safe integer$/);
+		assert.equal(now, then);
+	}
+});
+
 test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
 	seed();
 	ok(sql(appendSql("task.created"), as("office_control")));
