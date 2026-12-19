@@ -36,10 +36,10 @@ The running executor (`packages/executor/main.ts`, [PR-17](../../../docs/spec/13
 | `/deploy/ci {business, commit}` | `readCi` |
 | `/deploy/fix {business, ticket, merge_request, commit}` | `readFix` |
 | `/deploy/install {business, exceptions}` | `installCi` with `provisioning.open_source_allowed` and the exceptions control's decided `license_exception` cases allow |
-| `/execute {capability}` | an approved `deploy.release` capability: `release` on the action control stored for its request. No other kind has a handler here yet |
+| `/execute {capability}` | an approved `deploy.release` capability: `release` on the action control stored for its request. A `gitlab.create_project` runs through `infra/project.ts` when `GITLAB_VENTURES_GROUP` is set. No other kind has a handler here |
 | `/rollback {business, release, check, at}` | `rollback`, for the hourly synthetic checks |
 
-- Every venture's apps live in `VENTURE_APPS`'s resource group, and a call names its app. Nothing yet ties an app to its venture, so a preview a venture's worker asks for could name another venture's app: an open question for the spec, since a venture may run several apps. It waits on the owner question `deploy-path/venture-apps` ([the rehearsal runbook](../../../docs/runbooks/rehearsal.md#owner-questions)).
+- Every venture's apps live in `VENTURE_APPS`'s resource group, and a call names its app. Each app carries the Azure tag `office-business` (`VENTURE_TAG`) with its business id, and `preview` and `release` read it before any other read or write and refuse an app whose tag is missing or names another business as `not_venture_app` (A10, [releases](../../../docs/spec/16-objectives-and-delivery.md#releases)). The fake's `addApp` takes the app's tags.
 - A preview's rows name the venture's live `azure-containerapps` connector, read from its `connector` row. A venture with none gets no preview: `no_connector`, with no call sent.
 - `exceptionsOf` and `setExceptions` are still called only from tests.
 

@@ -2,8 +2,8 @@
 // change-notification webhook at each subscription's notification URL, its unsubscribe endpoint at the base the
 // adapter's Config.unsubscribe names, and PR-11a's confirmation endpoint at the base the SendGrid adapter's
 // Config.confirm names. A notification is answered first, within Graph's 10 seconds, and the wakes it verified run
-// after, one at a time. The unsubscribe and confirmation routes go to control's port, which writes mail_suppression and
-// customer_contact as office_control; the executor never writes those tables.
+// after, one at a time. The unsubscribe, confirmation and signup routes go to control's port, which writes
+// mail_suppression and customer_contact as office_control; the executor never writes those tables.
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { Instant } from "../core/treasury/keys.ts";
 import { type Subscription, type Wake, webhook } from "../connectors/m365-mail/inbound.ts";
@@ -24,6 +24,9 @@ export type HostConfig<S extends Subscription> = {
 	confirm?: { path: string; handle: (req: { method: string; url: string }, at: Instant) => Promise<Page> };
 	// The processor's signed webhooks (08's Stripe connector), at <path>/<connector>, such as /stripe.
 	stripe?: { path: string; handle: (req: HostRequest) => Promise<Page> };
+	// A venture's signup form, at <path>/<business>, such as /signup (A1, docs/spec/07-security.md). Its handle is
+	// control's signupEndpoint behind control's port, which records the address and answers the page.
+	signup?: { path: string; handle: (req: { method: string; url: string; body: string }, at: Instant) => Promise<Page> };
 	now: () => Instant;
 	// A wake that threw. Its notification was answered already, so Graph does not resend it; the hourly
 	// mail.subscriptions cycle and the next notification's delta round recover what it missed.
@@ -51,6 +54,7 @@ export function mailHost<S extends Subscription>(cfg: HostConfig<S>): (req: Host
 		if (url.pathname.startsWith(`${cfg.unsubscribePath}/`)) return { page: await cfg.unsubscribe(req, cfg.now()), after: none };
 		if (cfg.confirm && url.pathname.startsWith(`${cfg.confirm.path}/`)) return { page: await cfg.confirm.handle(req, cfg.now()), after: none };
 		if (cfg.stripe && url.pathname.startsWith(`${cfg.stripe.path}/`)) return { page: await cfg.stripe.handle(req), after: none };
+		if (cfg.signup && url.pathname.startsWith(`${cfg.signup.path}/`)) return { page: await cfg.signup.handle({ method: req.method, url: req.url, body: req.body }, cfg.now()), after: none };
 		return { page: text(404, "not found"), after: none };
 	};
 }

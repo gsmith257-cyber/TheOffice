@@ -6,6 +6,7 @@ import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { after, before, test } from "../../db/db-test.ts";
 import pg from "pg";
+import type { Action } from "../../core/authority/action.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type ConnectorId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
@@ -13,14 +14,15 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { authority } from "../../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
-import { type Adapter, type Call, type Clock, NoResponse, type Request, requestFor, type Transport } from "../../executor/connector.ts";
+import { type Adapter, type Call, type Clock, Disallowed, NoResponse, type Request, requestFor, type Transport } from "../../executor/connector.ts";
 import { executor } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { FakeGraph, GraphError } from "./fake.ts";
 import { deltaRound } from "./inbound.ts";
 import { isolationReport } from "./isolation.ts";
 import { KEY_PROPERTY, m365Mail, MANIFEST, sha256 } from "./mail.ts";
-import { approvedBody, cursorOf, openTasks, recordRound } from "./store.ts";
+import { approvedBody, cursorOf, mailIdentity, openTasks, recordRound } from "./store.ts";
+import { sendgrid } from "../sendgrid/sendgrid.ts";
 import { unsubscribeEndpoint, unsubscribeLink } from "./unsubscribe.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -575,6 +577,67 @@ test("the approved body comes from mail_body, which control writes and the execu
 	assert.equal(ok(await (await w.start()).execute((await w.approved({ body_sha256: sha256(body) })).cap)).state, "succeeded");
 	assert.match(w.fake.sent[0]?.content ?? "", /Another approved body, from the store\./);
 	await assert.rejects(execPool.query("insert into mail_body (sha256, body, recorded_at) values ($1, 'x', $2)", [sha256("x"), T1]), /permission denied/);
+});
+
+// B2: control records a business's sender and disclosure in mail_identity and its entity's postal address in
+// entity_postal_address. The executor reads them only through the mail_footer view.
+const IDENTITY = { email: "hello@shop.example.com", name: "Fixture Shop" };
+async function identity(w: { business: BusinessId; role: Record<RoleTitle, RoleId> }, disclosure: string, at: Instant, email = IDENTITY.email) {
+	await s.control.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, $2, $3, $4, $5, $6)", [w.business, email, IDENTITY.name, disclosure, at, w.role.director]);
+}
+async function postal(w: { entity: LegalEntityId; role: Record<RoleTitle, RoleId> }, address: string, at: Instant) {
+	await s.control.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [w.entity, address, at, w.role.director]);
+}
+
+test("B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call", async () => {
+	const w = await world();
+	await w.sync();
+	const adapter = m365Mail({ body: approvedBody(execPool), footer: mailIdentity(execPool).footer, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, manifest: DEV });
+	const posts = () => w.fake.calls.filter((c) => c.method === "POST").length;
+	const refused = async (why: string) => {
+		const { request, cap } = await w.approved();
+		assert.equal(reason(await (await w.start(w.fake, { adapter })).execute(cap)), "disallowed", why);
+		assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n, 0, why);
+		assert.equal(posts(), 0, why);
+	};
+	await refused("no sender on file");
+	await identity(w, "An older disclosure.", T0);
+	await identity(w, FOOTER.disclosure, T1);
+	await refused("no postal address on file");
+	await postal(w, "Fixture Shop, 9 Former Road, Springfield", T0);
+	await postal(w, FOOTER.postal_address, T1);
+	assert.equal(ok(await (await w.start(w.fake, { adapter })).execute((await w.approved()).cap)).state, "succeeded");
+	const content = w.fake.sent[0]?.content ?? "";
+	assert.ok(content.startsWith(FOOTER.disclosure) && content.includes(FOOTER.postal_address), content);
+	assert.ok(!content.includes("Former Road") && !content.includes("An older disclosure"), "the latest row of each holds");
+	// The executor reads the view and nothing under it.
+	await assert.rejects(execPool.query("select * from mail_identity"), /permission denied/);
+	await assert.rejects(execPool.query("select * from entity_postal_address"), /permission denied/);
+	await assert.rejects(execPool.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'x@shop.example.com', 'X', 'X', $2, $3)", [w.business, T1, w.role.director]), /permission denied/);
+});
+
+test("B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built", async () => {
+	const w = await world();
+	const body = "Your order shipped\n\nIt arrives on Friday.";
+	const { footer, sender } = mailIdentity(execPool);
+	const sg = sendgrid({ body: (h) => (h === sha256(body) ? body : null), footer, sender, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, confirm: "https://mail.example.com/confirm", manifest: DEV });
+	const action = { kind: "mail.send", entity: w.entity, business: w.business, to: { customer: "cus_1" }, body_sha256: sha256(body), data: ["customer_personal"], expires_at: WEEK, recipients: [SENDER], in_pattern: true, thread: null } as unknown as Action;
+	// Another business's sender and address are not this one's.
+	const other = await world();
+	await identity(other, "Another business's disclosure.", T0, "hello@other.example.com");
+	await postal(other, "Other Shop, 2 Example Way, Springfield", T0);
+	await assert.rejects(async () => sg.write(action, "key_1"), /no sender address on file/);
+	await identity(w, FOOTER.disclosure, T0);
+	await assert.rejects(async () => sg.write(action, "key_1"), /no footer on file/);
+	await postal(w, FOOTER.postal_address, T0);
+	const r = requestFor(sg.parsed, await sg.write(action, "key_1"), "fixture-sendgrid-key");
+	const b = r.body as Record<string, any>;
+	assert.deepEqual(b.from, IDENTITY);
+	assert.ok(b.content[0].value.startsWith(FOOTER.disclosure) && b.content[0].value.includes(FOOTER.postal_address));
+	assert.equal(await sg.check?.(r, action), undefined);
+	// A later sender on file: the check reads it, so the send built for the earlier one may not leave.
+	await identity(w, FOOTER.disclosure, T1, "orders@shop.example.com");
+	await assert.rejects(Promise.resolve(sg.check?.(r, action)), (e: unknown) => e instanceof Disallowed && /not from the business's sender/.test(e.message));
 });
 
 test("G-50: a recipient who unsubscribed after the approval is refused before the provider call", async () => {

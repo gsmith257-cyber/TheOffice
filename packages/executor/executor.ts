@@ -278,10 +278,10 @@ export function executor(cfg: Config) {
 
 	// The request a call sends, with the credential from memory, after the adapter's own check of it for the action it
 	// runs for (null for a call no capability covers).
-	function request(conn: Live, call: Call, action: Action | null): Request {
+	async function request(conn: Live, call: Call, action: Action | null): Promise<Request> {
 		const ref = conn.manifest.auth.secrets[0];
 		const req = requestFor(conn.manifest, call, (ref && conn.secrets.get(ref)) ?? "");
-		conn.adapter.check?.(req, action);
+		await conn.adapter.check?.(req, action);
 		return req;
 	}
 
@@ -411,7 +411,7 @@ export function executor(cfg: Config) {
 		const effect = op?.effect ?? "write";
 		if (effect === "write" && !conn.adapter.writesWithoutCapability?.includes(c.operation)) throw new Disallowed(`${conn.provider}: ${c.operation} needs a capability`);
 		const checkout = op?.checkout === true;
-		const req = request(conn, c, null);
+		const req = await request(conn, c, null);
 		await tx(async (db) => {
 			// A checkout row also keeps its call's key in plain, such as Stripe's `checkout/<order>`, so the audit job can
 			// explain a charge whose feed names the order by the checkout that opened it.
@@ -539,7 +539,7 @@ export function executor(cfg: Config) {
 		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const bound = conn.manifest.retry.max_landing_seconds * 1000;
 		let call = await conn.adapter.write(a, p.idempotency_key);
-		let req = request(conn, call, a);
+		let req = await request(conn, call, a);
 		let callId: string | null = await called(running, call, req, true);
 		// The write's first call, and what the making call left as this process saw its answer: the id it named, or
 		// `unnamed` when it named none.
@@ -575,7 +575,7 @@ export function executor(cfg: Config) {
 			let next: Call | null;
 			try {
 				next = (await conn.adapter.next?.(call, got.answer, a)) ?? null;
-				if (next) req = request(conn, next, a);
+				if (next) req = await request(conn, next, a);
 			} catch (e) {
 				if (e instanceof Disallowed) return none("prepared");
 				throw e;
@@ -626,7 +626,7 @@ export function executor(cfg: Config) {
 			unnamed = seen ? seen.unnamed : made ? 0 : 1;
 		}
 		const once = async (call: Call, removes = false): Promise<{ answer: unknown } | null> => {
-			const req = request(run.conn, call, run.a);
+			const req = await request(run.conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);
@@ -696,7 +696,7 @@ export function executor(cfg: Config) {
 			return { state: "applied", receipt: (await final({ answer: "effect", trigger: ambiguous ? "effect_found" : "effect_confirmed", ...named })).receipt, writes, ...named };
 		};
 		const one = async (call: Step): Promise<unknown> => {
-			const req = request(conn, call, a);
+			const req = await request(conn, call, a);
 			const first = !claimed;
 			const id = await called(run, call, req, first);
 			claimed = true;
@@ -752,7 +752,7 @@ export function executor(cfg: Config) {
 		let unanswered = 0;
 		for (;;) {
 			const call = conn.adapter.lookup(p.idempotency_key, run.a);
-			const req = request(conn, call, run.a);
+			const req = await request(conn, call, run.a);
 			let callId: string;
 			try {
 				callId = await called(run, call, req, false);

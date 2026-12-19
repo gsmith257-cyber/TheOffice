@@ -9,7 +9,7 @@ import { redact } from "../../core/redact/redact.ts";
 import type { BusinessId, ConnectorId, LegalEntityId, TaskId } from "../../core/ids.ts";
 import { newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { type Cursor, type InboundMessage, sha256, storableTime } from "./mail.ts";
+import { type Cursor, type Footer, type InboundMessage, sha256, storableTime } from "./mail.ts";
 
 export const TASK_TYPE = "mail.inbound";
 export const TASK_DUE_HOURS = 24;
@@ -109,6 +109,32 @@ export const approvedBody =
 	(pool: pg.Pool) =>
 	async (sha256: string): Promise<string | null> =>
 		(await pool.query("select body from mail_body where sha256 = $1", [sha256])).rows[0]?.body ?? null;
+
+// B2: a business's footer and sender, as office_executor reads them from the mail_footer view, the only one of control's
+// mail identity records it may read: the latest mail_identity row of the business, with its entity's latest postal
+// address (docs/spec/08-connectors.md#microsoft-365-mail). No row means no sender and no footer; a row whose entity has
+// no postal address on file has a sender and no footer. Both mail adapters refuse a send without either before the
+// provider call. Each read asks the view again, so a record control writes later holds from the next send.
+export type MailIdentity = {
+	footer: (business: BusinessId) => Promise<Omit<Footer, "unsubscribe_url"> | null>;
+	sender: (business: BusinessId) => Promise<{ email: string; name: string } | null>;
+};
+export function mailIdentity(pool: Pick<pg.Pool, "query">): MailIdentity {
+	const row = async (business: BusinessId) =>
+		(await pool.query("select sender_email, sender_name, disclosure, postal_address from mail_footer where business = $1", [business])).rows[0] as
+			| { sender_email: string; sender_name: string; disclosure: string; postal_address: string | null }
+			| undefined;
+	return {
+		footer: async (business) => {
+			const r = await row(business);
+			return r && r.postal_address !== null ? { disclosure: r.disclosure, postal_address: r.postal_address } : null;
+		},
+		sender: async (business) => {
+			const r = await row(business);
+			return r ? { email: r.sender_email, name: r.sender_name } : null;
+		},
+	};
+}
 
 export async function cursorOf(pool: pg.Pool, connector: ConnectorId, mailbox: string, folder: string): Promise<Cursor> {
 	const row = (await pool.query("select deltatoken, skiptoken from mail_cursor where connector = $1 and mailbox = $2 and folder = $3", [connector, mailbox, folder])).rows[0];

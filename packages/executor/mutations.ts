@@ -20,6 +20,7 @@ const SUITES = {
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
 	runners: ["packages/executor/infra/runners.unit.test.ts"],
 	main: ["packages/executor/main.unit.test.ts"],
+	host: ["packages/executor/host.unit.test.ts"],
 	maindb: ["packages/executor/main.db.test.ts"],
 	entry: ["packages/executor/entry.db.test.ts"],
 	executordb: ["packages/executor/executor.db.test.ts"],
@@ -30,6 +31,8 @@ const SUITES = {
 	auditjobdb: ["packages/audit/job.db.test.ts"],
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
+	projectdb: ["packages/executor/infra/project.db.test.ts"],
+	deploy: ["packages/executor/deploy/deploy.unit.test.ts"],
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
@@ -71,6 +74,22 @@ const RESTORE_LOST = "a restore rebuilds the anchored events a point-in-time res
 const RECORD = "packages/executor/infra/record.ts";
 const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's";
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
+const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
+const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it";
+const MAIL_FOOTER = "B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call";
+const SENDGRID_FOOTER = "B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built";
+const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider";
+const DIRECT_CHECK_AWAITED = "B2: a check that refuses through a Promise leaves the call unrecorded and unsent";
+const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
+const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
+const PROJECT = "packages/executor/infra/project.ts";
+const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
+const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
+const PUBLISH = "packages/executor/library/publish.ts";
+const LIBRARY_PUBLISHED = "B3: control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign";
+const DEPLOY = "packages/executor/deploy/deploy.ts";
+const VENTURE_APP = "A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written";
+const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -183,6 +202,34 @@ const all: Mutation[] = [
 	m("record: the company tools ignore the portfolio's stop", RECORD, "(scope = 'portfolio' or scope = 'entity' and scope_ref = $1)", "(scope = 'entity' and scope_ref = $1)", "maindb", TOOLS_STOP),
 	m("record: a released stop still stops the company tools", RECORD, "class = 'stop' and released_at is null and", "class = 'stop' and", "maindb", TOOLS_STOP),
 	m("record: another entity's stop stops the company tools", RECORD, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "maindb", TOOLS_STOP),
+	// Batch 6 (lane E). A1: a venture's signup form reaches control's signupEndpoint through the public host.
+	m("A1: the public host mounts no signup route", MAIN, "signup: { path: SIGNUP_PATH, handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, SIGNUP_PATH, fetchFn) : unavailable },", "", "maindb", SIGNUP_FORWARD),
+	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
+	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
+	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
+	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
+	m("B2: a reply takes the footer's Promise for the footer", "packages/connectors/m365-mail/mail.ts", "const parts = await cfg.footer(a.business);", "const parts = cfg.footer(a.business);", "maildb", MAIL_FOOTER),
+	m("B2: a SendGrid send takes the sender's Promise for the sender", SENDGRID, "const from = await cfg.sender(a.business);", "const from = cfg.sender(a.business);", "maildb", SENDGRID_FOOTER),
+	m("B2: the SendGrid check passes whatever the view answers", SENDGRID, "Promise.all([from, f]).then(([x, y]) => judge(x, y))", "Promise.all([from, f]).then(() => undefined)", "maildb", SENDGRID_FOOTER),
+	m("B2: the executor sends without waiting for an adapter's check", "packages/executor/executor.ts", "await conn.adapter.check?.(req, action);", "conn.adapter.check?.(req, action);", "executordb", CHECK_AWAITED),
+	m("B2: the direct seam records and sends without waiting for its check", "packages/executor/infra/send.ts", "await o.check?.(r, null, ref);", "o.check?.(r, null, ref);", "send", DIRECT_CHECK_AWAITED),
+	m("A14: the project's first call claims no capability", PROJECT, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "projectdb", PROJECT_MADE),
+	m("A14: the CI template installs with no license exceptions", PROJECT, "await installCi(send, a.business, cfg.allowed, a.exceptions);", "await installCi(send, a.business, cfg.allowed, []);", "projectdb", PROJECT_MADE),
+	m("A14: the runner's token is not kept", PROJECT, "await keep(a.business, runner.token);", "", "projectdb", PROJECT_MADE),
+	m("A14: another project than the business's is made", PROJECT, "if (a.project !== a.business.toLowerCase()) return", "if (a.project === null) return", "projectdb", PROJECT_REFUSED),
+	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
+	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
+	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw', 'if (kind !== "deploy.release") throw', "maindb", PROJECT_EXECUTED),
+	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
+	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
+	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),
+	m("B3: the executor serves no /library/publish route", MAIN, '"/library/publish": async (b) => {', '"/library/unpublished": async (b) => {', "maindb", LIBRARY_PUBLISHED),
+	m("A10: a preview does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(x.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
+	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
+	m("A10: an untagged app passes as the business's", DEPLOY, "return tag === business ? null :", "return tag === business || tag === undefined ? null :", "deploy", VENTURE_APP),
+	m("A10: an app tagged for any business passes", DEPLOY, "return tag === business ? null :", "return tag !== undefined ? null :", "deploy", VENTURE_APP),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

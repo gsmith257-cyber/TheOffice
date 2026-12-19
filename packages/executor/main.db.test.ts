@@ -5,12 +5,17 @@
 // lists (G-70, migration 0047).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
-import { type BusinessId, type LegalEntityId, newId } from "../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type LegalEntityId, newId } from "../core/ids.ts";
+import type { ActionOf } from "../core/authority/action.ts";
+import { signCapability } from "../core/authority/capability.ts";
+import { digestOf } from "../core/authority/digest.ts";
+import { FakeGitLab } from "../connectors/gitlab/fake.ts";
+import { LIBRARY_SECRET } from "../connectors/gitlab/gitlab.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
@@ -23,6 +28,7 @@ import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
+import type { Instant } from "../core/treasury/keys.ts";
 import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -354,6 +360,56 @@ test("PR-17: a confirmation or unsubscribe link the executor serves reaches cont
 	}
 });
 
+// lane M's signupEndpoint (packages/connectors/sendgrid/contact.ts) as frozen for batch 6: control's port runs it on
+// what the host forwards. It is not on this branch's base yet, so control's side here is a double with its signature.
+type SignupEndpoint = (pool: pg.Pool, req: { method: string; url: string; body: string }, at: Instant) => Promise<{ status: number; contentType: string; body: string }>;
+
+test("A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served", async () => {
+	const got: { auth: string; req: { method: string; url: string; body: string } }[] = [];
+	const signupEndpoint: SignupEndpoint = async (_pool, req) => {
+		const address = new URLSearchParams(req.body).get("email");
+		return address ? { status: 200, contentType: "text/html; charset=utf-8", body: "you are signed up" } : { status: 400, contentType: "text/plain; charset=utf-8", body: "no address" };
+	};
+	let sign = true;
+	const control = createServer((req, res) => {
+		void (async () => {
+			let text = "";
+			for await (const chunk of req) text += String(chunk);
+			const forwarded = JSON.parse(text) as { method: string; url: string; body: string };
+			got.push({ auth: req.headers.authorization ?? "", req: forwarded });
+			const page = req.url === "/signup" ? await signupEndpoint(s.control as unknown as pg.Pool, forwarded, "2026-12-17T09:00:00.000Z" as Instant) : { status: 404, contentType: "text/plain", body: "" };
+			const answer = JSON.stringify(page);
+			res.writeHead(200, { "content-type": "application/json", ...(sign ? { [MAC_HEADER]: macOf("internal-key-a", req.url ?? "", answer) } : {}) }).end(answer);
+		})();
+	});
+	await new Promise<void>((resolve) => control.listen(0, resolve));
+	const id = await entity();
+	const x = await startExecutor({ ...envOf(id, vaultFile()), CONTROL_URL: `http://127.0.0.1:${(control.address() as AddressInfo).port}` }, { clock: clock() });
+	const closed = await startExecutor(envOf(id, vaultFile()), { clock: clock() });
+	const form = { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "email=ada%40customers.example.com" };
+	try {
+		const r = await fetch(`${x.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form);
+		assert.deepEqual([r.status, r.headers.get("content-type"), await r.text()], [200, "text/html; charset=utf-8", "you are signed up"]);
+		const bad = await fetch(`${x.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, { ...form, body: "name=ada" });
+		assert.deepEqual([bad.status, await bad.text()], [400, "no address"], "control's page is served as control answered it");
+		assert.deepEqual(
+			got.map((g) => [g.auth, g.req.method, g.req.url, g.req.body]),
+			[
+				["Bearer internal-key-a", "POST", "/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa", "email=ada%40customers.example.com"],
+				["Bearer internal-key-a", "POST", "/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa", "name=ada"],
+			],
+		);
+		sign = false;
+		const refused = await fetch(`${x.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form);
+		assert.equal(refused.status, 500, "an answer control did not sign is not served");
+		assert.doesNotMatch(await refused.text(), /signed up/);
+		assert.equal((await fetch(`${closed.url}/signup/biz_01jaaaaaaaaaaaaaaaaaaaaaaa`, form)).status, 503, "without control's address the route stays closed");
+	} finally {
+		await Promise.all([x.stop(), closed.stop()]);
+		await new Promise<void>((resolve) => control.close(() => resolve()));
+	}
+});
+
 test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX's effects through Graph, its token minted from the vault's m365-mail/client-secret, and without them Graph has no transport", async () => {
 	const ent = await entity();
 	const business = newId("business");
@@ -517,5 +573,102 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 		await assert.rejects(bares.mailIsolation(at), /the isolation test needs M365_MAILBOX/);
 	} finally {
 		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+// The vault with the company GitLab's automation and library tokens, and a business of `ent` with its GM's task.
+async function gitlabWorld(ent: LegalEntityId) {
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector: PROCESS_SCOPE, ref: GITLAB_AUTOMATION, environment: "development", secret: "glpat-automation-a" });
+	entries.push({ connector: PROCESS_SCOPE, ref: LIBRARY_SECRET, environment: "development", secret: "glpat-library-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	const business = newId("business") as BusinessId;
+	const gm = newId("role");
+	const taskType = newId("task_type");
+	const task = newId("task");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, ent]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [taskType]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, taskType, gm]);
+	// control's ready request for an action and its capability, signed over the action's digest.
+	const approved = async (a: ActionOf<"gitlab.create_project"> | ActionOf<"library.publish">) => {
+		const request = newId("action_request") as ActionRequestId;
+		const capability = newId("capability") as CapabilityId;
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'ready')", [request, task, gm, digestOf(a), a]);
+		const issued = Date.now();
+		const payload = { capability, request, digest: digestOf(a), kind: a.kind, entity: ent, business, reservation: null, nonce: randomBytes(16).toString("hex"), idempotency_key: request, issued_at: new Date(issued).toISOString() as Instant, expires_at: new Date(issued + 9 * 60_000).toISOString() as Instant };
+		const signed = signCapability(payload, control.privateKey);
+		await s.admin.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, $3, $4, $5, $6, $7)", [capability, request, payload.nonce, payload.issued_at, payload.expires_at, payload, signed.signature]);
+		return { request, signed };
+	};
+	const events = async (request: string) => (await s.admin.query("select type, payload from event where payload ->> 'action_request' = $1 order by chain, seq", [request])).rows as { type: string; payload: Record<string, unknown> }[];
+	return { path, business, approved, events };
+}
+// The wall clock, since a capability's claim is checked against the database's.
+const wall: MainClock = { now: Date.now, sleep: async () => {}, every: () => () => {} };
+const in1d = () => new Date(Date.now() + 86_400_000).toISOString() as Instant;
+
+test("A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none", async () => {
+	const ent = await entity();
+	const { path, business, approved } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
+	const a: ActionOf<"gitlab.create_project"> = { kind: "gitlab.create_project", entity: ent, business, expires_at: in1d(), project: business.toLowerCase(), exceptions: ["left-pad@1.3.0"] };
+	const { request, signed } = await approved(a);
+	const kept: [string, string][] = [];
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async (b, t) => void kept.push([b, t]) });
+	const bare = await startExecutor(envOf(ent, path), { clock: wall, transports: { "gitlab.office.internal": gl } });
+	try {
+		await assert.rejects(executorPorts(bare.internal, async () => "internal-key-a").execute(signed), /GITLAB_VENTURES_GROUP is unset/);
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const made = (await port.execute(signed)) as unknown as { ok: boolean; project?: number };
+		assert.ok(made.ok, JSON.stringify(made));
+		const [project] = [...gl.projects.values()];
+		assert.deepEqual([gl.projects.size, project?.id, project?.path, project?.visibility, project?.namespace], [1, made.project, business.toLowerCase(), "private", gl.group.id]);
+		assert.deepEqual(kept, [[business, gl.runners[0]?.token]]);
+		assert.equal(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS"), JSON.stringify(["left-pad@1.3.0"]));
+		assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'action.executed' and payload ->> 'action_request' = $1", [request])).rows[0].n, 1);
+		// A replay through the port sends nothing.
+		const sent = gl.received.length;
+		assert.deepEqual(await port.execute(signed), { ok: false, reason: "already_claimed" });
+		assert.equal(gl.received.length, sent);
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+test("B3: control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign", async () => {
+	const ent = await entity();
+	const { path, business, approved, events } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
+	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n" });
+	const repo = gl.repos.get(starter.id)!;
+	const a = { kind: "library.publish", entity: ent, business, expires_at: in1d(), item: newId("library_item"), version: "1.2.0", slug: "site-starter", commit: starter.commit } as ActionOf<"library.publish">;
+	const { request, signed } = await approved(a);
+	const forged = await approved({ ...a, version: "1.3.0" });
+	await s.admin.query("update action_request set action = jsonb_set(action, '{commit}', to_jsonb($2::text)) where id = $1", [forged.request, "0".repeat(40)]);
+	const x = await startExecutor(envOf(ent, path), { clock: wall, transports: { "gitlab.office.internal": gl } });
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		await assert.rejects(port.libraryPublish({ ...signed, payload: { ...signed.payload, kind: "deploy.release" } }), /no handler runs a deploy.release capability/);
+		const before = gl.received.length;
+		// A run of the forged action would reach GitLab, whose refusal comes back as the port's error.
+		assert.deepEqual(await port.libraryPublish(forged.signed).catch((e: Error) => e.message), { ok: false, reason: "not_this_action" });
+		assert.equal(gl.received.length, before, "an action its capability did not sign sends nothing");
+		const out = await port.libraryPublish(signed);
+		assert.ok(out.ok, JSON.stringify(out));
+		assert.deepEqual([repo.tags.get("v1.2.0"), repo.protectedTags.get("v1.2.0"), repo.tags.has("v1.3.0")], [starter.commit, 0, false]);
+		// Every call has its provider.called row under the request, the first with the claim, then the outcome.
+		const ev = await events(request);
+		const calls = ev.filter((e) => e.type === "provider.called");
+		assert.equal(calls.length, gl.received.length - before);
+		assert.deepEqual([calls[0]?.payload.capability, calls.slice(1).some((e) => "nonce" in e.payload)], [signed.payload.capability, false]);
+		assert.deepEqual(ev.map((e) => e.type).slice(-1), ["action.executed"]);
+		// A replay is refused at its claim and sends nothing.
+		const sent = gl.received.length;
+		assert.deepEqual(await port.libraryPublish(signed), { ok: false, reason: "already_claimed" });
+		assert.equal(gl.received.length, sent);
+	} finally {
+		await x.stop();
 	}
 });

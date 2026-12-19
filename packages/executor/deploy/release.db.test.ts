@@ -30,7 +30,7 @@ import { ArmError } from "../infra/fake.ts";
 import { ARM_TOKEN, GITLAB_BOOT_MS, jobOf, world } from "../infra/world.ts";
 import { direct } from "../infra/send.ts";
 import { installCi } from "./ci.ts";
-import { CONTAINER_APPS, deployer } from "./deploy.ts";
+import { CONTAINER_APPS, deployer, VENTURE_TAG } from "./deploy.ts";
 import { ciImage, FakeContainerApps } from "./fake.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./record.ts";
 
@@ -142,7 +142,7 @@ async function venture() {
 	const site = siteFiles();
 	const buggy = { ...site, "checkout.html": site["checkout.html"]!.replace("Pay $49", "Pay") };
 	apps.sites.set("registry.office.internal/qha:base", buggy);
-	apps.addApp(APP, "registry.office.internal/qha:base", "base");
+	apps.addApp(APP, "registry.office.internal/qha:base", "base", { [VENTURE_TAG]: business });
 	const arm = direct(CONTAINER_APPS, apps, { credential: () => ARM_TOKEN, stopped: () => false });
 	// The venture's Container Apps connector, which a preview's provider.called rows name.
 	const connector = newId("connector");
@@ -1078,7 +1078,7 @@ test("nit 7: in a venture with two apps, the revision serving is the release's o
 	const { business, role } = v;
 	// r1 serves qha-web. The venture's second app serves its first revision, which a release of that app names.
 	const API = "qha-api";
-	v.apps.addApp(API, "registry.office.internal/qha:base", "base");
+	v.apps.addApp(API, "registry.office.internal/qha:base", "base", { [VENTURE_TAG]: business });
 	const site = { ...v.site, "index.html": v.site["index.html"]!.replace("</body>", "<p>api</p></body>") };
 	const commit = await v.change(site);
 	const image = "registry.office.internal/qha:api";

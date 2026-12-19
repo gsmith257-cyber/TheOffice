@@ -44,7 +44,7 @@ export function ciImage(gl: FakeGitLab, tokens: ReadonlyMap<string, string>, ran
 }
 
 type Revision = { name: string; image: string; at: number };
-type App = { revisions: Revision[]; traffic: { revisionName: string; weight: number }[]; labels: Map<string, string> };
+type App = { revisions: Revision[]; traffic: { revisionName: string; weight: number }[]; labels: Map<string, string>; tags: Readonly<Record<string, string>> };
 
 // A Container Apps app in multiple revision mode (learn.microsoft.com/azure/container-apps/revisions and
 // traffic-splitting, read 11 December 2026): a PATCH whose template names a revisionSuffix makes the revision
@@ -61,9 +61,10 @@ export class FakeContainerApps implements Transport {
 		this.now = now;
 	}
 
-	addApp(name: string, image: string, suffix: string): void {
+	// An app and its Azure tags, which a GET answers, such as the venture's office-business tag.
+	addApp(name: string, image: string, suffix: string, tags: Readonly<Record<string, string>> = {}): void {
 		const r = { name: `${name}--${suffix}`, image, at: this.now() };
-		this.apps.set(name, { revisions: [r], traffic: [{ revisionName: r.name, weight: 100 }], labels: new Map() });
+		this.apps.set(name, { revisions: [r], traffic: [{ revisionName: r.name, weight: 100 }], labels: new Map(), tags });
 	}
 	live(name: string): string {
 		return this.apps.get(name)!.traffic.find((t) => t.weight === 100)?.revisionName ?? "";
@@ -85,7 +86,7 @@ export class FakeContainerApps implements Transport {
 		if (r.method === "GET" && m[2]) return { value: app.revisions.map((x) => ({ name: x.name, properties: { template: { containers: [{ image: x.image }] }, createdTime: new Date(x.at).toISOString(), trafficWeight: app.traffic.find((t) => t.revisionName === x.name)?.weight ?? 0 } })) };
 		// ingress.traffic lists each weighted revision and each label on its revision's entry, at weight 0 when it takes none.
 		const labelled = [...app.labels].map(([label, revisionName]) => ({ revisionName, weight: app.traffic.find((t) => t.revisionName === revisionName)?.weight ?? 0, label }));
-		if (r.method === "GET") return { name, properties: { configuration: { activeRevisionsMode: "Multiple", ingress: { traffic: [...app.traffic.filter((t) => !labelled.some((l) => l.revisionName === t.revisionName)), ...labelled] } } } };
+		if (r.method === "GET") return { name, tags: { ...app.tags }, properties: { configuration: { activeRevisionsMode: "Multiple", ingress: { traffic: [...app.traffic.filter((t) => !labelled.some((l) => l.revisionName === t.revisionName)), ...labelled] } } } };
 		if (r.method !== "PATCH") throw new ArmError(405, "MethodNotAllowed");
 		const p = (r.body as { properties?: { template?: { revisionSuffix?: string; containers?: { image: string }[] }; configuration?: { ingress?: { traffic?: { revisionName?: string; weight: number; label?: string }[] } } } }).properties ?? {};
 		if (p.template) {
