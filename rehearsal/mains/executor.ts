@@ -5,7 +5,7 @@
 //     each request as in production;
 //   - the internal GitLab and Azure (compute and Container Apps) go in through startExecutor's `transports`, since the
 //     GitLab transport is not fetch.
-// The adapters are the launch adapters, with the Microsoft 365 manifest marked for development. Its one ready line is
+// The adapters are the launch adapters, with the Microsoft 365 and SendGrid manifests marked for development. Its one ready line is
 // the entry's executor.started line. Over the IPC channel the driver acts as a customer, or a person at a provider's
 // dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
 // stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
@@ -24,7 +24,7 @@ import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
 import { openCheckout } from "../../packages/connectors/processor/receive.ts";
 import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/stripe.ts";
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
-import { sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
+import { MANIFEST as SENDGRID, sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
 import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
 import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
@@ -116,6 +116,8 @@ const env: ExecutorEnv = {
 const VERIFIED = "2026-12-01T00:00:00.000Z";
 const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mail/manifest.json", import.meta.url), "utf8"));
 const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
+// SendGrid's too (L44 E4): a development manifest sends each new message in SendGrid's sandbox mode, as the fake checks.
+const sendgridManifest = { environment: "development", account: { ...(SENDGRID.account as object), owner_recoverable_verified_at: VERIFIED } };
 // The fake Stripe's terms: its dispute window is the rehearsal policy's 7 days (L10), so the start check that a
 // holdback covers the window (G-14) still runs, and a venture can close inside one night.
 class NightStripe extends Stripe {
@@ -137,7 +139,7 @@ try {
 			return new Map<string, Adapter>([
 				["stripe", new NightStripe()],
 				["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: b.unsubscribe, manifest: m365Manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))],
-				["sendgrid", sendgrid({ body, footer, sender, unsubscribe: b.unsubscribe, confirm: b.confirm })],
+				["sendgrid", sendgrid({ body, footer, sender, unsubscribe: b.unsubscribe, confirm: b.confirm, manifest: sendgridManifest })],
 				["gitlab", gitlab({ now: c.nowMs })],
 			]);
 		},
