@@ -2038,6 +2038,16 @@ test("A2, B1: a sale stores the offer, the customer and a keyed payer its checko
 	assert.doesNotMatch(stored, /example\.com/i, "no billing email is stored");
 });
 
+test("A2: a sale's refund holdback releases on the window offerOf answers for the offer its checkout named", async () => {
+	const w = await world();
+	const digest = "b".repeat(64);
+	const byOffer: OfferOf = (sale) => ({ refund_window_days: sale.offer === digest ? 7 : 14, delivered_at: null });
+	await w.deliver(w.fake.pay(2900, "US", "ord_w1", { offer: digest }));
+	await w.deliver(w.fake.pay(2900, "US", "ord_w2"));
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, byOffer, WINDOW), { posted: 2 });
+	assert.deepEqual((await w.obligations()).map((o) => o.releases_at.toISOString()).sort(), [iso(SALE_AT + 7 * DAY), iso(SALE_AT + 14 * DAY)]);
+});
+
 test("G-14: postProcessorEvents and releaseHoldbacks hold the policy's dispute_days to the connector's window they are given", async () => {
 	const w = await world();
 	await w.deliver(w.fake.pay(4900));

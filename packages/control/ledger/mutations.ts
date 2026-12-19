@@ -146,7 +146,7 @@ const mutations: Mutation[] = [
 	["a dispute holds no dispute fee", POSTINGS, ["amount_cents: Number(e.amount_cents) + DISPUTE_FEE_CENTS, releases_at", "amount_cents: Number(e.amount_cents), releases_at"]],
 	["G-14 checks the repository manifest's window, not the one it is given", POSTINGS, ["{ ...PARSED.disputes, window_days: disputeDays }", "PARSED.disputes"]],
 	["releaseHoldbacks checks G-14 against the repository manifest's window", POSTINGS, ["policyOf(db, ctx.entity, disputeDays);\n\tconst due", "policyOf(db, ctx.entity, PARSED.disputes!.window_days);\n\tconst due"]],
-	["a sale's refund holdback ignores its offer's window", POSTINGS, ["return offerOf({ business: sale.business, offer: sale.offer, order: sale.order_ref });", "return offerOf({ business: sale.business, offer: null, order: sale.order_ref });"]],
+	["a sale's refund holdback ignores its offer's window", POSTINGS, ["=> offerOf({ business: sale.business, offer: sale.offer, order: sale.order_ref });", "=> offerOf({ business: sale.business, offer: null, order: sale.order_ref });"]],
 	["a payout's fees are not posted", POSTINGS, ["if (fees > 0) entry = await writeEntry(", "if (false) entry = await writeEntry("]],
 	["a released refund holdback opens no dispute holdback", POSTINGS, ['if (h.kind !== "refund") return;', "return;"]],
 	["the dispute holdback ignores the sale's refunds", POSTINGS, ["const left = Number(s.amount_cents) - (await refundedOf(db, h.connector, s.charge));", "const left = Number(s.amount_cents);"]],
