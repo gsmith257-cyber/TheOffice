@@ -1,7 +1,7 @@
 // The night's agents: what packages/runner/fake-cli.ts acts out for a task type the night's steps need. The night's
 // runner appends a task's script to the briefing control built, after the `FAKE:` marker the fake CLI reads, so the
 // session calls control's tools as a role's agent would. A task type with no script runs a session that does nothing.
-import { CONTACT_CHANGE } from "../customers.ts";
+import { CONTACT_CHANGE, ORDER } from "../customers.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts";
 
 // A tool step's input may name what an earlier tool step answered, and `when` runs a step only on a matching answer
@@ -85,9 +85,9 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "request_action", input: { draft: { kind: "refund", entity: s.entity, business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
 			{ tool: "report", input: handled([answer(reply, "request"), answer(refund, "request")], "The customer asked for a refund: the reply and a refund of the original charge are requested."), when: asks },
 			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...subject, excludes: "Refund" } },
-			// The night's contact change names its order in the message, which a fake session cannot parse, so the order is
-			// the one the night's customer names (customers.ts).
-			{ tool: "report", input: { kind: "mail.handled", body: { lead, requests: [], summary: "The customer asks, from a new address, to change their contact: handed to Compliance.", contact_change: { order: CONTACT_CHANGE.order } } }, when: { ...subject, includes: CONTACT_CHANGE.marker } },
+			// The night's contact change names its order in the message, as control minted it at the checkout (L61 B), and
+			// the session reads it out of the message's text (customers.ts's ORDER).
+			{ tool: "report", input: { kind: "mail.handled", body: { lead, requests: [], summary: "The customer asks, from a new address, to change their contact: handed to Compliance.", contact_change: { order: { ...answer(message, "message", "body"), match: ORDER } } } }, when: { ...subject, includes: CONTACT_CHANGE.marker } },
 		];
 	},
 	// Compliance's contact change (compliance.contact_change, L63), as its playbook says: it reads its task for the

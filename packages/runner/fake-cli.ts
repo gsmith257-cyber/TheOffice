@@ -12,10 +12,11 @@ import { createInterface } from "node:readline";
 
 // A step can use what an earlier tool call answered, as an agent reads one result before it writes its next call. In a
 // tool step's input, { "$answer": n, "path": [...] } stands for the value at that path in the n-th tool step's answer
-// (0-based, counting the script's tool steps), which is the call's MCP text parsed as JSON. A tool step with `when` runs
-// only when that value, as text, includes `includes` and does not include `excludes`; a step that does not run makes no
-// call, and its answer is null.
-type Ref = { $answer: number; path?: (string | number)[] };
+// (0-based, counting the script's tool steps), which is the call's MCP text parsed as JSON. With `match`, it stands for
+// the first match of that regular expression in the value as text, as an agent reads an id out of a message. A tool
+// step with `when` runs only when that value, as text, includes `includes` and does not include `excludes`; a step that
+// does not run makes no call, and its answer is null.
+type Ref = { $answer: number; path?: (string | number)[]; match?: string };
 type Step =
 	| { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } }
 	| { builtin: string; input: Record<string, unknown> }
@@ -114,7 +115,10 @@ let failed = false;
 const results: number[] = [];
 // Each tool step's answer, for the references above.
 const answers: unknown[] = [];
-const at = (ref: Ref): unknown => (ref.path ?? []).reduce<unknown>((v, k) => (v as Record<string | number, unknown> | null | undefined)?.[k], answers[ref.$answer]);
+const at = (ref: Ref): unknown => {
+	const v = (ref.path ?? []).reduce<unknown>((v, k) => (v as Record<string | number, unknown> | null | undefined)?.[k], answers[ref.$answer]);
+	return ref.match === undefined ? v : (String(v ?? "").match(new RegExp(ref.match))?.[0] ?? null);
+};
 const parsed = (text: string): unknown => {
 	try {
 		return JSON.parse(text);

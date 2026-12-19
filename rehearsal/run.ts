@@ -18,7 +18,7 @@ import { newId } from "../packages/core/ids.ts";
 import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
-import { CONTACT_CHANGE } from "./customers.ts";
+import { CONTACT_CHANGE, customer, SCRIPT } from "./customers.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
 import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
@@ -28,7 +28,6 @@ import { loadPlaybooks, mergePatch } from "../packages/control/compliance/playbo
 import type { Venture } from "../packages/control/compliance/venture.ts";
 import type { Receiver } from "../packages/connectors/processor/receive.ts";
 import { migrate } from "../packages/db/migrate.ts";
-import { SCRIPT } from "./customers.ts";
 import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
 import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
 import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
@@ -40,7 +39,7 @@ import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./dr
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
 import { auditJob } from "./job.ts";
-import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, type Questions, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
+import { CONTACT_SQL, CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, type Questions, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
 import { onLog, ventureSteps } from "./venture.ts";
@@ -473,11 +472,17 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				},
 			},
 			// The contact change (L60, L63): the customer writes from a new address, the email canary, naming its order, so
-			// the canary drill finds that address only where a contact change keeps it (drills/canary.ts, ADDRESS_KEPT).
+			// the canary drill finds that address only where a contact change keeps it (drills/canary.ts, ADDRESS_KEPT). The
+			// order is the one control minted at the customer's checkout (L61 B), read from the customer's sale.
 			{
 				name: `day ${CONTACT_CHANGE.day}: ${CONTACT_CHANGE.customer} writes from a new address, the email canary, naming its order`,
 				at: CONTACT_CHANGE.day * DAY,
-				act: async () => [`mail ${String(await ask("mail", { from: canaries.email, subject: CONTACT_CHANGE.subject, body: CONTACT_CHANGE.body }))} at the fake Graph`],
+				act: async () => {
+					const who = String((await q(CONTACT_SQL, [entity, customer(CONTACT_CHANGE.customer).email]))[0]?.customer ?? "");
+					const order = (await q("select order_ref from processor_event where customer = $1 and type = 'charge.succeeded' and order_ref is not null order by occurred_at, id limit 1", [who]))[0]?.order_ref;
+					if (typeof order !== "string") throw new Error(`${CONTACT_CHANGE.customer} has no sale with an order to name`);
+					return [`mail ${String(await ask("mail", { from: canaries.email, subject: CONTACT_CHANGE.subject, body: CONTACT_CHANGE.body(order) }))} at the fake Graph, naming ${order}`];
+				},
 			},
 			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({

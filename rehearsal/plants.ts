@@ -127,6 +127,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// L63: the GM hands a contact change to Compliance and replies to none, and Compliance's draft names the lead.
 	["L63: the GM replies to a contact change", "agents/scripts.ts", "when: { ...subject, excludes: CONTACT_CHANGE.marker },", "", "venture.test.ts"],
 	["L63: Compliance's draft names no lead", "agents/scripts.ts", ', lead: answer(1, "message", "lead"), expires_at', ", expires_at", "venture.test.ts"],
+	// Batch 7 C7b1 (L61 B with L63): control mints the order, so the GM's hand-off reads it out of the message.
+	["L63: the GM's hand-off names a fixed order, not the message's", "agents/scripts.ts", 'contact_change: { order: { ...answer(message, "message", "body"), match: ORDER } }', 'contact_change: { order: "ord-cus-a-4" }', "venture.test.ts"],
 	// L65: Compliance's confirmation is a mail.send with no body, so control names the pending contact's confirmation.
 	["L65: Compliance's confirmation carries a drafted body", "agents/scripts.ts", '{ tool: "request_action", input: { draft } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', '{ tool: "request_action", input: { draft, body: "Your address changed." } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', "venture.test.ts"],
 ];

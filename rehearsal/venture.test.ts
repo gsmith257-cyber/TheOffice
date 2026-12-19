@@ -102,7 +102,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 	const out = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
 	if (m.method === "initialize") return out({});
 	if (m.method === "tools/list") return out({ tools: ["query", "read_message", "request_action", "report"].map((name) => ({ name })) });
-	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, report: { report: 1 } }[m.params.name];
+	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT, body: process.env.BODY }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, report: { report: 1 } }[m.params.name];
 	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
 });`;
 // The GM's launch tests: control's launch_tests view with the checkout test's sale and no other candidate, and the areas
@@ -116,11 +116,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 	const r = { query: { tested: [], sale: "evt_a", candidates: { checkout: [], refund: [], fulfillment: [], support: [] } }, submit: { tested: [{ area: "checkout", evidence: "evt_a" }] }, report: { report: 1 } }[m.params.name];
 	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
 });`;
-function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}, server = MAIL_SERVER): { name: string; input: Record<string, unknown> }[] {
+function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}, server = MAIL_SERVER, body = ""): { name: string; input: Record<string, unknown> }[] {
 	const dir = mkdtempSync(join(tmpdir(), "mail-inbound-"));
 	try {
 		const config = join(dir, "mcp.json");
-		writeFileSync(config, JSON.stringify({ mcpServers: { office: { command: process.execPath, args: ["-e", server], env: { SUBJECT: subject } } } }));
+		writeFileSync(config, JSON.stringify({ mcpServers: { office: { command: process.execPath, args: ["-e", server], env: { SUBJECT: subject, BODY: body } } } }));
 		const r = scripted({ task: "task_a", task_type, prompt: `playbook\n\n## Task task_a\n\n${JSON.stringify(input)}` }, Date.parse("2027-01-01T08:30:00Z"), "ent_a");
 		const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CLAUDE_CONFIG_DIR" && k !== "NODE_TEST_CONTEXT"));
 		const out = spawnSync(process.execPath, [join(ROOT, "packages/runner/fake-cli.ts"), "-p", r.prompt, "--mcp-config", config], { encoding: "utf8", env, cwd: dir, timeout: 30_000 });
@@ -165,12 +165,13 @@ test("L32: the GM's launch tests session records the checkout test's sale its la
 
 test("L63: the GM's mail.inbound session hands a contact change to Compliance with the order the customer names and requests nothing, and Compliance's session requests the change naming its input's customer and the lead", () => {
 	const inbound = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("mail.inbound")!.output;
-	const handed = mailSession(CONTACT_CHANGE.subject);
+	// The order is the one control minted at the customer's checkout (L61 B), so the session reads it from the message.
+	const order = "ord_01MA7HYPNTRX470YRWRNKTEHY5";
+	const handed = mailSession(CONTACT_CHANGE.subject, "mail.inbound", {}, MAIL_SERVER, `Hello. Please move the receipts for my order ${order} to this address.`);
 	assert.deepEqual(handed.map((c) => c.name), ["query", "read_message", "report"], "a contact change gets no reply and no refund");
 	const report = handed[2]!.input as { kind: string; body: Record<string, unknown> };
 	assert.equal(report.kind, inbound.kind);
-	assert.deepEqual(report.body, { lead: "AAMk-a", requests: [], summary: report.body.summary, contact_change: { order: CONTACT_CHANGE.order } });
-	assert.equal(CONTACT_CHANGE.order, "ord-cus-a-4", "the order of cus-a's sale, as night.ts names it");
+	assert.deepEqual(report.body, { lead: "AAMk-a", requests: [], summary: report.body.summary, contact_change: { order } }, "the hand-off names the order the message names");
 	const change = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("compliance.contact_change")!.output;
 	const calls = mailSession(CONTACT_CHANGE.subject, "compliance.contact_change", { customer: "cust_a", lead: "AAMk-a" });
 	assert.deepEqual(calls.map((c) => c.name), ["query", "read_message", "request_action", "report"]);
