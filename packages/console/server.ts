@@ -27,6 +27,7 @@ import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
 import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts";
 import type { Reads } from "./read.ts";
+import { type ResultsPort, resultsPage } from "./results.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
@@ -56,6 +57,9 @@ export type ConsoleConfig = {
 	// owner's signed change. Without it the weekly batch shows no limits. Their defaults come from `operating`'s ventures
 	// section.
 	capital?: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
+	// The results the owner accepts (G-34): the task-type registry the Results page reads each type's person and output
+	// schema from. Without it the page says nothing is wired.
+	results?: ResultsPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -210,6 +214,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
 				case "/audit":
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
+				case "/results":
+					return show("Results to accept", resultsPage(cfg.results ? await cfg.reads.results(cfg.results.registry) : null));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();

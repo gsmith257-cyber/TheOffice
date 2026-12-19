@@ -15,6 +15,9 @@ import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
+import { accepting } from "../control/loop/main.ts";
+import { loadTaskTypes } from "../control/tasks/load.ts";
+import { taskControl } from "../control/tasks/tasks.ts";
 import { type RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
 import { type Over, softPasskey } from "../core/authority/soft-passkey.ts";
@@ -100,6 +103,20 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 
 	// G-18's owner-capital limits, which the owner signs in the weekly batch and the CEO changes with submit.
 	const limits = ownerCapitalLimits({ pool: s.control, entity, ownerKey: owner.publicKey });
+	// control's taskControl, built as control's main builds it, with the same acceptance effects: the registry the
+	// Results page reads, and the owner's acceptance of a result.
+	const registry = loadTaskTypes();
+	const tasks: ReturnType<typeof taskControl> = taskControl({
+		pool: s.control,
+		registry,
+		policy: operating.loop.ladder,
+		briefingCap: operating.loop.briefing_max_tokens,
+		tz: "America/Denver",
+		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
+		now: () => Date.parse(now()),
+		onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse(now())),
+	});
+	await tasks.sync();
 	const idp = await fakeEntra(OWNER);
 	// The transcript store, a write-once fake under the policy's retention, which the owner reads through control.
 	const transcriptDir = mkdtempSync(join(tmpdir(), `console-${tag}-`));
@@ -117,6 +134,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		now,
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
+		results: { registry },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 
@@ -174,6 +192,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		purchase,
 		transcriptStore,
 		limits,
+		tasks,
 		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
 		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
 		async close() {
