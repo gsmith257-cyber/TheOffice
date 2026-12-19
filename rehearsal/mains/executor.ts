@@ -12,7 +12,7 @@
 // app's live revision.
 import { appendFileSync, readFileSync } from "node:fs";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
-import type { BusinessId, ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
+import type { BusinessId, ConnectorId, CustomerId, LegalEntityId } from "../../packages/core/ids.ts";
 import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
 import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
@@ -164,8 +164,10 @@ try {
 			const amount = Number(a.amount_cents);
 			if (a.order === null) return (await signed(stripe.pay(amount, "US", null))).charge;
 			const order = String(a.order);
-			await openCheckout(x.receiver(await stripeConnector()), { order, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
-			return (await signed(stripe.pay(amount, "US", order))).charge;
+			// A known customer's checkout names them, and Stripe carries the session's metadata onto the charge.
+			const customer = typeof a.customer === "string" ? (a.customer as CustomerId) : null;
+			await openCheckout(x.receiver(await stripeConnector()), { order, customer, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
+			return (await signed(stripe.pay(amount, "US", order, customer ? { customer } : {}))).charge;
 		},
 		dispute: async (a) => (await signed(stripe.dispute(String(a.charge), Number(a.amount_cents)))).body,
 		// A visitor signs up on a venture's form, which posts to the executor's public host (A1), as a browser would.

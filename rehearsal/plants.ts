@@ -104,6 +104,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["driver: the night starts on the first Saturday, wherever the month's close falls", "run.ts", "if (first && Math.round((first.planned - start) / DAY) <= 8) return start;", "return start;", "venture.test.ts"],
 	["driver: the month's close may fall on day 9", "run.ts", "Math.round((first.planned - start) / DAY) <= 8)", "Math.round((first.planned - start) / DAY) <= 9)", "venture.test.ts"],
 	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
+	// Batch 7 (L44 E3): a known customer's checkout names the customer, so the sale names them.
+	["night: a known customer's checkout names no customer", "night.ts", "`ord-${c.id}-${s.day}`, known ? String(known.customer) : null);", "`ord-${c.id}-${s.day}`, null);", "night.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

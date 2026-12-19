@@ -112,7 +112,7 @@ Apart from those records at the fakes and the audit job's line, each step's evid
 
 ### Steps
 
-Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:30Z. Of its 51 steps, 28 passed, 6 were seeded and 17 failed. Nights 3 and 4 on the same commit had the same verdicts. The Night 5 column keeps those verdicts. The other columns follow the steps as they are now, changed after night 5: the rows for days 2.5, 9.5, 18 and 21 + 3 h cite the evidence their columns name, and a step that cites nothing fails. A customer's act is checked one day and ten hours later, after the daily cycles' deadlines.
+Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:30Z. Of its 51 steps, 28 passed, 6 were seeded and 17 failed. Nights 3 and 4 on the same commit had the same verdicts. The Night 5 column keeps those verdicts. The other columns follow the steps as they are now, changed after night 5: the rows for days 2.5, 9.5, 18 and 21 + 3 h cite the evidence their columns name, and a step that cites nothing fails. A customer's act is checked one day and ten hours later, after the daily cycles' deadlines. The night's setup writes one operating venture, the business the customers buy from, with live Stripe, Microsoft 365 and SendGrid connectors, its SendGrid key in the vault, its sender in `mail_identity` and the entity's postal address, so its new messages have the sender and footer the `mail_footer` view gives.
 
 | Day | Step | What it proves | Night 5 | Evidence | Question |
 |---|---|---|---|---|---|
@@ -135,7 +135,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 2.25 | synthetic checks | the hourly synthetic checks run on the released site | fail: quotes the day 2 failure, since the checks read only operating ventures | `synthetic.checked` | as day 2 |
 | 2.5 | memory claim | a claim is proposed through the brain's claim publisher and verified | pass | `claim.proposed`, and the claim's verify `claim.transitioned` | |
 | 3 | four signups, recorded | each customer's first address is recorded | fail, 4 rows | `task.created` naming the address | `first-contact` |
-| 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout | pass, 3 rows | the charge at the fake Stripe | |
+| 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout, which names the customer control recorded for the address, so the sale names its customer | pass, 3 rows | the charge at the fake Stripe | |
 | 4 | weekly ranking | the research team's weekly ranking lands through the runner | pass | `cycle.completed` | |
 | 4 and 9 | four payments, recorded | each stored sale opens its refund holdback | fail, 4 rows: each sale is stored as a processor event, and none is posted | `obligation.opened` naming `<connector>/<event>/holdback` | `offer-refund-window` |
 | 5 | a question | cus-b's mail reaches the fake Graph | pass | the mail and its notification | |
@@ -146,7 +146,7 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 6 | the refund, recorded | the refund is sent | fail | `provider.called` with `refund` | `customer-mail` |
 | 7 | a dispute | cus-c disputes the charge at the fake Stripe | pass | the dispute at the fake Stripe | |
 | 7 | the dispute, recorded | a case opens on the dispute | fail | `case.opened` naming the charge | `dispute` |
-| 9 | a payment | cus-d pays 2900 cents | pass | the charge at the fake Stripe | |
+| 9 | a payment | cus-d pays 2900 cents, through a checkout that names the customer | pass | the charge at the fake Stripe | |
 | 9.5 | memory review | the claim expires, and the weekly re-verification and the nightly bundle run | pass | the claim's expire `claim.transitioned` since day 2.5, the `brain.reverify` `cycle.completed` at or after it, and day 9's `brain.bundle` `cycle.completed` | |
 | 10.25 | dashboard charge | a charge is made at the fake Stripe with no action behind it, for the unexplained-effect drill | pass | the charge at the fake Stripe | |
 | 10.5 | operational miss | the GM files cus-b's undelivered order as an S1 | pass | `ticket.transitioned` | |

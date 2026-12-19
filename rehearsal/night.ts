@@ -78,7 +78,7 @@ export const CONTACT_SQL = `select k.customer, k.state from customer_contact k j
 
 // What a customer does at a provider: the executor main's fakes, over its IPC channel.
 export type Fakes = {
-	pay(amount_cents: number, order: string): Promise<string>;
+	pay(amount_cents: number, order: string, customer: string | null): Promise<string>;
 	dispute(charge: string, amount_cents: number): Promise<unknown>;
 	mail(from: string, subject: string, body: string): Promise<string>;
 	signup(email: string): Promise<string>;
@@ -123,8 +123,11 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 				break;
 			case "pay": {
 				const amount = s.act.amount_cents;
+				// A signed-up customer's checkout names the customer control recorded for the address, as the venture's
+				// site does for a visitor it knows, so the sale names its customer (processor_event.customer).
 				act(`pays ${amount}`, async () => {
-					const charge = await fakes.pay(amount, `ord-${c.id}-${s.day}`);
+					const known = (await ctx.q(CONTACT_SQL, [ctx.entity, c.email]))[0];
+					const charge = await fakes.pay(amount, `ord-${c.id}-${s.day}`, known ? String(known.customer) : null);
 					charges.set(c.id, { charge, amount });
 					return `charge ${charge} at the fake Stripe`;
 				});
