@@ -13,7 +13,8 @@ import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } fro
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const TESTS = ["packages/console/results.db.test.ts"];
-const READ = "packages/console/results.ts";
+// The read's filter is control's one definition of a waiting result, which the Results page and Show share.
+const READ = "packages/control/tasks/waiting.ts";
 const SERVER = "packages/console/server.ts";
 const TASKS = "packages/control/tasks/tasks.ts";
 type Mutation = { name: string; file: string; from: string; to: string };

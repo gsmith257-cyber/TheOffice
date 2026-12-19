@@ -9,13 +9,13 @@ import type { AgentRunId, BusinessId, TaskId } from "../core/ids.ts";
 import type { Registry } from "../core/tasks/registry.ts";
 import type { Schema } from "../core/tasks/schema.ts";
 import type { Instant } from "../core/treasury/keys.ts";
-import { TASK_ENTITY } from "../control/briefings/load.ts";
+import { leavesOf, waiting } from "../control/tasks/waiting.ts";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { type Html, h, when } from "./page.ts";
 
-// The classes spec 04's data-flow table lets the owner read: public data, a business's internal data, whose supervisors
-// the owner heads, and the owner's own. Customer personal data and payment references name no owner there, and a field
-// with no declared class fails closed.
+// The classes spec 04's data-flow table lets the owner read on the page: public data, a business's internal data, whose
+// supervisors the owner heads, and the owner's own. Customer personal data and payment references reach the owner only
+// through control's recorded read (VIEWABLE, Show), and a field with no declared class fails closed.
 export const SHOWN: ReadonlySet<DataClass> = new Set(["public", "business_internal", "owner_private"]);
 
 // The console's port to the results: the registry control loaded, and control's acceptByPerson, which records the
@@ -71,40 +71,14 @@ export const NEXT: Readonly<Record<string, (result: Record<string, unknown>) => 
 };
 const NOTHING = "Accepting opens nothing else.";
 
-// Each leaf of the result against its schema, in the schema's order, then any key the schema does not name.
-export function fieldsOf(schema: Schema | null, value: unknown, path = ""): Field[] {
-	const at = (k: string | number) => (typeof k === "number" ? `${path} ${k + 1}` : path ? `${path}.${k}` : k);
-	// A part no schema covers is walked too, so each of its leaves is named and withheld.
-	if ((schema === null || schema.type === "object") && value && typeof value === "object" && !Array.isArray(value)) {
-		const o = value as Record<string, unknown>;
-		const props: Readonly<Record<string, Schema>> = schema?.properties ?? {};
-		const keys = [...Object.keys(props).filter((k) => k in o), ...Object.keys(o).filter((k) => !(k in props))];
-		return keys.flatMap((k) => fieldsOf(props[k] ?? null, o[k], at(k)));
-	}
-	if ((schema === null || schema.type === "array") && Array.isArray(value)) return value.flatMap((v, i) => fieldsOf(schema?.items ?? null, v, at(i)));
-	const dataClass = schema && "dataClass" in schema ? schema.dataClass : null;
-	const leaf = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
-	return [{ path: path || "result", dataClass, value: dataClass && SHOWN.has(dataClass) ? leaf : null }];
+// Each leaf of the result against its schema, with its text only when its class is shown.
+export function fieldsOf(schema: Schema | null, value: unknown): Field[] {
+	return leavesOf(schema, value).map((f) => ({ path: f.path, dataClass: f.dataClass, value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null }));
 }
 
+// The results that wait on the owner, by control's one definition of waiting, which its recorded read checks too.
 export async function waitingResults(pool: pg.Pool, entity: string, registry: Registry): Promise<Waiting[]> {
-	const types = [...registry.types.values()];
-	const owners = types.filter((t) => t.acceptance.kind === "person" && t.acceptance.role === "owner").map((t) => t.name);
-	const r = await pool.query(
-		`select n.task, n.run, n.business, b2.name as business_name, n.type, p.body, p.recorded_at from (
-			select distinct on (t.id) t.id as task, t.business, tt.name as type, tt.result_kind, a.id as run, a.finished_at
-			from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business join agent_run a on a.task = t.id
-			where ${TASK_ENTITY} = $1 and t.state in ('open', 'claimed', 'waiting')
-			and (tt.name = any($2::text[]) or (tt.name <> all($3::text[]) and not exists (select from adhoc_work w where w.task = t.id)))
-			order by t.id, a.started_at desc, a.id desc
-		) n
-		left join business b2 on b2.id = n.business
-		cross join lateral (select body, recorded_at from task_report x where x.run = n.run and x.kind <> 'library.search' and x.kind = coalesce(n.result_kind, x.kind) order by recorded_at desc, x.n desc limit 1) p
-		where n.finished_at is not null and not exists (select from task_acceptance x where x.task = n.task and x.recorded_at >= p.recorded_at)
-		order by p.recorded_at, n.task collate "C"`,
-		[entity, owners, types.map((t) => t.name)],
-	);
-	return r.rows.map((x) => {
+	return (await waiting(pool, entity, registry)).map((x) => {
 		const t = registry.types.get(x.type);
 		return {
 			task: x.task,
@@ -114,7 +88,7 @@ export async function waitingResults(pool: pg.Pool, entity: string, registry: Re
 			taskType: x.type,
 			recordedAt: new Date(x.recorded_at).toISOString() as Instant,
 			fields: fieldsOf(t?.output.schema ?? null, x.body),
-			next: (NEXT[x.type] ?? (() => NOTHING))(x.body ?? {}),
+			next: (NEXT[x.type] ?? (() => NOTHING))((x.body ?? {}) as Record<string, unknown>),
 		};
 	});
 }
