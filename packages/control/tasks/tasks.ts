@@ -596,8 +596,8 @@ export function taskControl(cfg: {
 			if (!j.ok) out.refused.push({ run, reason: j.reason });
 			else (j.verdict.via === "awaiting_review" ? out.awaiting : out.judged).push(run);
 		}
-		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. task.failed
-		// and the cancel commit together, once; the rejection's improvement item was filed when it was judged.
+		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. The task's
+		// `failed` state and task.failed commit together, once (L72); the rejection's improvement item was filed when it was judged.
 		const spent = (await pool.query(`select t.id from task t left join business b on b.id = t.business where ${ENTITY} = $1 and ${SPENT}`, [entity, MAX_RUNS])).rows.map((r) => String(r.id));
 		for (const task of spent) if (await fail(task)) out.failed.push(task);
 		return out;
@@ -609,7 +609,7 @@ export function taskControl(cfg: {
 			await c.query("select from task where id = $1 for no key update", [task]);
 			const t = (await c.query(`select t.business, t.owner_role, tt.name, ${ENTITY} as entity, ${RUNS}::int as runs from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1 and ${SPENT}`, [task, MAX_RUNS])).rows[0];
 			if (!t) return false;
-			await c.query("update task set state = 'cancelled' where id = $1", [task]);
+			await c.query("update task set state = 'failed' where id = $1", [task]);
 			await event(c, "task.failed", { entity: t.entity, business: t.business, task, role: t.owner_role }, { task, task_type: t.name, runs: t.runs });
 			return true;
 		});

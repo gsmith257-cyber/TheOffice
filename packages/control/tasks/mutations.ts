@@ -36,7 +36,9 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L70 the redo ignores the cap", file: TASKS, from: "(${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))", to: "(${RUNS} = 0 or ($2::int > 0 and ${REDO}))" },
 	{ name: "L70 the judging pass fails no spent task", file: TASKS, from: "for (const task of spent) if (await fail(task)) out.failed.push(task);", to: "" },
 	{ name: "L70 a spent task fails again on every pass", file: TASKS, from: "const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;", to: "const SPENT = `${RUNS} >= $2 and ${REDO}`;" },
-	{ name: "L70 a spent task fails without its cancel", file: TASKS, from: "await c.query(\"update task set state = 'cancelled' where id = $1\", [task]);", to: "" },
+	{ name: "L70 a spent task fails without its failed state", file: TASKS, from: "await c.query(\"update task set state = 'failed' where id = $1\", [task]);", to: "" },
+	{ name: "L72 a spent task ends cancelled", file: TASKS, from: "update task set state = 'failed' where id = $1", to: "update task set state = 'cancelled' where id = $1" },
+	{ name: "L72 task.failed commits apart from the failed state", file: TASKS, from: 'await event(c, "task.failed",', to: 'await event(pool, "task.failed",' },
 	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
 ];
 

@@ -1971,14 +1971,17 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const accepted = await noteTask(w.a);
 	await judged(await ran(accepted, w.worker, "note.result", { summary: "ok" }));
 	assert.equal(await ask(accepted), "not_due");
-	// At the cap with no accepted run, the pass records task.failed and cancels the task, once.
+	// At the cap with no accepted run, the pass moves the task to failed, never cancelled, with task.failed in the same
+	// transaction, once (L72).
 	await judged(await ran(rejected, w.worker, "note.result", { summary: 2 }));
 	assert.equal(await ask(rejected), "due", "two runs of three");
 	await judged(await ran(rejected, w.worker, "note.result", { summary: 3 }));
 	assert.equal(await ask(rejected), "not_due", "three runs of three: no fourth");
 	const pass = await tc.judgeFinished(w.entity);
 	assert.ok(pass.failed.includes(rejected) && !pass.failed.includes(failed) && !pass.failed.includes(accepted), JSON.stringify(pass.failed));
-	assert.deepEqual([await stateOf(rejected), (await events("task.failed")).filter((e) => e.task === rejected)], ["cancelled", [{ task: rejected, task_type: "support.note", runs: 3 }]]);
+	assert.deepEqual([await stateOf(rejected), (await events("task.failed")).filter((e) => e.task === rejected)], ["failed", [{ task: rejected, task_type: "support.note", runs: 3 }]]);
+	const tx = await s.admin.query("select t.xmin::text = e.xmin::text as one from task t join event e on e.correlation = t.id and e.type = 'task.failed' where t.id = $1", [rejected]);
+	assert.deepEqual(tx.rows, [{ one: true }], "the failed state and task.failed commit in one transaction");
 	assert.equal(await ask(rejected), "not_due");
 	const again = await tc.judgeFinished(w.entity);
 	assert.ok(!again.failed.includes(rejected));
