@@ -187,8 +187,9 @@ function copy(): string {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
-	// task-types: control/research/constraints.ts reads the evidence pack's task type when it loads.
-	for (const d of ["spec", "docs/spec", "task-types"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
+	// task-types: control/research/constraints.ts reads the evidence pack's task type when it loads. roles and playbooks:
+	// the loop's main reads playbooks/fixtures.json when it loads, as the accountability suite's copy does.
+	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
 }
 
