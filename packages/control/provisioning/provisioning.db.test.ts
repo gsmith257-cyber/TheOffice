@@ -923,6 +923,45 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 	assert.equal(await countOf(EXCEPTIONS, w.entity), 2);
 });
 
+test("L50: a one-off purchase step whose request the executor ends with no effect fails once control's tick moves the request to failed", async () => {
+	const w = await world();
+	const step = w.plan.steps.find((x) => x.id === "data_plan")!;
+	Object.assign(step, { setup_cents: 2900, monthly_cents: 0, min_term_months: 0 });
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1 and p.step = 'data_account'", [plan, hoursAfter(T1, 1)]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	const T2 = hoursAfter(T1, 2);
+	ok(await w.a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: hoursAfter(T1, 1), period: "once", unit_cents: 0, min_term_months: 0, source: "billing page" }));
+	const draft = { ...dataDraft(w, { plan, step: "data_plan" }), terms: { period: "once", unit_cents: 0, min_term_months: 0, fees_cents: 2900, tax_cents: 0, usage_cap_cents: 0 } };
+	const req = ok(await w.a.submit({ requester: w.worker, task: w.task, draft, at: T2 }));
+	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T2 }));
+	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T2 }));
+	ok(await w.a.reserve({ request: req.request, at: T2 }));
+	const cap = ok(await w.a.issue({ request: req.request as ActionRequestId, at: T2 }));
+	// A one-off purchase registers no subscription, so its step waits on the request.
+	ok(await w.p.advance({ plan, at: T2 }));
+	assert.equal((await w.stateOf(plan)).data_plan, "started");
+	// The executor's claim, then its outcome, as office_executor writes them: the vendor refused the purchase, so nothing
+	// was bought.
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		const policy = "(select id from policy_version where entity = $2 order by version desc limit 1)";
+		await executor.query(`select append_event($1, 'provider.called', $2, $3, ${policy}, $4)`, [newId("event"), w.entity, w.business, { action_request: req.request, capability: cap.capability }]);
+		await executor.query("update capability set claimed_at = now() where id = $1", [cap.capability]);
+		await executor.query(`select append_event($1, 'action.executed', $2, $3, ${policy}, $4)`, [newId("event"), w.entity, w.business, { action_request: req.request, capability: cap.capability, receipt: newId("receipt"), trigger: "no_effect_confirmed" }]);
+	} finally {
+		await close(executor);
+	}
+	await w.a.advance(hoursAfter(T1, 3));
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [req.request])).rows[0].state, "failed");
+	ok(await w.p.advance({ plan, at: hoursAfter(T1, 3) }));
+	assert.equal((await w.stateOf(plan)).data_plan, "failed");
+	const failed = (await s.admin.query("select payload ->> 'reason' as reason from event where type = 'provisioning.step_failed' and payload ->> 'plan' = $1 and payload ->> 'step' = 'data_plan'", [plan])).rows.map((r) => r.reason);
+	assert.deepEqual(failed, [`purchase request ${req.request} is failed`]);
+});
+
 test("Teardown: owner exceptions that were not ready when the venture wound down never open", async () => {
 	const w = await world();
 	for (const id of ["mailbox", "data_account"]) step(w.plan, id).needs = ["repo"];

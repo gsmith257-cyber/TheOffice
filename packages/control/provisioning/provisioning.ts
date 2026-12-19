@@ -311,7 +311,7 @@ export function provisioning(cfg: Config) {
 					const sub = s.subscription ?? (await subscriptionOf(c, s));
 					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
 					if (sub) await finish(c, p, s, "done", null);
-					else if (["rejected", "expired", "returned"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
+					else if (["rejected", "expired", "returned", "failed"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
 				} else if (s.kind === "owner_exception" && verified.has(s.step)) await finish(c, p, s, "done", null);
 			}
 			const next = nextSteps(p.body, states(p));
