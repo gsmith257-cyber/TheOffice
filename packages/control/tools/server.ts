@@ -269,8 +269,20 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
 				};
 			}
-			// Consults come with a later build plan entry, PR-12c. read_message comes with mail.inbound (batch 6, lane T).
+			// The inbound message the run's own task answers, and no other: the input names nothing, so a run can never read
+			// another customer's mail (docs/spec/07-security.md#untrusted-input). Its subject and body come as the executor
+			// stored them, through the store redactor, labeled untrusted. Its sender comes as the customer whose contact on
+			// file is that address, never the address, with that customer's sales, so a refund names the original charge, and
+			// a reply names the message as its lead.
 			case "read_message":
+				return async (db) => {
+					const m = (await db.query("select business, graph_id, subject, body, received_at, from_address from mail_message where task = $1", [run.task])).rows[0];
+					if (!m) return refuse("no_message", "your task answers no inbound message");
+					const customer: string | null = m.from_address === null ? null : ((await db.query("select customer from customer_contact where business = $1 and address = $2 order by recorded_at desc, seq desc limit 1", [m.business, m.from_address])).rows[0]?.customer ?? null);
+					const charges = customer === null ? [] : (await db.query("select charge, amount_cents::int, occurred_at from processor_event where business = $1 and customer = $2 and type = 'charge.succeeded' order by occurred_at, id", [m.business, customer])).rows;
+					return { ok: true, result: { message: { lead: m.graph_id, label: "untrusted", subject: m.subject, body: m.body, received_at: m.received_at }, customer, charges } };
+				};
+			// Consults come with a later build plan entry, PR-12c.
 			case "consult":
 				return refuse("not_built", `${tool} has no record behind it yet`);
 		}

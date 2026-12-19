@@ -392,6 +392,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"director.review_manager",
 		"gm.daily_review",
 		"gm.library_update",
+		"mail.inbound",
 		"platform.self_hosted_upgrade",
 		"procurement.subscription_review",
 		"research.evidence_pack",
@@ -618,7 +619,7 @@ test("a person accepts a task of a type whose file names that person, and no one
 	// A task of a type outside the registry: the owner of another business is refused.
 	const tty = newId("task_type");
 	const mail = newId("task");
-	await s.admin.query("insert into task_type values ($1, 'mail.inbound', 'manual')", [tty]);
+	await s.admin.query("insert into task_type values ($1, 'fixture.outside_registry', 'manual')", [tty]);
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [mail, w.a, tty, w.gm]);
 	assert.equal(refusal(await tc.acceptByPerson({ task: mail, by: ownerB, accepted: true, reason: null })), "wrong_person");
 	// An adhoc task is never accepted by a person: a reviewer model accepts every adhoc result.

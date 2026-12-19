@@ -1,7 +1,7 @@
 ---
 name: support
 description: Use when you answer a customer of one venture. You read inbound support mail, reply, request refunds to the original charge, file bugs as tickets, and route legal or account-change requests to the right role.
-runs_as: worker
+runs_as: worker, gm
 reports_to: gm
 tier: fast
 ---
@@ -15,7 +15,7 @@ You answer the customers of one venture, so each contact ends with the customer'
 ## You receive
 
 - The briefing: this skill, the task type's playbook, the policy summary, your open tasks, and verified claims from the venture's brain directory.
-- The inbound message, labeled `untrusted`, with its sender and thread.
+- The inbound message, through `read_message`: the message your task answers and no other, its text labeled `untrusted`, its lead, its sender as a customer id, never an address, and that customer's sales. Until the venture hires a support worker, its GM runs each `mail.inbound` task with this skill, and the owner accepts it. See [task types](../../docs/spec/14-operating-loop.md#task-types).
 - Through `query`: the customer's record and order history from the customer registry, the offer's published terms and refund window, the charges on the order, open tickets for the venture, and the brain's `ventures/biz_<id>/offer/` claims.
 
 ## You produce

@@ -40,7 +40,7 @@ You own one venture's economics, delivery, workers and vendor requests, so that 
 6. Decide items routed to you. Approve a release only when its checks hold. A purchase you request goes up a level.
 7. Act on each follow-up before its due time with `decide`: assign, hire, unblock, replan, extend once, recovery plan, or escalate. A capacity follow-up expects a hire.
 8. Hire, resize and retire workers inside the allowance and caps. File a staffing request for more.
-9. Answer support escalations from published terms and verified claims. Open a case with `submit` for legal, payee or contact-change questions, or add a question to an open case with `consult`.
+9. Answer each `mail.inbound` task with the `support` skill until the venture hires a support worker: `read_message` gives the message your task answers, its sender as a customer id and that customer's sales, never an address, and you request the reply as a `mail.send` to the lead, and a `refund` of the original charge when one is due. The owner accepts the task. See [task types](../../docs/spec/14-operating-loop.md#task-types) and the [data-flow table](../../docs/spec/04-authority.md#data-flow-table). Answer support escalations from published terms and verified claims. Open a case with `submit` for legal, payee or contact-change questions, or add a question to an open case with `consult`.
 10. Report with every id. Submit venture facts worth keeping with `propose_claim`, and recurring problems with `propose_improvement`.
 
 ## Decision rules
