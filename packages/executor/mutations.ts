@@ -124,6 +124,7 @@ const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
 const AUTHORITY = "packages/control/authority/authority.ts";
 const MAIL = "packages/connectors/m365-mail/mail.ts";
 const L47_BOUND = "L47 (G-25): a new message's stored action binds the contact row control chose and its address's SHA-256, which the digest covers";
+const L69_SENDER = "L69: an incubating venture's approved or tested SendGrid connector, which the executor serves, sends its transactional mail, and a campaign still asks the launch gate";
 const L47_CHANGED =
 	"L47 (G-23): a contact change after the approval leaves the approved message bound to the approved address, and while it is pending only its confirmation leaves, to the confirmed address";
 const L47_REFUSED = "L47: a contact row that no longer holds the approved address, or is gone, makes no provider call";
@@ -348,6 +349,10 @@ const all: Mutation[] = [
 	m("L47: authority stores a new message's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(to?.address)),", "return { ...d, recipients: [String(to?.address)], recipient_sha256: recipientSha256(String(to?.address)),", "sendgriddb", L47_BOUND),
 	m("L47: authority stores a reply's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(m.from_address)),", "return { ...d, recipients: [String(m.from_address)], recipient_sha256: recipientSha256(String(m.from_address)),", "maildb", REPLY_RESULT),
 	m("L47: a new message binds no contact row", AUTHORITY, "contact: String(to?.seq)", "contact: null", "sendgriddb", L47_BOUND),
+	// L69: control's sender rule takes the SendGrid connector the executor serves, so an incubating venture's approved
+	// connector sends its first message, its launch test, and a live venture's still needs a live one.
+	m("L69: an incubating venture's approved SendGrid connector is no sender", AUTHORITY, "c.provider = $2 and ${SERVED}`", "c.provider = $2 and c.state = 'live'`", "sendgriddb", L69_SENDER),
+	m("L69: a live venture's approved SendGrid connector sends", AUTHORITY, "c.state in ('approved', 'tested') and b.state = 'incubating' and c.provider in", "c.state in ('approved', 'tested') and b.state is not null and c.provider in", "sendgriddb", L69_SENDER),
 	m("L47: a reply binds another address's hash than its sender's", AUTHORITY, "recipientSha256(String(m.from_address))", "recipientSha256(String(m.mailbox))", "maildb", REPLY_RESULT),
 	m("L47: the executor hands the adapter the stored action without its address", EXECUTOR, "const a = await addressed(stored);", "const a = stored;", "sendgriddb", SENDGRID_RESULT),
 	m("L47: the executor reads the customer's latest contact, not the bound row", EXECUTOR, "from customer_contact where business = $1 and customer = $2 and seq = $3", "from customer_contact where business = $1 and customer = $2 and $3::bigint > 0 order by seq desc limit 1", "sendgriddb", L47_CHANGED),
