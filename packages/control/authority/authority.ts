@@ -80,6 +80,7 @@ export type Refusal =
 	| "delegation_version_exists"
 	| "open_suspense"
 	| "invalid_minutes"
+	| "invalid_postal_address"
 	| "not_owner"
 	| "unknown_target"
 	| "not_stoppable"
@@ -1241,15 +1242,19 @@ export function authority(cfg: Config) {
 	}
 
 	// The owner clears an owner exception with the minutes the console's timer measured
-	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost). Clearing the virtual mailbox's exception records the
+	// entity's postal address, one line, in the same transaction (docs/spec/08-connectors.md#microsoft-365-mail).
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
+		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
+		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");
 			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
 			if (!x) return refuse("wrong_state");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
-			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...withSession(r.session) }, r.owner);
+			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
+			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
 			return null;
 		});
 	}

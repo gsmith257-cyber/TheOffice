@@ -894,6 +894,17 @@ test("Only the owner clears an owner exception, once, with a whole number of min
 	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 2, at: T1 })), "wrong_state", "a cleared exception stays cleared");
 	const e = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox]);
 	assert.deepEqual(e.rows.map((r) => r.payload.minutes), [3]);
+	// B2: clearing the virtual mailbox's exception records the entity's postal address, one line, with the clearing.
+	const mailbox = await open();
+	const postal = (postal_address: string) => w.a.clearException({ exception: mailbox, owner: w.role.owner, minutes: 4, at: T1, postal_address });
+	for (const bad of ["", "   ", "1 Main St\r\nBcc: x@other.example", "x".repeat(301)]) assert.equal(reason(await postal(bad)), "invalid_postal_address", JSON.stringify(bad));
+	assert.equal(await count("select count(*)::int as n from entity_postal_address where entity = $1", [w.entity]), 0, "nothing refused recorded one");
+	ok(await postal("  PMB 100, 1 Main St, Dover, DE 19901, USA "));
+	const a = await s.admin.query("select postal_address, recorded_by from entity_postal_address where entity = $1", [w.entity]);
+	assert.deepEqual(a.rows, [{ postal_address: "PMB 100, 1 Main St, Dover, DE 19901, USA", recorded_by: w.role.owner }]);
+	const cleared = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [mailbox]);
+	assert.equal(cleared.rows[0].payload.postal_address, "PMB 100, 1 Main St, Dover, DE 19901, USA");
+	await assert.rejects(s.control.query("update entity_postal_address set postal_address = 'elsewhere' where entity = $1", [w.entity]), { code: "42501" });
 });
 
 test("A control transaction reads on its own connection: a resume and an approval finish on a pool of one, and beside other commands", async () => {
