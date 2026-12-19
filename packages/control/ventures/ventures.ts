@@ -108,8 +108,12 @@ export function ventures(cfg: {
 	}
 	const count = async (c: pg.ClientBase, sql: string, params: unknown[]) => Number((await c.query(sql, params)).rows[0].n);
 
+	// A move locks its venture `for no key update`, which still orders two moves of one venture, and never `for update`:
+	// every event that names the business takes `for key share` on its row in its foreign-key check, after
+	// append_event() took the chain heads, so a `for update` held here while the move waits for the heads deadlocks
+	// with it (docs/spec/17-audit-and-transcripts.md#how-the-trail-resists-tampering).
 	async function venture(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<VentureState> {
-		const b = (await c.query("select state from business where id = $1 and entity = $2 and not research for update", [business, entity])).rows[0];
+		const b = (await c.query("select state from business where id = $1 and entity = $2 and not research for no key update", [business, entity])).rows[0];
 		if (!b) throw new Refused("unknown_business");
 		return b.state;
 	}
