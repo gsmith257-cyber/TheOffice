@@ -37,6 +37,7 @@ import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
+import { launchOf } from "../compliance/gate.ts";
 import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
@@ -214,7 +215,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	});
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
-		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map() });
+		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
 		if (refusals.length) throw new StartRefused(refusals);

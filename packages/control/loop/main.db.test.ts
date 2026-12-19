@@ -15,7 +15,12 @@ import { after, before, test } from "../../db/db-test.ts";
 import { append as auditAppend } from "../../audit/trail.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type LegalEntityId, newId } from "../../core/ids.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import type { Receiver } from "../../connectors/processor/receive.ts";
+import { recordContact } from "../../connectors/sendgrid/contact.ts";
+import { runLaunchGate } from "../compliance/gate.ts";
+import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
+import type { Venture } from "../compliance/venture.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { authority } from "../authority/authority.ts";
@@ -477,7 +482,7 @@ async function developerRun(entity: LegalEntityId, business: string) {
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
 	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, true, '{query,submit,request_action,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
-	return { run, key };
+	return { run, key, role: role as RoleId };
 }
 
 test("A11: control's port takes a developer's release.preview to the executor's preview port, and an executor that fails is a refusal the call records", async () => {
@@ -509,6 +514,40 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 		assert.deepEqual(called, ["true", "true"], "both calls are recorded");
 	} finally {
 		await x.c.stop();
+	}
+});
+
+test("L41: control's authority asks a campaign's mail.send the launch gate about the business's registered offer: launch_gate until a gate run passes it, then a request", async () => {
+	const entity = await world();
+	const business = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture M')", [business, entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [newId("connector"), business]);
+	const customer = newId("customer");
+	await recordContact(s.control, { business, customer, address: "ada@customer.example.com", at: at(Date.now()) });
+	const { run, key, role } = await developerRun(entity, business);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+	assert.equal((await a.delegate(signDocument({ role, kind: "data", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(Date.now()), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
+	const campaign = async () =>
+		(await (
+			await fetch(`${c.url}/tool`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ run, key, tool: "request_action", input: { draft: { kind: "mail.send", entity, business, to: { customer }, data: ["customer_personal"], purpose: "campaign", expires_at: at(Date.now() + 7 * 86_400_000) }, body: "Our spring offer is open." } }),
+			})
+		).json()) as { ok: boolean; refused?: string };
+	try {
+		await c.settled();
+		assert.equal((await campaign()).refused, "launch_gate", "no gate run has passed the business's offer");
+		// A gate run reads only its receiver's environment, which a rehearsal's processor connector holds.
+		const ctx = { entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [entity])).rows[0].id, role: (await s.admin.query("select id from role where name = 'compliance' order by id limit 1")).rows[0].id, tz: TZ };
+		const venture = mergePatch(loadPlaybooks().bases.digital, { offer: { business } }) as Venture;
+		assert.ok((await runLaunchGate(s.control, ctx, { environment: "development" } as Receiver, venture, "rehearsal_L41", at(Date.now()))).passed);
+		const sent = await campaign();
+		assert.equal(sent.ok, true, JSON.stringify(sent));
+		assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'kind' = 'mail.send' and action ->> 'business' = $1", [business])).rows[0].n, 1);
+	} finally {
+		await c.stop();
 	}
 });
 

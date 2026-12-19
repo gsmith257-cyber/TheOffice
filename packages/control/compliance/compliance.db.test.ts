@@ -19,7 +19,7 @@ import { append, CaseRefused, caseState, decideCase, openCase, referCase, reopen
 import { CHECKS } from "./checks.ts";
 import { loadLibrary, sourceConfirmed, templateConfirmed } from "./library.ts";
 import { type CountryRun, refundCountryCases } from "./country.ts";
-import { launchBlockers, openCheckout, runLaunchGate } from "./gate.ts";
+import { launchBlockers, launchOf, openCheckout, runLaunchGate } from "./gate.ts";
 import { offerOf as offerOf_ } from "./offers.ts";
 import { evaluate, LAUNCH, loadPlaybooks, mergePatch, ref } from "./playbook.ts";
 import { offerDigest, type Venture } from "./venture.ts";
@@ -127,6 +127,34 @@ test("Result: checkout stays blocked until every launch gate check passes, and a
 	assert.ok(third.passed && third.digest !== onceRun.digest && third.case !== onceRun.case);
 	assert.equal((await openCheckout(s.control, w.receiver, shorter.offer, order("ord_8"))).ok, true);
 	assert.equal((await openCheckout(s.control, w.receiver, once.offer, order("ord_9"))).ok, true, "the earlier offer keeps its own pass");
+});
+
+test("L41: the launch source a campaign asks is launchBlockers on the business's latest registered offer, rebuilt whole from its row: no_offer before a pass, and the gate's own answer after one", async () => {
+	const w = await world();
+	const launch = launchOf(s.control, "development");
+	assert.deepEqual(await launch(w.business), ["no_offer"], "a business whose offer never passed has nothing to send under");
+	const broken = ventureOf(w, { checkout: { consent: "terms_link_only" } });
+	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, broken, "rehearsal_L41a", T1)).passed, false);
+	assert.deepEqual(await launch(w.business), ["no_offer"], "a failed run registers nothing");
+	const once = onceOf(w);
+	const run = await runLaunchGate(s.control, w.cx, w.receiver, once, "rehearsal_L41b", T1);
+	assert.ok(run.passed);
+	const row = (await s.admin.query("select digest, terms from offer where business = $1", [w.business])).rows;
+	// The merge patch that made this offer left out its renewal, so its terms name none.
+	assert.deepEqual(row, [{ digest: run.digest, terms: { documents: once.offer.documents } }], "the row keeps each document's template and variables");
+	assert.deepEqual(await launch(w.business), [], "the rebuilt offer has the registered digest, whose pass stands");
+	assert.deepEqual(await launch(newId("business")), ["no_offer"]);
+	// A later offer registers after it, and a later run on that offer's digest blocks it: the source answers for the
+	// latest offer, though the first one's pass still stands.
+	const later = ventureOf(w, { offer: { refund_window_days: 14, documents: { refund_policy: { vars: { refund_window_days: "14" } } } }, processor: { refund_window_days: 14 }, holdback: { refund_window_days: 14 } });
+	assert.ok((await runLaunchGate(s.control, w.cx, w.receiver, later, "rehearsal_L41c", T1)).passed);
+	assert.deepEqual(await launch(w.business), []);
+	assert.deepEqual(await launchOf(s.control, "production")(w.business), await launchBlockers(s.control, later.offer, "production"), "in production it is the gate's own answer on that offer");
+	assert.equal((await runLaunchGate(s.control, w.cx, w.receiver, mergePatch(later, { checkout: { consent: "terms_link_only" } }) as Venture, "rehearsal_L41d", T1)).passed, false);
+	const blocked = await launch(w.business);
+	assert.ok(blocked.includes("no_pass:automatic_renewal"), JSON.stringify(blocked));
+	assert.deepEqual(blocked, await launchBlockers(s.control, later.offer, "development"));
+	assert.deepEqual(await launchBlockers(s.control, once.offer, "development"), [], "the first offer's pass still stands");
 });
 
 test("SF6: an open S1 that breaks checkout refuses the hosted checkout with a typed answer, from the gate's read and from the executor's (G-20)", async () => {
