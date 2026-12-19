@@ -26,8 +26,6 @@ export const EVIDENCE_SQL = `select chain || ':' || seq || ' ' || id as ev from 
 export const QUESTIONS = {
 	"customer-mail":
 		"Who approves and sends a customer's answer and refund in the night? task-types/mail/inbound.json gives the GM read_message and request_action, and its output names the reply's mail.send and the refund's request, but the night acts out none of it: it has no mail.inbound script, so the runner refuses the task no_evaluation, and nothing approves and dispatches the mail.send and the refund, so no provider call answers or refunds the customer. Recommended: the night scripts mail.inbound, the owner accepts its run, and the approver the authority routes each request to decides it, so control's dispatch sends them as it sends a release.",
-	"stop-cycles":
-		"Is a cycle run that a hold refuses a missed run? Spec 03 has the owner stop freeze everything, reads included, and an audit hold freeze external writes, and spec 14 records a run that does not end by its deadline as missed; only the processor backfill (spec 14) says that a backfill a stop refuses is in the run's output and runs again next time. So the stop drill's day fails mail.subscriptions and self_hosted.version_check, whose Graph and GitLab calls the stop refuses, and the tamper drill's audit hold, which lasts until a later audit.verified, fails mail.subscriptions the same way. Recommended: a cycle whose provider call a hold refuses, the owner stop and an audit hold alike, ends with that refusal in its output, as the backfill does, and runs again after the release; the watchdog does not count it missed.",
 	// A new venture's deploy path (stage B5's spec questions 1 to 5, and release-tasks from stage B6). Until each is
 	// decided the night creates the state it waits for in setup, and shows that state as a seeded row, never a pass.
 	"deploy-path": {
@@ -162,15 +160,16 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 	return steps;
 }
 
-// Every cycle control ran completed by its deadline: from cycle.completed and cycle.missed on the event log. A missed
-// run planned while the owner stop or an audit hold was in force names that hold, and its owner question, and still
-// fails: the step passes only with no missed run.
+// Every cycle control ran completed by its deadline: from cycle.completed and cycle.missed on the event log. Lead
+// decision L36: a run a hold refuses completes with the refusal in its output (A6), so a run missed under the owner
+// stop or an audit hold is a defect like any other miss. Its failure names the hold, to show where to look, and asks
+// no owner question: the step passes only with no missed run.
 export const CYCLES_SQL = `select e.payload ->> 'cycle' as cycle, e.type, h.class as held, count(*)::int as n from event e
 	left join lateral (select class from hold where class in ('stop', 'audit') and (scope = 'portfolio' or (scope = 'entity' and scope_ref = e.entity))
 		and placed_at <= (e.payload ->> 'planned_at')::timestamptz and (released_at is null or released_at > (e.payload ->> 'planned_at')::timestamptz)
 		order by class = 'stop' desc limit 1) h on e.type = 'cycle.missed'
 	where e.entity = $1 and e.type in ('cycle.completed', 'cycle.missed') group by 1, 2, 3 order by 1, 2, 3`;
-const HELD = { stop: ["the owner stop", "stop-cycles"], audit: ["the audit hold", "stop-cycles"] } as const;
+const HELD = { stop: "the owner stop", audit: "the audit hold" } as const;
 export function cyclesOnTime(rows: readonly { cycle: string; type: string; n: number; held?: string | null }[]): { evidence: string[]; failures: string[] } {
 	const missed = new Map<string, { n: number; held: Map<keyof typeof HELD, number> }>();
 	for (const r of rows.filter((x) => x.type === "cycle.missed")) {
@@ -179,14 +178,13 @@ export function cyclesOnTime(rows: readonly { cycle: string; type: string; n: nu
 		if (r.held === "stop" || r.held === "audit") m.held.set(r.held, (m.held.get(r.held) ?? 0) + r.n);
 		missed.set(r.cycle, m);
 	}
-	const asked = new Set<(typeof HELD)[keyof typeof HELD][1]>();
 	const failures = [...missed].map(([cycle, m]) => {
-		const under = [...m.held].map(([k, n]) => (asked.add(HELD[k][1]), `${n} under ${HELD[k][0]}`));
+		const under = [...m.held].map(([k, n]) => `${n} under ${HELD[k]}`);
 		return `${cycle} missed ${m.n}${under.length ? ` (${under.join(", ")})` : ""}`;
 	});
 	return {
 		evidence: rows.filter((r) => r.type === "cycle.completed").map((r) => `${r.cycle} completed ${r.n}`),
-		failures: failures.length ? [...failures, ...[...asked].map((q) => `owner question: ${QUESTIONS[q]}`)] : [],
+		failures,
 	};
 }
 
