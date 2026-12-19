@@ -858,6 +858,20 @@ test("append_events writes the events and chain heads append_event writes one at
 	assert.equal(json<number>(sql("select count(*) from event;")), stored, "every append rolled back or was refused");
 });
 
+// 0048's append_events asks event_chain once per type for the events that name no action request. An event that names
+// one is still asked about alone, so one type's events land on both chains, and an event of a type that needs a
+// request is refused without one, wherever it comes in the list.
+test("append_events picks each event's chain from its own action request, so one type's events land on both chains", () => {
+	seed();
+	const batch = (list: readonly [string, string][]) =>
+		`select string_agg(x.chain, ' ' order by x.o) from append_events('${E}', '${P}', array[${list.map(() => `'${evt()}'`).join(", ")}]::text[], array[${list.map(([t]) => `'${t}'`).join(", ")}]::text[], array[${list.map(() => `'${B}'`).join(", ")}]::text[], array[${list.map(([, p]) => `'${p}'`).join(", ")}]::jsonb[]) with ordinality x(id, chain, seq, type, at, entity, business, actor, correlation, causation, policy_version, external_ref, payload, prev_hash, hash, o);`;
+	const named = (req: string) => `{"action_request": "${req}"}`;
+	const r = sql(`begin; ${batch([["task.created", "{}"], ["task.created", named(REQ)], ["task.created", '{"n": 2}'], ["action.requested", named(id("req", 2))], ["action.requested", named(REQ)]])} rollback;`, as("office_control"));
+	ok(r);
+	assert.equal(r.stdout.trim(), "general accounting general general accounting", "a refund's request puts its event on the accounting chain, and a mail's on the general one");
+	refused(sql(batch([["action.requested", named(id("req", 2))], ["action.requested", "{}"]]), as("office_control")), "22023", /action\.requested needs an action_request in its payload/);
+});
+
 test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business, as does a provider.called that uses a capability", () => {
 	seed();
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
@@ -981,6 +995,96 @@ test("canonical_json gives the text 0001's canonical_json gives, for every code 
 		assert.match(now, /^22023 canonical_json: \S+ is not a safe integer$/);
 		assert.equal(now, then);
 	}
+});
+
+// 0048 writes an event's members in place instead of building event_json() and canonicalizing it. 0001's event_json
+// and event_hash, read from its migration, are the oracle: the same hash for every stored event, for every code point
+// in every text member, for a null in each member, for nested payloads and for any at and seq, and the same refusal,
+// with the same message, for each seq that is not a safe integer.
+test("event_hash gives the hash 0001's event_hash gives, for every member, code point and null, and refuses the same seqs", () => {
+	seed();
+	ok(sql(appendSql("task.created"), as("office_control")));
+	const src = readFileSync(new URL("migrations/0001_schema.sql", import.meta.url), "utf8");
+	const body = (fn: string) => src.match(new RegExp(`^create function ${fn}\\(e event\\)[\\s\\S]*?;$`, "m"))?.[0] ?? "";
+	const oracle = `${body("event_json")}\n${body("event_hash")}`
+		.replace("create function event_json(", "create function pg_temp.event_json_0001(")
+		.replace("create function event_hash(", "create function pg_temp.event_hash_0001(")
+		.replace("canonical_json(event_json(e)", "canonical_json(pg_temp.event_json_0001(e)");
+	assert.equal(oracle.match(/pg_temp\.event_json_0001\(/g)?.length, 2, "the oracle hashes with 0001's event_json, not event_json");
+	const text = ["id", "chain", "type", "entity", "business", "actor", "correlation", "causation", "policy_version", "external_ref", "prev_hash"];
+	const columns = json<string[]>(sql("select json_agg(attname order by attnum) from pg_attribute where attrelid = 'event'::regclass and attnum > 0 and not attisdropped;"));
+	assert.deepEqual(columns.filter((c) => !text.includes(c)).sort(), ["at", "hash", "payload", "seq"], "every text member is in the corpus");
+	const corpus = sql(`${oracle}
+		create function pg_temp.refusal(f text, e event) returns text language plpgsql as $f$
+		begin
+			execute format('select %s($1)', f) using e;
+			return 'none';
+		exception when others then
+			return sqlstate || ' ' || sqlerrm;
+		end $f$;
+		create temp table base as select row('evt_x', 'general', 7, 'task.created', '2026-11-29 10:00:00+00', 'ent_x', 'biz_x', 'office_control', 'task_x', 'evt_y', 'pol_x', 'ref', '{"n": 1}', repeat('0', 64), repeat('f', 64))::event as e;
+		create temp table ev as
+		select e from event e
+		union all select jsonb_populate_record(b.e, (select jsonb_object_agg(c, s) from unnest(array[${text.map((c) => `'${c}'`).join(", ")}]) c)) from base b,
+			(select string_agg(chr(p), '' order by p) as s from generate_series(1, 1114111) p where p not between 55296 and 57343 group by p / 128) x
+		union all select jsonb_populate_record(b.e, jsonb_build_object(c, null)) from base b, unnest(array[${columns.map((c) => `'${c}'`).join(", ")}]) c
+		union all select jsonb_populate_record(b.e, jsonb_build_object('payload', v)) from base b, (select jsonb_build_object('k', jsonb_build_array(1, -1, 'é\t"\\', true, null, '{}'::jsonb, '[]'::jsonb), 'z', jsonb_build_object('😀', '！', '', i)) as v from generate_series(1, 50) i) p
+		union all select jsonb_populate_record(b.e, jsonb_build_object('at', a)) from base b, unnest(array['0044-03-15 12:00:00+00 BC', '1970-01-01 00:00:00+00', '2026-03-08 09:30:00-07', '9999-12-31 23:59:59+00']) a
+		union all select jsonb_populate_record(b.e, jsonb_build_object('seq', s)) from base b, unnest(array[0, 1, -1, 9007199254740991, -9007199254740991]::bigint[]) s;
+		select json_build_object('n', count(*), 'stored', count(*) filter (where (e).hash is not null and (e).hash = pg_temp.event_hash_0001(e)), 'differ', count(*) filter (where event_hash(e) is distinct from pg_temp.event_hash_0001(e))) from ev;
+		select json_agg(json_build_array(pg_temp.refusal('event_hash', r), pg_temp.refusal('pg_temp.event_hash_0001', r)) order by s)
+		from base b, unnest(array[9007199254740992, -9007199254740992, 9223372036854775807, -9223372036854775808]::bigint[]) s, jsonb_populate_record(b.e, jsonb_build_object('seq', s)) r;`);
+	ok(corpus);
+	const [counts, refusals] = corpus.stdout.trim().split("\n");
+	const runs = new Set<number>();
+	for (let p = 1; p <= 0x10ffff; p++) if (p < 0xd800 || p > 0xdfff) runs.add(p >> 7);
+	const stored = json<number>(sql("select count(*) from event;"));
+	assert.ok(stored > 0);
+	assert.deepEqual(JSON.parse(counts ?? ""), { n: stored + runs.size + columns.length + 50 + 4 + 5, stored, differ: 0 }, "every stored event's hash is 0001's, and no event hashes differently");
+	const pairs = JSON.parse(refusals ?? "") as [string, string][];
+	assert.equal(pairs.length, 4);
+	for (const [now, then] of pairs) {
+		assert.match(now, /^22023 canonical_json: \S+ is not a safe integer$/);
+		assert.equal(now, then);
+	}
+});
+
+// 0048 checks an event's hash and prev_hash with a length and a character class instead of 0001's
+// '^[0-9a-f]{64}$'. That regex is the oracle: a row stores exactly when it matches, for every code point in a
+// 64-character value and for the lengths around 64, and a refused row names the column's check.
+test("event stores a hash and a prev_hash exactly when 0001's '^[0-9a-f]{64}$' matches it", () => {
+	seed();
+	const r = sql(`begin;
+		create temp table v as
+		select v from unnest(array['', repeat('0', 63), repeat('a', 65), repeat('f', 128), repeat('0', 64) || E'\\n', E'\\n' || repeat('0', 64), repeat('é', 32), repeat('é', 64)]) v
+		union all select repeat(chr(p), 64) from generate_series(1, 1114111) p where p not between 55296 and 57343 and (p < 256 or p % 997 = 0)
+		union all select repeat('0', 63) || chr(p) from generate_series(1, 1114111) p where p not between 55296 and 57343 and p <> 48 and (p < 256 or p % 991 = 0);
+		do $$
+		declare x text; i int := 0; c text; stored int := 0; differ int := 0; wrong int := 0;
+		begin
+			for x in select v from v loop
+				foreach c in array array['hash', 'prev_hash'] loop
+					i := i + 1;
+					begin
+						insert into event (id, chain, seq, type, at, entity, business, actor, policy_version, payload, prev_hash, hash)
+						values ('evt_' || lpad(i::text, 26, '9'), 'general', 900000000 + i, 'task.created', now(), '${E}', '${B}', 'test', '${P}', '{}',
+							case when c = 'prev_hash' then x else repeat('0', 64) end, case when c = 'hash' then x else md5(i::text) || md5(i::text) end);
+						stored := stored + 1;
+						if not x ~ '^[0-9a-f]{64}$' then differ := differ + 1; end if;
+					exception when check_violation then
+						if x ~ '^[0-9a-f]{64}$' then differ := differ + 1; end if;
+						declare k text; begin get stacked diagnostics k = constraint_name; if k <> 'event_' || c || '_check' then wrong := wrong + 1; end if; end;
+					end;
+				end loop;
+			end loop;
+			raise notice 'checked=% stored=% differ=% wrong=%', i, stored, differ, wrong;
+		end $$;
+		rollback;`);
+	ok(r);
+	const [, checked, stored, differ, wrong] = (/checked=(\d+) stored=(\d+) differ=(\d+) wrong=(\d+)/.exec(r.stderr) ?? []).map(Number);
+	assert.ok(checked && checked > 5000, r.stderr);
+	// The 16 values of one hex digit 64 times and the 15 of 63 zeros and another hex digit, each in both columns.
+	assert.deepEqual({ stored, differ, wrong }, { stored: 2 * (16 + 15), differ: 0, wrong: 0 }, "a row stores only with 64 of 0 to 9 and a to f, and a refusal names its column's check");
 });
 
 test("G-68: UPDATE, DELETE and TRUNCATE on event fail for every role, by privilege and by trigger", () => {
