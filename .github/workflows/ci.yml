@@ -193,4 +193,5 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
       - run: node tools/lint-deps.ts --self-test
+      - run: node tools/pilot-gate.ts --self-test
       - run: node tools/lint-deps.ts

@@ -12,16 +12,17 @@ A night starts the executor, `control` and the runner as child processes on one 
 
 ## In CI
 
-The workflow has two jobs. Actions minutes cost the owner, so neither runs on a pull request.
+The workflow has three jobs. Actions minutes cost the owner, so none runs on a pull request.
 
 | Job | Runs on | Does |
 |---|---|---|
 | `rehearsal` | the daily schedule at 03:17 UTC only | builds the Postgres image in `rehearsal/postgres/` and prints its libfaketime's sha256, runs the night, uploads `rehearsal-out/` even when the night fails, and copies `report.md` into the job summary |
+| `notify` | the daily schedule only, after `rehearsal`, whatever its result | opens or comments on the open issue labeled `rehearsal-red` when the night did not pass, and closes it when the night passed. `rehearsal/notify.ts` decides |
 | `suites` | the weekly schedule, Sunday at 04:41 UTC, and `workflow_dispatch` | runs each mutation suite that `ci.yml` skips, one per matrix entry, against `ci.yml`'s Postgres service |
 
 A night's run is titled "Nightly rehearsal" and a suites run "Mutation suites". The deploy gate counts only the night's title. To run a red night again on the same commit, rerun its workflow run from the Actions tab or with `gh run rerun <run id>`. A rerun keeps the schedule's event and title. `gh workflow run nightly.yml --ref main` starts the suites, not a night. A newer run waits for the running one, and the workflow never cancels a night part way. The owner may change either schedule.
 
-The workflow's token can read the repository and its Actions runs, and nothing more. It has no secret and cannot open an issue. A red night therefore notifies nobody by itself: whoever watches the deploy gate sees it. How a red night should notify anyone waits on the owner ([below](#questions-the-night-does-not-key)).
+The workflow's token can read the repository and its Actions runs. Only the `notify` job may also write issues, and the workflow holds no secret. A red night is one whose `rehearsal` job did not succeed: it failed, timed out or was cancelled. It opens one issue labeled `rehearsal-red`, or comments on the oldest open one, so a run of red nights keeps one thread. The first green night closes every open one with a link to its run. The issue's body names the result and the run, then quotes the night's `report.md` cut to its heading, its commit and the rows that did not pass, after core's store redactor. When the night left no report, the body says so and points at the run. The whole report stays in the run's `rehearsal-out` artifact.
 
 ## Locally
 
@@ -205,6 +206,23 @@ gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&
 
 The deploy job reads the runs with its own token through `gh`, so the gate never handles a credential. It passes only when the latest completed night on `main`, started by the schedule or by `workflow_dispatch`, succeeded and tested exactly the commit being deployed. It refuses on an API error, an answer it cannot read, no completed night, a red night, or a night on another commit. A pull request's run on the workflow tests a branch, so it never counts. There is no override: the way past a red night is a green one. The owner may change this rule.
 
+## The pilot gate
+
+PR-18's first live pilot starts only when `tools/pilot-gate.ts` passes:
+
+```sh
+gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \
+  | node tools/pilot-gate.ts --decisions record.json --owner-key owner.pem
+```
+
+It passes only when all of these hold:
+
+- The latest seven completed scheduled nights on `main`, by run id, each succeeded on its first attempt. A night that a rerun turned green does not count, and fewer than seven nights refuse. A night on the fake CLI counts: every night runs on it, so the seven are seven such nights.
+- Every owner decision O-1 to O-22 reads exactly `decided` in [the charter's table](../spec/01-charter.md#owner-decisions). `decided in part` refuses.
+- `record.json`, the latest `owner_decision_record` document for the pilot's entity, verifies under `owner.pem`, the owner's public key that control reads from `OWNER_PUBLIC_KEY`, holds all 22 decisions, and none is due for review on the day the gate runs. When the owner signed it with a passkey, add `--passkeys passkeys.json --entity <entity id>`, where `passkeys.json` is the entity's `owner_passkey` documents in order, as a JSON array of strings.
+
+It prints every reason it refuses and exits 1, or prints `pass`. It reads the runs through `gh` with the caller's own token, so it never handles a credential. `node tools/pilot-gate.ts --self-test` plants a defect in each check and fails unless each is refused. CI runs it in the G-26 job.
+
 ## Restore order
 
 The restore drill and a real restore follow one order. The spec's rule is in [security](../spec/07-security.md#backups-restore-and-replay).
@@ -222,7 +240,7 @@ The restore drill and a real restore follow one order. The spec's rule is in [se
 - Azure's own immutability on the audit containers, which PR-09c tests. The night uses a local write-once store with the same interface.
 - Making the gate a required step of the deploy job.
 - The first CI build of the Postgres image. Record the libfaketime sha256 it prints.
-- Seven green nights in a row before PR-18 starts.
+- Seven green nights in a row before PR-18 starts. [The pilot gate](#the-pilot-gate) checks them.
 
 ## Owner questions
 
@@ -251,4 +269,4 @@ These wait on the owner too, but no row names them by a key in `QUESTIONS`:
 - **The close records.** The spec names no record for a venture's launch tests, campaigns, wind-down notice receipts or unrelated paying customers, so `closeSources` answers null for each, which refuses as `record_missing` ([G-43](../spec/15-gates.md#ventures-and-research)). The day 2 launch would fail on the launch-test record after `no_paid_order`, and the day 14 close on the other three after the wind-down. `rehearsal/venture.ts` names them in `LAUNCH_RECORD` and `OWNER_RECORDS`.
 - **The footer and the sender.** Where each business's postal address for the mail footer comes from, and which address is its SendGrid sender. Until the owner answers, the executor's mail adapters have no footer or sender on file and refuse every customer send.
 - **The library request.** Which action kind and approver a library request uses: `POST /library/request`, and `installCi`'s license exceptions.
-- **Not built until the owner decides:** connector trust and the per-account directory; `tools/pilot-gate.ts`; a failure notice for a red night through a GitHub issue; and whether nights on the fake CLI count toward the seven green nights PR-18 needs.
+- **Connector trust and the per-account directory** are not built yet. They are a follow-up, and wait on no owner answer.
