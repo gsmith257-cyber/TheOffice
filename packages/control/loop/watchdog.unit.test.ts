@@ -1,10 +1,12 @@
 // The watchdog's checks and the cycle registry, on fixtures (build plan PR-09a, Unit; gate G-33). Each check fires on a
 // fixture that trips it and stays silent on one that does not.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { CYCLES, cron, cycleNamed, deadlineOf, outputProblems, plan, supervisor, zoned } from "./cycles.ts";
-import { type Alert, CHECKS, type Limits, limitsOf, pass, type Run, type Snapshot } from "./watchdog.ts";
+import { type Alert, CHECKS, LANDING_SECONDS, type Limits, limitsOf, pass, type Run, type Snapshot } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const L: Limits = limitsOf(operating, { bank_feed_max_age_hours: 48 });
@@ -358,4 +360,36 @@ test("G-79: a self-hosted tool whose VM has run more than 26 hours since its las
 	assert.equal(a[0]?.key, `backups/gitlab/stale/${new Date(good).toISOString()}`);
 	assert.match(String(a[0]?.subject), /the gitlab VM has run 26 hours with no good backup since 2026-12-08 09:00 UTC/);
 	assert.equal(ran(27 * 60, null)[0]?.key, "backups/gitlab/stale/-", "with no good backup on record");
+});
+
+test("L56: a claimed action with no outcome alerts the Platform lead once its capability's expiry and the landing bound have passed, keyed by its request", () => {
+	const stuck = { request: "areq_1", kind: "gitlab.create_project", state: "executing", expires: NOW - LANDING_SECONDS * 1000 - 60_000, outcome: false };
+	const a = fire("actions", { actions: [stuck] });
+	assert.deepEqual(to(a), ["platform_lead"]);
+	assert.deepEqual([a[0]?.key, a[0]?.acts], ["actions/gitlab.create_project/areq_1", []]);
+	assert.match(String(a[0]?.subject), /gitlab.create_project request areq_1 has no outcome since its capability expired at 2026-12-09 13:59 UTC/);
+	assert.match(String(fire("actions", { actions: [{ ...stuck, state: "ready", outcome: true }] })[0]?.subject), /has an outcome but is still ready since/);
+	assert.deepEqual(fire("actions", { actions: [{ ...stuck, expires: NOW - LANDING_SECONDS * 1000 }] }), [], "a call may still land until the bound has passed");
+	assert.deepEqual(fire("actions", { actions: [{ ...stuck, expires: NOW - 60_000 }] }), []);
+	assert.deepEqual(fire("actions", {}), []);
+	assert.equal(pass({ ...empty, now: NOW + DAY, actions: [stuck] }, L).filter((x) => x.check === "actions")[0]?.key, a[0]?.key, "a later pass keys it the same, so it raises nothing new");
+});
+
+test("L56: the landing bound is at least every connector manifest's max_landing_seconds", () => {
+	const root = fileURLToPath(new URL("../../..", import.meta.url));
+	const bounds: [string, number][] = [];
+	const walk = (dir: string): void => {
+		for (const d of readdirSync(join(root, dir), { withFileTypes: true })) {
+			const path = join(dir, d.name);
+			if (d.isDirectory() && d.name !== "node_modules") walk(path);
+			else if (d.name.endsWith(".json")) {
+				const seconds = (JSON.parse(readFileSync(join(root, path), "utf8")) as { retry?: { max_landing_seconds?: number } }).retry?.max_landing_seconds;
+				if (typeof seconds === "number") bounds.push([path, seconds]);
+			}
+		}
+	};
+	for (const dir of ["packages/connectors", "packages/executor"]) walk(dir);
+	assert.ok(bounds.length >= 8, `found ${bounds.length} manifests`);
+	assert.deepEqual(bounds.filter(([, n]) => n > LANDING_SECONDS), []);
+	assert.equal(LANDING_SECONDS, Math.max(...bounds.map(([, n]) => n)), "the bound is the longest, not more");
 });

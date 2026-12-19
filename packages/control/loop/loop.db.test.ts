@@ -7,11 +7,12 @@ import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import pg from "pg";
 import { after, before, test } from "../../db/db-test.ts";
-import { type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
+import { type ActionRequestId, type CeilingId, type ConnectorId, type LegalEntityId, newId, type OwnerExceptionId, type ReservationId, type RoleId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
 import { append as auditAppend } from "../../audit/trail.ts";
 import { isolationReport } from "../../connectors/m365-mail/isolation.ts";
+import { capabilityCalls } from "../../executor/infra/claim.ts";
 import { backupRecord, latestBackup } from "../../executor/infra/record.ts";
 import { accountability } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
@@ -23,7 +24,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
 import { type Clock, loop, type LoopConfig, loopStatus, UNEXPLAINED_TASK_TYPE, type UpgradeDue, watchEvery } from "./store.ts";
-import { limitsOf } from "./watchdog.ts";
+import { LANDING_SECONDS, limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const owner = generateKeyPairSync("ed25519");
@@ -1008,6 +1009,94 @@ test("G-79: the backups check counts the minutes the runner dispatch found the G
 		assert.deepEqual(await stale(NOW), [[`backups/gitlab/stale/${at(good)}`, [{ title: "platform_lead", business: null }]]]);
 		await record({ at: NOW - H, ok: true, command: "office-backup-b", trigger: "idle" });
 		assert.deepEqual((await w.l.watch(at(NOW + H))).cleared, [`backups/gitlab/stale/${at(good)}`]);
+	} finally {
+		await close(executor);
+	}
+});
+
+// L56: a gitlab.create_project control left ready, with a capability that expires a few minutes from the database's own
+// clock, which the executor's claim reads; and the executor's calls for it, through claim.ts as office_executor.
+async function claimedProject(w: Awaited<ReturnType<typeof world>>, executor: pg.Pool) {
+	const gm = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, w.biz]);
+	const task = (await s.admin.query("select id from task where business = $1 limit 1", [w.biz])).rows[0].id as string;
+	const request = newId("action_request") as ActionRequestId;
+	const capability = newId("capability");
+	const nonce = newId("event");
+	const expires = Date.now() + 5 * 60_000;
+	const action = { kind: "gitlab.create_project", entity: w.entity, business: w.biz, expires_at: at(expires), project: w.biz.toLowerCase(), exceptions: [] };
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'ready')", [request, task, gm, "a".repeat(64), action]);
+	await s.admin.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, $3, now(), $4, '{}', 'fixture')", [capability, request, nonce, at(expires)]);
+	const run = capabilityCalls({ pool: executor, entity: w.entity, now: Date.now });
+	return {
+		request,
+		expires,
+		// The run's first call: its provider.called row, which claims the capability.
+		claim: () => run.called({ kind: "gitlab.create_project", business: w.biz, request, operation: "projects.create", call_sha256: "b".repeat(64), claim: { capability, nonce } }),
+		// The receipt a run cut off after its claim records (L49).
+		cutOff: () => run.executed({ business: w.biz, request, capability, result: { operation: "gitlab.create_project", answer: "refused", status: 503, effect: null, trigger: "no_effect_confirmed", left: { project: null, runner: null } } }),
+	};
+}
+const stuck = async (w: Awaited<ReturnType<typeof world>>, t: number) => {
+	const r = await w.l.watch(at(t));
+	return { raised: r.raised.filter((a) => a.check === "actions").map((a) => [a.key, a.to, a.subject]), cleared: r.cleared.filter((k) => k.startsWith("actions/")) };
+};
+const executorPool = () => new pg.Pool({ connectionString: Object.assign(new URL(s.url), { username: "office_executor" }).toString(), max: 1 });
+
+test("L56: a gitlab.create_project cut off after its claim, whose outcome control has not applied, alerts the Platform lead once its capability's expiry and the landing bound pass, not again while it stays executing, and clears once it ends", async () => {
+	const w = await world();
+	const executor = executorPool();
+	try {
+		const p = await claimedProject(w, executor);
+		await p.claim();
+		await p.cutOff();
+		// control's tick moved the claimed request to executing, and has not yet applied the receipt's outcome.
+		assert.equal((await w.a.claimed({ request: p.request })).ok, true);
+		const bound = p.expires + LANDING_SECONDS * 1000;
+		assert.deepEqual(await stuck(w, bound - 60_000), { raised: [], cleared: [] }, "a call may still land until the bound passes");
+		const key = `actions/gitlab.create_project/${p.request}`;
+		assert.deepEqual(await stuck(w, bound + 60_000), {
+			raised: [[key, [{ title: "platform_lead", business: null }], `gitlab.create_project request ${p.request} has an outcome but is still executing since its capability expired at ${minute(p.expires)}`]],
+			cleared: [],
+		});
+		assert.deepEqual(await stuck(w, bound + 20 * 60_000), { raised: [], cleared: [] }, "the alert is raised once while the request stays executing");
+		assert.equal((await w.a.finish({ request: p.request, at: at(bound) })).ok, true);
+		assert.deepEqual(await stuck(w, bound + 40 * 60_000), { raised: [], cleared: [key] }, "the request ended failed, which clears the alert");
+	} finally {
+		await close(executor);
+	}
+});
+
+test("L56: a gitlab.create_project whose run records its outcome, and which control's tick ends, never raises a stuck-action alert", async () => {
+	const w = await world();
+	const executor = executorPool();
+	try {
+		const p = await claimedProject(w, executor);
+		await p.claim();
+		await p.cutOff();
+		await w.a.advance(at(Date.now()));
+		assert.equal((await s.admin.query("select state from action_request where id = $1", [p.request])).rows[0].state, "failed");
+		assert.deepEqual(await stuck(w, p.expires + 2 * LANDING_SECONDS * 1000), { raised: [], cleared: [] });
+	} finally {
+		await close(executor);
+	}
+});
+
+test("L56: a run a crash cut off after its claim, with no receipt, alerts the Platform lead that its request has no outcome, whether control's tick moved it to executing or not", async () => {
+	const w = await world();
+	const executor = executorPool();
+	try {
+		const ready = await claimedProject(w, executor);
+		await ready.claim();
+		const moved = await claimedProject(w, executor);
+		await moved.claim();
+		assert.equal((await w.a.claimed({ request: moved.request })).ok, true);
+		const t = Math.max(ready.expires, moved.expires) + LANDING_SECONDS * 1000 + 60_000;
+		const { raised } = await stuck(w, t);
+		assert.deepEqual(
+			raised.map(([key, , subject]) => [key, subject]),
+			[ready, moved].map((p) => [`actions/gitlab.create_project/${p.request}`, `gitlab.create_project request ${p.request} has no outcome since its capability expired at ${minute(p.expires)}`]),
+		);
 	} finally {
 		await close(executor);
 	}

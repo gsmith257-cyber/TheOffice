@@ -195,6 +195,8 @@ const all: Mutation[] = [
 	// G-12: a change plan step's request names the ceilings its spend draws on.
 	{ name: "G-12: a change step's request names no ceiling", file: CONTROL, from: "ceilings: r.ceilings ?? [], at: r.at });", to: "at: r.at });" },
 	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },
+	// L50: a purchase the executor ends failed fails its step, as a rejected, expired or returned one does.
+	{ name: "L50: a purchase request that ends failed leaves its step started", file: CONTROL, from: '"returned", "failed"].includes(q)', to: '"returned"].includes(q)' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

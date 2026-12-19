@@ -110,6 +110,9 @@ export type ExecutorDeps = {
 	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
 	// rehearsal pass a fake keeper. Without one, every gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
+	// Whether that keeper holds a runner token for the business, so a gitlab.create_project under a new approval makes no
+	// second runner (L49). Without it, every run makes its runner.
+	runnerTokenHeld?: (business: BusinessId) => Promise<boolean>;
 	// The GitLab VM's idle minutes before its stop, in place of the policy's. Only the rehearsal's wrapper sets it, so the
 	// VM outlasts one of the night's hourly dispatch runs, as the policy's 30 minutes outlast production's minute (L39).
 	idleMinutes?: number;
@@ -468,6 +471,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					gitlab: (record, action) => direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: (r) => glAdapter.check?.(r, action), record }),
 					allowed: OPEN_SOURCE_ALLOWED,
 					keep: deps.runnerTokens ?? null,
+					held: deps.runnerTokenHeld,
 				})
 			: null;
 		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.

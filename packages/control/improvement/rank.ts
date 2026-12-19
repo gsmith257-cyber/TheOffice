@@ -31,6 +31,7 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	backups: { segments: 2, change: "Find why the tool's backups fail or stop running, and fix the backup job or its schedule." },
 	// audit/broken/<chain>/<seq>/<reason> and audit/unexplained/<ref>: a broken chain, and effects the trail misses.
 	audit: { segments: 2, change: "Find the writer that broke the chain or the provider effects the trail does not record, and fix it." },
+	actions: { segments: 2, change: "Find why the executor left the action without an outcome, and make the run record its receipt when a call fails." },
 };
 
 export const alertKey = (a: Pick<Alert, "check" | "key" | "to">): string =>

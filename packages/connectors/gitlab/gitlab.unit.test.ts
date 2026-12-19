@@ -29,7 +29,11 @@ function world() {
 test("the manifest parses, lists one project edit, and every venture path round-trips", () => {
 	assert.equal(m.provider, "gitlab");
 	// PR-12e: projects.update, whose only body is the pipeline variables setting (check() below).
-	assert.deepEqual(Object.entries(m.operations).filter(([, op]) => op.method === "PUT").map(([name]) => name), ["projects.update"]);
+	// L56: the other PUT updates a license input in place.
+	assert.deepEqual(Object.entries(m.operations).filter(([, op]) => op.method === "PUT").map(([name, op]) => [name, op.path]), [
+		["variables.update", "/api/v4/projects/{project}/variables/{key}"],
+		["projects.update", "/api/v4/projects/{project}"],
+	]);
 	const b = newId("business");
 	assert.equal(businessOf(projectPath(b)), b);
 	assert.equal(businessOf("ventures/42"), null);
@@ -167,6 +171,40 @@ test("a runner is a project runner locked to its project, and no route moves it 
 	for (const body of [{ ...base.body, runner_type: "instance_type" }, { ...base.body, runner_type: "group_type" }, { ...base.body, locked: false }, { ...base.body, maintenance_note: "x" }]) await assert.rejects(send({ ...base, body }), Disallowed);
 	assert.throws(() => requestFor(m, { operation: "runners.enable", params: { project: projectPath(b) }, query: {}, body: { runner_id: 1 }, key: null }, AUTOMATION), Disallowed);
 	assert.equal(gl.runners.length, 1);
+});
+
+test("L56: a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	const made = (await send(calls.projectRunner(p.id, "runner-b"))) as { id: number };
+	assert.deepEqual(((await send(calls.projectRunners(b))) as { id: number; description: string; runner_type: string }[]).map((r) => [r.id, r.description, r.runner_type]), [[made.id, "runner-b", "project_type"]]);
+	for (const action of [null, { kind: "gitlab.sandbox_token", business: b } as unknown as Action]) await assert.rejects(send(calls.deleteRunner(made.id), action), /deleted only by its business's gitlab.create_project/);
+	assert.equal(gl.runners.length, 1);
+	const create = { kind: "gitlab.create_project", business: b } as unknown as Action;
+	await send(calls.deleteRunner(made.id), create);
+	assert.equal(gl.runners.length, 0);
+	await assert.rejects(send(calls.deleteRunner(made.id), create), /404/);
+});
+
+test("L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	await send(calls.createProject(b, gl.group.id));
+	const variables = () => gl.projects.get([...gl.projects.keys()][0]!)?.variables;
+	const at = (key: string, method: "PUT" | "DELETE", body: Record<string, unknown> | null): Call => ({ operation: method === "PUT" ? "variables.update" : "variables.delete", params: { project: projectPath(b), key }, query: {}, body, key: null });
+	await send({ operation: "variables.create", params: { project: projectPath(b) }, query: {}, body: { key: "OFFICE_LICENSE_EXCEPTIONS", value: "[]", protected: false, masked: false }, key: null });
+	await send(at("OFFICE_LICENSE_EXCEPTIONS", "PUT", { value: '["left-pad@1.3.0"]', protected: false, masked: false }));
+	assert.equal(variables()?.get("OFFICE_LICENSE_EXCEPTIONS"), '["left-pad@1.3.0"]');
+	assert.equal(m.operations["variables.update"]?.method, "PUT");
+	assert.equal(m.operations["variables.delete"], undefined, "the manifest lists no variable delete");
+	const r = (method: "PUT" | "DELETE", key: string, body: Record<string, unknown> | null) => requestFor({ ...m, operations: { ...m.operations, "variables.delete": { effect: "write", method: "DELETE", host: "gitlab.office.internal", path: "/api/v4/projects/{project}/variables/{key}", query: {} } } }, at(key, method, body), AUTOMATION);
+	assert.throws(() => adapter.check?.(r("DELETE", "OFFICE_LICENSE_EXCEPTIONS", null), null), /never deletes a CI variable/);
+	for (const extra of [{ environment_scope: "review/*" }, { variable_type: "file" }, { key: "OFFICE_LICENSES_ALLOWED" }])
+		assert.throws(() => adapter.check?.(r("PUT", "OFFICE_LICENSE_EXCEPTIONS", { value: "[]", ...extra }), null), Disallowed, JSON.stringify(extra));
+	assert.throws(() => adapter.check?.(r("PUT", "STRIPE_SECRET_KEY", { value: "sk" }), null), Disallowed);
+	assert.throws(() => adapter.check?.(r("PUT", "OFFICE_LICENSE_EXCEPTIONS", { value: 1 }), null), Disallowed);
+	await assert.rejects(gl.send(requestFor(m, at("OFFICE_LICENSES_ALLOWED", "PUT", { value: "MIT" }), AUTOMATION)), /404/, "the fake updates only a variable that exists");
 });
 
 test("the adapter sends no action's write: no action kind maps to GitLab yet", () => {
