@@ -80,6 +80,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: a close step passes on record_missing", "venture.ts", "if (m.ok) return [`moved ${m.from} -> ${m.to}`];", 'if (m.ok || m.reason === "record_missing") return ["closed"];', "venture.test.ts"],
 	["venture: the S1 is filed before the night's last sale", "venture.ts", 'step(10.5, "operational miss', 'step(8.5, "operational miss', "venture.test.ts"],
 	["venture: no daily evaluation runs between the S1 and the turnaround", "venture.ts", 'step(10.5, "operational miss', 'step(11.5, "operational miss', "venture.test.ts"],
+	["venture: the launch's refusal names every area untested", "venture.ts", "const untested = LAUNCH_AREAS.filter((a) => !tested.includes(a));", "const untested = LAUNCH_AREAS;", "venture.test.ts"],
+	["venture: the launch passes over a refusal it does not name", "venture.ts", 'if (reason !== "launch_untested") throw new Error(`the launch was refused ${reason}`);', 'if (reason !== "launch_untested") throw new Error(LAUNCH_TESTS);', "venture.test.ts"],
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
 	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
 	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])", "JSON.stringify(script(x as Request, { now, entity }))", "venture.test.ts"],

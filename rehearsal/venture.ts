@@ -38,6 +38,7 @@ import { infra } from "../packages/control/infra/infra.ts";
 import { importStatement } from "../packages/control/ledger/ledger.ts";
 import { library } from "../packages/control/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
+import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import type { VendorKey } from "../packages/core/treasury/keys.ts";
 import { PILOT_APP, PILOT_PITCH } from "./agents/launch.ts";
 import { PILOT_IMAGES } from "./agents/scripts.ts";
@@ -61,7 +62,15 @@ export { PILOT_PITCH };
 
 // The close stops here until the owner names a record for each of these (closeSources answers null for them).
 export const OWNER_RECORDS = "close records wait for owner decisions (launch tests, campaigns, notice receipts, unrelated paying customers)";
-export const LAUNCH_RECORD = "the launch waits for an owner decision on the launch-test record (closeSources' launchUntested answers null)";
+// The launch's refusal (spec 10's launch tests). Its paid order is the day-1.75 test-mode sale, so it waits only on the
+// areas with no launch test on file, each of which the GM's gm.launch_tests session records from that area's event on
+// the log. Any other refusal is a defect on the launch's path.
+export const LAUNCH_TESTS = "an area is on file once the GM's gm.launch_tests session names its event on the log";
+export function launchRefused(reason: string, tested: readonly string[]): never {
+	if (reason !== "launch_untested") throw new Error(`the launch was refused ${reason}`);
+	const untested = LAUNCH_AREAS.filter((a) => !tested.includes(a));
+	throw new Error(`the launch was refused launch_untested: ${untested.join(", ")} untested, ${tested.length ? `${tested.join(", ")} on file` : "none on file"}; ${LAUNCH_TESTS}`);
+}
 
 export const LOGGED_SQL = `select chain || ':' || seq || ' ' || id as ev from event
 	where entity = $1 and type = $2 and at >= $3::timestamptz and (select bool_and(strpos(payload::text, r) > 0) from unnest($4::text[]) r) order by chain, seq`;
@@ -362,7 +371,13 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const CHANGE_DAY = APP_DAY;
 	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
-	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId } = {};
+	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string } = {};
+	// The paid order's day (L32): the GM reports the Stripe step once the app is up, and a test-mode customer pays on the
+	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, so the ledger's
+	// record is judged an hour after it.
+	const SALE_DAY = 1.75;
+	const POSTED_DAY = 2 + 1 / 24;
+	const SALE = "pilot: a test-mode customer signs up and pays at the venture's hosted checkout on its own stripe connector, and Stripe's webhook stores the sale";
 	const releaseTasks = async (b: BusinessId) =>
 		(await w.q("select y.name, t.state, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where t.business = $1 and y.name in ('qa.release_check', 'developer.release', 'gm.release_approval') group by 1, 2 order by 1, 2", [b])).map((r) => `${String(r.name)} ${String(r.state)} with ${String(r.runs)} run(s)`);
 	// Incubate: control's tick opens gm.launch_plan for the incubating venture's GM, and the runner's session on it turns
@@ -587,13 +602,60 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [`events ${order.join(" < ")}`, `1 claimed capability for ${request}`, `${P.app} serves ${live}`, `preview_check ${String(passed[0]!.id)} passed`, `control's log names the dispatch ${lines} times`, ...(await log("release.deployed", revision, 1.5 * DAY, "the executor recorded no release"))];
 	});
 
-	// Pilot: the GM's launch, verified by the venture's director. Its launch-test record is one the owner has to name.
+	// The Stripe step (spec 03's connector lifecycle): the GM reports the launch plan's `stripe` configure step, the
+	// venture's setup inside the company's Stripe account, which writes the venture's stripe connector `approved` in the
+	// step's transaction. The operator then makes the connector's restricted key and its webhook endpoint at Stripe and
+	// puts both secrets in the vault under the connector's scope (spec 07), which mains/executor.ts acts out at the fake.
+	step(SALE_DAY, "pilot: the GM reports the launch plan's Stripe step, which writes the venture's stripe connector approved, and the operator puts the connector's keys in the vault", async () => {
+		const b = need(pilot, "pilot venture");
+		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'stripe' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no Stripe step in a launch plan of ${b}`);
+		await one(plans.configured({ plan: s.plan as ProvisioningPlanId, step: "stripe", by: s.owner_role as RoleId, at: w.now() }), "the GM's report of the Stripe step");
+		const done = await log("provisioning.step_done", [`"plan": "${String(s.plan)}"`, '"step": "stripe"'], SALE_DAY * DAY, "the GM's report made no Stripe step done");
+		const approved = await log("connector.transitioned", ['"provider": "stripe"', `"evidence": "${done[0]!.split(" ").pop()!}"`], SALE_DAY * DAY, "the Stripe step's completion wrote no stripe connector");
+		const connector = String((await w.q("select id from connector where business = $1 and provider = 'stripe' and state = 'approved'", [b]))[0]?.id ?? "");
+		if (!connector) throw new Error(`no approved stripe connector of ${b}`);
+		deploy.stripe = String(await w.executor("stripeAccount", { connector }));
+		return [...done, ...approved, `the operator's restricted key and webhook secret for ${connector} in the vault`];
+	});
+	// The paid order (L32): a test-mode customer signs up at the venture's form, then pays at the hosted checkout the
+	// executor opened through its `call` on the venture's own stripe connector, for the offer the day-1 gate registered.
+	// Stripe's signed webhook reaches the executor's /stripe/<connector>, which serves it while the venture incubates
+	// (spec 08), and the executor stores the sale under the connector's business.
+	step(SALE_DAY, SALE, async () => {
+		const b = need(pilot, "pilot venture");
+		const connector = need(deploy.stripe ?? null, "the venture's stripe connector");
+		const email = "first-buyer@customers.example.com";
+		const form = String(await w.executor("signup", { business: b, email }));
+		if (!form.startsWith("200 ")) throw new Error(`the venture's signup form answered ${form}`);
+		const contact = await log("contact.recorded", b, SALE_DAY * DAY, "the signup recorded no customer");
+		const customer = String((await w.q("select payload ->> 'customer' as customer from event where business = $1 and type = 'contact.recorded' order by chain, seq limit 1", [b]))[0]!.customer);
+		const offer = (await w.q("select digest, name, price_cents from offer where business = $1 order by registered_at desc limit 1", [b]))[0];
+		if (!offer) throw new Error(`no offer of ${b} is registered, which the day-1 gate's pass registers`);
+		const order = `ord_pilot_${String(b).slice(-10).toLowerCase()}`;
+		const charge = String(await w.executor("pay", { connector, order, offer: offer.digest, customer, email, name: offer.name, amount_cents: Number(offer.price_cents) }));
+		const sale = await w.q("select id from processor_event where connector = $1 and business = $2 and type = 'charge.succeeded' and charge = $3", [connector, b, charge]);
+		if (!sale.length) throw new Error(`the executor stored no charge.succeeded of ${charge} at ${connector} for ${b}`);
+		deploy.sale = charge;
+		return [...contact, `checkout/${order} at ${connector}`, `charge ${charge} stored as processor_event ${String(sale[0]!.id)}`];
+	});
+	// The ledger's record: reconcile.daily posts each stored processor event (spec 05), so the sale's journal.posted names
+	// its connector and event, which is the checkout area's evidence (packages/control/tools/launch.ts EVIDENCE).
+	step(POSTED_DAY, "pilot: the daily reconcile posts the venture's test-mode sale to the ledger", async () => {
+		const b = need(pilot, "pilot venture");
+		const charge = need(deploy.sale ?? null, "the test-mode sale");
+		const rows = await w.q(`${EVIDENCE.checkout("$1", "$2")} and p.charge = $3`, [w.entity, b, charge]);
+		if (!rows.length) throw new Error(`reconcile.daily posted no journal.posted of ${charge} at the venture's own connector`);
+		return rows.map((r) => `journal.posted ${String(r.id)} of ${charge}`);
+	});
+
+	// Pilot: the GM's launch, verified by the venture's director, on the day-1.75 paid order and the launch tests on file.
 	step(2, LAUNCH, async () => {
 		const b = need(pilot, "pilot venture");
 		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
 		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
-		if (r.reason === "no_paid_order") throw new Error("the launch was refused no_paid_order: a paid order is a charge at the pilot's own Stripe connector, and the night scripts no test-mode customer's order there before launch (L32: rows 2 and 2.25 wait on it)");
-		throw new Error(r.reason === "record_missing" ? LAUNCH_RECORD : `the launch was refused ${r.reason}`);
+		if (r.reason === "no_paid_order") throw new Error(`the launch was refused no_paid_order: ${after(SALE)}`);
+		launchRefused(r.reason, (await w.q("select area from launch_test where business = $1 order by area", [b])).map((t) => String(t.area)));
 	});
 
 	// Pilot: control's hourly synthetic checks of the released site (spec 14's cycle table), each a synthetic.checked event

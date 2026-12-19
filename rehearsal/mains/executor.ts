@@ -10,6 +10,7 @@
 // dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
 // stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
 // app's live revision.
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
@@ -32,7 +33,7 @@ import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
 import { runnerJob } from "../../packages/executor/infra/runners.ts";
 import { type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
-import { fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
+import { type FileEntry, fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
 import { executorClock, offsetClock } from "../clock.ts";
 import { fakeFetch, withControl } from "../fetch.ts";
 import { DISPUTE_DAYS } from "../policy.ts";
@@ -48,8 +49,21 @@ const GRAPH_TOKEN = "graph-token-rehearsal";
 const SCAN_TOKEN = "graph-scan-token-rehearsal";
 // The fake Stripe signs its webhooks with the endpoint secret the vault holds for the connector, as Stripe signs with
 // the secret the operator copied into the vault, and sends each to the executor's public host (STRIPE_PATH).
-const HOOKS = (JSON.parse(readFileSync(need("VAULT"), "utf8")) as { connector: string; ref: string; secret: string }[]).find((x) => x.ref === "stripe-webhook-secret");
+const VAULTED = JSON.parse(readFileSync(need("VAULT"), "utf8")) as FileEntry[];
+const HOOKS = VAULTED.find((x) => x.ref === "stripe-webhook-secret");
 const stripe = new FakeStripe(HOOKS?.secret ?? "webhook-secret-rehearsal", c.nowMs);
+// A venture's own stripe connector, which its launch plan's Stripe step writes, has an account of its own at the fake,
+// with its own restricted key and webhook secret, since the processor's code reads one account per connector: receive.ts
+// stores each delivery under its connector's business, and the backfill and the effects read the whole account. Its
+// calls reach it by their key. After a restart the accounts come back from the vault, without their charges.
+const accounts = new Map<string, FakeStripe>();
+const ventureStripe = new Map<string, FakeStripe>();
+const openAccount = (connector: string, key: string, account: FakeStripe) => (accounts.set(key, account), ventureStripe.set(connector, account), account);
+for (const k of VAULTED.filter((x) => x.ref === "stripe-restricted-key" && x.connector !== HOOKS?.connector)) {
+	const hook = VAULTED.find((x) => x.connector === k.connector && x.ref === "stripe-webhook-secret");
+	if (hook) openAccount(k.connector, k.secret, new FakeStripe(hook.secret, c.nowMs));
+}
+const stripeHost: Transport = { send: (r: Request) => (accounts.get(r.credential) ?? stripe).send(r) };
 const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
 // Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
 // the tenant's directory.
@@ -133,7 +147,7 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
+		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
@@ -159,14 +173,15 @@ try {
 	// The executor's internal port, with the internal key its vault holds, as control's ports reach it: a developer's
 	// change asks it for a sandbox token, as control's /runner/mint does for a sandboxed task (L30).
 	const internal = executorPorts(x.internal, async () => (await fileVault(env.VAULT, env.OFFICE_ENV)(PROCESS_SCOPE, INTERNAL_KEY)).secret, fetch);
+	// The operating venture's live connector, at the night's first account: a venture's own account is not it.
 	const stripeConnector = async (): Promise<ConnectorId> => {
-		const id = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' order by c.id limit 1", [env.ENTITY])).rows[0]?.id;
+		const id = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' and c.id <> all($2) order by c.id limit 1", [env.ENTITY, [...ventureStripe.keys()]])).rows[0]?.id;
 		if (!id) throw new Error("no live Stripe connector");
 		return id;
 	};
 	// Stripe sends each event's signed webhook to the connector's endpoint on the executor's public host.
-	const signed = async <D extends { header: string; body: string }>(d: D): Promise<D> => {
-		const r = await fetch(`${x.url}${STRIPE_PATH}/${await stripeConnector()}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
+	const signed = async <D extends { header: string; body: string }>(d: D, connector?: ConnectorId): Promise<D> => {
+		const r = await fetch(`${x.url}${STRIPE_PATH}/${connector ?? (await stripeConnector())}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
 		if (r.status !== 200) throw new Error(`the executor's host answered ${r.status} to Stripe's webhook: ${await r.text()}`);
 		return d;
 	};
@@ -176,6 +191,17 @@ try {
 		// reconcile explains the sale. With a null order a person charges a card in Stripe's dashboard, with no checkout.
 		pay: async (a) => {
 			const amount = Number(a.amount_cents);
+			// A venture's test-mode customer pays at the checkout opened through the executor's `call` on that venture's own
+			// connector, for the offer the gate registered, at the venture's own account (L32).
+			if (typeof a.connector === "string") {
+				const connector = a.connector as ConnectorId;
+				const account = ventureStripe.get(connector);
+				if (!account) throw new Error(`the operator set up no Stripe account for ${connector}`);
+				const [order, offer] = [String(a.order), String(a.offer)];
+				const customer = typeof a.customer === "string" ? (a.customer as CustomerId) : null;
+				await openCheckout(x.receiver(connector), { order, offer, customer, name: String(a.name), amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
+				return (await signed(account.pay(amount, "US", order, { offer, ...(customer ? { customer } : {}), ...(typeof a.email === "string" ? { email: a.email } : {}) }), connector)).charge;
+			}
 			if (a.order === null) return (await signed(stripe.pay(amount, "US", null))).charge;
 			const order = String(a.order);
 			// A known customer's checkout names them, and Stripe carries the session's metadata onto the charge.
@@ -184,6 +210,20 @@ try {
 			return (await signed(stripe.pay(amount, "US", order, customer ? { customer } : {}))).charge;
 		},
 		dispute: async (a) => (await signed(stripe.dispute(String(a.charge), Number(a.amount_cents)))).body,
+		// The operator's setup of a venture's stripe connector once its launch plan's Stripe step wrote it: a restricted key
+		// and a webhook endpoint at the executor's STRIPE_PATH/<connector>, whose signing secret goes into the vault with the
+		// key, each under the connector's scope (spec 07). The executor reads the vault file at each load. Answers the
+		// connector, never a secret.
+		stripeAccount: async (a) => {
+			const connector = String(a.connector);
+			if (ventureStripe.has(connector)) return connector;
+			const key = `rk_test_${randomBytes(12).toString("hex")}`;
+			const account = openAccount(connector, key, new FakeStripe(`whsec_${randomBytes(16).toString("hex")}`, c.nowMs));
+			const entry = (ref: string, secret: string): FileEntry => ({ connector, ref, environment: env.OFFICE_ENV, secret });
+			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
+			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("stripe-restricted-key", key), entry("stripe-webhook-secret", account.secret)]), { mode: 0o600 });
+			return connector;
+		},
 		// A visitor signs up on a venture's form, which posts to the executor's public host (A1), as a browser would.
 		signup: async (a) => {
 			const r = await fetch(`${x.url}${SIGNUP_PATH}/${String(a.business)}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: String(a.email) }).toString() });
