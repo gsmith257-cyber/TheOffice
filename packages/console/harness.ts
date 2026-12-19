@@ -134,7 +134,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		now,
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
-		results: { registry },
+		results: { registry, accept: (x) => tasks.acceptByPerson(x) },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 

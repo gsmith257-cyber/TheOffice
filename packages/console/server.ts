@@ -27,7 +27,7 @@ import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
 import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts";
 import type { Reads } from "./read.ts";
-import { type ResultsPort, resultsPage } from "./results.ts";
+import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
@@ -215,7 +215,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/audit":
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/results":
-					return show("Results to accept", resultsPage(cfg.results ? await cfg.reads.results(cfg.results.registry) : null));
+					return show("Results to accept", resultsPage(cfg.results ? await cfg.reads.results(cfg.results.registry) : null, session.csrf));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -257,6 +257,23 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const run = f.get("run") ?? "";
 				const r = await cfg.transcripts.read(by, run, f.get("reason") ?? "");
 				return r.ok ? show("Transcript", transcriptPage(run, r.text)) : back("/audit", r, "");
+			}
+			case "/results/judge": {
+				// The owner decides exactly the result the page showed: the row must still wait, on the run it names, in this
+				// entity. control's acceptByPerson then records it with the owner's session.
+				if (!cfg.results) return send(404, "text/plain", "not found");
+				const refused = (reason: string) => {
+					session.notice = { kind: "refused", text: REFUSED[reason] ?? refusedText(reason) };
+					return redirect("/results");
+				};
+				const accepted = f.get("outcome") === "accepted";
+				const reason = accepted ? null : (f.get("reason") ?? "").trim();
+				if (reason !== null && (reason.length < 1 || reason.length > REASON_MAX)) return refused("reason_required");
+				const row = (await cfg.reads.results(cfg.results.registry)).find((x) => x.task === f.get("task") && x.run === f.get("run"));
+				if (!row) return refused("not_waiting");
+				const r = await cfg.results.accept({ task: row.task, by: cfg.owner, accepted, reason, session: by });
+				if (!r.ok) return refused(r.reason);
+				return back("/results", r, `${accepted ? "Accepted" : "Rejected"} the ${row.taskType} result for ${row.businessName ?? "the entity"}.${accepted ? "" : " Its task stays open for a redo."}`);
 			}
 			case "/signout":
 				sessions.delete(sid);

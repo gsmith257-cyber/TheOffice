@@ -13,6 +13,7 @@ import { validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
+import type { OwnerSession } from "../authority/authority.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
@@ -570,8 +571,9 @@ export function taskControl(cfg: {
 
 	// A person's acceptance of a task (G-34): for a task type whose file says a person accepts it, and for a task of a
 	// type outside the registry, which the owner accepts. It names no run and moves no ladder. The person is never the
-	// task's owner role, and belongs to the entity or to the task's business.
-	async function acceptByPerson(x: { task: string; by: string; accepted: boolean; reason: string | null }): Promise<{ ok: true } | Refusal> {
+	// task's owner role, and belongs to the entity or to the task's business. The owner's console session, when the owner
+	// decides in the console, goes on task.judged as on every console command's event (docs/spec/17-audit-and-transcripts.md).
+	async function acceptByPerson(x: { task: string; by: string; accepted: boolean; reason: string | null; session?: OwnerSession }): Promise<{ ok: true } | Refusal> {
 		const r = (
 			await pool.query(
 				`select t.owner_role, t.business, t.input, tt.name, ${ENTITY} as entity, exists (select from adhoc_work w where w.task = t.id) as adhoc
@@ -593,7 +595,7 @@ export function taskControl(cfg: {
 		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
-			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });
+			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}), ...(x.session ? { session: x.session } : {}) });
 			if (x.accepted) await cfg.onAccept?.[r.name]?.(c, { task: x.task as TaskId, task_type: r.name, input: r.input, run: null });
 			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
 			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));

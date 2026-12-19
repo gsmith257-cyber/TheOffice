@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../core/ids.ts";
 import { after, before, test } from "../db/db-test.ts";
-import { client, type Harness, harness } from "./harness.ts";
+import { client, type Harness, harness, OWNER } from "./harness.ts";
 
 let w: Harness;
 before(async () => {
@@ -75,4 +75,68 @@ test("the Results page lists each result that waits on the owner, oldest first, 
 	assert.match(page.html, /Withheld: note, no declared data class/);
 	assert.ok(page.html.includes("Quiet Hours Audio") && page.html.includes("Ledgerline Templates"));
 	assert.ok(manual);
+});
+
+test("the owner accepts a result in the console: control records a person's acceptance by the owner with the owner's session on task.judged and runs the type's acceptance, here Compliance's contact-change task; a rejection files its reason and leaves the task open; a second post, a post without the CSRF token or signed in, another entity's task and a rejection with no reason change nothing", async () => {
+	const biz = w.businesses[0] as BusinessId;
+	const [mail, stripe, compliance, customer] = [newId("connector"), newId("connector"), newId("role"), newId("customer")];
+	await w.s.admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'm365-mail', 'live'), ($2, $3, 'stripe', 'live')", [mail, stripe, biz]);
+	await w.s.admin.query("insert into role values ($1, null, 'compliance')", [compliance]);
+	await w.s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_R6a', $2, $3, 'charge.succeeded', 'ch_R6a', 2900, 'ord-R6-1', '2026-12-01T10:00:00Z', $4)", [stripe, w.entity, biz, customer]);
+	const lead = "AAMk-R6-change";
+	const change = await ran({ business: biz, role: w.role.gm, body: handled(lead, { contact_change: { order: "ord-R6-1" } }) });
+	await w.s.admin.query(
+		`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at, task)
+		values ($1, $2, 'support@venture.example.com', 'inbox', $3, $4, 'new@customers.example.com', '{}', 'New address', 'Please use this address.', $5, now(), $6)`,
+		[mail, biz, lead, `<${lead}@mail.example>`, sha("Please use this address."), change.task],
+	);
+	const redo = await ran({ business: biz, role: w.role.gm, body: handled("AAMk-R6-redo") });
+	const elsewhere = (await w.s.admin.query("select t.id as task, a.id as run from task t join agent_run a on a.task = t.id join business b on b.id = t.business where b.name = 'Elsewhere Co'")).rows[0];
+	assert.ok(elsewhere, "the first test's other entity's task");
+	const state = async () => ({
+		acceptances: Number((await w.s.admin.query("select count(*) from task_acceptance")).rows[0].count),
+		judged: Number((await w.s.admin.query("select count(*) from event where type = 'task.judged'")).rows[0].count),
+		compliance: (await w.s.admin.query("select t.input from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change'")).rows.map((r) => r.input),
+	});
+	const banner = (html: string) => /<p class="banner (?:done|refused)" role="status">([^<]*)<\/p>/.exec(html)?.[1];
+	const c = client(w.base);
+	await c.signIn();
+	const before = await state();
+
+	// Changes nothing: signed out, no CSRF token, a rejection with no reason, another entity's task.
+	assert.equal((await client(w.base).post("/results/judge", { task: change.task, run: change.run, outcome: "accepted" })).status, 401);
+	c.forgetCsrf();
+	assert.equal((await c.post("/results/judge", { task: change.task, run: change.run, outcome: "accepted" })).status, 403);
+	await c.signIn();
+	assert.match(banner((await c.post("/results/judge", { task: redo.task, run: redo.run, outcome: "rejected", reason: "   " })).html) ?? "", /A rejection needs a reason of 1 to 500 characters/);
+	assert.match(banner((await c.post("/results/judge", { task: elsewhere.task, run: elsewhere.run, outcome: "accepted" })).html) ?? "", /no longer waits on you/);
+	assert.deepEqual(await state(), before);
+
+	// Accept: one person's acceptance by the owner, the owner's session on task.judged, and Compliance's task opened.
+	const accepted = await c.post("/results/judge", { task: change.task, run: change.run, outcome: "accepted" });
+	assert.equal(banner(accepted.html), "Accepted the mail.inbound result for Ledgerline Templates.");
+	assert.ok(!accepted.html.includes(`data-task="${change.task}"`), "the accepted result waits no more");
+	const row = (await w.s.admin.query("select via, accepted, reviewer, run from task_acceptance where task = $1", [change.task])).rows;
+	assert.deepEqual(row, [{ via: "person", accepted: true, reviewer: w.role.owner, run: null }]);
+	const judged = (await w.s.admin.query("select payload from event where type = 'task.judged' and payload ->> 'task' = $1", [change.task])).rows.map((r) => r.payload);
+	assert.equal(judged.length, 1);
+	assert.equal(judged[0].by, w.role.owner);
+	assert.equal(judged[0].session.oid, OWNER.oid);
+	assert.match(judged[0].session.id, /^[A-Za-z0-9_-]{22}$/);
+	assert.ok(Date.parse(judged[0].session.signed_in_at) <= Date.now());
+	assert.deepEqual((await state()).compliance, [...before.compliance, { customer, lead }]);
+
+	// The same post again is refused and changes nothing.
+	const once = await state();
+	assert.match(banner((await c.post("/results/judge", { task: change.task, run: change.run, outcome: "accepted" })).html) ?? "", /no longer waits on you/);
+	assert.deepEqual(await state(), once);
+
+	// Reject: the reason is filed as an improvement signal and the task stays open for a redo.
+	const rejected = await c.post("/results/judge", { task: redo.task, run: redo.run, outcome: "rejected", reason: "It promised a refund <today>." });
+	assert.equal(banner(rejected.html), "Rejected the mail.inbound result for Ledgerline Templates. Its task stays open for a redo.");
+	assert.deepEqual((await w.s.admin.query("select via, accepted, reason, reviewer from task_acceptance where task = $1", [redo.task])).rows, [{ via: "person", accepted: false, reason: "It promised a refund <today>.", reviewer: w.role.owner }]);
+	assert.equal((await w.s.admin.query("select state from task where id = $1", [redo.task])).rows[0].state, "open");
+	assert.equal(Number((await w.s.admin.query("select count(*) from improvement_signal where ref = $1", [redo.task])).rows[0].count), 1);
+	const reason = (await w.s.admin.query("select payload from event where type = 'task.judged' and payload ->> 'task' = $1", [redo.task])).rows[0].payload;
+	assert.deepEqual([reason.accepted, reason.reason, reason.session.oid], [false, "It promised a refund <today>.", OWNER.oid]);
 });

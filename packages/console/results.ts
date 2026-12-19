@@ -10,6 +10,7 @@ import type { Registry } from "../core/tasks/registry.ts";
 import type { Schema } from "../core/tasks/schema.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { TASK_ENTITY } from "../control/briefings/load.ts";
+import type { OwnerSession } from "../control/authority/authority.ts";
 import { type Html, h, when } from "./page.ts";
 
 // The classes spec 04's data-flow table lets the owner read: public data, a business's internal data, whose supervisors
@@ -17,8 +18,30 @@ import { type Html, h, when } from "./page.ts";
 // with no declared class fails closed.
 export const SHOWN: ReadonlySet<DataClass> = new Set(["public", "business_internal", "owner_private"]);
 
-// The console's port to the results: the registry control loaded.
-export type ResultsPort = { registry: Registry };
+// The console's port to the results: the registry control loaded, and control's acceptByPerson, which records the
+// owner's acceptance or rejection with the owner's session on its task.judged event.
+export type ResultsPort = {
+	registry: Registry;
+	accept(x: { task: string; by: string; accepted: boolean; reason: string | null; session: OwnerSession }): Promise<{ ok: true } | { ok: false; reason: string }>;
+};
+// A rejection's reason, as acceptByPerson stores it on task.judged.
+export const REASON_MAX = 500;
+
+// Each refusal in the owner's words. not_waiting and reason_required are the console's own; the rest are control's.
+const LIBRARY = "its run's library search record does not hold, so the library may already hold this work (G-81)";
+export const REFUSED: Readonly<Record<string, string>> = {
+	not_waiting: "That result no longer waits on you: it was accepted or rejected already, a newer run replaced it, or its task is not this entity's.",
+	reason_required: `A rejection needs a reason of 1 to ${REASON_MAX} characters, which the redo starts from.`,
+	self_review: "Control refused: you own this task, so you may not accept its result.",
+	wrong_person: "Control refused: another person accepts this task type's results.",
+	not_person_accepted: "Control refused: a check or a reviewer accepts this task type's results, not a person.",
+	unknown_task: "Control refused: no such task.",
+	no_entity: "Control refused: the task has no business and no record of the entity that opened it.",
+	unknown_reviewer: "Control refused: your role is not on file.",
+	...Object.fromEntries(
+		["missing_search", "search_not_logged", "search_other_run", "search_other_kind", "search_after_result", "stale_search", "query_mismatch", "not_in_search", "not_reusable", "unknown_item", "decision_not_considered", "hits_not_considered", "new_without_reason"].map((r) => [r, `Control refused: ${LIBRARY}: ${r.replaceAll("_", " ")}.`]),
+	),
+};
 
 // One leaf of a result: its path, its declared class, and its text when that class is shown, else null.
 export type Field = { path: string; dataClass: DataClass | null; value: string | null };
@@ -108,17 +131,25 @@ const CLASS: Record<DataClass, string> = {
 // A field's path as the owner reads it: contact_change.order is "contact change, order"; requests 2 is the second.
 const label = (path: string) => path.replaceAll("_", " ").replaceAll(".", ", ");
 
-function result(w: Waiting): Html {
+// Accept, or Reject with a reason, for exactly the run whose result the row shows.
+function decide(w: Waiting, csrf: string): Html {
+	const what = `${w.taskType} for ${w.businessName ?? "the entity"}`;
+	const ids = h`<input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="task" value="${w.task}"><input type="hidden" name="run" value="${w.run}">`;
+	return h`<div class="decide"><form method="post" action="/results/judge" class="inline">${ids}<button name="outcome" value="accepted" class="primary" aria-label="${`Accept ${what}`}">Accept</button></form>
+<details class="reject"><summary>Reject</summary><form method="post" action="/results/judge" class="reason">${ids}<label>Why it falls short<textarea name="reason" rows="3" required maxlength="${REASON_MAX}" placeholder="what the redo must fix"></textarea></label><button name="outcome" value="rejected" class="danger" aria-label="${`Reject ${what}`}">Reject with this reason</button></form></details></div>`;
+}
+
+function result(w: Waiting, csrf: string): Html {
 	const shown = w.fields.filter((f) => f.value !== null);
 	const withheld = w.fields.filter((f) => f.value === null);
 	return h`<li class="result" data-task="${w.task}"><div class="head"><span class="kind">${w.taskType}</span><span class="sub">${w.businessName ?? "Entity-wide"} · recorded ${when(w.recordedAt)}</span></div>
 ${shown.length ? h`<dl class="item">${shown.map((f) => h`<div><dt>${label(f.path)}</dt><dd>${f.value}</dd></div>`)}</dl>` : ""}
 ${withheld.length ? h`<p class="withheld">Withheld: ${withheld.map((f, i) => h`${i ? "; " : ""}${label(f.path)}, ${f.dataClass ? CLASS[f.dataClass] : "no declared data class"}`)}. The spec does not yet let the console show this class to the owner.</p>` : ""}
-<p class="next">${w.next}</p></li>`;
+<p class="next">${w.next}</p>${decide(w, csrf)}</li>`;
 }
 
-export function resultsPage(rows: readonly Waiting[] | null): Html {
+export function resultsPage(rows: readonly Waiting[] | null, csrf: string): Html {
 	if (!rows) return h`<p class="empty">This console is not wired to the task-type registry, so it cannot list the results you accept.</p>`;
 	return h`<p class="meta">Results only you accept: a task type whose file names the owner, and work of a type outside the registry. Oldest first. Each shows its fields, those of a class the console may show you, and what accepting runs.</p>
-${rows.length ? h`<ol class="results">${rows.map(result)}</ol>` : h`<p class="empty">Nothing waits on your acceptance. A result lands here when the run of a task you accept finishes with it.</p>`}`;
+${rows.length ? h`<ol class="results">${rows.map((w) => result(w, csrf))}</ol>` : h`<p class="empty">Nothing waits on your acceptance. A result lands here when the run of a task you accept finishes with it.</p>`}`;
 }
