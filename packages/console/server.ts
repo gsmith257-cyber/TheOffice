@@ -271,7 +271,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				if (reason !== null && (reason.length < 1 || reason.length > REASON_MAX)) return refused("reason_required");
 				const row = (await cfg.reads.results(cfg.results.registry)).find((x) => x.task === f.get("task") && x.run === f.get("run"));
 				if (!row) return refused("not_waiting");
-				const r = await cfg.results.accept({ task: row.task, by: cfg.owner, accepted, reason, session: by });
+				const r = await cfg.results.accept({ task: row.task, run: row.run, by: cfg.owner, accepted, reason, session: by });
 				if (!r.ok) return refused(r.reason);
 				return back("/results", r, `${accepted ? "Accepted" : "Rejected"} the ${row.taskType} result for ${row.businessName ?? "the entity"}.${accepted ? "" : " Its task stays open for a redo."}`);
 			}

@@ -581,7 +581,10 @@ export function taskControl(cfg: {
 	// type outside the registry, which the owner accepts. It names no run and moves no ladder. The person is never the
 	// task's owner role, and belongs to the entity or to the task's business. The owner's console session, when the owner
 	// decides in the console, goes on task.judged as on every console command's event (docs/spec/17-audit-and-transcripts.md).
-	async function acceptByPerson(x: { task: string; by: string; accepted: boolean; reason: string | null; session?: OwnerSession }): Promise<{ ok: true } | Refusal> {
+	// `run` names the run whose result the person judged, as the console's form does; without it, the task's newest
+	// result is judged. The task row is locked for the decision, so of two decisions on one result the second is refused
+	// `already_judged`, and a decision on a result a newer run replaced is refused `stale_result`.
+	async function acceptByPerson(x: { task: string; run?: string; by: string; accepted: boolean; reason: string | null; session?: OwnerSession }): Promise<{ ok: true } | Refusal> {
 		const r = (
 			await pool.query(
 				`select t.owner_role, t.business, t.input, tt.name, ${ENTITY} as entity, exists (select from adhoc_work w where w.task = t.id) as adhoc
@@ -594,14 +597,34 @@ export function taskControl(cfg: {
 		if (r.adhoc || (t && t.acceptance.kind !== "person")) return refuse("not_person_accepted", `a person does not accept ${r.name} results`);
 		if (!r.entity) return refuse("no_entity", `task ${x.task} has no business and no task.created event`);
 		const person = t && t.acceptance.kind === "person" ? t.acceptance.role : "owner";
-		const by = (await pool.query("select name, business from role where id = $1", [x.by])).rows[0];
+		const by = (await pool.query("select r.name, r.business, b.entity from role r left join business b on b.id = r.business where r.id = $1", [x.by])).rows[0];
 		if (!by) return refuse("unknown_reviewer", `${x.by} is not a role id`);
 		if (x.by === r.owner_role) return refuse("self_review", `${x.by} owns task ${x.task} and may not accept it`);
+		// A role over a business is its business's entity's, as rolesIn reads it; a role over none has no entity of record.
+		if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch", `role ${x.by} belongs to ${by.entity}, not ${r.entity}`);
 		if (by.name !== person || (by.business !== null && by.business !== r.business)) return refuse("wrong_person", `${r.name} is accepted by the ${person}`);
 		// G-81: a person accepts a result the library holds only with the task's search record.
 		const reuse = x.accepted && t?.reusable_kind ? await reuseProblem(pool, r.entity, { run: null, task: x.task, result: t.output.kind }) : null;
 		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
-		await tx(pool, async (c) => {
+		return tx(pool, async (c): Promise<{ ok: true } | Refusal> => {
+			// The task's row first, alone: a read in the locking statement keeps the snapshot it took before the wait, and would
+			// miss a decision that committed meanwhile. Then the task's newest result, the run that reported it, and whether
+			// an acceptance was recorded since it: a result of the type's kind, or for a type outside the registry any report
+			// but a library search record.
+			await c.query("select from task where id = $1 for no key update", [x.task]);
+			const now = (
+				await c.query(
+					`select t.state, n.run, exists (select from task_acceptance a where a.task = t.id and a.recorded_at >= n.recorded_at) as judged
+					from task t join task_type y on y.id = t.task_type
+					left join lateral (select p.run, p.recorded_at from task_report p where p.task = t.id and p.kind <> 'library.search' and p.kind = coalesce(y.result_kind, p.kind) order by p.recorded_at desc, p.run desc, p.n desc limit 1) n on true
+					where t.id = $1`,
+					[x.task],
+				)
+			).rows[0];
+			if (now.state === "done") return refuse("already_judged", `task ${x.task} is done: an acceptance already covers its result`);
+			if (!["open", "claimed", "waiting"].includes(now.state)) return refuse("not_open", `task ${x.task} is ${now.state}`);
+			if (x.run !== undefined && x.run !== now.run) return refuse("stale_result", now.run ? `task ${x.task}'s newest result is run ${now.run}'s, not ${x.run}'s` : `task ${x.task} has no result of run ${x.run}`);
+			if (now.run && now.judged) return refuse("already_judged", `an acceptance of task ${x.task} already covers run ${now.run}'s result`);
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
 			const closed = x.accepted && (await close(c, x.task));
 			const w = { entity: r.entity, business: r.business, task: x.task, role: x.by };
@@ -610,8 +633,8 @@ export function taskControl(cfg: {
 			if (x.accepted) await cfg.onAccept?.[r.name]?.(c, { task: x.task as TaskId, task_type: r.name, input: r.input, run: null });
 			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
 			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));
+			return { ok: true };
 		});
-		return { ok: true };
 	}
 
 	// An incident, the incident review's decision, or a replay of the code built for an L2 task type. Only a review of the

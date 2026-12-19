@@ -26,6 +26,11 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L70 a person's acceptance leaves its task open", file: TASKS, from: "const closed = x.accepted && (await close(c, x.task));", to: "const closed = false;" },
 	{ name: "L70 a run's acceptance closes its task with no task.done", file: TASKS, from: 'if (closed) await event(c, "task.done", w, { task: j.task, run: j.run });', to: "" },
 	{ name: "L70 a person's acceptance closes its task with no task.done", file: TASKS, from: 'if (closed) await event(c, "task.done", w, { task: x.task });', to: "" },
+	{ name: "L70 a person's decision takes no lock on its task", file: TASKS, from: 'await c.query("select from task where id = $1 for no key update", [x.task]);', to: "" },
+	{ name: "L70 a second decision on one result is recorded", file: TASKS, from: "if (now.run && now.judged) return", to: "if (false) return" },
+	{ name: "L70 a decision on a replaced result is recorded", file: TASKS, from: "if (x.run !== undefined && x.run !== now.run) return", to: "if (false) return" },
+	{ name: "L70 a done task is decided again", file: TASKS, from: 'if (now.state === "done") return', to: "if (false) return" },
+	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
 ];
 
 function copy(): string {

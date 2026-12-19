@@ -19,10 +19,10 @@ import { type Html, h, when } from "./page.ts";
 export const SHOWN: ReadonlySet<DataClass> = new Set(["public", "business_internal", "owner_private"]);
 
 // The console's port to the results: the registry control loaded, and control's acceptByPerson, which records the
-// owner's acceptance or rejection with the owner's session on its task.judged event.
+// owner's acceptance or rejection of the named run's result with the owner's session on its task.judged event.
 export type ResultsPort = {
 	registry: Registry;
-	accept(x: { task: string; by: string; accepted: boolean; reason: string | null; session: OwnerSession }): Promise<{ ok: true } | { ok: false; reason: string }>;
+	accept(x: { task: string; run: string; by: string; accepted: boolean; reason: string | null; session: OwnerSession }): Promise<{ ok: true } | { ok: false; reason: string }>;
 };
 // A rejection's reason, as acceptByPerson stores it on task.judged.
 export const REASON_MAX = 500;
@@ -36,6 +36,9 @@ export const REFUSED: Readonly<Record<string, string>> = {
 	wrong_person: "Control refused: another person accepts this task type's results.",
 	not_person_accepted: "Control refused: a check or a reviewer accepts this task type's results, not a person.",
 	unknown_task: "Control refused: no such task.",
+	already_judged: "Control refused: that result was accepted or rejected already, perhaps in another window.",
+	stale_result: "Control refused: a newer run replaced that result. Reload the page to see the newest one.",
+	not_open: "Control refused: the task is closed.",
 	no_entity: "Control refused: the task has no business and no record of the entity that opened it.",
 	unknown_reviewer: "Control refused: your role is not on file.",
 	...Object.fromEntries(

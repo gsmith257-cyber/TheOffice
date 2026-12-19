@@ -1843,7 +1843,7 @@ test("L70: a check's, a reviewer's, a sample's, a reviewer.acceptance run's and 
 	assert.deepEqual(await doneOf(sampled), ["done", 1]);
 	// A reviewer.acceptance run's accepted verdict: the reviewed task and the review task are both done.
 	const production = portless();
-	const controller = await role(null, "controller");
+	const [controller] = [await role(null, "controller"), await role(null, "independent_reviewer")];
 	const close = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-04" }, deadline: deadline() });
 	assert.ok(close.ok, JSON.stringify(close));
 	const closeRun = await ran(close.task, controller, "close.package", { period: "2026-04", package: "Agrees.", open_items: [] });
@@ -1868,4 +1868,72 @@ test("L70: a check's, a reviewer's, a sample's, a reviewer.acceptance run's and 
 	await judged(await ran(rejected, w.worker, "note.result", { summary: 42 }));
 	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [rejected]), /done needs an accepted result/);
 	assert.equal(await stateOf(rejected), "open");
+});
+
+// L70 item 2: a person decides the result of the run named, once, under the task's row lock.
+test("L70: acceptByPerson judges the result of the run it names: a second decision is already_judged, a replaced result stale_result, and of two concurrent decisions exactly one is recorded", async () => {
+	const pool = new pg.Pool({ connectionString: as("office_control"), max: 4, options: "-c lock_timeout=10000" });
+	const control = taskControl({ ...tcConfig(), pool });
+	try {
+		const counsel = await role(null, "counsel");
+		const kind = registry.types.get("support.signoff")!.output.kind;
+		const signoff = async () => {
+			const o = await control.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+			assert.ok(o.ok, JSON.stringify(o));
+			return o.task;
+		};
+		const decide = async (task: string, run: string | undefined, accepted: boolean) => refusal(await control.acceptByPerson({ task, ...(run ? { run } : {}), by: counsel, accepted, reason: accepted ? null : "Redo it." }));
+		// Run A's result is rejected once; run B replaces it, so a decision naming A, or a run of no result, is stale.
+		const t = await signoff();
+		const a = await ran(t, w.worker, kind, { summary: "first" });
+		assert.equal(await decide(t, a, false), "ok");
+		assert.equal(await decide(t, a, true), "already_judged");
+		const b = await ran(t, w.worker, kind, { summary: "second" });
+		assert.equal(await decide(t, a, true), "stale_result");
+		assert.equal(await decide(t, `run_${"0".repeat(26)}`, true), "stale_result");
+		// Two concurrent decisions on B's result: exactly one is recorded.
+		assert.deepEqual((await Promise.all([decide(t, b, true), decide(t, b, false)])).sort(), ["already_judged", "ok"]);
+		assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where task = $1 and recorded_at >= (select recorded_at from task_report where run = $2)", [t, b])).rows[0].n, 1);
+		// The decision waits for the task's row, so a decision another transaction commits first leaves it already_judged.
+		const v = await signoff();
+		const c = await ran(v, w.worker, kind, { summary: "raced" });
+		const holder = await s.admin.connect();
+		try {
+			await holder.query("begin");
+			await holder.query("select from task where id = $1 for update", [v]);
+			const late = decide(v, c, true);
+			assert.equal(await waits(late), "waiting", "the decision waits for the task's row");
+			await holder.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select id, task_type, owner_role, 'person', false, 'Raced.', $2, 0 from task where id = $1", [v, counsel]);
+			await holder.query("commit");
+			assert.equal(await late, "already_judged");
+		} finally {
+			holder.release();
+		}
+		// Without a run, the newest result is judged, once; a done task is already_judged, and a cancelled one not_open.
+		const u = await signoff();
+		await ran(u, w.worker, kind, { summary: "only" });
+		assert.deepEqual([await decide(u, undefined, true), await decide(u, undefined, false), await stateOf(u)], ["ok", "already_judged", "done"]);
+		const gone = await signoff();
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [gone]);
+		assert.equal(await decide(gone, undefined, true), "not_open");
+	} finally {
+		await pool.end();
+	}
+});
+
+// L70 item 3: the person is of the task's entity.
+test("L70: acceptByPerson refuses a person of another entity entity_mismatch, and records nothing", async () => {
+	const other = { entity: newId("legal_entity"), business: newId("business") };
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other.entity]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Elsewhere', 'operating')", [other.business, other.entity]);
+	const [outside, outsideOwner] = [await role(other.business, "counsel"), await role(other.business, "owner")];
+	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+	assert.ok(o.ok, JSON.stringify(o));
+	assert.equal(refusal(await tc.acceptByPerson({ task: o.task, by: outside, accepted: true, reason: null })), "entity_mismatch");
+	const tty = newId("task_type");
+	const mail = newId("task");
+	await s.admin.query("insert into task_type values ($1, 'fixture.outside_entity', 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [mail, w.a, tty, w.gm]);
+	assert.equal(refusal(await tc.acceptByPerson({ task: mail, by: outsideOwner, accepted: false, reason: "Not mine." })), "entity_mismatch");
+	assert.equal((await s.admin.query("select from task_acceptance where task = any($1)", [[o.task, mail]])).rowCount, 0);
 });
