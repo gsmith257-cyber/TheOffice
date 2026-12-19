@@ -164,7 +164,10 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	const pending = await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW, at: T1 });
 	assert.equal(pending.state, "pending");
 	const stored = await approvedBody(s.control)(pending.confirmation_sha256 ?? "");
-	assert.ok(stored?.includes(NEW) && sha256(stored) === pending.confirmation_sha256, "control stored the confirmation body under its hash");
+	assert.ok(stored !== null && sha256(stored) === pending.confirmation_sha256, "control stored the confirmation body under its hash");
+	// L58 (G-25): the stored body names the new address only masked, never in clear.
+	assert.ok(stored.includes("p***@c***.net") && !stored.includes(NEW), "the stored body names the new address only masked");
+	assert.equal((await s.admin.query("select count(*)::int as n from mail_body where position($1 in body) > 0", [NEW])).rows[0].n, 0, "no stored body holds the new address");
 	assert.deepEqual(await recordContact(s.control, { business: w.business, customer: "cus_1", address: NEW.toUpperCase(), at: T1 }), pending, "the same address again changes nothing");
 	// Another business of the entity whose customer has the same id and the same pending address.
 	const sibling = newId("business") as BusinessId;
@@ -180,7 +183,7 @@ test("Result: a new contact's confirmation link reaches the old address, and onl
 	assert.equal(ok(await (await w.start()).execute(cap)).state, "succeeded");
 	const [sent] = w.fake.delivered;
 	assert.deepEqual([sent?.to, sent?.subject], [[OLD], "Confirm your new email address"]);
-	assert.ok(sent?.content.includes(NEW));
+	assert.ok(sent?.content.includes("p***@c***.net") && !sent.content.includes(NEW), "the sent message names the new address only masked (L58)");
 	const link = linkIn(sent?.content, CONFIRM);
 	assert.equal(link, confirmLink(CONFIRM, LINK_KEY, { business: w.business, customer: "cus_1", sha256: pending.confirmation_sha256 ?? "" }));
 
