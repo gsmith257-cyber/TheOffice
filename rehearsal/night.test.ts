@@ -34,7 +34,7 @@ test("a step's bound on the log is the whole second its instant falls in, since 
 
 test("a failure names control's finding, the owner question the step waits on with its text, or a defect", () => {
 	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "control lacks cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
-	assert.equal(blame(["question deploy-path/preview"], FINDINGS), `owner question: ${QUESTIONS["deploy-path"].preview}`);
+	assert.equal(blame(["question deploy-path/connector-rows"], FINDINGS), `owner question: ${QUESTIONS["deploy-path"]["connector-rows"]}`);
 	assert.equal(blame(["cycle processor.backfill"], FINDINGS), "a defect: control lacks none of cycle processor.backfill");
 });
 
