@@ -727,10 +727,15 @@ test("L63: the owner's acceptance of a mail.inbound task whose report names a co
 
 // A run of `role` on its own task of `business`, whose tool calls reach control's port with `key`.
 async function runOf(entity: LegalEntityId, business: string, role: string) {
-	const [task, run, key, tty] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex"), newId("task_type")];
+	const [task, tty] = [newId("task"), newId("task_type")];
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
-	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,request_action,decide,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
+	return runIn(entity, task, role, "{query,request_action,decide,report}");
+}
+// A run of a task that exists, with the tools given.
+async function runIn(entity: LegalEntityId, task: string, role: string, tools: string) {
+	const [run, key] = [newId("agent_run"), randomBytes(16).toString("hex")];
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, role, entity, createHash("sha256").update(key).digest("hex"), tools]);
 	return { run, key };
 }
 
@@ -755,7 +760,11 @@ async function contactWorld() {
 	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
 	const compliance = (await s.admin.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0].id as RoleId;
 	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
-	for (const role of [gm, compliance]) assert.equal((await a.delegate(signDocument({ role, kind: "data", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	// The company's Compliance is the same role in every world here, so each world signs its delegation's next version.
+	for (const role of [gm, compliance]) {
+		const version = (await s.admin.query("select coalesce(max(version), 0)::int + 1 as v from delegation where role = $1 and kind = 'data'", [role])).rows[0].v;
+		assert.equal((await a.delegate(signDocument({ role, kind: "data", scope: { entity }, limits: {}, version, revoked: false }, owner.privateKey))).ok, true);
+	}
 	const runs = { compliance: await runOf(entity, business, compliance), gm: await runOf(entity, business, gm) };
 	const contacts = async () => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
 	return { entity, business, customer, lead, OLD, NEW, gm, compliance, runs, contacts };
@@ -777,6 +786,57 @@ test("L65: the GM's approval of a customer.change_contact through control's port
 		assert.deepEqual(await x.contacts(), [`${x.OLD} confirmed`, `${x.NEW} pending`]);
 	} finally {
 		await c.stop();
+	}
+});
+
+test("L65: the approval opens Compliance's compliance.contact_confirmation, whose mail.send with no body, decided by its routed approver, control's dispatch hands to the executor bound to the old address and the masked confirmation", async () => {
+	const x = await contactWorld();
+	const t0 = Date.now();
+	const executed: { request: string; kind: string }[] = [];
+	const st = await stepped(x.entity, t0, { ports: { ...fakePorts, execute: async (cap) => (executed.push({ request: cap.payload.request, kind: cap.payload.kind }), { ok: true }) } });
+	try {
+		const expires_at = at(t0 + 7 * 86_400_000);
+		const asked = await toolCall(st.c.url, x.runs.compliance, "request_action", { draft: { kind: "customer.change_contact", entity: x.entity, business: x.business, customer: x.customer, lead: x.lead, expires_at } });
+		assert.equal(asked.ok, true, JSON.stringify(asked));
+		const decided = await toolCall(st.c.url, x.runs.gm, "decide", { request: asked.result!.request, decision: { outcome: "approved", expires_at } });
+		assert.equal(decided.ok, true, JSON.stringify(decided));
+		// One P1 task of the company's Compliance, for the customer alone, due a day after the approval, whose task.created
+		// committed with approval.decided.
+		const opened = (
+			await s.admin.query(
+				"select t.id, t.owner_role, t.input, t.deadline, t.priority from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_confirmation' and t.business = $1",
+				[x.business],
+			)
+		).rows;
+		assert.deepEqual(
+			opened.map((t) => [t.owner_role, t.input, new Date(t.deadline).getTime(), t.priority]),
+			[[x.compliance, { customer: x.customer }, t0 + 86_400_000, "P1"]],
+		);
+		const tx = async (type: string, key: string, id: unknown) => (await s.admin.query(`select xmin::text as x from event where type = $1 and payload ->> '${key}' = $2`, [type, id])).rows[0]?.x;
+		assert.equal(await tx("task.created", "task", opened[0].id), await tx("approval.decided", "action_request", asked.result!.request), "the task opens in the decision's transaction");
+		// Its run requests a mail.send with no body to the customer: it binds the old address's row and the pending contact's
+		// confirmation body, which names the new address only masked, and it routes to the GM.
+		const run = await runIn(x.entity, String(opened[0].id), x.compliance, "{query,request_action,report}");
+		const mail = await toolCall(st.c.url, run, "request_action", { draft: { kind: "mail.send", entity: x.entity, business: x.business, to: { customer: x.customer }, data: ["customer_personal"], expires_at } });
+		assert.equal(mail.ok, true, JSON.stringify(mail));
+		const request = String(mail.result!.request);
+		const action = (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
+		const row = async (state: string) => (await s.admin.query("select seq::text as seq, confirmation_sha256 from customer_contact where business = $1 and customer = $2 and state = $3", [x.business, x.customer, state])).rows[0];
+		const [old, pending] = [await row("confirmed"), await row("pending")];
+		assert.deepEqual(
+			[JSON.stringify(action).includes("@"), action.contact, action.recipient_sha256, action.body_sha256],
+			[false, old.seq, createHash("sha256").update(x.OLD).digest("hex"), pending.confirmation_sha256],
+		);
+		const body = String((await s.admin.query("select body from mail_body where sha256 = $1", [action.body_sha256])).rows[0]?.body);
+		assert.deepEqual([body.includes("{{confirm}}"), body.includes(x.NEW)], [true, false]);
+		assert.deepEqual((await s.admin.query("select approvers from approval_hop where action_request = $1 order by hop desc limit 1", [request])).rows[0].approvers, ["gm"]);
+		const approved = await toolCall(st.c.url, x.runs.gm, "decide", { request, decision: { outcome: "approved", expires_at } });
+		assert.equal(approved.ok, true, JSON.stringify(approved));
+		// The next minute's dispatch issues its capability and hands it to the executor's /execute.
+		await st.tick(60_000);
+		assert.deepEqual(executed, [{ request, kind: "mail.send" }], st.log.join("\n"));
+	} finally {
+		await st.c.stop();
 	}
 });
 
