@@ -10,6 +10,7 @@ import type { Instant } from "../packages/core/treasury/keys.ts";
 import { offsetClock, parkedSleep } from "./clock.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
 import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
+import { pollRounds } from "./rounds.ts";
 import { advance, type Driver } from "./run.ts";
 
 const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
@@ -191,6 +192,32 @@ test("work parked on a virtual sleep lets the clock jump to that sleep, and work
 	await advance(d, start + 2 * HOUR, new Map());
 	await sleeper;
 	assert.deepEqual(log, ["busy cycle done", "jump to +120m"]);
+});
+
+test("L66: a session the virtual clock starts at a cycle's planned time finishes before the driver jumps past it", async () => {
+	// The driver and the runner main hold their own clocks on one offset file, as the night's processes do.
+	const file = join(mkdtempSync(join(tmpdir(), "night-")), "offset");
+	const clock = offsetClock(file);
+	const start = clock.nowMs();
+	const planned = start + 30 * 60_000;
+	const runnerClock = offsetClock(file);
+	// A round at or after the cycle's planned time finds the task the cycle opened and runs its session, whose CLI takes
+	// a second of wall time with Postgres idle, as a scripted session's child does between its tool calls.
+	const ended: number[] = [];
+	const round = async () => {
+		if (runnerClock.nowMs() < planned || ended.length) return;
+		await new Promise((r) => setTimeout(r, 1000));
+		ended.push(runnerClock.nowMs());
+	};
+	const rounds = pollRounds(runnerClock, round, 60_000, () => {});
+	const d: Driver = { clock, procs: [], cron: [], maxJump: HOUR, quietMs: 20_000, stops: [planned], idle: idleOf({ settled: async (main) => (main === "runner" ? rounds.settled() : undefined), idle: async () => true }) };
+	try {
+		await advance(d, planned + 3 * HOUR, new Map());
+	} finally {
+		rounds.cancel();
+	}
+	assert.equal(ended.length, 1, "the session ran once");
+	assert.ok(ended[0]! - planned < 60_000, `the session ended ${Math.round((ended[0]! - planned) / 60_000)} virtual minutes after its planned time, so the driver jumped while it ran`);
 });
 
 test("after a restore the mains start only once the reconciliation that follows it passed", async () => {

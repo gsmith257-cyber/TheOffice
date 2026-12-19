@@ -7,7 +7,7 @@ A night starts the executor, `control` and the runner as child processes on one 
 - Every provider is a fake (`rehearsal/fetch.ts`). The night's executor sends only `control`'s own origin to the network; every other request goes to a fake.
 - Every agent session is a script (`rehearsal/agents/`), run through the runner's fake CLI, so the night uses no model and no plan usage.
 - No step holds a secret: the keys and the vault are made at run time.
-- The clock jumps at most an hour at a time, and only when nothing is in flight: `control`'s `settled()` has answered, and Postgres runs no statement and holds no transaction. A run that waits only on a sleep on the clock, while Postgres is idle, does not hold the clock back, but the jump goes no further than the earliest such sleep.
+- The clock jumps at most an hour at a time, and only when nothing is in flight: `control`'s `settled()` has answered, the runner main's `settled` has answered once no round the clock started is still running its sessions, and Postgres runs no statement and holds no transaction. A run that waits only on a sleep on the clock, while Postgres is idle, does not hold the clock back, but the jump goes no further than the earliest such sleep.
 - The clock also lands on each planned time of every cycle `control` runs whose spec cadence is not in minutes.
 
 ## In CI
@@ -66,7 +66,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 97 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 106 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -83,6 +83,7 @@ The night compresses 21 days into about four minutes. These settings differ from
 | Model registry, `NIGHT_REGISTRY` in `run.ts` | fake bindings carrying the data classes `public`, `business_internal`, `customer_personal` and `payment_reference` | the deploy-time registry | A binding carries every class but secrets, owner private data and transcripts, since the Controller's P0 task on an unexplained effect reads a payment reference. |
 | Plan usage, in `rehearsal/agents/scripts.ts` | each scripted session reports a seven-day week that resets on Tuesday at 00:00 UTC | the account's own report | The runner reads the reset from the session's first report, and a known week puts the Monday research review late in it, where spec 14 puts P3 work. |
 | The runner's third-party copies, in `rehearsal/mains/runner.ts` | a fake copy of each pin of `roles/third-party.json` at `<thirdPartyRoot>/<name>/<commit>/<path>`, a folder with a README that says it is the night's fake, made at the runner's start | the image build's `node packages/runner/third-party.ts --install`, which fetches each pin at its commit with git and checks it | The install needs the network, which the night lacks, and the night's CLI is a fake that never loads a plugin. |
+| The runner's poll, in `rehearsal/mains/runner.ts` and `rehearsal/rounds.ts` | the main starts each round through the runner's `round()` on the runner's poll interval, with its rule that a tick within one interval of the last round's start starts none, and answers `settled` once that round has finished | `startRunner`'s own tick starts each round | The runner keeps its own tick's round to itself, and the driver must wait for a session the clock started before it jumps (L66). |
 | Evaluations, in `rehearsal/agents/evaluations.ts` | passing replay, shadow and canary records for each scripted task type | each task type's evaluation set | The runner starts a run only under a passing evaluation (G-36). An unscripted task type gets no record, so the runner still refuses it. |
 
 Each deadline override is 30 minutes longer than its interval, so a run that a jump lands on late still completes before it misses. `control`'s start line names both cadence overrides. The production entry sets no override.

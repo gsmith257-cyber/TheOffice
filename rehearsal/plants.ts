@@ -132,6 +132,10 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 7 (L64): the GM's launch tests session names each area's newest candidate and reports every area on file.
 	["agents: the GM's launch tests record names the checkout alone", "agents/scripts.ts", 'checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)]))', 'checkout: answer(view, "sale")', "venture.test.ts"],
 	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
+	// Batch 7 (L66): the driver waits for the runner's rounds, and a round the clock started is in flight until it ends.
+	["driver: the runner's sessions do not hold the clock", "night.ts", 'export const SETTLING = ["control", "runner"] as const;', 'export const SETTLING = ["control"] as const;', "night.test.ts"],
+	["rounds: settled waits for no round", "rounds.ts", "inFlight = round().catch(", "void round().catch(", "night.test.ts"],
+	["rounds: every tick a jump fires starts a round", "rounds.ts", "if (t - last < pollMs) return;", "if (false) return;", "night.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

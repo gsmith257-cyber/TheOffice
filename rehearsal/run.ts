@@ -363,7 +363,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				const log = join(logs, `${name}.log`);
 				const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
 				try {
-					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: name !== "runner", readyMs: 60_000 });
+					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: true, readyMs: 60_000 });
 				} catch (err) {
 					if (attempt === 5 || !readFileSync(log, "utf8").slice(before).includes("EADDRINUSE")) throw err;
 				}
@@ -398,7 +398,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			return lines;
 		};
 		// The idle query on the admin pool's kept connections, so polling opens no new socket.
-		const idle = idleOf({ settled: async () => live.control?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
+		const idle = idleOf({ settled: async (main) => live[main]?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
 		const night = clock.nowMs();
 		const d: Driver = {
 			clock,

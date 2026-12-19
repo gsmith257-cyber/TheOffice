@@ -188,12 +188,14 @@ export function cyclesOnTime(rows: readonly { cycle: string; type: string; n: nu
 	};
 }
 
-// The clock may jump only when control has no cycle in flight and Postgres runs no statement and holds no transaction.
-// control's settled() waits out its cycles first, then the idle query asks Postgres.
+// The clock may jump only when neither control nor the runner has work in flight that the clock started, and Postgres
+// runs no statement and holds no transaction. Each main's settled() waits out its work first, then the idle query asks
+// Postgres. The runner's sessions run between Postgres statements, so an idle Postgres does not show them (L66).
+export const SETTLING = ["control", "runner"] as const;
 export const idleOf =
-	(o: { settled(): Promise<unknown>; idle(): Promise<boolean> }) =>
+	(o: { settled(main: (typeof SETTLING)[number]): Promise<unknown>; idle(): Promise<boolean> }) =>
 	async (): Promise<boolean> => {
-		await o.settled();
+		await Promise.all(SETTLING.map((main) => o.settled(main)));
 		return o.idle();
 	};
 
