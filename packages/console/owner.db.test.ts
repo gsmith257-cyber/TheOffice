@@ -74,7 +74,8 @@ test("Every console command's event carries the owner's session: its id, the own
 	const hold = (await rows("select id from hold where scope = 'portfolio' and released_at is null"))[0].id;
 	await c.post("/resume", { hold });
 	const ox = (await rows("insert into owner_exception (id, business, deadline, act) values ('ox_' || lpad('1', 26, '0'), $1, now() + interval '7 days', 'Sign the packet') returning id", [w.businesses[0]]))[0].id;
-	await c.post("/batch/clear", { exception: ox, active_seconds: "30" });
+	assert.match((await c.post("/batch/clear", { exception: ox, active_seconds: "30", postal_address: " PMB 100, 1 Main St, Dover, DE 19901 " })).html, /with the postal address\./);
+	assert.deepEqual(await rows("select postal_address, recorded_by from entity_postal_address where entity = $1", [w.entity]), [{ postal_address: "PMB 100, 1 Main St, Dover, DE 19901", recorded_by: w.role.owner }]);
 	const policy = await c.post("/policy/preview", { document: JSON.stringify((await rows("select document from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].document) });
 	const body = field(policy.html, "body");
 	assert.match((await c.post("/policy/publish", { body, signature: w.signBody(body) })).html, /Published\./);

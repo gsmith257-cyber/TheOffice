@@ -269,8 +269,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const seconds = Number(f.get("active_seconds") ?? 0);
 				const counted = Number.isSafeInteger(seconds) && seconds > 0 ? seconds : 0;
 				const minutes = Math.min(minutesOf(counted), minutesOf(Math.floor((Date.parse(at) - Date.parse(by.signed_in_at)) / 1000)));
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded.`);
+				// The postal address the owner typed when clearing the virtual mailbox's exception; a blank field records none.
+				const postal = (f.get("postal_address") ?? "").trim();
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : ""}.`);
 			}
 			case "/stop": {
 				const business = (f.get("business") ?? "") as never;

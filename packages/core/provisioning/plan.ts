@@ -2,6 +2,7 @@
 // spec/provisioning/plan.ts is pure, so control runs it as is and the two cannot drift. This file adds what control
 // needs around it: the parse at the boundary, the register fields a step may carry, the order steps start in, and
 // the order they come down in.
+import { STEP_CONNECTORS } from "../connector/lifecycle.ts";
 import type { Parsed } from "../parse.ts";
 import { checkPlan, type Limits, type Plan, type Problem, runOrder, type Step } from "../../../spec/provisioning/plan.ts";
 
@@ -16,8 +17,9 @@ export type ItemKind = (typeof ITEM_KINDS)[number];
 export const MAY_RENEW: readonly ItemKind[] = ["hosting", "domain", "mailbox"];
 
 // A step as the register needs it: the model's step, plus the notice period in days (0 when the vendor has none),
-// what happens at the notice deadline, and whether its teardown waits for the venture's dispute window.
-export type ProvisioningStep = Step & { notice_days?: number; on_no_decision?: OnNoDecision; after_dispute_window?: boolean };
+// what happens at the notice deadline, whether its teardown waits for the venture's dispute window, and the provider of
+// the business's connector it makes (packages/core/connector/lifecycle.ts).
+export type ProvisioningStep = Step & { notice_days?: number; on_no_decision?: OnNoDecision; after_dispute_window?: boolean; connector?: string };
 export type ProvisioningPlan = Omit<Plan, "steps"> & { steps: ProvisioningStep[] };
 
 // The register's kind of what a step buys: a change plan buys hosting or a domain, and a purchase a tool, or a license
@@ -29,12 +31,14 @@ export function itemKind(s: ProvisioningStep): ItemKind | null {
 }
 
 // The model's checks, then the register's own: a step that would renew with nobody deciding must buy hosting, a domain
-// or a mailbox, and a notice period is whole days.
+// or a mailbox, a notice period is whole days, and a connector a step names is one the step's kind makes: hosting and
+// runners by change plan, a partner's setup by a configure step, in a venture's plan.
 export function check(plan: ProvisioningPlan, limits: Limits): Problem[] {
 	const problems = checkPlan(plan as Plan, limits);
 	for (const s of plan.steps) {
 		if (s.on_no_decision === "renew" && !MAY_RENEW.includes(itemKind(s) as ItemKind)) problems.push({ step: s.id, code: "renew_not_allowed" });
 		if (s.notice_days !== undefined && (!Number.isSafeInteger(s.notice_days) || s.notice_days < 0)) problems.push({ step: s.id, code: "invalid_amount" });
+		if (s.connector !== undefined && (plan.business === "company" || !Object.hasOwn(STEP_CONNECTORS, s.connector) || STEP_CONNECTORS[s.connector]!.step !== s.kind)) problems.push({ step: s.id, code: "connector_not_allowed" });
 	}
 	return problems;
 }
@@ -56,7 +60,7 @@ export function parsePlan(raw: unknown): Parsed<ProvisioningPlan> {
 		for (const f of ["id", "kind", "title", "owner_role"]) need(typeof s[f] === "string", `${at}.${f} is not a string`);
 		for (const f of ["setup_cents", "monthly_cents", "min_term_months", "owner_minutes"]) need(typeof s[f] === "number", `${at}.${f} is not a number`);
 		need(Array.isArray(s.needs) && s.needs.every((n) => typeof n === "string"), `${at}.needs is not a list of step ids`);
-		for (const f of ["teardown", "cancellation", "license_case"]) need(s[f] === undefined || typeof s[f] === "string", `${at}.${f} is not a string`);
+		for (const f of ["teardown", "cancellation", "license_case", "connector"]) need(s[f] === undefined || typeof s[f] === "string", `${at}.${f} is not a string`);
 		for (const f of ["licensed", "after_dispute_window"]) need(s[f] === undefined || typeof s[f] === "boolean", `${at}.${f} is not a boolean`);
 		need(s.notice_days === undefined || typeof s.notice_days === "number", `${at}.notice_days is not a number`);
 		need(s.on_no_decision === undefined || ON_NO_DECISION.includes(s.on_no_decision as OnNoDecision), `${at}.on_no_decision is not renew or cancel`);

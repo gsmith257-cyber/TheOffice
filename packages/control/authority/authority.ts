@@ -17,6 +17,7 @@ import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUESTERS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
+import { exceptionsOf } from "../../core/provisioning/license.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
@@ -79,6 +80,7 @@ export type Refusal =
 	| "delegation_version_exists"
 	| "open_suspense"
 	| "invalid_minutes"
+	| "invalid_postal_address"
 	| "not_owner"
 	| "unknown_target"
 	| "not_stoppable"
@@ -324,6 +326,8 @@ export function authority(cfg: Config) {
 				const why = releaseGate(f);
 				return why ? refuse(why) : { ...d, revision, pipeline: f.ci!.pipeline, preview_check: f.preview!.id };
 			}
+			case "gitlab.create_project":
+				return resolveProject(d);
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
@@ -481,6 +485,23 @@ export function authority(cfg: Config) {
 		if (!now || !confirmed) return refuse("unknown_customer");
 		if (now.address === d.address) return refuse("no_change");
 		return { ...d, previous: String(confirmed.address), in_pattern: true };
+	}
+
+	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
+	// business id in lower case, the path the executor's GitLab connector builds, and carries the dependencies the
+	// business's decided license_exception cases allow now, which its execution installs with the CI template. control
+	// reads them from the case events, in their chain's order, so no agent names its own exceptions, and the digest the GM
+	// approves covers them.
+	async function resolveProject(d: DraftOf<"gitlab.create_project">): Promise<ActionOf<"gitlab.create_project">> {
+		const events = (
+			await pool.query(
+				`select e.type, e.business, e.payload from event e where e.entity = $1 and e.type in ('case.opened', 'case.decided', 'case.reopened')
+				and e.payload ->> 'case' in (select o.payload ->> 'case' from event o where o.entity = $1 and o.type = 'case.opened' and o.business = $2 and o.payload ->> 'reason' = 'license_exception')
+				order by e.seq`,
+				[entity, d.business],
+			)
+		).rows;
+		return { ...d, project: d.business.toLowerCase(), exceptions: exceptionsOf(events, d.business) };
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details
@@ -1221,15 +1242,19 @@ export function authority(cfg: Config) {
 	}
 
 	// The owner clears an owner exception with the minutes the console's timer measured
-	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession }): Promise<Result<null>> {
+	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost). Clearing the virtual mailbox's exception records the
+	// entity's postal address, one line, in the same transaction (docs/spec/08-connectors.md#microsoft-365-mail).
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
+		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
+		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");
 			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
 			if (!x) return refuse("wrong_state");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
-			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...withSession(r.session) }, r.owner);
+			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
+			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
 			return null;
 		});
 	}

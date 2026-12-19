@@ -10,6 +10,8 @@ import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { above } from "../../core/accountability/followups.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
+import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { planDigest } from "../../core/infra/plan.ts";
 import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
@@ -19,6 +21,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
 import { type CompanyRoles, LATEST_DECISION, orgOf } from "../accountability/accountability.ts";
 import type { Infra } from "../infra/infra.ts";
+import { loadLibrary, render } from "../compliance/library.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
 import { termsAllow } from "../research/terms.ts";
 import type { taskControl } from "../tasks/tasks.ts";
@@ -28,6 +31,8 @@ export const REVIEW_TASK_TYPE = "procurement.subscription_review";
 // Whether the notice deadline renewed an active subscription with nobody deciding, and no role has decided on it since.
 const UNDECIDED = (sub: string) => `coalesce((select d.payload ->> 'by' is null and d.payload ->> 'decision' = 'renew' from (${LATEST_DECISION(sub)}) d), false)`;
 const WEEK_MS = 7 * 86_400_000;
+// A sender address as mail_identity stores it (migration 0049): lower case, on a domain with a real top level.
+const SENDER = /^[a-z0-9._%+-]+@([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)$/;
 
 export type Config = {
 	pool: pg.Pool;
@@ -90,9 +95,11 @@ export function provisioning(cfg: Config) {
 		}
 	}
 
-	async function append(c: pg.ClientBase, type: string, business: string | null, payload: object): Promise<void> {
+	async function append(c: pg.ClientBase, type: string, business: string | null, payload: object): Promise<string> {
 		const policy = (await c.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id;
-		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, entity, business, policy, payload]);
+		const id = newId("event");
+		await c.query("select append_event($1, $2, $3, $4, $5, $6)", [id, type, entity, business, policy, payload]);
+		return id;
 	}
 
 	async function load(c: pg.Pool | pg.ClientBase, plan: ProvisioningPlanId, lock = false): Promise<Loaded | null> {
@@ -220,10 +227,61 @@ export function provisioning(cfg: Config) {
 		if (done.rowCount) await append(c, "subscription.registered", p.business, { subscription: sub, plan: p.id, step: s.step, item_kind: itemKind(step), on_no_decision: step.on_no_decision ?? "cancel" });
 	}
 
-	async function finish(c: pg.ClientBase, p: Loaded, s: StepRow, state: "done" | "failed" | "blocked", reason: string | null): Promise<void> {
+	// A done step that makes its business's connector writes it approved in the same transaction, with the step's done
+	// event as the evidence.
+	async function finish(c: pg.ClientBase, p: Loaded, s: StepRow, state: "done" | "failed" | "blocked", reason: string | null, extra: object = {}): Promise<void> {
 		await c.query("update provisioning_step set state = $3, reason = $4 where plan = $1 and step = $2", [p.id, s.step, state, reason]);
 		s.state = state;
-		await append(c, state === "done" ? "provisioning.step_done" : "provisioning.step_failed", p.business, { plan: p.id, step: s.step, ...(reason ? { reason } : {}) });
+		const done = await append(c, state === "done" ? "provisioning.step_done" : "provisioning.step_failed", p.business, { plan: p.id, step: s.step, ...(reason ? { reason } : {}), ...extra });
+		const provider = stepOf(p, s.step)?.connector;
+		if (state === "done" && provider && p.business) await approveConnector(c, p.business, provider, done);
+	}
+
+	// docs/spec/03-domain-model.md#connector-lifecycle: the business's connector of the provider goes approved, unless it
+	// has one already that is past proposed and not revoked. A provider with no call of its own moves on at once.
+	async function approveConnector(c: pg.ClientBase, business: BusinessId, provider: string, evidence: string): Promise<void> {
+		const had = (await c.query("select id, state from connector where business = $1 and provider = $2 and state <> 'revoked' order by state = 'proposed' limit 1 for update", [business, provider])).rows[0];
+		if (had && had.state !== "proposed") return;
+		const id = had?.id ?? newId("connector");
+		if (had) await c.query("update connector set state = 'approved' where id = $1", [id]);
+		else await c.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'approved')", [id, business, provider]);
+		await append(c, "connector.transitioned", business, { connector: id, provider, from: "proposed", to: "approved", evidence });
+		await move(c, { id, business, provider, state: "approved" }, false, evidence);
+	}
+
+	// Each move the lifecycle allows from `landed`, one event each, naming the same evidence.
+	async function move(c: pg.ClientBase, k: { id: string; business: BusinessId; provider: string; state: ConnectorState }, landed: boolean, evidence: string): Promise<ConnectorState> {
+		let from = k.state;
+		for (let to = nextMove(k.provider, from, landed); to; to = nextMove(k.provider, from, landed)) {
+			await c.query("update connector set state = $2 where id = $1", [k.id, to]);
+			await append(c, "connector.transitioned", k.business, { connector: k.id, provider: k.provider, from, to, evidence });
+			from = to;
+		}
+		return from;
+	}
+
+	// The first call at a connector that landed: a capability call whose request executed with its effect, or a preview
+	// call whose revision the executor recorded as previewed.
+	const LANDED = `select p.id from event p where p.entity = $1 and p.type = 'provider.called' and p.payload ->> 'connector' = $2
+		and (exists (select from event x where x.entity = $1 and x.type = 'action.executed' and x.payload ->> 'action_request' = p.payload ->> 'action_request' and x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found'))
+			or exists (select from event v where v.entity = $1 and v.type = 'release.previewed' and v.business = p.business and v.payload ->> 'revision' = p.payload ->> 'preview'))
+		order by p.at, p.chain, p.seq limit 1`;
+
+	// Moves each approved or tested connector a provisioning step made on from its first call that landed: approved to
+	// tested, then to live unless its provider needs the owner's bootstrap. Safe to run again: it moves only what a
+	// landed call allows, and the loop runs it each minute. Returns each connector it moved and where to.
+	async function connectors(_r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
+		return tx(async (c) => {
+			const rows = (await c.query("select k.id, k.business, k.provider, k.state from connector k join business b on b.id = k.business where b.entity = $1 and k.provider = any($2) and k.state in ('approved', 'tested') order by k.id for update of k", [entity, Object.keys(STEP_CONNECTORS)])).rows;
+			const moved: { connector: string; provider: string; to: ConnectorState }[] = [];
+			for (const k of rows) {
+				const call = (await c.query(LANDED, [entity, k.id])).rows[0]?.id as string | undefined;
+				if (!call) continue;
+				const to = await move(c, k, true, call);
+				if (to !== k.state) moved.push({ connector: k.id, provider: k.provider, to });
+			}
+			return moved;
+		});
 	}
 
 	// Moves every started step on from its path's record, blocks what a failure stops, and opens the owner exceptions
@@ -335,12 +393,42 @@ export function provisioning(cfg: Config) {
 		return started(p, s, "action_request", r.request);
 	}
 
-	// A configure step is done when its accountable role says so.
-	async function configured(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant }): Promise<Outcome<null>> {
+	// The business's domains: each DNS zone and App Service domain its applied change plans made and none removed since.
+	async function domainsOf(business: BusinessId): Promise<string[]> {
+		const rows = (await pool.query("select lower(r ->> 'id') as id, r ->> 'change' as change from change_plan c, jsonb_array_elements(c.body -> 'resources') r where c.entity = $1 and c.body ->> 'business' = $2 and c.state = 'applied' order by (select max(x.applied_at) from change_result x where x.plan = c.id), c.id", [entity, business])).rows;
+		const names = new Map<string, boolean>();
+		for (const r of rows) {
+			const m = /\/providers\/microsoft\.(?:network\/dnszones|domainregistration\/domains)\/([^/]+)$/.exec(r.id);
+			if (m) names.set(m[1]!, r.change !== "remove");
+		}
+		return [...names].filter(([, live]) => live).map(([n]) => n);
+	}
+
+	// A configure step is done when its accountable role says so. The step that sets up a venture's sending names the
+	// business's sender (docs/spec/08-connectors.md#microsoft-365-mail): an address on a domain of the business's applied
+	// change plans and a display name. control writes it with the AI disclosure it renders from the library's template
+	// with the business's name, in the step's transaction, and no other step takes a sender.
+	async function configured(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant; sender?: { email: string; name: string } }): Promise<Outcome<null>> {
 		const got = await readyStep(r.plan, r.step, "configure", r.by);
 		if (!got.ok) return got;
-		const { p, s } = got.value;
-		await tx(async (c) => finish(c, p, s, "done", null));
+		const { p, s, def } = got.value;
+		if (def.connector !== NEW_MESSAGE_PROVIDER || !p.business) {
+			if (r.sender !== undefined) return refuse("step_mismatch");
+			await tx(async (c) => finish(c, p, s, "done", null));
+			return { ok: true, value: null };
+		}
+		if (!r.sender) return refuse("sender_required");
+		const email = typeof r.sender.email === "string" ? r.sender.email.trim().toLowerCase() : "";
+		const name = typeof r.sender.name === "string" ? r.sender.name.trim() : "";
+		if (email.length > 254 || !SENDER.test(email) || name.length < 1 || name.length > 100 || /\p{Cc}/u.test(name)) return refuse("invalid_sender");
+		const domain = email.slice(email.indexOf("@") + 1);
+		if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");
+		const business = (await pool.query("select name from business where id = $1", [p.business])).rows[0].name as string;
+		const disclosure = render(loadLibrary(), { template: "ai-disclosure", vars: { business_name: business } }).trim();
+		await tx(async (c) => {
+			await c.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, $2, $3, $4, $5, $6)", [p.business, email, name, disclosure, r.at, r.by]);
+			await finish(c, p, s, "done", null, { sender: { email, name } });
+		});
 		return { ok: true, value: null };
 	}
 
@@ -668,7 +756,7 @@ export function provisioning(cfg: Config) {
 		).rows;
 	}
 
-	return { accept, advance, startChange, startPurchase, configured, decide, cancel, used, review, teardown, tornDown, registered };
+	return { accept, advance, startChange, startPurchase, configured, connectors, decide, cancel, used, review, teardown, tornDown, registered };
 }
 
 export type Provisioning = ReturnType<typeof provisioning>;

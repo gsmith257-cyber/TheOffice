@@ -22,6 +22,7 @@ import { derive } from "../../core/treasury/treasury.ts";
 import { canonical } from "../../core/treasury/signed-policy.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
+import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { authority, type Authority } from "./authority.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -893,6 +894,17 @@ test("Only the owner clears an owner exception, once, with a whole number of min
 	assert.equal(reason(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 2, at: T1 })), "wrong_state", "a cleared exception stays cleared");
 	const e = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [ox]);
 	assert.deepEqual(e.rows.map((r) => r.payload.minutes), [3]);
+	// B2: clearing the virtual mailbox's exception records the entity's postal address, one line, with the clearing.
+	const mailbox = await open();
+	const postal = (postal_address: string) => w.a.clearException({ exception: mailbox, owner: w.role.owner, minutes: 4, at: T1, postal_address });
+	for (const bad of ["", "   ", "1 Main St\r\nBcc: x@other.example", "x".repeat(301)]) assert.equal(reason(await postal(bad)), "invalid_postal_address", JSON.stringify(bad));
+	assert.equal(await count("select count(*)::int as n from entity_postal_address where entity = $1", [w.entity]), 0, "nothing refused recorded one");
+	ok(await postal("  PMB 100, 1 Main St, Dover, DE 19901, USA "));
+	const a = await s.admin.query("select postal_address, recorded_by from entity_postal_address where entity = $1", [w.entity]);
+	assert.deepEqual(a.rows, [{ postal_address: "PMB 100, 1 Main St, Dover, DE 19901, USA", recorded_by: w.role.owner }]);
+	const cleared = await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [mailbox]);
+	assert.equal(cleared.rows[0].payload.postal_address, "PMB 100, 1 Main St, Dover, DE 19901, USA");
+	await assert.rejects(s.control.query("update entity_postal_address set postal_address = 'elsewhere' where entity = $1", [w.entity]), { code: "42501" });
 });
 
 test("A control transaction reads on its own connection: a resume and an approval finish on a pool of one, and beside other commands", async () => {
@@ -1019,4 +1031,40 @@ test("What a charge has left counts a refund Stripe reported from outside the sy
 		assert.equal(reason(await w.submit("gm", refund(w, sent, 3901))), "refund_above_charge");
 		ok(await w.submit("gm", refund(w, sent, 3900)));
 	}
+});
+
+// A license_exception case of a business for one dependency, decided by counsel's human decision, which the owner
+// records, with `outcome`.
+async function licenseCase(w: W, business: BusinessId, dependency: string, outcome: "allow" | "block"): Promise<string> {
+	const cx: CaseCtx = { entity: w.entity, policyVersion: String((await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id), role: w.role.compliance, tz: "UTC" };
+	const id = await caseTx(s.control, async (c) => (await openCase(c, cx, business, { reason: "license_exception", activity: "a dependency under a license outside the allowed list", authorities: [], affected: null, review_on: "2027-06-01", dependency }, T0)).case);
+	await caseTx(s.control, (c) => referCase(c, cx, id, { to: "counsel", reason: "whether the license allows it" }, T0));
+	await caseTx(s.control, (c) => decideCase(c, { ...cx, role: w.role.owner }, id, { outcome, conditions: [], review_on: "2027-06-01", human: { by: "counsel", name: "counsel of record", decided_on: T0.slice(0, 10) } }, T0));
+	return id;
+}
+
+test("A12, A14: a gitlab.create_project names the venture's project and carries the business's decided exceptions in its digest", async () => {
+	const w = await world();
+	const other = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, w.entity]);
+	await licenseCase(w, w.business, "readline-gpl@2.0.0", "allow");
+	await licenseCase(w, w.business, "blocked@1.0.0", "block");
+	await licenseCase(w, other, "theirs@1.0.0", "allow");
+	const reopened = await licenseCase(w, w.business, "reopened@1.0.0", "allow");
+	const cx: CaseCtx = { entity: w.entity, policyVersion: String((await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id), role: w.role.compliance, tz: "UTC" };
+	await caseTx(s.control, (c) => reopenCase(c, cx, reopened, "review_date", T0));
+	const draft = { kind: "gitlab.create_project", entity: w.entity, business: w.business, expires_at: WEEK };
+	const sub = ok(await w.submit("worker", draft));
+	assert.deepEqual(sub.approvers, ["gm"], "the venture's GM approves it");
+	const stored = (await s.admin.query("select action, digest = encode(sha256(convert_to(canonical_json(action), 'UTF8')), 'hex') as covered from action_request where id = $1", [sub.request])).rows[0];
+	assert.deepEqual([stored.action.project, stored.action.exceptions, stored.covered], [w.business.toLowerCase(), ["readline-gpl@2.0.0"], true], "the digest covers the project and the exceptions");
+	assert.equal(reason(await w.submit("gm", draft)), "requester_is_fixed_approver", "the GM approves it and so may not request it");
+	assert.equal(reason(await w.submit("worker", { ...draft, exceptions: ["mine@1.0.0"] })), "invalid_draft", "no agent names its own exceptions");
+	assert.equal(reason(await w.submit("worker", { ...draft, project: "other" })), "invalid_draft", "nor the project");
+	// A GM of another business may not approve it; the venture's GM does.
+	const otherGm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [otherGm, other]);
+	assert.equal(reason(await w.a.decide({ request: sub.request, approver: otherGm, outcome: approve(), at: T1 })), "not_routed");
+	ok(await w.a.delegate(w.delegation(w.role.gm, "infra")));
+	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 })).state, "approved");
 });
