@@ -175,10 +175,15 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-staffing-mutant-"));
-	// audit: the console's harness reads transcripts through packages/audit since PR-09c.
-	for (const p of ["core", "db", "control", "runner", "console", "audit"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	// audit: the console's harness reads transcripts through packages/audit since PR-09c. connectors, executor and
+	// rehearsal: the harness imports control/loop/main.ts for `accepting` (L65), which loads the m365-mail store, the
+	// executor's connector, and rehearsal/checks and rehearsal/clock.
+	cpSync(join(repo, "rehearsal"), join(dir, "rehearsal"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	if (existsSync(join(repo, "rehearsal", "node_modules"))) symlinkSync(join(repo, "rehearsal", "node_modules"), join(dir, "rehearsal", "node_modules"));
+	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+	for (const p of ["core", "db", "control", "runner", "console", "audit", "connectors", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
 	// Every package the copy holds, so a package added above gets its node_modules too.
-	for (const p of ["", "control"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
+	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
 		const modules = join(repo, "packages", p, "node_modules");
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
