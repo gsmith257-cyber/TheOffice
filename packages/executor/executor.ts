@@ -30,7 +30,7 @@ import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { credentialProblem } from "./credential.ts";
-import type { Vault } from "./vault.ts";
+import { type Vault, VaultMissing } from "./vault.ts";
 
 export type Config = {
 	pool: pg.Pool;
@@ -172,10 +172,17 @@ export function executor(cfg: Config) {
 			const secrets = new Map<string, string>();
 			if (parsed.ok && !problems.length)
 				for (const ref of parsed.value.auth.secrets) {
-					const c = await cfg.vault(id, ref);
-					const p = credentialProblem(c, cfg.environment);
+					// A secret the vault does not hold for this connector refuses this connector alone, so one venture whose
+					// secrets the operator has not put in yet stops no other connector from loading (L61 D). Any other refusal,
+					// such as a secret tagged for another environment, still throws and stops the start (G-26). The reason
+					// names the reference, never a secret.
+					const c = await cfg.vault(id, ref).catch((e: unknown) => {
+						if (e instanceof VaultMissing) return e;
+						throw e;
+					});
+					const p = c instanceof VaultMissing ? c.message : credentialProblem(c, cfg.environment);
 					if (p) problems.push(p);
-					else secrets.set(ref, c.secret);
+					else if (!(c instanceof VaultMissing)) secrets.set(ref, c.secret);
 				}
 			if (problems.length || !parsed.ok || !adapter) refused.push({ connector: id, problems });
 			else next.set(id, { id, business: r.business as BusinessId, provider: String(r.provider), state: String(r.state), manifest: parsed.value, adapter, secrets });
@@ -485,7 +492,7 @@ export function executor(cfg: Config) {
 		if (!conn || !feed || !("operation" in conn.manifest.effects_feed)) return { ok: false, reason: "no_connector" };
 		const effects: FeedEffect[] = [];
 		const [from, to] = [Date.parse(since), Date.parse(until)];
-		for (let c: Call | null = feed.window(since, until); c; ) {
+		for (let c: Call | null = feed.window(since, until, id); c; ) {
 			if (c.operation !== conn.manifest.effects_feed.operation) return { ok: false, reason: "disallowed" };
 			const a = await call(id, c);
 			if (!a.ok) return a;

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
+import type { ConnectorId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, type FeedEffect, requestFor } from "../../executor/connector.ts";
 import { FakeGraph } from "./fake.ts";
@@ -18,7 +19,9 @@ const TENANT = "tenant-a.example.com";
 // The vault's client secret: a fake, never a real one.
 const SECRET = "fixture-client-secret-a";
 const DEV = { environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
-const adapter = m365Mail({ body: () => null, footer: () => null, unsubscribe: { base: "https://mail.example.com/unsubscribe", key: Buffer.from("fixture key") }, manifest: DEV, mailbox: A });
+// Business A's connector holds mailbox A; the executor holds no mailbox for any other connector.
+const CONNECTOR_A = "con_fixture_a" as ConnectorId;
+const adapter = m365Mail({ body: () => null, footer: () => null, unsubscribe: { base: "https://mail.example.com/unsubscribe", key: Buffer.from("fixture key") }, manifest: DEV, mailboxOf: (c) => (c === CONNECTOR_A ? A : null) });
 
 type Seen = { method: string; host: string; path: string; query: URLSearchParams; headers: Record<string, string | string[] | undefined>; body: string };
 const seen: Seen[] = [];
@@ -141,7 +144,7 @@ async function readWindow(send: (c: Call) => Promise<unknown>, since: string, un
 	assert.ok(feed);
 	const out: FeedEffect[] = [];
 	const calls: Call[] = [];
-	for (let c: Call | null = feed.window(since, until); c; ) {
+	for (let c: Call | null = feed.window(since, until, CONNECTOR_A); c; ) {
 		calls.push(c);
 		const page = feed.read(c, await send(c));
 		out.push(...page.effects);
@@ -203,5 +206,8 @@ test("G-71: against the fake Graph, the window lists only what was sent in it, a
 test("an adapter without a mailbox has no feed, and a window edge that is not a time is refused", () => {
 	const none = m365Mail({ body: () => null, footer: () => null, unsubscribe: { base: "https://mail.example.com/unsubscribe", key: Buffer.from("k") }, manifest: DEV });
 	assert.equal(none.effects, undefined);
-	assert.throws(() => adapter.effects?.window("yesterday' or true", "2026-12-17T00:00:00Z"), /is not a time/);
+	assert.throws(() => adapter.effects?.window("yesterday' or true", "2026-12-17T00:00:00Z", CONNECTOR_A), /is not a time/);
+	// Each connector's feed reads its own mailbox, and a connector the executor holds no mailbox for reads none.
+	assert.equal(adapter.effects?.window("2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", CONNECTOR_A).params.mailbox, A);
+	assert.throws(() => adapter.effects?.window("2026-12-16T00:00:00Z", "2026-12-17T00:00:00Z", "con_fixture_b" as ConnectorId), /no mailbox is held for con_fixture_b/);
 });

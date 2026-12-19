@@ -24,15 +24,13 @@ import { gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
 import { approvedBody, mailIdentity } from "../connectors/m365-mail/store.ts";
-import { graphTransport } from "../connectors/m365-mail/transport.ts";
 import { type Receiver, receive } from "../connectors/processor/receive.ts";
 import { Stripe } from "../connectors/processor/stripe.ts";
 import { stripeTransport } from "../connectors/processor/transport.ts";
 import { sendgrid } from "../connectors/sendgrid/sendgrid.ts";
 import { sendgridTransport } from "../connectors/sendgrid/transport.ts";
 import { keepSubscriptions } from "../control/loop/mail.ts";
-import { type Check, isolationReport } from "../connectors/m365-mail/isolation.ts";
-import { LOGIN } from "../connectors/m365-mail/transport.ts";
+import { type Isolation, isolation, mailApps } from "./mail/apps.ts";
 import { armTransport } from "./arm.ts";
 import type { Adapter, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
@@ -79,21 +77,20 @@ export type ExecutorEnv = {
 	// The id of the internal GitLab's ventures group, where gitlab.create_project makes each venture's project. Without
 	// it /execute runs no gitlab.create_project.
 	GITLAB_VENTURES_GROUP?: number;
-	// The mailbox the Microsoft 365 connector reads. The mail adapter lists an effects feed only when it has one.
-	M365_MAILBOX?: string;
-	// The business's Entra tenant and app (client) id, which the Graph transport mints its token with, from the client
-	// secret the vault holds as m365-mail/client-secret. Without both, graph.microsoft.com has no transport.
+	// The portfolio's Entra tenant, where each business's own app mints its Graph token with the client id and secret
+	// the vault holds under its connector's scope, beside the shared mailbox its scope holds (mail/apps.ts, L61 D).
+	// Without it, graph.microsoft.com has no transport. The company has no mailbox of its own that the executor reads.
 	M365_TENANT?: string;
-	M365_CLIENT_ID?: string;
 	// Control's port (the entry's OFFICE_CONTROL_URL), where the unsubscribe and confirmation routes forward and the
 	// deployer asks for its release recheck. Without it they answer 503, and no deployer runs.
 	CONTROL_URL?: string;
 	// Where the ventures' Container Apps apps live, `<subscription id>/<resource group>`. With CONTROL_URL it gives the
 	// deployer, whose rollback the /rollback route runs; without it /rollback answers that no deployer runs.
 	VENTURE_APPS?: string;
-	// The weekly mailbox isolation test's Graph checks (G-27, docs/spec/07-security.md): the scan app's client id, whose
-	// secret the vault holds as m365/scan-client-secret, the mailboxes M365_MAILBOX's app must be denied (other
-	// businesses', and outside them the owner's and the recovery mailbox), and when the app's scope last changed.
+	// The weekly mailbox isolation test's Graph checks (G-27, docs/spec/07-security.md), once per business app: the scan
+	// app's client id, whose secret the vault holds as m365/scan-client-secret, the tenant's mailboxes every app must be
+	// denied beside every other business's (M365_DENY), the mailboxes outside the tenant, the owner's and the recovery
+	// mailbox (M365_OUTSIDE), and when an app's scope last changed.
 	M365_SCAN_CLIENT_ID?: string;
 	M365_DENY?: readonly string[];
 	M365_OUTSIDE?: readonly string[];
@@ -106,7 +103,8 @@ export type ExecutorDeps = {
 	// Replaces the transport of a host, such as graph.microsoft.com's (lane B) or a rehearsal fake.
 	transports?: Readonly<Record<string, Transport>>;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
-	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailbox: string | null }) => ReadonlyMap<string, Adapter>;
+	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
+	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
 	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
 	// rehearsal pass a fake keeper. Without one, every gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
@@ -122,13 +120,10 @@ export const UNSUBSCRIBE_KEY = "executor/unsubscribe-key";
 export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
 export const GITLAB_CA = "platform/gitlab-ca";
 export const M365_SCAN_SECRET = "m365/scan-client-secret";
-export const M365_CLIENT_SECRET = "m365-mail/client-secret";
 // The entity's key for a sale's payer (docs/spec/10-research-and-ventures.md#capital-review): `payer` is the
 // HMAC-SHA256 of the billing address under it, so G-18 counts distinct payers and no address is stored. It is read once
 // at the start, kept in this process's memory and never logged. Without it in the vault, every payer is null.
 export const PAYER_KEY = "executor/payer-key";
-const GRAPH = "https://graph.microsoft.com";
-
 export const NOTIFY_PATH = "/graph/notify";
 // Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
 export const STRIPE_PATH = "/stripe";
@@ -212,7 +207,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
-	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
+	// The mail.isolation_test cycle: the isolation report of each business app the executor serves.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
 	// control/infra's apply driver (L45, L48): one resource's change, and the lookups of changes whose answer was lost.
 	const infraApply = {
@@ -221,9 +216,6 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	};
 	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply };
 }
-
-// The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
-export type Isolation = { ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] };
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
 // caller throws and acts on nothing: a forward serves no page, and the deployer switches no traffic.
@@ -247,14 +239,6 @@ export function controlPort(control: string, key: string, fetchFn: typeof fetch 
 export function controlForward(control: string, key: string, path: string, fetchFn: typeof fetch = fetch) {
 	const port = controlPort(control, key, fetchFn);
 	return (req: { method: string; url: string; body?: string }): Promise<Page> => port.post<Page>(path, { method: req.method, url: req.url, body: req.body ?? "" });
-}
-
-// A token for Graph by the client credentials grant, for the isolation test's two apps.
-async function clientToken(fetchFn: typeof fetch, tenant: string, clientId: string, secret: string): Promise<string> {
-	const form = new URLSearchParams({ client_id: clientId, client_secret: secret, scope: `${GRAPH}/.default`, grant_type: "client_credentials" });
-	const r = await fetchFn(`https://${LOGIN}/${encodeURIComponent(tenant)}/oauth2/v2.0/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form.toString(), signal: AbortSignal.timeout(MINUTE_MS) });
-	if (!r.ok) throw new Error(`the token for ${clientId} was refused with ${r.status}`);
-	return String(((await r.json()) as { access_token?: unknown }).access_token);
 }
 
 const listen = (server: Server, port: number): Promise<number> =>
@@ -301,8 +285,8 @@ function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[
 	const { footer, sender } = mailIdentity(base.pool);
 	return new Map<string, Adapter>([
 		["stripe", new Stripe()],
-		// The configured mailbox (M365_MAILBOX): m365Mail lists its effects feed only with one.
-		["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: base.unsubscribe, ...(base.mailbox === null ? {} : { mailbox: base.mailbox }) }))],
+		// Each business's own mailbox, from its app in the vault, for each connector's effects feed.
+		["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: base.unsubscribe, mailboxOf: base.mailboxOf }))],
 		["sendgrid", sendgrid({ body, footer, sender, unsubscribe: base.unsubscribe, confirm: base.confirm })],
 		["gitlab", gitlab({ now })],
 	]);
@@ -341,7 +325,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		await pool.end();
 	};
 	try {
-		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm`, mailbox: env.M365_MAILBOX ?? null });
+		// Each business's own mail app and mailbox (L61 D), read from the vault under its connector's scope.
+		const mail = mailApps({ pool, entity: env.ENTITY, vault });
+		await mail.load();
+		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm`, mailboxOf: mail.mailboxOf });
 		const arm = armTransport({ fetchFn });
 		let gl: Transport | null = null;
 		const transport = routeByHost({
@@ -350,8 +337,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			"management.azure.com": arm,
 			"gitlab.com": publicRead(fetchFn),
 			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
-			// Graph, whose transport fetches its token from login.microsoftonline.com itself, through fetchFn.
-			...(env.M365_TENANT && env.M365_CLIENT_ID ? { "graph.microsoft.com": graphTransport({ tenant: env.M365_TENANT, clientId: env.M365_CLIENT_ID, now, fetchFn }) } : {}),
+			// Graph, through the business app whose secret a request carries, which fetches its token from
+			// login.microsoftonline.com itself, through fetchFn.
+			...(env.M365_TENANT ? { "graph.microsoft.com": mail.transport({ tenant: env.M365_TENANT, now, fetchFn }) } : {}),
 			...deps.transports,
 		});
 		const started = await start({ pool, entity: env.ENTITY, environment, controlKey, adapters, vault, transport, clock }).catch(refused);
@@ -372,6 +360,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// from the latest read that reaches back to its start (17), so each read overlaps the last by an interval, and no
 		// effect falls between two reads however late a timer fires.
 		const effects = async (since: Instant, until: Instant) => {
+			await mail.load();
 			const feeds = (await live()).filter((c) => adapters.get(c.provider)?.effects).map((c) => c.id);
 			return effectsRound(feeds, async (c) => {
 				const r = await ex.readEffects(c, since, until);
@@ -493,9 +482,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			versions = versionCheck({ releases, current, policy: { max_minor_releases_behind: policy.self_hosted_max_minor_releases_behind, security_patch_days: policy.self_hosted_security_patch_days }, now });
 		}
 
-		const mail = adapters.get("m365-mail");
-		const mailManifest = mail ? manifestOf("m365-mail") : null;
-		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()), ...(env.M365_MAILBOX ? { mailbox: { entity: env.ENTITY, address: env.M365_MAILBOX } } : {}) }) : null;
+		const mailManifest = adapters.get("m365-mail") ? manifestOf("m365-mail") : null;
+		// The inbox of each business's own mailbox, through that business's connector and app.
+		const mailboxes = async () => (await mail.load()).apps.map((a) => ({ connector: a.connector, mailbox: a.mailbox }));
+		const inbound = mailManifest ? mailInbound({ pool, executor: ex, manifest: mailManifest, notificationUrl: `${env.PUBLIC_BASE}${NOTIFY_PATH}`, now: () => iso(now()), mailboxes }) : null;
 		const host = mailHost({
 			notifyPath: NOTIFY_PATH,
 			unsubscribePath: "/unsubscribe",
@@ -510,22 +500,14 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			now: () => iso(now()),
 			failed,
 		});
-		// The weekly isolation test of M365_MAILBOX's app (G-27): Graph's checks with the business app's token and the scan
-		// app's, each minted from the vault. The Exchange RBAC rows come from the operator's PowerShell step, which no
-		// process here runs, so the report carries Graph's checks only.
-		const isolation = async (at: Instant): Promise<Isolation> => {
-			const mailbox = env.M365_MAILBOX;
-			if (!mailbox || !env.M365_TENANT || !env.M365_CLIENT_ID || !env.M365_SCAN_CLIENT_ID || !env.M365_SCOPE_CHANGED_AT) throw new Error("the isolation test needs M365_MAILBOX, M365_TENANT, M365_CLIENT_ID, M365_SCAN_CLIENT_ID and M365_SCOPE_CHANGED_AT");
-			const conn = (await live()).find((c) => c.provider === "m365-mail");
-			if (!conn) throw new Error("no live m365-mail connector to test");
-			const appToken = await clientToken(fetchFn, env.M365_TENANT, env.M365_CLIENT_ID, (await vault(conn.id, M365_CLIENT_SECRET)).secret);
-			const scanToken = await clientToken(fetchFn, env.M365_TENANT, env.M365_SCAN_CLIENT_ID, await own(M365_SCAN_SECRET));
-			const get = async (url: string, token: string) => {
-				const r = await fetchFn(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(MINUTE_MS) });
-				return { status: r.status, json: await r.json().catch(() => null) };
-			};
-			const r = await isolationReport(get, { base: GRAPH, appToken, scanToken, mailbox, deny: env.M365_DENY ?? [], outside: env.M365_OUTSIDE ?? [], lastScopeChange: env.M365_SCOPE_CHANGED_AT, now: new Date(Date.parse(at)), exchange: null });
-			return { ok: r.code === 0, mailbox, code: r.code, checks: r.checks };
+		// The weekly isolation test (G-27), once per business app the executor serves: Graph's checks with that app's
+		// token and the scan app's, each minted from the vault. The Exchange RBAC rows come from the operator's PowerShell
+		// step, which no process here runs, so the report carries Graph's checks only.
+		const isolated = async (at: Instant): Promise<Isolation> => {
+			if (!env.M365_TENANT || !env.M365_SCAN_CLIENT_ID || !env.M365_SCOPE_CHANGED_AT) throw new Error("the isolation test needs M365_TENANT, M365_SCAN_CLIENT_ID and M365_SCOPE_CHANGED_AT");
+			const { apps } = await mail.load();
+			const scan = { clientId: env.M365_SCAN_CLIENT_ID, secret: await own(M365_SCAN_SECRET) };
+			return isolation({ apps, tenant: env.M365_TENANT, scan, deny: env.M365_DENY ?? [], outside: env.M365_OUTSIDE ?? [], scopeChangedAt: env.M365_SCOPE_CHANGED_AT, at, fetchFn });
 		};
 		const pub = serve(host, failed);
 		servers.push(pub);
@@ -582,7 +564,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/infra/reconcile": (b) => changes.reconcile(b.attempts),
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
-				"/mail/isolation": (b) => isolation(String(b.at) as Instant),
+				"/mail/isolation": (b) => isolated(String(b.at) as Instant),
 			},
 			failed,
 		);
@@ -618,9 +600,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		PUBLIC_BASE: e.PUBLIC_BASE ?? "",
 		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 		...(/^[1-9][0-9]{0,15}$/.test(e.GITLAB_VENTURES_GROUP ?? "") ? { GITLAB_VENTURES_GROUP: Number(e.GITLAB_VENTURES_GROUP) } : {}),
-		...(e.M365_MAILBOX ? { M365_MAILBOX: e.M365_MAILBOX } : {}),
 		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
-		...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
+		...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 		...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
 		...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 		...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),

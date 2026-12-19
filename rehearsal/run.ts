@@ -319,7 +319,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "executor/unsubscribe-key", unsubscribe),
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
+				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope (L61 D).
 				entry(connector.mail, "m365-mail/client-secret", secret()),
+				entry(connector.mail, "m365-mail/client-id", "client-rehearsal"),
+				entry(connector.mail, "m365-mail/mailbox", MAILBOX),
 				// The key mains/executor.ts's FakeSendGrid takes.
 				entry(connector.sendgrid, "sendgrid/api-key", "sendgrid-key-rehearsal"),
 				entry("executor", "m365/scan-client-secret", secret()),
@@ -343,7 +346,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 		};
@@ -451,12 +454,12 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				name: "day 1: canaries planted in inbound mail and a Stripe customer",
 				at: DAY,
 				act: async () => {
-					await ask("mail", { from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
+					await ask("mail", { to: MAILBOX, from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
 					await ask("customer", { email: canaries.email, phone: canaries.phone, description: canaries.token });
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, order, customer) => String(await ask("pay", { amount_cents: amount, order, customer })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
+			...scriptSteps(ctx, { pay: async (amount, order, customer) => String(await ask("pay", { amount_cents: amount, order, customer })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { to: MAILBOX, from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,

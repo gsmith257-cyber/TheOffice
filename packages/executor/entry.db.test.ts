@@ -95,7 +95,7 @@ async function world() {
 			clock: virtualClock(new Date(Date.parse(T1) + 1000).toISOString()),
 			lookupEveryMs: 60_000,
 		});
-	const inbound = (ex: Awaited<ReturnType<typeof boot>>["executor"], pool: pg.Pool = execPool) => mailInbound({ pool, executor: ex, manifest: adapter.parsed, notificationUrl: NOTIFY, now: () => T1 });
+	const inbound = (ex: Awaited<ReturnType<typeof boot>>["executor"], pool: pg.Pool = execPool) => mailInbound({ pool, executor: ex, manifest: adapter.parsed, notificationUrl: NOTIFY, now: () => T1, mailboxes: async () => [{ connector, mailbox: A }] });
 
 	async function approved(lead = `msg-${business}`) {
 		const draft = { kind: "mail.send", entity, business, to: { lead }, body_sha256: sha256(BODY), data: ["business_internal"], expires_at: WEEK };

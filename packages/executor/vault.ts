@@ -26,6 +26,11 @@ export class VaultRefused extends Error {
 	}
 }
 
+// The vault holds no secret under that reference in that scope: a connector whose secrets the operator has not written
+// yet. The executor refuses that connector alone (L61 D). Every other refusal, such as a secret tagged for another
+// environment, still stops the start (G-26).
+export class VaultMissing extends VaultRefused {}
+
 const checked = (c: Credential, environment: Environment): Credential => {
 	const problem = credentialProblem(c, environment);
 	if (problem) throw new VaultRefused(c.ref, problem);
@@ -40,7 +45,7 @@ export function fileVault(path: string, environment: Environment): Vault {
 		const entries: unknown = JSON.parse(await readFile(path, "utf8"));
 		if (!Array.isArray(entries)) throw new VaultRefused(ref, `${path} does not hold a list of secrets`);
 		const e = (entries as Partial<FileEntry>[]).find((x) => x?.connector === connector && x.ref === ref);
-		if (typeof e?.secret !== "string") throw new VaultRefused(ref, `${ref} is not in ${connector}'s scope`);
+		if (typeof e?.secret !== "string") throw new VaultMissing(ref, `${ref} is not in ${connector}'s scope`);
 		return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);
 	};
 }
@@ -61,7 +66,9 @@ export function keyVault(o: { url: string; token: () => Promise<string>; environ
 		if (name.length > 127) throw new VaultRefused(ref, `${ref}'s Key Vault name is longer than 127 characters`);
 		const r = await get(`${base}/secrets/${name}?api-version=${KEY_VAULT_API}`, { headers: { authorization: `Bearer ${await o.token()}` }, signal: AbortSignal.timeout(30_000) });
 		const body = (await r.json().catch(() => null)) as { value?: unknown; tags?: { environment?: unknown }; error?: { code?: unknown } } | null;
-		if (!r.ok) throw new VaultRefused(ref, `Key Vault answered ${r.status} ${String(body?.error?.code ?? "")} for ${ref}`);
+		// Key Vault answers 404 for a secret it does not hold (Microsoft Learn, the Key Vault secret client's
+		// troubleshooting, read 19 December 2026).
+		if (!r.ok) throw new (r.status === 404 ? VaultMissing : VaultRefused)(ref, `Key Vault answered ${r.status} ${String(body?.error?.code ?? "")} for ${ref}`);
 		if (typeof body?.value !== "string") throw new VaultRefused(ref, `Key Vault answered ${ref} without its value`);
 		const environment = body.tags?.environment;
 		if (typeof environment !== "string") throw new VaultRefused(ref, `${ref} has no environment tag`);

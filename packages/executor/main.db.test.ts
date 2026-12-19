@@ -36,7 +36,13 @@ import { toolCalled, toolsStopped } from "./infra/record.ts";
 import { COMPUTE, direct } from "./infra/send.ts";
 import { FakeAzure } from "./infra/fake.ts";
 import { virtualClock } from "./fake.ts";
-import { type FileEntry, PROCESS_SCOPE } from "./vault.ts";
+import { type FileEntry, fileVault, PROCESS_SCOPE } from "./vault.ts";
+import type { ConnectorId } from "../core/ids.ts";
+import { FakeGraph } from "../connectors/m365-mail/fake.ts";
+import { GRAPH_APP_ID } from "../connectors/m365-mail/isolation.ts";
+import { NoResponse } from "./connector.ts";
+import { mailApps } from "./mail/apps.ts";
+import { fakeFetch } from "../../rehearsal/fetch.ts";
 
 const control = generateKeyPairSync("ed25519");
 const PUBLIC = control.publicKey.export({ type: "spki", format: "pem" }).toString();
@@ -490,7 +496,7 @@ test("A1: a venture's signup form the executor serves reaches control's signupEn
 	}
 });
 
-test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX's effects through Graph, its token minted from the vault's m365-mail/client-secret, and without them Graph has no transport", async () => {
+test("PR-17: with M365_TENANT the executor reads a business's mailbox's effects through Graph, its token minted from the client id and secret in its connector's vault scope, and without it Graph has no transport", async () => {
 	const ent = await entity();
 	const business = newId("business");
 	const connector = newId("connector");
@@ -498,7 +504,7 @@ test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
 	const path = vaultFile();
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
-	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" });
+	entries.push(...appEntries(connector, "a", "support@m.example.com"));
 	writeFileSync(path, JSON.stringify(entries));
 	// The fake Entra and Graph: every request sent, a token for any client secret, and an empty Sent Items page.
 	const seen: { method: string; url: URL; auth: string; body: string }[] = [];
@@ -511,9 +517,9 @@ test("PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX
 	// The repository manifest is for production; this one is for development, with the owner's recovery check done.
 	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
-		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
-	const env = { ...envOf(ent, path), M365_MAILBOX: "support@m.example.com" };
-	const x = await startExecutor({ ...env, M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a" }, { clock: clock(), fetchFn, adapters });
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, mailboxOf: b.mailboxOf }))]]);
+	const env = envOf(ent, path);
+	const x = await startExecutor({ ...env, M365_TENANT: "tenant-a" }, { clock: clock(), fetchFn, adapters });
 	const bare = await startExecutor(env, { clock: clock(), fetchFn, adapters });
 	const since = new Date(T0 - 86_400_000).toISOString() as never;
 	const until = new Date(T0).toISOString() as never;
@@ -544,7 +550,7 @@ test("G-71: two scheduled effects reads a day apart, then a reconcile, list and 
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
 	const path = vaultFile();
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
-	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" });
+	entries.push(...appEntries(connector, "a", "support@m.example.com"));
 	writeFileSync(path, JSON.stringify(entries));
 	// Sent two seconds after the first read: before the start of a second read of only its last day.
 	const sentAt = new Date(T0 + 2_000).toISOString();
@@ -557,11 +563,11 @@ test("G-71: two scheduled effects reads a day apart, then a reconcile, list and 
 	}) as typeof fetch;
 	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
-		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, mailboxOf: b.mailboxOf }))]]);
 	let t = T0;
 	const timers: { ms: number; f: () => void }[] = [];
 	const c: MainClock = { now: () => t, sleep: async () => {}, every: (ms: number, f: () => void) => (timers.push({ ms, f }), () => undefined) };
-	const x = await startExecutor({ ...envOf(ent, path), M365_MAILBOX: "support@g.example.com", M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a" }, { clock: c, fetchFn, adapters });
+	const x = await startExecutor({ ...envOf(ent, path), M365_TENANT: "tenant-a" }, { clock: c, fetchFn, adapters });
 	const reads = async () => Number((await s.admin.query("select count(*) as n from event where entity = $1 and type = 'effects.read'", [ent])).rows[0].n);
 	const fire = async (at: number, n: number) => {
 		t = at;
@@ -603,7 +609,7 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 	await s.admin.query("insert into mail_subscription values ($1, $2, 'support@r.example.com', 'inbox', $3, $4), ($5, $2, 'support@r.example.com', 'sentitems', $6, $4)", [due, connector, new Date(T0 + 3_600_000), "a".repeat(64), newId("event"), new Date(T0 + 6 * 86_400_000)]);
 	const path = vaultFile();
 	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
-	entries.push({ connector, ref: "m365-mail/client-secret", environment: "development", secret: "client-secret-a" }, { connector: PROCESS_SCOPE, ref: "m365/scan-client-secret", environment: "development", secret: "scan-secret-a" });
+	entries.push(...appEntries(connector, "a", "support@r.example.com"), { connector: PROCESS_SCOPE, ref: "m365/scan-client-secret", environment: "development", secret: "scan-secret-a" });
 	writeFileSync(path, JSON.stringify(entries));
 	// Entra mints a token per client; Graph renews a subscription, lets the business's app read only its own mailbox, and
 	// lists no application permission, group or role.
@@ -620,8 +626,8 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 	}) as typeof fetch;
 	const manifest = { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } };
 	const adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
-		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))]]);
-	const mail = { M365_MAILBOX: "support@r.example.com", M365_TENANT: "tenant-a", M365_CLIENT_ID: "client-a", M365_SCAN_CLIENT_ID: "scan-a", M365_DENY: ["support@other.example.com"], M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
+		new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest, mailboxOf: b.mailboxOf }))]]);
+	const mail = { M365_TENANT: "tenant-a", M365_SCAN_CLIENT_ID: "scan-a", M365_DENY: ["support@other.example.com"], M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
 	const x = await startExecutor({ ...envOf(ent, path), ...mail, CONTROL_URL: "http://127.0.0.1:9", VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures" }, { clock: clock(), fetchFn, adapters });
 	const bare = await startExecutor(envOf(ent, path), { clock: clock(), fetchFn, adapters });
 	const ports = executorPorts(x.internal, async () => "internal-key-a");
@@ -643,16 +649,223 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 		const iso = await ports.mailIsolation(at);
 		assert.equal(iso.mailbox, "support@r.example.com");
 		const pass = Object.fromEntries(iso.checks.map((c) => [c.check, c.pass]));
-		assert.equal(pass["graph: app reads support@r.example.com"], true);
-		assert.equal(pass["graph: app is denied support@other.example.com"], true);
-		assert.equal(pass["graph: app is denied owner@example.com"], true);
+		assert.equal(pass[`${connector}: graph: app reads support@r.example.com`], true);
+		assert.equal(pass[`${connector}: graph: app is denied support@other.example.com`], true);
+		assert.equal(pass[`${connector}: graph: app is denied owner@example.com`], true);
 		assert.equal(iso.ok, iso.code === 0);
 		const tokens = seen.filter((q) => q.url.host === "login.microsoftonline.com").map((q) => new URLSearchParams(q.body).get("client_secret"));
-		assert.deepEqual(tokens, ["client-secret-a", "scan-secret-a"], "each app's token from its own vault secret");
+		assert.deepEqual(tokens, ["scan-secret-a", "client-secret-a"], "each app's token from its own vault secret");
 		assert.ok(seen.filter((q) => q.url.pathname.includes("/users/")).every((q) => q.auth === "Bearer tok-client-a"), "the mailbox reads carry the business app's token");
-		await assert.rejects(bares.mailIsolation(at), /the isolation test needs M365_MAILBOX/);
+		await assert.rejects(bares.mailIsolation(at), /the isolation test needs M365_TENANT/);
 	} finally {
 		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+// A business's own mail app in its connector's vault scope (L61 D): its client secret and id, and its shared mailbox.
+function appEntries(connector: string, app: string, mailbox: string): FileEntry[] {
+	const e = (ref: string, secret: string): FileEntry => ({ connector, ref, environment: "development", secret });
+	return [e("m365-mail/client-secret", `client-secret-${app}`), e("m365-mail/client-id", `client-${app}`), e("m365-mail/mailbox", mailbox)];
+}
+
+// Businesses of `ent`, each with its live m365-mail connector, and its own app and mailbox in the vault unless `bare`
+// names it; the vault also holds the isolation test's scan app.
+async function mailWorld(ent: LegalEntityId, names: readonly string[], bare: readonly string[] = []) {
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	const apps: { business: BusinessId; connector: ConnectorId; mailbox: string; secret: string }[] = [];
+	for (const n of names) {
+		const business = newId("business") as BusinessId;
+		const connector = newId("connector") as ConnectorId;
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, $3)", [business, ent, `Fixture ${n}`]);
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [connector, business]);
+		if (!bare.includes(n)) entries.push(...appEntries(connector, n, `support@${n}.example.com`));
+		apps.push({ business, connector, mailbox: `support@${n}.example.com`, secret: `client-secret-${n}` });
+	}
+	entries.push({ connector: PROCESS_SCOPE, ref: "m365/scan-client-secret", environment: "development", secret: "scan-secret-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	return { path, apps };
+}
+
+// The fake tenant: Entra mints `tok-<client id>` only for a client id with its own secret, and Graph serves each app's
+// token only its own mailbox. An inbox page read answers empty, and the directory the scan reads holds Graph's own
+// service principal with no permission, group or role. `scopes` overrides an app's mailboxes.
+function tenant(scopes: Record<string, readonly string[]> = {}) {
+	const tokens: string[] = [];
+	const scope = new Map(["a", "b", "c"].map((n) => [`tok-client-${n}`, scopes[n] ?? [`support@${n}.example.com`]]));
+	const graph = new FakeGraph(scope, () => T0);
+	const entra: Transport = {
+		send: async (r: Request) => {
+			const id = String(r.body?.client_id);
+			const own = id === "scan-a" ? "scan-secret-a" : id.replace(/^client-/, "client-secret-");
+			if (r.body?.client_secret !== own) throw Object.assign(new Error("invalid_client"), { status: 401 });
+			tokens.push(id);
+			return { token_type: "Bearer", expires_in: 3599, access_token: `tok-${id}` };
+		},
+	};
+	const inbox = /^\/v1\.0\/users\/([^/]+)\/mailFolders\/inbox\/messages$/;
+	const host: Transport = {
+		send: async (r: Request) => {
+			const box = inbox.exec(r.path)?.[1];
+			if (box !== undefined) {
+				if ((scope.get(r.credential) ?? []).includes(decodeURIComponent(box))) return { value: [] };
+				throw Object.assign(new Error("ErrorAccessDenied"), { status: 403, code: "ErrorAccessDenied" });
+			}
+			if (/^\/v1\.0\/(users|subscriptions)(\/|$)/.test(r.path)) return graph.send(r);
+			return r.path === "/v1.0/servicePrincipals" && r.query.$filter === `appId eq '${GRAPH_APP_ID}'` ? { value: [{ id: "sp-graph", appRoles: [] }] } : { value: [] };
+		},
+	};
+	return { tokens, graph, fetchFn: fakeFetch({ "login.microsoftonline.com": entra, "graph.microsoft.com": host }) };
+}
+
+const m365Adapters: NonNullable<Parameters<typeof startExecutor>[1]["adapters"]> = (b) =>
+	new Map([["m365-mail", withInboundWrites(m365Mail({ body: approvedBody(b.pool), footer: () => null, unsubscribe: b.unsubscribe, manifest: { environment: "development", account: { ...(M365.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } }, mailboxOf: b.mailboxOf }))]]);
+
+test("L61 D: each business's app comes from its own connector's vault scope: a request goes through the app whose secret it carries, a credential no app holds sends nothing, and a connector without its app is refused while the others load and serve", async () => {
+	const ent = await entity();
+	const { path, apps } = await mailWorld(ent, ["a", "b", "c"], ["c"]);
+	const [a, b, c] = apps as [(typeof apps)[0], (typeof apps)[0], (typeof apps)[0]];
+	const t = tenant();
+	const pool = new pg.Pool({ connectionString: execUrl, max: 2 });
+	const x = await startExecutor({ ...envOf(ent, path), M365_TENANT: "tenant-a" }, { clock: clock(), fetchFn: t.fetchFn, adapters: m365Adapters });
+	try {
+		const mail = mailApps({ pool, entity: ent, vault: fileVault(path, "development") });
+		const loaded = await mail.load();
+		assert.deepEqual(
+			loaded.apps.map((p) => [p.connector, p.business, p.mailbox, p.clientId]),
+			[
+				[a.connector, a.business, a.mailbox, "client-a"],
+				[b.connector, b.business, b.mailbox, "client-b"],
+			],
+		);
+		assert.deepEqual(loaded.refused.map((r) => r.connector), [c.connector]);
+		assert.match(loaded.refused[0]?.problems.join("; ") ?? "", /m365-mail\/client-secret/);
+		// The executor's own load refuses the same connector, by reference and never by secret, and starts with the others.
+		assert.deepEqual(x.refused.map((r) => r.connector), [c.connector]);
+		assert.doesNotMatch(JSON.stringify(x.refused), /client-secret-[ab]/);
+		const graph = mail.transport({ tenant: "tenant-a", now: () => T0, fetchFn: t.fetchFn });
+		const read = (secret: string, box: string) => graph.send({ method: "GET", host: "graph.microsoft.com", path: `/v1.0/users/${box}/mailFolders/inbox/messages`, query: {}, body: null, key: null, credential: secret });
+		assert.deepEqual(await read(b.secret, b.mailbox), { value: [] });
+		assert.deepEqual(await read(a.secret, a.mailbox), { value: [] });
+		assert.deepEqual(t.tokens, ["client-b", "client-a"], "each request minted only its own app's token");
+		// Business A's credential naming B's mailbox goes through A's app, which B's scope denies.
+		await assert.rejects(read(a.secret, b.mailbox), (e: unknown) => (e as { status?: unknown }).status === 403);
+		await assert.rejects(read(c.secret, c.mailbox), NoResponse);
+		assert.deepEqual(t.tokens, ["client-b", "client-a"], "a credential no served app holds mints nothing");
+		// Each served connector's effects read goes through its own app, and the refused one is not served.
+		const since = new Date(T0 - 86_400_000).toISOString() as never;
+		const effects = await executorPorts(x.internal, async () => "internal-key-a").effects(since, new Date(T0).toISOString() as never);
+		assert.deepEqual(effects, [
+			{ connector: a.connector, ok: true, effects: 0 },
+			{ connector: b.connector, ok: true, effects: 0 },
+			{ connector: c.connector, ok: false, reason: "no_connector" },
+		]);
+		const sent = t.graph.calls.filter((r) => r.path.includes("sentitems")).map((r) => `${r.credential} ${decodeURIComponent(r.path.split("/")[3] ?? "")}`);
+		assert.deepEqual(sent, [`tok-client-a ${a.mailbox}`, `tok-client-b ${b.mailbox}`]);
+	} finally {
+		await x.stop();
+		await pool.end();
+	}
+});
+
+test("L61 D: the executor subscribes to and receives each business's mail through its own app and mailbox, stored under that business's connector", async () => {
+	const ent = await entity();
+	const { path, apps } = await mailWorld(ent, ["a", "b"]);
+	const [a, b] = apps as [(typeof apps)[0], (typeof apps)[0]];
+	const t = tenant();
+	const x = await startExecutor({ ...envOf(ent, path), M365_TENANT: "tenant-a" }, { clock: clock(), fetchFn: t.fetchFn, adapters: m365Adapters });
+	try {
+		assert.deepEqual(await executorPorts(x.internal, async () => "internal-key-a").mailSubscriptions(new Date(T0).toISOString() as never), { renewed: 0, created: 2 });
+		const subs = t.graph.calls.filter((r) => r.method === "POST" && r.path === "/v1.0/subscriptions").map((r) => `${r.credential} ${String(r.body?.resource)}`);
+		assert.deepEqual(subs, [`tok-client-a users/${a.mailbox}/mailFolders/inbox/messages`, `tok-client-b users/${b.mailbox}/mailFolders/inbox/messages`]);
+		for (const [w, n] of [[a, 1], [b, 2]] as const) {
+			t.graph.deliver(w.mailbox, { id: `msg-${n}`, internetMessageId: `<${n}@sender.example.net>`, from: `pat${n}@sender.example.net`, subject: "Where is my order?", body: "Hello", receivedDateTime: new Date(T0).toISOString() });
+			for (const [subscriptionId, sub] of [...t.graph.subscriptions].filter(([, sub]) => sub.resource.includes(w.mailbox))) {
+				const r = await fetch(`${x.url}/graph/notify`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ value: [{ subscriptionId, clientState: sub.clientState, changeType: "created", resource: sub.resource }] }) });
+				assert.equal(r.status, 202);
+			}
+		}
+		const stored = async () => (await s.admin.query("select m.business, m.connector, m.mailbox, m.graph_id from mail_message m join business b on b.id = m.business where b.entity = $1 order by m.graph_id", [ent])).rows;
+		for (let i = 0; i < 200 && (await stored()).length < 2; i++) await new Promise((r) => setTimeout(r, 25));
+		assert.deepEqual(
+			(await stored()).map((r) => [r.business, r.connector, r.mailbox, r.graph_id]),
+			[
+				[a.business, a.connector, a.mailbox, "msg-1"],
+				[b.business, b.connector, b.mailbox, "msg-2"],
+			],
+		);
+		const rounds = t.graph.calls.filter((r) => r.path.endsWith("/messages/delta")).map((r) => `${r.credential} ${decodeURIComponent(r.path.split("/")[3] ?? "")}`);
+		assert.deepEqual([...new Set(rounds)], [`tok-client-a ${a.mailbox}`, `tok-client-b ${b.mailbox}`], "each delta round read its own mailbox with its own app");
+	} finally {
+		await x.stop();
+	}
+});
+
+test("L61 D: the weekly isolation test runs once per business app, each denied every other business's mailbox, and one app that reads another's fails it", async () => {
+	const ent = await entity();
+	const { path, apps } = await mailWorld(ent, ["a", "b"]);
+	const [a, b] = apps as [(typeof apps)[0], (typeof apps)[0]];
+	const env = { ...envOf(ent, path), M365_TENANT: "tenant-a", M365_SCAN_CLIENT_ID: "scan-a", M365_OUTSIDE: ["owner@example.com"], M365_SCOPE_CHANGED_AT: new Date(T0 - 3 * 3_600_000).toISOString() };
+	const at = new Date(T0).toISOString() as never;
+	const good = tenant();
+	const x = await startExecutor(env, { clock: clock(), fetchFn: good.fetchFn, adapters: m365Adapters });
+	// Business B's app also reads A's mailbox, as a scope written wrong would let it.
+	const leaky = tenant({ b: [b.mailbox, a.mailbox] });
+	const y = await startExecutor(env, { clock: clock(), fetchFn: leaky.fetchFn, adapters: m365Adapters });
+	try {
+		const iso = await executorPorts(x.internal, async () => "internal-key-a").mailIsolation(at);
+		assert.deepEqual(iso.apps, [
+			{ connector: a.connector, mailbox: a.mailbox, code: 0 },
+			{ connector: b.connector, mailbox: b.mailbox, code: 0 },
+		]);
+		assert.equal(iso.code, 0);
+		const pass = Object.fromEntries(iso.checks.map((c) => [c.check, c.pass]));
+		for (const [w, other] of [[a, b], [b, a]] as const) {
+			assert.equal(pass[`${w.connector}: graph: app reads ${w.mailbox}`], true);
+			assert.equal(pass[`${w.connector}: graph: app is denied ${other.mailbox}`], true, `${w.mailbox}'s app is tested against ${other.mailbox}`);
+			assert.equal(pass[`${w.connector}: graph: app is denied owner@example.com`], true);
+		}
+		assert.deepEqual(good.tokens, ["scan-a", "client-a", "client-b"], "one token per business app, each from its own client id and secret");
+		const bad = await executorPorts(y.internal, async () => "internal-key-a").mailIsolation(at);
+		assert.equal(bad.code, 1);
+		assert.deepEqual(bad.apps.map((p) => [p.connector, p.code]), [[a.connector, 0], [b.connector, 1]]);
+		assert.deepEqual(bad.checks.filter((c) => c.pass === false).map((c) => c.check), [`${b.connector}: graph: app is denied ${a.mailbox}`]);
+	} finally {
+		await Promise.all([x.stop(), y.stop()]);
+	}
+});
+
+test("L61 D: two connectors that name one app or one mailbox are both refused, and so is a mailbox that is not one address, while the others serve", async () => {
+	const ent = await entity();
+	const { path, apps } = await mailWorld(ent, ["a", "b", "c", "d"]);
+	const [a, b, c, d] = apps as [(typeof apps)[0], (typeof apps)[0], (typeof apps)[0], (typeof apps)[0]];
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	const set = (connector: string, ref: string, secret: string) => Object.assign(entries.find((e) => e.connector === connector && e.ref === ref) as FileEntry, { secret });
+	set(b.connector, "m365-mail/mailbox", a.mailbox);
+	set(d.connector, "m365-mail/mailbox", "support@d.example.com, sales@d.example.com");
+	writeFileSync(path, JSON.stringify(entries));
+	const pool = new pg.Pool({ connectionString: execUrl, max: 2 });
+	try {
+		const mail = mailApps({ pool, entity: ent, vault: fileVault(path, "development") });
+		let loaded = await mail.load();
+		assert.deepEqual(loaded.apps.map((p) => p.connector), [c.connector]);
+		const why = Object.fromEntries(loaded.refused.map((r) => [r.connector, r.problems.join("; ")]));
+		assert.equal(why[a.connector], `its mailbox is also ${b.connector}'s`);
+		assert.equal(why[b.connector], `its mailbox is also ${a.connector}'s`);
+		assert.match(why[d.connector] ?? "", /m365-mail\/mailbox is not one mail address/);
+		set(b.connector, "m365-mail/mailbox", b.mailbox);
+		set(b.connector, "m365-mail/client-id", "client-c");
+		writeFileSync(path, JSON.stringify(entries));
+		loaded = await mail.load();
+		assert.deepEqual(loaded.apps.map((p) => p.connector), [a.connector]);
+		assert.deepEqual(loaded.refused.map((r) => [r.connector, r.problems.join("; ")]).filter(([x]) => x !== d.connector).sort(), [
+			[b.connector, `its app is also ${c.connector}'s`],
+			[c.connector, `its app is also ${b.connector}'s`],
+		].sort());
+		assert.doesNotMatch(JSON.stringify(loaded.refused), /client-secret-/);
+		assert.equal(mail.mailboxOf(b.connector), null, "a refused connector's mailbox is not held");
+	} finally {
+		await pool.end();
 	}
 });
 

@@ -17,7 +17,7 @@ import { type Environment, parseManifest } from "../../packages/core/connector/m
 import type { BusinessId, ConnectorId, CustomerId, LegalEntityId } from "../../packages/core/ids.ts";
 import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
-import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
+import { FakeGraph, GraphError } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
 import { approvedBody, mailIdentity } from "../../packages/connectors/m365-mail/store.ts";
@@ -43,9 +43,7 @@ const e = process.env;
 const c = offsetClock(need("OFFICE_CLOCK_FILE"));
 const clock = { ...executorClock(c), every: c.every };
 const requests = need("REHEARSAL_REQUESTS");
-const mailbox = e.M365_MAILBOX ?? "";
 // The fakes' own tokens. Each is a fake's, not a provider's, and none leaves this process.
-const GRAPH_TOKEN = "graph-token-rehearsal";
 const SCAN_TOKEN = "graph-scan-token-rehearsal";
 // The fake Stripe signs its webhooks with the endpoint secret the vault holds for the connector, as Stripe signs with
 // the secret the operator copied into the vault, and sends each to the executor's public host (STRIPE_PATH).
@@ -64,12 +62,34 @@ for (const k of VAULTED.filter((x) => x.ref === "stripe-restricted-key" && x.con
 	if (hook) openAccount(k.connector, k.secret, new FakeStripe(hook.secret, c.nowMs));
 }
 const stripeHost: Transport = { send: (r: Request) => (accounts.get(r.credential) ?? stripe).send(r) };
-const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
-// Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
-// the tenant's directory.
-const entra: Transport = { send: async (r: Request) => ({ token_type: "Bearer", expires_in: 3599, access_token: r.body?.client_id === e.M365_SCAN_CLIENT_ID ? SCAN_TOKEN : GRAPH_TOKEN }) };
-// Graph: mail goes to FakeGraph. The weekly isolation test (G-27) reads one page of the business's inbox with the
-// business app's token, which lists nothing here, and FakeGraph denies that token every other mailbox. The directory
+// The fake tenant (L61 D). Each business has its own Entra app and shared mailbox, which the operator registers and
+// writes into the vault under the business's m365-mail connector: its client id, client secret and mailbox. Entra mints
+// a token only for an app's own id and secret, and FakeGraph serves each app's token its own mailbox alone, as the
+// app's Exchange RBAC scope does. A venture's app the operator registers in the night (`mailboxApp` below) joins it, and
+// after a restart every app comes back from the vault.
+const tenantApps = new Map<string, { secret: string; mailbox: string }>();
+const scopes = new Map<string, string[]>();
+const tokenOf = (clientId: string) => `graph-token-${clientId}`;
+const registerApp = (clientId: string, secret: string, mailbox: string) => (tenantApps.set(clientId, { secret, mailbox }), scopes.set(tokenOf(clientId), [mailbox]));
+for (const id of VAULTED.filter((x) => x.ref === "m365-mail/client-id")) {
+	const of = (ref: string) => VAULTED.find((x) => x.connector === id.connector && x.ref === ref)?.secret;
+	const [secret, box] = [of("m365-mail/client-secret"), of("m365-mail/mailbox")];
+	if (secret && box) registerApp(id.secret, secret, box);
+}
+const SCAN_SECRET = VAULTED.find((x) => x.connector === PROCESS_SCOPE && x.ref === "m365/scan-client-secret")?.secret;
+const graph = new FakeGraph(scopes, c.nowMs);
+// Entra mints one token per app, for its own client id and secret: a business app's reads only its mailbox, and the
+// isolation test's scan app reads the tenant's directory. Any other id or secret is refused, as invalid_client.
+const entra: Transport = {
+	send: async (r: Request) => {
+		const [id, secret] = [String(r.body?.client_id ?? ""), String(r.body?.client_secret ?? "")];
+		const own = id === e.M365_SCAN_CLIENT_ID ? SCAN_SECRET : tenantApps.get(id)?.secret;
+		if (own === undefined || secret !== own) throw new GraphError(401, "invalid_client");
+		return { token_type: "Bearer", expires_in: 3599, access_token: id === e.M365_SCAN_CLIENT_ID ? SCAN_TOKEN : tokenOf(id) };
+	},
+};
+// Graph: mail goes to FakeGraph. The weekly isolation test (G-27) reads one page of each business's inbox with that
+// business's app's token, which lists nothing here, and FakeGraph denies that token every other mailbox. The directory
 // the scan reads is a tenant set up by the runbook: Graph's own service principal, with no application permission
 // assigned on it, and no role-assignable group or Entra role, so every other read of it lists nothing.
 const MAIL_PATHS = /^\/v1\.0\/(users|subscriptions)(\/|$)/;
@@ -78,7 +98,7 @@ const directory = (r: Request): unknown => (r.path === "/v1.0/servicePrincipals"
 const graphHost: Transport = {
 	send: async (r: Request) => {
 		const box = INBOX_READ.exec(r.path)?.[1];
-		if (box !== undefined && r.credential === GRAPH_TOKEN && decodeURIComponent(box) === mailbox) return { value: [] };
+		if (box !== undefined && (scopes.get(r.credential) ?? []).includes(decodeURIComponent(box))) return { value: [] };
 		return MAIL_PATHS.test(r.path) ? graph.send(r) : directory(r);
 	},
 };
@@ -119,10 +139,9 @@ const env: ExecutorEnv = {
 	// The fake GitLab's ventures group, where an executed gitlab.create_project makes each venture's project (A14).
 	GITLAB_VENTURES_GROUP: gl.group.id,
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
-	...(mailbox ? { M365_MAILBOX: mailbox } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 	...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
-	...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
+	...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
 	...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
@@ -161,7 +180,7 @@ try {
 			const { footer, sender } = mailIdentity(b.pool);
 			return new Map<string, Adapter>([
 				["stripe", new NightStripe()],
-				["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: b.unsubscribe, manifest: m365Manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))],
+				["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: b.unsubscribe, manifest: m365Manifest, mailboxOf: b.mailboxOf }))],
 				["sendgrid", sendgrid({ body, footer, sender, unsubscribe: b.unsubscribe, confirm: b.confirm, manifest: sendgridManifest })],
 				["gitlab", gitlab({ now: c.nowMs })],
 			]);
@@ -230,10 +249,12 @@ try {
 			return `${r.status} ${await r.text()}`;
 		},
 		customer: async (a) => (await signed(stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }))).body,
-		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
-		// host, as Graph does, with the subscription's clientState. The host answers and then runs the delta round.
+		// A customer's mail lands in the business's mailbox `to`, and Graph notifies each subscription on it at the
+		// executor's public host, as Graph does, with the subscription's clientState. The host answers and then runs the
+		// delta round with that business's app.
 		mail: async (a) => {
 			const id = `msg-${++mails}-rehearsal`;
+			const mailbox = String(a.to);
 			graph.deliver(mailbox, { id, internetMessageId: `<${id}@customers.example.com>`, from: String(a.from), subject: String(a.subject), body: String(a.body), receivedDateTime: c.now() });
 			const subs = [...graph.subscriptions].filter(([, s]) => s.resource.includes(mailbox));
 			for (const [subscriptionId, s] of subs) {

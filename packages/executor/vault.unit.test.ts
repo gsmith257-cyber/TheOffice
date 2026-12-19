@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ConnectorId } from "../core/ids.ts";
-import { fileVault, keyVault, secretName, type Vault, VaultRefused } from "./vault.ts";
+import { fileVault, keyVault, secretName, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
 
 const SHOP = "con_shop_a" as ConnectorId;
 const OTHER = "con_other_a" as ConnectorId;
@@ -34,7 +34,7 @@ function file(entries: object[]): string {
 test("the file vault returns a scope's secret with its environment tag", async () => {
 	const v = fileVault(file([{ connector: SHOP, ref: "sendgrid/api-key", environment: "development", secret: "fixture-key-a" }]), "development");
 	assert.deepEqual(await v(SHOP, "sendgrid/api-key"), { ref: "sendgrid/api-key", environment: "development", secret: "fixture-key-a" });
-	await refused(v(OTHER, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-a");
+	assert.ok((await refused(v(OTHER, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-a")) instanceof VaultMissing, "a secret the scope does not hold is missing");
 });
 
 test("the file vault refuses another environment's credential and a live key in development", async () => {
@@ -45,8 +45,12 @@ test("the file vault refuses another environment's credential and a live key in 
 		]),
 		"development",
 	);
-	assert.match((await refused(v(SHOP, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-b")).message, /tagged for production/);
-	assert.match((await refused(v(SHOP, "stripe-restricted-key"), "stripe-restricted-key", "rk_live_fixture")).message, /live-mode key/);
+	const tagged = await refused(v(SHOP, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-b");
+	assert.match(tagged.message, /tagged for production/);
+	const live = await refused(v(SHOP, "stripe-restricted-key"), "stripe-restricted-key", "rk_live_fixture");
+	assert.match(live.message, /live-mode key/);
+	// Neither is missing, so neither refuses its connector alone: each stops the executor's start (G-26).
+	assert.ok(!(tagged instanceof VaultMissing) && !(live instanceof VaultMissing));
 });
 
 // A fake Key Vault: Get Secret by name, with the bearer token it expects, answering a SecretBundle or a KeyVaultError.
@@ -75,7 +79,11 @@ test("Key Vault answers a scope's secret by its name, with the identity's token"
 		const v: Vault = keyVault({ url: `${kv.url}/`, token: async () => "kv-token-a", environment: "production" });
 		assert.deepEqual(await v(SHOP, "sendgrid/api-key"), { ref: "sendgrid/api-key", environment: "production", secret: "fixture-key-c" });
 		assert.deepEqual(kv.seen, [{ path: "/secrets/con-shop-a--sendgrid-api-key?api-version=2025-07-01", auth: "Bearer kv-token-a" }]);
-		assert.match((await refused(v(OTHER, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-c")).message, /404 SecretNotFound/);
+		const missing = await refused(v(OTHER, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-c");
+		assert.match(missing.message, /404 SecretNotFound/);
+		assert.ok(missing instanceof VaultMissing, "Key Vault's 404 is a secret not written yet");
+		const denied = await refused(keyVault({ url: kv.url, token: async () => "kv-token-b", environment: "production" })(SHOP, "sendgrid/api-key"), "sendgrid/api-key", "fixture-key-c");
+		assert.ok(!(denied instanceof VaultMissing), "a refused token is not a missing secret");
 	} finally {
 		await kv.close();
 	}

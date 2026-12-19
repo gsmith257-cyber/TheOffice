@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Action, ActionOf, Addressed } from "../../core/authority/action.ts";
 import type { DataClass } from "../../core/authority/kinds.ts";
-import type { BusinessId } from "../../core/ids.ts";
+import type { BusinessId, ConnectorId } from "../../core/ids.ts";
 import { type Manifest, parseManifest } from "../../core/connector/manifest.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type FeedEffect } from "../../executor/connector.ts";
@@ -116,8 +116,18 @@ export type Config = {
 	unsubscribe: { base: string; key: Buffer };
 	// Tests and the development executor override manifest fields such as `environment`.
 	manifest?: Record<string, unknown>;
-	// The business's shared mailbox, whose Sent Items the effects feed reads. Without it the adapter has no feed.
-	mailbox?: string;
+	// Each connector's business's shared mailbox, whose Sent Items the effects feed reads, or null for a connector the
+	// executor holds no mailbox for. The executor reads it from the connector's vault scope with the business's app.
+	// Without it the adapter has no feed.
+	mailboxOf?: (connector: ConnectorId) => string | null;
+};
+
+// The connector's own mailbox, or Disallowed for a connector with none: a feed never reads a mailbox it was not given
+// for that connector.
+const mailboxOf = (of: (connector: ConnectorId) => string | null, connector: ConnectorId): string => {
+	const box = of(connector);
+	if (!box) throw new Disallowed(`${PROVIDER}: no mailbox is held for ${connector}`);
+	return box;
 };
 
 // The time of a window's edge as Graph's $filter takes it, or Disallowed for a time that does not parse, so no other
@@ -146,6 +156,7 @@ export const addresses = (rs: unknown): string[] => (Array.isArray(rs) ? rs.map(
 // lost carries none. The live reply test checks in the real tenant that Graph keeps the update's stamp.
 export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 	const raw = { ...MANIFEST, ...cfg.manifest };
+	const boxOf = cfg.mailboxOf;
 	const parsed = parseManifest(raw);
 	if (!parsed.ok) throw new Error(`m365-mail manifest: ${parsed.errors.join("; ")}`);
 
@@ -227,13 +238,13 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		// @odata.nextLink until a page has none, whatever a page holds. A message that carries a reply's key is that
 		// reply's effect, `sent:<key>`, as `read` names it after a lookup; one without a key, such as a message a person
 		// sent from the mailbox, is named by its Graph id, so the trail cannot explain it.
-		...(cfg.mailbox === undefined
+		...(boxOf === undefined
 			? {}
 			: {
 					effects: {
-						window: (since: string, until: string): Call => ({
+						window: (since: string, until: string, connector: ConnectorId): Call => ({
 							operation: "sent.window",
-							params: { mailbox: cfg.mailbox as string },
+							params: { mailbox: mailboxOf(boxOf, connector) },
 							query: { $filter: `sentDateTime ge ${filterTime(since)} and sentDateTime lt ${filterTime(until)}`, $select: "id,sentDateTime", $expand: EXPAND_KEY },
 							body: null,
 							key: null,
