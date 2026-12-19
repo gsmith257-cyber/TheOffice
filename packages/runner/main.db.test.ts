@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import type { LegalEntityId } from "../core/ids.ts";
 import { newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
+import { isDue } from "../control/tasks/tasks.ts";
 import { toolServer } from "../control/tools/server.ts";
 import { type Scratch, scratch } from "../control/treasury/fixture.ts";
 import { after, before, test } from "../db/db-test.ts";
@@ -102,12 +103,14 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 	};
 };
 const cli = join(here, "fake-cli.ts");
+// control's request: not_due unless 14's redo rule makes the task due, then the scripted request.
+const asControl = (base: RunnerSetup): RunnerSetup => ({ ...base, request: async (t) => ((await isDue(s.control, t)) ? base.request(t) : { ok: false, reason: "not_due", message: `${t} is due no run` }) });
 const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256 from agent_run where task = $1", [task])).rows;
 const sessionsWith = (marker: string) => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker) && !l.includes("ps -eo"));
 
 test("the runner main claims an open task and runs its scripted FAKE: session end to end, once", async () => {
 	const task = await openTask();
-	const runner = await startRunner({ OFFICE_ENV: "development",DATABASE_URL: url, ENTITY: w.entity }, { clock: wall, cli, setup: setup([{ print: "reviewed" }]), log: () => {} });
+	const runner = await startRunner({ OFFICE_ENV: "development",DATABASE_URL: url, ENTITY: w.entity }, { clock: wall, cli, setup: asControl(setup([{ print: "reviewed" }])), log: () => {} });
 	try {
 		const ran = await runner.round();
 		const mine = ran.find((r) => r.task === task);
@@ -115,7 +118,46 @@ test("the runner main claims an open task and runs its scripted FAKE: session en
 		const rows = await runOf(task);
 		assert.equal(rows.length, 1);
 		assert.ok(rows[0].finished_at && /^[0-9a-f]{64}$/.test(rows[0].transcript_sha256), "the run finished with its transcript stored");
-		assert.deepEqual((await runner.round()).filter((r) => r.task === task), [], "a task a run took is not claimed again");
+		assert.deepEqual((await runner.round()).filter((r) => r.task === task), [], "a task whose run waits for its verdict is not claimed again");
+	} finally {
+		await runner.stop();
+	}
+});
+
+// L70: 14's redo rule, with control's answer from its own rule (isDue) and a check's verdicts written as control would.
+test("L70: the runner redoes a task whose newest run failed or was rejected, under loop.max_runs_per_task runs, passes over control's not_due quietly, and never asks for a task at the cap", async () => {
+	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
+	const lines: string[] = [];
+	const asked: string[] = [];
+	const verdict = (run: string, task: string, accepted: boolean) =>
+		s.admin.query("insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, level, usage_bps) values ($1, $2, $3, $4, 'check', $5, $6, 'L1', 0)", [run, task, w.type, w.gm, accepted, accepted ? null : "The check refused it."]);
+	const failing = await openTask();
+	const scripted = (steps: unknown[]) => asControl(setup(steps, { request: async (t) => (asked.push(t), setup(t === failing ? [{ fail: true }] : steps).request(t)) }));
+	const runner = await startRunner(env, { clock: wall, cli, setup: scripted([{ print: "reviewed" }]), log: (l) => lines.push(l) });
+	try {
+		for (let i = 1; i <= 3; i++) {
+			await runner.round();
+			assert.equal((await runOf(failing)).length, i, `run ${i} of a task whose runs fail`);
+		}
+		asked.length = 0;
+		await runner.round();
+		assert.ok(!asked.includes(failing), "a task at loop.max_runs_per_task runs is never asked for");
+		assert.equal((await runOf(failing)).length, 3);
+		// A run that succeeded waits for its verdict, passed over with no log line; its rejection is redone, and an
+		// accepted run never is.
+		const judgedTask = await openTask();
+		await runner.round();
+		const [first] = await runOf(judgedTask);
+		await runner.round();
+		assert.equal((await runOf(judgedTask)).length, 1, "a run waiting for its verdict is not redone");
+		assert.deepEqual(lines.filter((l) => l.includes(judgedTask) && l.includes("refused")), [], "control's not_due is passed over quietly");
+		await verdict(first.id, judgedTask, false);
+		await runner.round();
+		const runs = await runOf(judgedTask);
+		assert.equal(runs.length, 2, "a rejected result is redone");
+		await verdict(runs.find((r) => r.id !== first.id).id, judgedTask, true);
+		await runner.round();
+		assert.equal((await runOf(judgedTask)).length, 2, "a task with an accepted run is not redone");
 	} finally {
 		await runner.stop();
 	}

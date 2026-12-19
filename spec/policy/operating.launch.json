@@ -37,6 +37,7 @@
 			"tasks_per_role_per_day": 40
 		},
 		"briefing_max_tokens": 8000,
+		"max_runs_per_task": 3,
 		"ladder": {
 			"l2_min_runs": 20,
 			"l2_min_accepted_bps": 9500,

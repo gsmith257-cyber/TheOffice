@@ -3,6 +3,7 @@
 // judges each finished run's result, and moves the task type on the automation ladder per business. Each change
 // commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
 import { type KeyObject, randomInt } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type pg from "pg";
 import { type AgentRunId, type LegalEntityId, newId, type TaskId } from "../../core/ids.ts";
 import { judge, REVIEW_TYPE, type ReviewInput, type Reviewer, type ReviewVerdict, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
@@ -41,6 +42,24 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 		c.release();
 	}
 }
+
+// The runs one task gets, `loop.max_runs_per_task` in the owner's operating policy (14's redo rule).
+export const MAX_RUNS: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.max_runs_per_task;
+
+// 14's redo rule over a task `t`, with $2 the cap. A task is due a run while it is open, none of its runs is going, none
+// was accepted, and it has no run yet or, under the cap, a newest run that finished failed or whose result a check, a
+// reviewer or a person rejected. A person's verdict names no run, so it covers the newest run once recorded after that
+// run finished. The same task at the cap is spent, and control's judging pass fails it.
+const RUNS = "(select count(*) from agent_run r where r.task = t.id)";
+const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and not exists (select from task_acceptance x where x.task = t.id and x.accepted)";
+const REDO = `exists (select from (select r.id, r.finished_at from agent_run r where r.task = t.id order by r.started_at desc, r.id desc limit 1) n
+	where exists (select from event e where e.correlation = t.id and e.type = 'agent_run.finished' and e.payload ->> 'run' = n.id and e.payload ->> 'outcome' = 'failed')
+	or exists (select from task_acceptance x where x.run = n.id and not x.accepted)
+	or exists (select from task_acceptance x where x.task = t.id and x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))`;
+const DUE = `${IDLE} and (${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))`;
+const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;
+// Whether the task is due a run now, as control's request answers the runner.
+export const isDue = async (q: pg.Pool | pg.ClientBase, task: string): Promise<boolean> => (await q.query(`select from task t where t.id = $1 and ${DUE}`, [task, MAX_RUNS])).rowCount === 1;
 
 // A task type's state row in one business: $1 the task type's name, $2 the entity, $3 the business or null.
 const STATE = "task_type = (select id from task_type where name = $1) and entity = $2 and coalesce(business, '') = coalesce($3, '')";
@@ -380,6 +399,9 @@ export function taskControl(cfg: {
 		const wrong = await scoped(pool, x.entity, { task });
 		if (wrong) return wrong;
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
+		// The runner reads no verdicts, so it asks here whether the task is due a run, before any briefing is built.
+		if (!(await isDue(pool, task)))
+			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its ${MAX_RUNS} runs`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
 		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
@@ -555,7 +577,7 @@ export function taskControl(cfg: {
 	// control's judging pass (G-34): each finished run of the entity that attached its type's result, with no verdict and
 	// no review task yet, judged once, oldest first. A person accepts the types whose file names one, so their runs wait
 	// for that person. Each refusal comes back for the caller to log, and its run is judged again on the next pass.
-	async function judgeFinished(entity: string, limit = 50): Promise<{ judged: string[]; awaiting: string[]; refused: { run: string; reason: string }[] }> {
+	async function judgeFinished(entity: string, limit = 50): Promise<{ judged: string[]; awaiting: string[]; refused: { run: string; reason: string }[]; failed: string[] }> {
 		const person = [...registry.types.values()].filter((t) => t.acceptance.kind === "person").map((t) => t.name);
 		const runs = (
 			await pool.query(
@@ -568,13 +590,29 @@ export function taskControl(cfg: {
 				[entity, person, REVIEW_TYPE, limit],
 			)
 		).rows.map((r) => String(r.id));
-		const out = { judged: [] as string[], awaiting: [] as string[], refused: [] as { run: string; reason: string }[] };
+		const out = { judged: [] as string[], awaiting: [] as string[], refused: [] as { run: string; reason: string }[], failed: [] as string[] };
 		for (const run of runs) {
 			const j = await judgeRun(run);
 			if (!j.ok) out.refused.push({ run, reason: j.reason });
 			else (j.verdict.via === "awaiting_review" ? out.awaiting : out.judged).push(run);
 		}
+		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. task.failed
+		// and the cancel commit together, once; the rejection's improvement item was filed when it was judged.
+		const spent = (await pool.query(`select t.id from task t left join business b on b.id = t.business where ${ENTITY} = $1 and ${SPENT}`, [entity, MAX_RUNS])).rows.map((r) => String(r.id));
+		for (const task of spent) if (await fail(task)) out.failed.push(task);
 		return out;
+	}
+
+	// A spent task fails, under its row's lock, taken alone so the check after it reads what committed meanwhile.
+	async function fail(task: string): Promise<boolean> {
+		return tx(pool, async (c) => {
+			await c.query("select from task where id = $1 for no key update", [task]);
+			const t = (await c.query(`select t.business, t.owner_role, tt.name, ${ENTITY} as entity, ${RUNS}::int as runs from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1 and ${SPENT}`, [task, MAX_RUNS])).rows[0];
+			if (!t) return false;
+			await c.query("update task set state = 'cancelled' where id = $1", [task]);
+			await event(c, "task.failed", { entity: t.entity, business: t.business, task, role: t.owner_role }, { task, task_type: t.name, runs: t.runs });
+			return true;
+		});
 	}
 
 	// A person's acceptance of a task (G-34): for a task type whose file says a person accepts it, and for a task of a

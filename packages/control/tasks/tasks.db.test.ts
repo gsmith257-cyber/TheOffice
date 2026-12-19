@@ -29,7 +29,7 @@ import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { closeMonth } from "./close.ts";
 import { BadRegistry, loadTaskTypes, REPO } from "./load.ts";
-import { taskControl } from "./tasks.ts";
+import { MAX_RUNS, taskControl } from "./tasks.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -683,10 +683,10 @@ test("an acceptance row names its task's own type, and a row that is not a perso
 test("G-36: an edited schema, playbook or evaluation set changes the evaluation key, so the edited task type finds no passing record", async () => {
 	const dir = join(tmp, "g36-types");
 	cpSync(join(tmp, "task-types"), dir, { recursive: true });
-	const task = await gmTask(w.a, "operating");
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
+	// A new task each time: a task whose run waits for its verdict is due no run (L70).
 	const requestOf = async () => {
-		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
+		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(await gmTask(w.a, "operating"), { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 		assert.ok(!("ok" in req), JSON.stringify(req));
 		return req;
 	};
@@ -1936,4 +1936,51 @@ test("L70: acceptByPerson refuses a person of another entity entity_mismatch, an
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [mail, w.a, tty, w.gm]);
 	assert.equal(refusal(await tc.acceptByPerson({ task: mail, by: outsideOwner, accepted: false, reason: "Not mine." })), "entity_mismatch");
 	assert.equal((await s.admin.query("select from task_acceptance where task = any($1)", [[o.task, mail]])).rowCount, 0);
+});
+
+// L70 item 4: 14's redo rule, as control's request answers the runner, and the judging pass at the cap.
+test("L70: request is due again after a failed run or a rejected result, under loop.max_runs_per_task, never while a run waits or after an acceptance, and the judging pass fails a spent task once", async () => {
+	assert.equal(MAX_RUNS, operating.loop.max_runs_per_task);
+	const ask = async (task: string) => {
+		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
+		return "ok" in r ? r.reason : "due";
+	};
+	// A failed run, as the runner records it, is redone.
+	const failed = await noteTask(w.a);
+	assert.equal(await ask(failed), "due");
+	const going = newId("agent_run");
+	await runnerPool.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [going, failed, w.worker, w.entity]);
+	assert.equal(await ask(failed), "not_due", "a run is going");
+	await runnerPool.query("update agent_run set finished_at = now() where id = $1", [going]);
+	await runnerPool.query("select append_event($1, 'agent_run.finished', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $6)", [newId("event"), w.entity, w.a, { run: going, outcome: "failed", reason: "timeout" }, w.worker, failed]);
+	assert.equal(await ask(failed), "due", "a failed run is redone");
+	// A result a check rejected, and one a person rejected, are redone; one that waits for its verdict is not.
+	const rejected = await noteTask(w.a);
+	const r1 = await ran(rejected, w.worker, "note.result", { summary: 1 });
+	assert.equal(await ask(rejected), "not_due", "a result waits for its verdict");
+	await judged(r1);
+	assert.equal(await ask(rejected), "due", "a rejected result is redone");
+	const counsel = await role(null, "counsel");
+	const signoff = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+	assert.ok(signoff.ok, JSON.stringify(signoff));
+	await ran(signoff.task, w.worker, registry.types.get("support.signoff")!.output.kind, { summary: "ok" });
+	assert.equal(await ask(signoff.task), "not_due", "a result waits for its person");
+	assert.equal(refusal(await tc.acceptByPerson({ task: signoff.task, by: counsel, accepted: false, reason: "Redo it." })), "ok");
+	assert.equal(await ask(signoff.task), "due", "a person's rejection is redone");
+	// An accepted run is never redone.
+	const accepted = await noteTask(w.a);
+	await judged(await ran(accepted, w.worker, "note.result", { summary: "ok" }));
+	assert.equal(await ask(accepted), "not_due");
+	// At the cap with no accepted run, the pass records task.failed and cancels the task, once.
+	await judged(await ran(rejected, w.worker, "note.result", { summary: 2 }));
+	assert.equal(await ask(rejected), "due", "two runs of three");
+	await judged(await ran(rejected, w.worker, "note.result", { summary: 3 }));
+	assert.equal(await ask(rejected), "not_due", "three runs of three: no fourth");
+	const pass = await tc.judgeFinished(w.entity);
+	assert.ok(pass.failed.includes(rejected) && !pass.failed.includes(failed) && !pass.failed.includes(accepted), JSON.stringify(pass.failed));
+	assert.deepEqual([await stateOf(rejected), (await events("task.failed")).filter((e) => e.task === rejected)], ["cancelled", [{ task: rejected, task_type: "support.note", runs: 3 }]]);
+	assert.equal(await ask(rejected), "not_due");
+	const again = await tc.judgeFinished(w.entity);
+	assert.ok(!again.failed.includes(rejected));
+	assert.equal((await events("task.failed")).filter((e) => e.task === rejected).length, 1, "a rerun of the pass changes nothing");
 });

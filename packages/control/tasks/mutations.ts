@@ -30,6 +30,13 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L70 a second decision on one result is recorded", file: TASKS, from: "if (now.run && now.judged) return", to: "if (false) return" },
 	{ name: "L70 a decision on a replaced result is recorded", file: TASKS, from: "if (x.run !== undefined && x.run !== now.run) return", to: "if (false) return" },
 	{ name: "L70 a done task is decided again", file: TASKS, from: 'if (now.state === "done") return', to: "if (false) return" },
+	{ name: "L70 request answers a task that is not due", file: TASKS, from: "if (!(await isDue(pool, task)))", to: "if (false)" },
+	{ name: "L70 a failed run is not redone", file: TASKS, from: "e.payload ->> 'outcome' = 'failed')", to: "e.payload ->> 'outcome' = 'never')" },
+	{ name: "L70 a person's rejection is not redone", file: TASKS, from: "x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))", to: "false))" },
+	{ name: "L70 the redo ignores the cap", file: TASKS, from: "(${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))", to: "(${RUNS} = 0 or ($2::int > 0 and ${REDO}))" },
+	{ name: "L70 the judging pass fails no spent task", file: TASKS, from: "for (const task of spent) if (await fail(task)) out.failed.push(task);", to: "" },
+	{ name: "L70 a spent task fails again on every pass", file: TASKS, from: "const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;", to: "const SPENT = `${RUNS} >= $2 and ${REDO}`;" },
+	{ name: "L70 a spent task fails without its cancel", file: TASKS, from: "await c.query(\"update task set state = 'cancelled' where id = $1\", [task]);", to: "" },
 	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
 ];
 
