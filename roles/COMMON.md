@@ -14,6 +14,7 @@ You have these tools and no others. They are the runtime contract in [agents and
 - `propose_claim`: propose a claim for the brain, with its source.
 - `propose_improvement`: file an item in the improvement backlog: the problem, the evidence as ids of your entity's tasks, runs or events, the proposed change and the registered metric it should move. It takes no other field.
 - `report`: attach an artifact or a result to your task.
+- `read_message`: read the inbound customer message your task answers, and no other: its text labeled `untrusted`, and its sender as a customer id, never an address.
 
 Developer, designer and QA workers also have file and shell tools inside their venture's sandbox, and the third-party skills their role skill names.
 

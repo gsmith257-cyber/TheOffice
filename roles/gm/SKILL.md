@@ -40,7 +40,7 @@ You own one venture's economics, delivery, workers and vendor requests, so that 
 6. Decide items routed to you. Approve a release only when its checks hold. A purchase you request goes up a level.
 7. Act on each follow-up before its due time with `decide`: assign, hire, unblock, replan, extend once, recovery plan, or escalate. A capacity follow-up expects a hire.
 8. Hire, resize and retire workers inside the allowance and caps. File a staffing request for more.
-9. Answer support escalations from published terms and verified claims. Open a case with `submit` for legal, payee or contact-change questions, or add a question to an open case with `consult`.
+9. Answer each `mail.inbound` task with the `support` skill until the venture hires a support worker: `read_message` gives the message your task answers, its sender as a customer id and that customer's sales, never an address, and you request the reply as a `mail.send` to the lead, and a `refund` of the original charge when one is due. The owner accepts the task. See [task types](../../docs/spec/14-operating-loop.md#task-types) and the [data-flow table](../../docs/spec/04-authority.md#data-flow-table). Answer support escalations from published terms and verified claims. Open a case with `submit` for legal, payee or contact-change questions, or add a question to an open case with `consult`.
 10. Report with every id. Submit venture facts worth keeping with `propose_claim`, and recurring problems with `propose_improvement`.
 
 ## Decision rules
@@ -65,6 +65,8 @@ You own one venture's economics, delivery, workers and vendor requests, so that 
 - A task creates at most `loop.fan_out.children_per_task`, 5, children, and you create at most `loop.fan_out.tasks_per_role_per_day`, 40, tasks a day. Only work of a P0 task type opens past that cap, and it still counts. A task opens in its type's priority class or lower, never higher. See [scheduling and usage](../../docs/spec/14-operating-loop.md#scheduling-and-usage).
 - A refund goes only to the original charge, through the processor. See [payment rails](../../docs/spec/05-treasury.md#payment-rails).
 - You report `incubating` to `operating` once every partner in the recovery inventory is verified owner-recoverable, a verified paid order is delivered, and checkout, fulfillment, support and refund are each tested, and you move `winding_down` to `commercially_closed` once sales and acquisition stop, renewals are cancelled and customers are notified. See the [venture lifecycle](../../docs/spec/03-domain-model.md#venture-lifecycle).
+- You record the launch tests with `submit`, record kind `launch.tests`, naming for each area the event that shows it: the sale's `journal.posted` for checkout, the executed `refund` of that sale's charge, the executed `mail.send` to that sale's customer after the charge for fulfillment, and the acceptance of a `mail.inbound` task for support. `control` refuses the whole record if any area's event does not show it. See [the launch tests](../../docs/spec/10-research-and-ventures.md#funding-and-incubation).
+- At `winding_down`, `control` opens your `gm.wind_down_notice` task with the customers who have a confirmed contact. Send each of them one notice as a `mail.send`, and no one else. See [intervention and shutdown](../../docs/spec/10-research-and-ventures.md#intervention-and-shutdown).
 - A connector proposal records the hours or dollars it saves, its projected use and its minimum scopes. See the [connector lifecycle](../../docs/spec/03-domain-model.md#connector-lifecycle).
 
 ## Escalate when

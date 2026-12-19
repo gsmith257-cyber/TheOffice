@@ -48,7 +48,7 @@ A zero-dollar action is still judged. Sending mail, granting a scope and changin
 | public | anyone | |
 | business internal | roles of the same business, and its supervisors | another business, the public |
 | customer personal: name, email, order history | that customer's contact on file, and a vendor whose connector manifest declares the class | any other address, another business |
-| payment reference: charge and payout ids | the merchant processor, the Controller and the finance workers it hires, support workers for the charge they refund | customers other than the payer, the public |
+| payment reference: charge and payout ids | the merchant processor, the Controller and the finance workers it hires, support workers and the GM answering a `mail.inbound` task, for the charges of the customer who wrote | customers other than the payer, the public |
 | secrets | the executor's vault scope | any model context, log, trace or message |
 | owner private: recovery codes, owner mail | the owner | any agent |
 | agent transcript: a whole session, which can hold customer personal data | the transcript store of its business, the owner, the independent reviewer or Compliance when an audit, challenge or case cites it, and the fixture job | any other role or job, another business, and any model context other than the run of the role whose audit, challenge or case cites it. A fixture holds synthetic customer data only. |

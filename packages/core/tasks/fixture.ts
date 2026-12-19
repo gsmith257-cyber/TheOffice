@@ -1,7 +1,7 @@
 // Task-type fixtures for the core tests: a registry context with three skills, and builders for task-type files.
 import type { Context, TaskTypeFile } from "./registry.ts";
 
-export const TOOLS = ["query", "submit", "decide", "request_action", "consult", "propose_claim", "propose_improvement", "report"];
+export const TOOLS = ["query", "submit", "decide", "request_action", "consult", "propose_claim", "propose_improvement", "report", "read_message"];
 
 const SKILLS: Record<string, { runs_as: string[]; uses: string[]; tier: string }> = {
 	gm: { runs_as: ["gm"], uses: [], tier: "strong" },

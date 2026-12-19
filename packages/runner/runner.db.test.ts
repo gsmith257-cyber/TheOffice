@@ -30,7 +30,7 @@ const operating = JSON.parse(readFileSync(join(repo, "spec/policy/operating.laun
 const policy = { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps };
 const thirdParty = JSON.parse(readFileSync(join(repo, "roles/third-party.json"), "utf8")).skills as { name: string; commit: string; path: string }[];
 const sha256 = (s: string | Buffer) => createHash("sha256").update(s).digest("hex");
-const ALL = ["query", "submit", "decide", "request_action", "consult", "propose_claim", "propose_improvement", "report"];
+const ALL = ["query", "submit", "decide", "request_action", "consult", "propose_claim", "propose_improvement", "report", "read_message"];
 
 let s: Scratch;
 let runnerPool: pg.Pool;

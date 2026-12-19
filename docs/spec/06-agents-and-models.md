@@ -30,6 +30,7 @@ Runtime agents have these tools and no others:
 | `propose_claim` | Propose a memory claim with its source |
 | `propose_improvement` | File an item in the improvement backlog, with its evidence |
 | `report` | Attach an artifact or a result to the task |
+| `read_message` | Read the inbound customer message the task answers, and no other: its text redacted and labeled `untrusted`, and its sender as a customer id, never an address |
 
 No tool executes an external effect. See [authority](04-authority.md) and [security](07-security.md).
 

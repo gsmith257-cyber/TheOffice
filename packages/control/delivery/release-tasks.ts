@@ -1,0 +1,87 @@
+// The tasks that carry a venture's launch plan and its release acts (docs/spec/16-objectives-and-delivery.md#releases),
+// opened from the records each waits on, as office_control:
+//   gm.launch_plan        for the GM of a venture in incubating that has no provisioning plan
+//   developer.release     for the venture's developer, when a commit's latest pipeline is green and it has no preview
+//   qa.release_check      for the venture's QA, once for each preview revision release.previewed records
+//   developer.release     again, naming the check, when QA passes a preview and the commit has no deploy.release
+//   gm.release_approval   for the GM, when a deploy.release request waits on the GM
+// Each opener is a query for what is due and has no task yet, so a second call opens nothing (idempotent), and one
+// session lock makes concurrent calls take turns. A venture without the role a task needs opens nothing until it hires one.
+import type pg from "pg";
+import type { Instant } from "../../core/treasury/keys.ts";
+import type { taskControl } from "../tasks/tasks.ts";
+
+const DEVELOPER = "(select w.role from worker w where w.business = b.id and w.skill = 'developer' and w.state = 'active' order by w.hired_at, w.role limit 1)";
+const QA = "(select r.id from role r where r.business = b.id and r.name = 'qa' order by r.id limit 1)";
+const GM = "(select r.id from role r where r.business = b.id and r.name = 'gm' order by r.id limit 1)";
+
+// Each opener's query answers rows of (business, owner, input) that are due. A row is already open when a task of the
+// type in that business has the same input field `key`, the one that tells its tasks apart.
+const OPENERS: readonly { type: string; key: string; due: string }[] = [
+	{
+		type: "gm.launch_plan",
+		key: "business",
+		due: `select b.id as business, ${GM} as owner, jsonb_build_object('business', b.id) as input from business b
+			where b.state = 'incubating' and not exists (select from provisioning_plan p where p.business = b.id)`,
+	},
+	{
+		type: "developer.release",
+		key: "commit",
+		due: `select distinct on (c.business, c.commit_sha) b.id as business, ${DEVELOPER} as owner, jsonb_build_object('business', b.id, 'commit', c.commit_sha) as input
+			from ci_result c join business b on b.id = c.business
+			where c.green and c.id = (select max(l.id) from ci_result l where l.business = c.business and l.commit_sha = c.commit_sha)
+			and not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)
+			order by c.business, c.commit_sha`,
+	},
+	{
+		type: "qa.release_check",
+		key: "revision",
+		due: `select distinct on (e.business, e.payload ->> 'revision') b.id as business, ${QA} as owner,
+			jsonb_build_object('business', b.id, 'commit', e.payload ->> 'commit', 'revision', e.payload ->> 'revision') as input
+			from event e join business b on b.id = e.business where e.type = 'release.previewed' order by e.business, e.payload ->> 'revision', e.seq`,
+	},
+	{
+		type: "developer.release",
+		key: "preview_check",
+		due: `select b.id as business, ${DEVELOPER} as owner, jsonb_build_object('business', b.id, 'commit', p.commit_sha, 'preview_check', p.id::text) as input
+			from preview_check p join business b on b.id = p.business
+			where p.passed and not exists (select from action_request q where q.action ->> 'kind' = 'deploy.release' and q.action ->> 'business' = p.business and q.action ->> 'commit' = p.commit_sha)`,
+	},
+	{
+		type: "gm.release_approval",
+		key: "request",
+		due: `select b.id as business, ${GM} as owner, jsonb_build_object('business', b.id, 'request', q.id) as input
+			from action_request q join business b on b.id = q.action ->> 'business'
+			where q.action ->> 'kind' = 'deploy.release' and q.state = 'pending_approval'
+			and (select 'gm' = any(h.approvers) from approval_hop h where h.action_request = q.id order by h.hop desc limit 1)`,
+	},
+];
+
+export async function openReleaseTasks(pool: pg.Pool, tasks: Pick<ReturnType<typeof taskControl>, "open">, at: Instant): Promise<{ opened: number }> {
+	const c = await pool.connect();
+	let n = 0;
+	try {
+		await c.query("select pg_advisory_lock(hashtext('theoffice release tasks'))");
+		try {
+			for (const o of OPENERS) {
+				const due = (
+					await c.query(
+						`select d.business, d.owner, d.input, b.entity from (${o.due}) d join business b on b.id = d.business
+						where d.owner is not null and not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1 and t.business = d.business and t.input ->> $2 = d.input ->> $2)`,
+						[o.type, o.key],
+					)
+				).rows;
+				for (const d of due) {
+					const r = await tasks.open({ type: o.type, entity: d.entity, business: d.business, owner: d.owner, creator: null, input: d.input, deadline: new Date(Date.parse(at) + 86_400_000).toISOString() });
+					if (!r.ok) throw new Error(`${o.type} for ${d.business}: ${r.reason}: ${r.message}`);
+					n++;
+				}
+			}
+		} finally {
+			await c.query("select pg_advisory_unlock(hashtext('theoffice release tasks'))");
+		}
+	} finally {
+		c.release();
+	}
+	return { opened: n };
+}

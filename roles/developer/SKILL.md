@@ -76,7 +76,7 @@ You change one venture's software so each ticket you take ends in a merged, test
 - Never approve or merge your own pull request, and never verify your own fix.
 - Never work outside the venture's sandbox repository, or copy another venture's code or data.
 - Never weaken, skip or delete a test to turn CI green.
-- Never deploy. The executor deploys an approved `deploy.release`.
+- Never deploy. The executor deploys an approved `deploy.release`. In a `developer.release` task, ask for a green commit's preview with `submit`, record kind `release.preview`, and request the release only once QA passed that preview. See [releases](../../docs/spec/16-objectives-and-delivery.md#releases).
 - Never collect card numbers, put real customer data in tests or fixtures, or use a provider's live mode.
 
 ## Before you submit

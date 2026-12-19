@@ -4,7 +4,7 @@
 // commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
 import { type KeyObject, randomInt } from "node:crypto";
 import type pg from "pg";
-import { type LegalEntityId, newId } from "../../core/ids.ts";
+import { type AgentRunId, type LegalEntityId, newId, type TaskId } from "../../core/ids.ts";
 import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
@@ -131,6 +131,12 @@ export async function supervisorOf(c: pg.ClientBase | pg.Pool, role: string, bus
 export type RoleCaps = { tasks_per_role_per_day: number; open_tasks_per_role: number };
 type Hit = { cap: keyof RoleCaps; role: string; day: string };
 
+// What control does when it accepts a task's result, by the task type's name: the monthly close closes its input's
+// month (close.ts). It runs inside the acceptance's transaction, after task.judged, only for an accepted run or person
+// acceptance, so its writes commit with the acceptance or not at all, and a throw rolls the acceptance back. `run` is
+// null for a person's acceptance with no run.
+export type OnAccept = (c: pg.ClientBase, x: { task: TaskId; task_type: string; input: unknown; run: AgentRunId | null }) => Promise<void>;
+
 // tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
 // loop's LoopConfig.tz. now: the clock, for tests. ownerKey: the owner's public key, which a research run's
 // constraints read G-18's owner settings under; without it they say the limits are not recorded.
@@ -145,6 +151,7 @@ export function taskControl(cfg: {
 	draw?: () => number;
 	now?: () => number;
 	ownerKey?: KeyObject;
+	onAccept?: Record<string, OnAccept>;
 }) {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
@@ -460,6 +467,7 @@ export function taskControl(cfg: {
 				const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
 				await save(c, s, next.rung, { accepted: v.accepted, usage_bps: Number(r.usage_bps) });
 				await event(c, "task.judged", { entity: s.entity, business: s.business, task: r.task, role: r.claimant }, { run, task: r.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
+				if (v.accepted) await cfg.onAccept?.[s.task_type]?.(c, { task: r.task, task_type: s.task_type, input: r.input, run: run as AgentRunId });
 				if (!v.accepted) await file(c, rejection(s, run, `its ${v.via}`, v.reason, Number(r.usage_bps), stamp()));
 				await apply(c, s, next.effects, next.rung);
 				return { ok: true as const, verdict: v, level, effects: next.effects };
@@ -476,7 +484,7 @@ export function taskControl(cfg: {
 	async function acceptByPerson(x: { task: string; by: string; accepted: boolean; reason: string | null }): Promise<{ ok: true } | Refusal> {
 		const r = (
 			await pool.query(
-				`select t.owner_role, t.business, tt.name, ${ENTITY} as entity, exists (select from adhoc_work w where w.task = t.id) as adhoc
+				`select t.owner_role, t.business, t.input, tt.name, ${ENTITY} as entity, exists (select from adhoc_work w where w.task = t.id) as adhoc
 				from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1`,
 				[x.task],
 			)
@@ -496,6 +504,7 @@ export function taskControl(cfg: {
 		await tx(pool, async (c) => {
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
 			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });
+			if (x.accepted) await cfg.onAccept?.[r.name]?.(c, { task: x.task as TaskId, task_type: r.name, input: r.input, run: null });
 			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
 			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));
 		});

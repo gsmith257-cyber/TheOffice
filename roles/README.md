@@ -53,7 +53,7 @@ Rules for every skill:
 - Use the spec's names for records, states, action kinds, events, policy keys and gates. The lint rejects a dotted name in backticks that is neither a policy key nor in the spec.
 - Do not repeat `COMMON.md`. A skill adds only what its job needs.
 - Name model tiers, never models.
-- The agent's tools are the MCP tools in [agents and models](../docs/spec/06-agents-and-models.md#runtime-contract): `query`, `request_action` for external effects, `submit` for internal records, `decide` for decisions routed to the role, `consult` for questions, `propose_claim`, `propose_improvement` and `report`. Developer, designer and QA workers also have file and shell tools inside their venture's sandbox. A skill never tells an agent to act any other way.
+- The agent's tools are the MCP tools in [agents and models](../docs/spec/06-agents-and-models.md#runtime-contract): `query`, `request_action` for external effects, `submit` for internal records, `decide` for decisions routed to the role, `consult` for questions, `propose_claim`, `propose_improvement`, `report` and `read_message` for the inbound customer message the task answers. Developer, designer and QA workers also have file and shell tools inside their venture's sandbox. A skill never tells an agent to act any other way.
 - Restate a number from the policy files only with its policy key, so a reader can check it.
 - Keep each skill to 130 lines or fewer, in plain, direct sentences.
 
@@ -83,7 +83,7 @@ Rules for every skill:
 | `developer` | delivery | `worker` | `gm` | strong |
 | `designer` | delivery | `worker` | `gm` | strong |
 | `qa` | delivery | `worker` | `gm` | fast |
-| `support` | operations | `worker` | `gm` | fast |
+| `support` | operations | `worker`, `gm` | `gm` | fast |
 | `marketing` | operations | `worker` | `gm` | strong |
 
 Notes:
