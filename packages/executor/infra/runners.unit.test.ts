@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { type BusinessId, newId } from "../../core/ids.ts";
 import { ciCalls, headOf } from "../deploy/ci.ts";
 import { dispatchPort, headReads, venturesOf } from "./runners.ts";
+import { OwnerStopped } from "./send.ts";
 import { jobOf, runnerImage, world } from "./world.ts";
 
 test("PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it", async () => {
@@ -131,7 +132,7 @@ test("the runners.dispatch cycle's port calls nothing while the tool is off, so 
 test("L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it", async () => {
 	const w = world({ idleMinutes: 30 });
 	const a = (await ventures(w, 1)).list[0]!;
-	// The executor's records: the succeeded gitlab.create_project of a, and the commits whose ci_result is of a finished
+	// The executor's records: the claimed gitlab.create_project of a, and the commits whose ci_result is of a finished
 	// pipeline.
 	const finished = new Set<string>();
 	const pool = { query: async (sql: string, p: unknown[]) => (sql.includes("gitlab.create_project") ? { rows: [{ business: a.business }], rowCount: 1 } : { rows: [], rowCount: finished.has(`${String(p[0])}:${String(p[1])}`) ? 1 : 0 }) };
@@ -163,6 +164,20 @@ test("L39: the dispatch minute reads CI for each venture's default-branch head t
 	await port();
 	assert.equal(read.length, 2);
 	assert.notEqual(read[1], read[0], "the new head is read");
+});
+
+test("L39: under an owner stop the dispatch minute sends no head read and still completes", async () => {
+	const pool = { query: async (sql: string) => (sql.includes("gitlab.create_project") ? { rows: [{ business: "biz_a" }, { business: "biz_b" }], rowCount: 2 } : { rows: [], rowCount: 0 }) };
+	const asked: string[] = [];
+	const read: string[] = [];
+	// The GitLab sender refuses every call while the stop is in force, before anything is sent.
+	const head = async (b: BusinessId) => {
+		asked.push(b);
+		throw new OwnerStopped("branches.get was not sent: an owner stop is in force");
+	};
+	const port = dispatchPort({ dispatch: async () => [] }, { state: () => "running" }, headReads({ pool: pool as never, entity: "ent_a" as never, head, readCi: async (b, c) => void read.push(`${b}:${c}`) }));
+	assert.deepEqual(await port(), { started: [], running: true });
+	assert.deepEqual([asked, read], [["biz_a"], []]);
 });
 
 test("Result: a fixture venture's sandbox clones its project, opens a merge request, and its pipeline runs on its own runner", async (t) => {

@@ -12,9 +12,9 @@
 // app's live revision.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
+import type { Environment } from "../../packages/core/connector/manifest.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
-import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
+import { gitlab, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
 import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
@@ -31,8 +31,8 @@ import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
 import { runnerJob } from "../../packages/executor/infra/runners.ts";
-import { direct } from "../../packages/executor/infra/send.ts";
-import { type ExecutorEnv, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
 import { executorClock, offsetClock } from "../clock.ts";
 import { fakeFetch, withControl } from "../fetch.ts";
 import { DISPUTE_DAYS } from "../policy.ts";
@@ -75,12 +75,7 @@ const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
 const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal" });
 if (existsSync(GITLAB_SAVED)) gl.load(readFileSync(GITLAB_SAVED, "utf8"));
-// The pilot's stack, which no process creates yet (the night's owner questions deploy-path/gitlab-project and
-// deploy-path/connector-rows): the driver's `venture` command sends GitLab's own calls with the automation token, as an
-// applied plan's step would, and each venture's runner job runs its CI jobs on ciImage with its runner's token.
-const parsedGitlab = parseManifest(GITLAB_MANIFEST);
-if (!parsedGitlab.ok) throw new Error(parsedGitlab.errors.join("; "));
-const setupGitlab = direct(parsedGitlab.value, gl, { credential: () => "gitlab-token-rehearsal", stopped: () => false, check: gitlab({ now: c.nowMs }).check });
+// Each venture's runner job runs its CI jobs on ciImage with its runner's token.
 const runnerTokens = new Map<string, string>();
 const runCi = ciImage(gl, runnerTokens);
 // With GITLAB_VM, the internal GitLab's VM exists on the fake Azure, deallocated, and the executor's managed identity
@@ -156,6 +151,9 @@ try {
 	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
 	let mails = 0;
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
+	// The executor's internal port, with the internal key its vault holds, as control's ports reach it: a developer's
+	// change asks it for a sandbox token, as control's /runner/mint does for a sandboxed task (L30).
+	const internal = executorPorts(x.internal, async () => (await fileVault(env.VAULT, env.OFFICE_ENV)(PROCESS_SCOPE, INTERNAL_KEY)).secret, fetch);
 	const stripeConnector = async (): Promise<ConnectorId> => {
 		const id = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'stripe' and c.state = 'live' order by c.id limit 1", [env.ENTITY])).rows[0]?.id;
 		if (!id) throw new Error("no live Stripe connector");
@@ -212,12 +210,13 @@ try {
 			return p ? { project: p.id, runners: gl.runners.filter((r) => r.projects.includes(p.id)).map((r) => r.id), ci: Object.hasOwn(p.branches.get("main") ?? {}, ".gitlab-ci.yml") } : null;
 		},
 		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every CI
-		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status.
+		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status. The executor's
+		// internal port mints the token, so the mint starts the GitLab VM as a session's mint does (L39). No task drives a
+		// venture's code change in the night, so the branch names the token, and control's task check does not run.
 		change: async (a) => {
 			const business = String(a.business) as BusinessId;
 			const path = projectPath(business);
-			const expires = new Date(c.nowMs() + 4 * 86_400_000).toISOString().slice(0, 10);
-			const token = ((await setupGitlab(calls.sandboxToken(business, `sandbox-${String(a.branch)}`, expires))) as { token: string }).token;
+			const token = (await internal.sandboxToken({ business, task: String(a.branch) })).value;
 			gl.push(token, path, String(a.branch), { ...gl.clone(token, path).get("main"), ...(a.files as Record<string, string>) });
 			const mr = (await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) })) as { iid: number };
 			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));

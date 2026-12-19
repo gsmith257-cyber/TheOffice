@@ -9,7 +9,7 @@ import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Power } from "./power.ts";
-import { armParams, type Send } from "./send.ts";
+import { armParams, OwnerStopped, type Send } from "./send.ts";
 
 // A venture's runner: its project on the internal GitLab, by GitLab's id, and its Container Apps job's resource id.
 export type Venture = { business: BusinessId; project: number; job: string };
@@ -116,18 +116,26 @@ export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;
 // L39 (docs/spec/16-objectives-and-delivery.md#releases): on the dispatch minute, while the VM runs, the executor reads
 // CI for each venture's default-branch head that no ci_result of a finished pipeline names yet, so control opens
 // developer.release on the first green commit with no preview. A venture here is one whose gitlab.create_project
-// succeeded. The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no pipeline
-// completes while the VM is deallocated, and the next start's first dispatch reads whatever finished before the stop.
+// capability the executor claimed: its own record, which it can read, where the request's state is control's to move.
+// The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no pipeline completes
+// while the VM is deallocated, and the next start's first dispatch reads whatever finished before the stop.
 export function headReads(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; head: (business: BusinessId) => Promise<string>; readCi: (business: BusinessId, commit: string) => Promise<unknown> }) {
-	const sql = `select distinct q.action ->> 'business' as business from action_request q join business b on b.id = q.action ->> 'business'
-		where b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and q.state = 'succeeded' order by 1`;
+	const sql = `select distinct q.action ->> 'business' as business from capability k join action_request q on q.id = k.action_request
+		join business b on b.id = q.action ->> 'business'
+		where b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and k.claimed_at is not null order by 1`;
 	return async (): Promise<{ business: BusinessId; commit: string }[]> => {
 		const read: { business: BusinessId; commit: string }[] = [];
-		for (const { business } of (await cfg.pool.query(sql, [cfg.entity])).rows as { business: BusinessId }[]) {
-			const commit = await cfg.head(business);
-			if ((await cfg.pool.query("select from ci_result where business = $1 and commit_sha = $2 and status = any($3)", [business, commit, FINISHED])).rowCount) continue;
-			await cfg.readCi(business, commit);
-			read.push({ business, commit });
+		try {
+			for (const { business } of (await cfg.pool.query(sql, [cfg.entity])).rows as { business: BusinessId }[]) {
+				const commit = await cfg.head(business);
+				if ((await cfg.pool.query("select from ci_result where business = $1 and commit_sha = $2 and status = any($3)", [business, commit, FINISHED])).rowCount) continue;
+				await cfg.readCi(business, commit);
+				read.push({ business, commit });
+			}
+		} catch (e) {
+			// Under an owner stop the sender refuses each read before anything is sent, and the minute still completes:
+			// the first dispatch after the stop lifts reads what finished meanwhile.
+			if (!(e instanceof OwnerStopped)) throw e;
 		}
 		return read;
 	};

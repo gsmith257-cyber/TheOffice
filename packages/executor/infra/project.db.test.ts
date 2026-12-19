@@ -15,6 +15,7 @@ import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
 import { gitlab } from "../../connectors/gitlab/gitlab.ts";
 import { TEMPLATE } from "../deploy/ci.ts";
 import { projectMaker } from "./project.ts";
+import { headReads } from "./runners.ts";
 import { direct } from "./send.ts";
 
 const signing = generateKeyPairSync("ed25519");
@@ -121,4 +122,22 @@ test("A14: a create_project for another project, with exceptions the digest does
 	assert.equal(w.fake.received.length + none.fake.received.length, 0);
 	assert.deepEqual([await w.claimed(x.capability), await w.claimed(y.capability), await none.claimed(z.capability)], [false, false, false]);
 	assert.deepEqual(await w.rows(y.request), []);
+});
+
+test("L39: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor claimed, and of no refused one, as office_executor", async () => {
+	const w = await world();
+	const entity = (await s.admin.query("select entity from business where id = $1", [w.business])).rows[0].entity as LegalEntityId;
+	const read: string[] = [];
+	const heads = headReads({ pool: execPool, entity, head: async (b) => (read.push(b), "a".repeat(40)), readCi: async () => null });
+	// A refused create claims nothing, so its venture has no project to read.
+	const wrong = w.action({ project: "another-project" });
+	const x = await w.approved(wrong);
+	assert.equal((await w.create(x.signed, wrong)).ok, false);
+	assert.deepEqual([await heads(), read], [[], []]);
+	// control never moves the request past ready here: the executor's own claim is what it reads.
+	const a = w.action();
+	const { request, signed } = await w.approved(a);
+	assert.ok((await w.create(signed, a)).ok);
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [request])).rows[0].state, "ready");
+	assert.deepEqual([await heads(), read], [[{ business: w.business, commit: "a".repeat(40) }], [w.business]]);
 });

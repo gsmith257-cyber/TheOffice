@@ -44,6 +44,8 @@ const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its pr
 const THIRD_PARTY = "packages/runner/third-party.ts";
 const RUNNERS = "packages/executor/infra/runners.ts";
 const HEAD_READS = "L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it";
+const HEADS_CLAIMED = "L39: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor claimed, and of no refused one, as office_executor";
+const HEADS_STOPPED = "L39: under an owner stop the dispatch minute sends no head read and still completes";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
@@ -264,6 +266,9 @@ const all: Mutation[] = [
 	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
 	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
 	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
+	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, "and k.claimed_at is not null order by 1", "and q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
+	m("L39: a refused create's venture is read", RUNNERS, "and k.claimed_at is not null order by 1", "order by 1", "projectdb", HEADS_CLAIMED),
+	m("L39: an owner stop fails the dispatch minute", RUNNERS, "if (!(e instanceof OwnerStopped)) throw e;", "throw e;", "runners", HEADS_STOPPED),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
