@@ -76,21 +76,28 @@ const approve = (request: unknown) => call("gm", "decide", { request, decision: 
 const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
 // The confirmed contact row a change's link goes to, as L47 binds it: its seq and its address's SHA-256.
 const confirmedRow = async (customer: string, address: string) => ({ contact: (await s.admin.query("select seq::text as seq from customer_contact where business = $1 and customer = $2 and address = $3 and state = 'confirmed'", [business, customer, address])).rows[0].seq, sha256: sha256(address) });
+// The requested address's contact_request row, as L53 binds it: its seq and its address's SHA-256.
+const requests = async (customer: string) => (await s.admin.query("select seq::text as seq, address from contact_request where business = $1 and customer = $2 order by seq", [business, customer])).rows;
+const requestedRow = async (customer: string, address: string) => ({ seq: (await requests(customer)).find((r) => r.address === address)?.seq, sha256: sha256(address) });
 
 test("G-23: Compliance requests a contact change, the GM's approval records it pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
 	await recordContact(s.control, { business, customer: "cus_a", address: OLD, at: now() });
 	const asked = ok(await call("compliance", "request_action", { draft: change("cus_a", NEW) }));
 	assert.deepEqual(asked.approvers, ["gm"]);
-	// The digest covers the new address and the old one the link goes to, which it binds by its row and its SHA-256 (L47).
+	// The action holds no address (L53). The digest covers the new address and the old one the link goes to, each bound
+	// by its row and its SHA-256: the contact_request row the draft wrote, and the confirmed contact (L47).
 	const q = (await s.admin.query("select digest, action from action_request where id = $1", [asked.request])).rows[0];
-	assert.equal(q.action.address, NEW);
+	assert.equal(JSON.stringify(q.action).includes("@"), false);
+	assert.deepEqual(q.action.requested, await requestedRow("cus_a", NEW));
 	assert.deepEqual(q.action.previous, await confirmedRow("cus_a", OLD));
 	assert.equal(q.digest, digestOf(q.action));
-	assert.notEqual(digestOf({ ...q.action, address: "pat.other@customer.example.org" }), q.digest);
+	assert.notEqual(digestOf({ ...q.action, requested: { ...q.action.requested, sha256: sha256("pat.other@customer.example.org") } }), q.digest);
 	assert.deepEqual(await contacts("cus_a"), [`${OLD} confirmed`], "nothing changes before the approval");
+	// The approval records the requested address pending, and its answer to the GM's run names no address.
 	const decided = ok(await approve(asked.request));
-	const pending = (decided.applied as { contact: { address: string; state: string; confirmation_sha256: string } }).contact;
-	assert.deepEqual([pending.address, pending.state], [NEW, "pending"]);
+	assert.equal(JSON.stringify(decided).includes("@"), false);
+	const pending = (decided.applied as { contact: { state: string; confirmation_sha256: string } }).contact;
+	assert.equal(pending.state, "pending");
 	assert.deepEqual(await contacts("cus_a"), [`${OLD} confirmed`, `${NEW} pending`]);
 	// The confirmation body is the one mail the customer gets, and it goes to the old address.
 	const mail = ok(await call("compliance", "request_action", { draft: { kind: "mail.send", entity, business, to: { customer: "cus_a" }, data: ["customer_personal"], expires_at: LATER } }));
@@ -128,6 +135,29 @@ test("G-23: only Compliance requests a contact change, for a customer on file an
 	assert.equal(((await call("compliance", "request_action", { draft: change("cus_c", "Pat@Customer.example.org") })) as { refused: string }).refused, "invalid_draft");
 	assert.equal(((await call("compliance", "request_action", { draft: { kind: "mail.send", entity, business, to: { customer: "cus_c" }, data: ["customer_personal"], expires_at: LATER } })) as { refused: string }).refused, "bad_input");
 	assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'customer' = 'cus_c'")).rows[0].n, 0);
+	assert.deepEqual(await requests("cus_c"), [], "a refused draft writes no contact_request row");
+});
+
+test("L53: an approval applies its own contact_request row, and nothing when that row is missing or holds another address", async () => {
+	await recordContact(s.control, { business, customer: "cus_e", address: OLD, at: now() });
+	const state = async (request: unknown) => (await s.admin.query("select q.state, (select count(*)::int from decision d where d.action_request = q.id) as decisions from action_request q where q.id = $1", [request])).rows[0];
+	const row = async (request: unknown) => (await s.admin.query("select action -> 'requested' ->> 'seq' as seq from action_request where id = $1", [request])).rows[0].seq;
+	// Two requests wait at once, and the first one's approval records its own address, not the later request's.
+	const first = ok(await call("compliance", "request_action", { draft: change("cus_e", NEW) }));
+	const edited = ok(await call("compliance", "request_action", { draft: change("cus_e", "pat.newer@customer.example.org") }));
+	ok(await approve(first.request));
+	assert.deepEqual(await contacts("cus_e"), [`${OLD} confirmed`, `${NEW} pending`]);
+	// The owner's role edits the row a request binds: its address no longer hashes to the approved one, so the decision
+	// is undone.
+	await s.admin.query("update contact_request set address = 'pat.other@customer.example.org' where seq = $1", [await row(edited.request)]);
+	assert.equal(((await approve(edited.request)) as { refused?: string }).refused, "digest_mismatch");
+	assert.deepEqual(await state(edited.request), { state: "pending_approval", decisions: 0 });
+	// A row that is gone is refused too.
+	const gone = ok(await call("compliance", "request_action", { draft: change("cus_e", "pat.third@customer.example.org") }));
+	await s.admin.query("delete from contact_request where seq = $1", [await row(gone.request)]);
+	assert.equal(((await approve(gone.request)) as { refused?: string }).refused, "not_filed");
+	assert.deepEqual(await state(gone.request), { state: "pending_approval", decisions: 0 });
+	assert.deepEqual(await contacts("cus_e"), [`${OLD} confirmed`, `${NEW} pending`]);
 });
 
 test("G-23: a contact change's approval does not land without its apply, and a rejection records nothing", async () => {

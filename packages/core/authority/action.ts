@@ -119,10 +119,11 @@ export type Resolved = {
 	"staffing.request": { terms: StaffingTerms };
 	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
 	"deploy.release": { revision: string; pipeline: number; preview_check: string };
-	// The latest confirmed contact, where the change's confirmation link goes, bound as L47 binds a recipient: its
-	// customer_contact row's seq as decimal text, and its address's SHA-256. The change sends nothing itself, so it stays
-	// in pattern and the venture's GM approves it.
-	"customer.change_contact": { previous: { contact: string; sha256: string }; in_pattern: true };
+	// L53 (G-25): the change stores no address. `requested` binds the new address by the contact_request row control
+	// wrote for the draft, its seq as decimal text, and the address's SHA-256. `previous` binds the latest confirmed
+	// contact, where the confirmation link goes, as L47 binds a recipient: its customer_contact row's seq and its
+	// address's SHA-256. The change sends nothing itself, so it stays in pattern and the venture's GM approves it.
+	"customer.change_contact": { requested: { seq: string; sha256: string }; previous: { contact: string; sha256: string }; in_pattern: true };
 	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names it,
 	// and the name@version dependencies the business's decided license_exception cases allow, sorted: what installCi
 	// writes to the project at execution (A12). control reads both at submit, so the GM's approval covers them.
@@ -132,7 +133,9 @@ export type Resolved = {
 };
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
-export type ActionOf<K extends ActionKind> = Drafts[K] & Resolved[K];
+// A contact change's draft names the new address, and its action keeps none: Resolved's `requested` binds it (L53).
+type Kept<K extends ActionKind> = K extends "customer.change_contact" ? Omit<Drafts[K], "address"> : Drafts[K];
+export type ActionOf<K extends ActionKind> = Kept<K> & Resolved[K];
 
 // L47: what the executor hands a mail adapter: the stored mail.send and the address it read at send time from the row
 // the action binds, only once that address hashed to recipient_sha256. Only the executor's memory holds it.

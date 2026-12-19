@@ -24,7 +24,9 @@ const LAUNCH = "control/tools/launch.ts";
 const all: Mutation[] = [
 	// The digest covers the new address.
 	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
-	{ name: "c2: the resolved action drops the new address", file: AUTHORITY, from: "return { ...d, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };", to: 'return { ...d, address: "", previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };' },
+	// L53: the action holds no address. It binds the contact_request row the draft wrote, which only a resolved draft writes.
+	{ name: "c2: the resolved action holds the new address", file: AUTHORITY, from: "return { ...kept, requested:", to: "return { ...d, requested:" },
+	{ name: "c11: a refused draft writes its contact_request row", file: AUTHORITY, from: 'if (!now || !confirmed) return refuse("unknown_customer");', to: 'await one(pool, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4)", [d.business, d.customer, d.address, at]);\n\t\tif (!now || !confirmed) return refuse("unknown_customer");' },
 	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "sha256: recipientSha256(String(confirmed.address))", to: "sha256: recipientSha256(String(now.address))" },
 	// Only the role the spec names starts it.
 	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
@@ -32,7 +34,13 @@ const all: Mutation[] = [
 	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === d.address) return refuse("no_change");', to: "" },
 	// The approval reaches recordContact, and lands only with it.
 	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];', to: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];' },
-	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address: a.address, at: d.at });", to: "const contact = { address: a.address, state: \"pending\", confirmation_sha256: \"\" };" },
+	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address, at: d.at });", to: "const contact = { address, state: \"pending\", confirmation_sha256: \"\" };" },
+	// L53: the apply records the address of the row the action binds, only while it hashes to the approved one, and its
+	// answer to the approver's run names no address.
+	{ name: "c12: the apply records the customer's latest request, not the bound row", file: CONTACT, from: "where business = $1 and customer = $2 and seq = $3\", [a.business, a.customer, a.requested.seq]", to: "where business = $1 and customer = $2 order by seq desc limit 1\", [a.business, a.customer]" },
+	{ name: "c13: the apply skips the hash check", file: CONTACT, from: 'if (recipientSha256(address) !== a.requested.sha256) return { ok: false, reason: "digest_mismatch" };', to: "" },
+	{ name: "c14: the apply lands with its row gone", file: CONTACT, from: 'if (!asked) return { ok: false, reason: "not_filed" };\n\t\tconst address = String(asked.address);', to: 'const address = String(asked?.address ?? a.customer);\n\t\tif (!asked) return { ok: true, value: {} };' },
+	{ name: "c15: the approval's answer names the address", file: CONTACT, from: "value: { contact: { state: contact.state, confirmation_sha256: contact.confirmation_sha256 } }", to: "value: { contact }" },
 	// The confirmation mail is the pending contact's own body.
 	{ name: "c9: a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
 	// Only confirmEndpoint confirms.

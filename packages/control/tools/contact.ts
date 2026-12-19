@@ -6,6 +6,7 @@
 // server.ts, so the tool server loads without a connector package.
 import type pg from "pg";
 import { confirmEndpoint, recordContact } from "../../connectors/sendgrid/contact.ts";
+import { recipientSha256 } from "../../core/authority/action.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Authority } from "../authority/authority.ts";
 
@@ -23,10 +24,17 @@ export function contactChange(cfg: { pool: pg.Pool; authority: Pick<Authority, "
 	cfg.authority.onDecision("customer.change_contact", async (c, d) => {
 		if (d.state !== "approved") return { ok: true, value: {} };
 		const a = d.action;
-		const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address: a.address, at: d.at });
+		// L53: the new address is the contact_request row the action binds, read here and recorded only while it hashes to
+		// the approved SHA-256. A missing row or another address applies nothing, and authority undoes the decision.
+		const asked = (await c.query("select address from contact_request where business = $1 and customer = $2 and seq = $3", [a.business, a.customer, a.requested.seq])).rows[0];
+		if (!asked) return { ok: false, reason: "not_filed" };
+		const address = String(asked.address);
+		if (recipientSha256(address) !== a.requested.sha256) return { ok: false, reason: "digest_mismatch" };
+		const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address, at: d.at });
 		// A change recorded at an instant before the customer's latest contact stays history, so the approval does not land.
-		if (contact.address !== a.address) return { ok: false, reason: "no_change" };
-		return { ok: true, value: { contact } };
+		if (contact.address !== address) return { ok: false, reason: "no_change" };
+		// The answer reaches the approver's run, so it names the pending contact's state and body hash, never its address.
+		return { ok: true, value: { contact: { state: contact.state, confirmation_sha256: contact.confirmation_sha256 } } };
 	});
 	return { path: "/confirm", handle: (req: { method: string; url: string }, at: Instant) => confirmEndpoint(cfg.pool, cfg.linkKey, req, at) };
 }

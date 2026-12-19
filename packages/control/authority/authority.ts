@@ -315,7 +315,7 @@ export function authority(cfg: Config) {
 			case "mail.send":
 				return resolveMail(d);
 			case "customer.change_contact":
-				return resolveContactChange(d);
+				return resolveContactChange(d, at);
 			case "infra.change":
 				return resolveInfra(d, at, plan);
 			case "staffing.request":
@@ -493,15 +493,20 @@ export function authority(cfg: Config) {
 
 	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which
 	// would change nothing. Its link goes to the latest confirmed contact, the old address. Read in contact.ts's order.
-	// L47 (G-25): the action binds that contact by its row's seq and its address's SHA-256, and stores no address.
-	async function resolveContactChange(d: DraftOf<"customer.change_contact">): Promise<ActionOf<"customer.change_contact">> {
+	// L47 and L53 (G-25): the action stores no address. It binds that contact by its row's seq and its address's
+	// SHA-256, and the new address by the contact_request row written here, as office_control, by its seq and SHA-256.
+	// The approval's apply reads that row (packages/control/tools/contact.ts). The row is written before the request is
+	// recorded, so a submit refused after this leaves a row that no request binds.
+	async function resolveContactChange(d: DraftOf<"customer.change_contact">, at: Instant): Promise<ActionOf<"customer.change_contact">> {
 		const latest = "select seq::text as seq, address from customer_contact where business = $1 and customer = $2";
 		const first = "order by recorded_at desc, seq desc limit 1";
 		const now = await one(pool, `${latest} ${first}`, [d.business, d.customer]);
 		const confirmed = await one(pool, `${latest} and state = 'confirmed' ${first}`, [d.business, d.customer]);
 		if (!now || !confirmed) return refuse("unknown_customer");
 		if (now.address === d.address) return refuse("no_change");
-		return { ...d, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
+		const { address, ...kept } = d;
+		const asked = await one(pool, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4) returning seq::text as seq", [d.business, d.customer, address, at]);
+		return { ...kept, requested: { seq: String(asked?.seq), sha256: recipientSha256(address) }, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
 	}
 
 	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
