@@ -111,11 +111,11 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | `approved` | treasury reserves the money, or the action has no spend | `ready` |
 | `approved` | the approval's expiry passes before the reservation | `expired` |
 | `approved` | the reservation is rejected | `rejected` |
-| `ready` | `control` issues a capability and the executor claims it. `control`'s minute dispatch moves every approved request of an external kind on: treasury reserves the money, then `control` issues the capability and sends it to the executor's `/execute` ([dispatch](#dispatch-of-approved-actions)) | `executing` |
+| `ready` | `control` issues a capability and the executor claims it. `control`'s minute dispatch moves every approved request of an external kind on: treasury reserves the money, then `control` issues the capability and sends it to the executor's `/execute` ([dispatch](#dispatch-of-approved-actions)). The executor's claim sets the capability's `claimed_at`, and `control`'s next minute moves the request ([past ready](#the-lifecycle-past-ready)). Until then the request reads `ready` with a claimed capability, and nothing dispatches it again | `executing` |
 | `ready` | the capability's expiry passes before the executor claims it | `expired`. The reservation is released. |
 | `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). |
-| `executing` | the provider confirms the effect | `succeeded` |
-| `executing` | the provider confirms no effect | `failed`. The reservation is released. |
+| `executing` | the provider confirms the effect. This row and the four below follow the executor's outcome events, which `control`'s minute applies ([past ready](#the-lifecycle-past-ready)) | `succeeded` |
+| `executing` | the provider confirms no effect | `failed`. `control` releases a one-off purchase's reservation in the same minute. |
 | `executing` | the result is unknown: a timeout, a crash or a lost response | `ambiguous` |
 | `ambiguous` | a lookup by idempotency key or a reconciliation finds the effect | `succeeded` |
 | `ambiguous` | a lookup finds no effect, and the request can no longer land | `failed` |
@@ -135,6 +135,12 @@ Treasury reserves money only for a kind that draws on free cash: a `purchase`, a
 | `infra.change` | external | none. It runs under its plan's infra grant, and its plan frees its cost ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)). |
 | `library.publish` | external | the executor's `/library/publish`. `control`'s side is a follow-up ([company library](19-company-library.md)). |
 | `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
+
+### The lifecycle past ready
+
+The executor writes events only. Its claim sets the capability's `claimed_at` in the transaction that records `provider.called`, and each answer records a receipt with `action.executed`, or `action.ambiguous` for a lost answer, naming the trigger of the table above. Every minute, after the dispatch, `control` moves each `ready` request whose capability is claimed to `executing`. Then it applies to each `executing` or `ambiguous` request the triggers of its outcome events, in order, and records `action.transitioned` for each move. A `failed` one-off purchase's reservation is released then, under the request's own key. A `failed` request whose reservation is still open, because a crash came between the move and the release, is released in the next minute. A rerun moves nothing and releases nothing again. A request cut off after its claim, with no outcome event, stays `executing` until the executor records one, as its recovery at start does for every claim a crash left without a final receipt. An `infra.change` takes no capability, so this never moves it: its change plan carries its lifecycle ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)).
+
+So a reader of a request's state can rely on it within a minute. `ready` is a request not yet claimed, or claimed in the last minute. `executing` and `ambiguous` may still have their effect. `succeeded` is a request whose effect the provider confirmed, and `failed` one that can no longer have it.
 
 ## Venture lifecycle
 

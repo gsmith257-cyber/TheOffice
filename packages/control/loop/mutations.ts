@@ -25,6 +25,8 @@ const SUITES = {
 	dispatch: ["packages/connectors/processor/dispatch.db.test.ts"],
 	// L41: the launch source control's authority asks for a campaign, on the offer registry.
 	compliance: ["packages/control/compliance/compliance.db.test.ts"],
+	// L46: the request lifecycle past ready, which control's tick drives through authority's advance.
+	lifecycle: ["packages/control/authority/lifecycle.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -35,6 +37,7 @@ const STORE = "packages/control/loop/store.ts";
 const WATCH = "packages/control/loop/watchdog.ts";
 const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
+const AUTH = "packages/control/authority/authority.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
@@ -127,6 +130,15 @@ const all: Mutation[] = [
 	m("L41: the wind-down notice task names each customer's first order", MAIN, "order by customer, occurred_at desc, id desc) latest", "order by customer, occurred_at, id) latest", "G-43", "main"),
 	m("L41: the wind-down notice task names a sale with no order", MAIN, "and order_ref is not null and customer = any($3)", "and customer = any($3)", "G-43", "main"),
 	m("L41: a business with no registered offer may send a campaign", "packages/control/compliance/gate.ts", 'if (!r) return ["no_offer"];', "if (!r) return [];", "^L41: ", "compliance"),
+	// L46: control's tick moves each request past ready from the executor's claim and outcome events.
+	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
+	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),
+	m("L46: finish reads no action.executed", AUTH, "where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1", "where type = 'action.ambiguous' and payload ->> 'action_request' = $1", "^L46: ", "lifecycle"),
+	m("L46: a failed purchase keeps its reservation", AUTH, 'const reservation = state === "failed" ?', "const reservation = false ?", "^L46: ", "lifecycle"),
+	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
+	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
+	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
+	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 ];
 
 function copy(): string {

@@ -1104,8 +1104,40 @@ export function authority(cfg: Config) {
 			return { state, reservation };
 		});
 		if (!done.ok) return done;
-		if (done.value.reservation) await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });
+		if (done.value.reservation) {
+			const o = await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });
+			if (o.kind === "rejected") return { ok: false, reason: "treasury_rejected", treasury: o.reason };
+		}
 		return { ok: true, value: { state: done.value.state } };
+	}
+
+	// The lifecycle past ready, which control's minute tick drives (L46): `claimed` for each ready request whose
+	// capability the executor claimed, then `finish` for each executing or ambiguous request with outcome events, and
+	// for each failed one whose release a crash cut off. The executor writes events only. Each pass reads the state that
+	// exists, so a rerun applies nothing new, and a request cut off after its claim stays executing until the executor's
+	// recovery records its outcome. A request another pass moved first answers wrong_state, which is no fault. Any other
+	// refusal is reported after the pass has tried every request.
+	async function advance(at: Instant): Promise<void> {
+		const claimedNow = await pool.query(
+			`select q.id from action_request q join capability k on k.action_request = q.id
+			where q.action ->> 'entity' = $1 and q.state = 'ready' and k.claimed_at is not null order by q.id`,
+			[entity],
+		);
+		const outcomes = async () =>
+			(
+				await pool.query(
+					`select q.id from action_request q where q.action ->> 'entity' = $1
+					and (q.state in ('executing', 'ambiguous') and exists (select from event e where e.type in ('action.executed', 'action.ambiguous') and e.payload ->> 'action_request' = q.id)
+						or q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))
+					order by q.id`,
+					[entity],
+				)
+			).rows;
+		const refused: string[] = [];
+		const note = (id: string, r: Result<unknown>) => void (!r.ok && r.reason !== "wrong_state" && refused.push(`${id}: ${r.reason}`));
+		for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));
+		for (const { id } of await outcomes()) note(id, await finish({ request: id, at }));
+		if (refused.length) throw new Error(`the request lifecycle refused ${refused.join(", ")}`);
 	}
 
 	const scopeRef = (s: Scope): string | null => (s.scope === "action_class" || s.scope === "business" ? s.business : s.scope === "connector" ? s.connector : s.scope === "entity" ? s.entity : null);
@@ -1433,6 +1465,7 @@ export function authority(cfg: Config) {
 		blockers,
 		claimed,
 		finish,
+		advance,
 		placeHold,
 		releaseHold,
 		stop,

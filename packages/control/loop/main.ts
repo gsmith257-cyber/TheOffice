@@ -544,6 +544,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// changes whose answer was lost (L45, L48).
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
+			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
 			judging ??= track(tasks.judgeFinished(entity).then(logRefused).catch(failed)).finally(() => (judging = null));
