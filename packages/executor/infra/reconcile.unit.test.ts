@@ -14,13 +14,13 @@ import { DEPLOYMENTS, direct } from "./send.ts";
 const TOKEN = "arm-token-a";
 const SUB = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 const GROUP = `/subscriptions/${SUB}/resourceGroups/rg-office-tools`;
-const callOf = (key: string): ApplyCall => ({ resource: `${GROUP}/providers/Microsoft.Compute/virtualMachines/vm-gitlab` as ResourceId, change: "create", size: "Standard_B2ms", region: "eastus2", idempotency_key: key });
+const callOf = (key: string): ApplyCall => ({ resource: `${GROUP}/providers/Microsoft.Compute/virtualMachines/vm-gitlab` as ResourceId, change: "create", size: "Standard_B2ms", region: "eastus2", idempotency_key: key, template: null });
 
 function world() {
 	const clock = virtualClock("2026-12-17T00:00:00.000Z");
 	const azure = new FakeAzure(clock, TOKEN);
 	const send = direct(DEPLOYMENTS, azure, { credential: () => TOKEN, stopped: () => false });
-	const applier = azureApplier({ send, clock, deployment: () => null, record: async () => {} });
+	const applier = azureApplier({ send, clock, record: async () => {} });
 	const put = (key: string) => send({ operation: "deployment.put", params: { subscription: SUB, group: "rg-office-tools", deployment: deploymentName(key) }, query: {}, body: { properties: { mode: "Incremental", template: {}, parameters: {} } }, key });
 	return { clock, azure, applier, put };
 }

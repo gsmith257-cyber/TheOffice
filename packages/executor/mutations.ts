@@ -18,6 +18,7 @@ const SUITES = {
 	route: ["packages/executor/route.unit.test.ts"],
 	send: ["packages/executor/infra/send.unit.test.ts"],
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
+	applier: ["packages/executor/infra/applier.unit.test.ts"],
 	runners: ["packages/executor/infra/runners.unit.test.ts"],
 	main: ["packages/executor/main.unit.test.ts"],
 	host: ["packages/executor/host.unit.test.ts"],
@@ -68,6 +69,8 @@ const ROUTE = "packages/executor/route.ts";
 const SEND = "packages/executor/infra/send.ts";
 const RECONCILE = "packages/executor/infra/reconcile.ts";
 const MAIN = "packages/executor/main.ts";
+const APPLIER = "packages/executor/infra/applier.ts";
+const TEMPLATE_HASH = "L48: the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters";
 const ENTRY = "packages/executor/entry.ts";
 const HOST = "packages/executor/host.ts";
 const STRIPE_HOOK = "PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector";
@@ -278,6 +281,9 @@ const all: Mutation[] = [
 	m("L45: a failed head read is skipped unrecorded", RUNNERS, HEAD_UNREAD, "", "runners", HEADS_UNREAD),
 	m("L45: a project's create runs on a deallocated VM", MAIN, 'inUse("create_project", () => makeProject!(signed, stored))', "makeProject!(signed, stored)", "maindb", IN_USE),
 	m("L45: a library tag runs on a deallocated VM", MAIN, 'inUse("library_publish", () => publishLibrary(signed, stored))', "publishLibrary(signed, stored)", "maindb", IN_USE),
+	// L48: the executor deploys the library template control hands it only when it hashes to the plan's SHA-256.
+	m("L48: the executor deploys a template that is not the plan's", APPLIER, "if (!t || templateSha(t.body) !== t.sha256) return null;", "if (!t) return null;", "applier", TEMPLATE_HASH),
+	m("L48: the executor deploys with other parameters than the template's", APPLIER, "if (names.join() !== Object.keys(t.variables).sort().join()) return null;", "", "applier", TEMPLATE_HASH),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

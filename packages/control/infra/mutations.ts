@@ -81,6 +81,13 @@ const all: Mutation[] = [
 	{ name: "a failed plan frees its earliest month first", file: "infra/infra.ts", from: "order by r.month desc nulls last", to: "order by r.month asc nulls last" },
 	{ name: "a retry frees each month under a fresh key", file: "infra/infra.ts", from: "key: `${plan}/free/${id}`", to: "key: `${plan}/free/${id}/${Date.now()}`" },
 	{ name: "a vote or the S1 approval takes a spend delegation for an infra one", file: "infra/infra.ts", from: "kind = 'infra' order by version desc limit 1\", [role]", to: "kind in ('infra', 'spend') order by version desc limit 1\", [role]" },
+	// L48: a resource names an approved infra template by its SHA-256, and apply hands that template over.
+	{ name: "L48: a plan names a template whose SHA-256 is not the version's", file: "infra/infra.ts", from: "if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return \"template_mismatch\";", to: "" },
+	{ name: "L48: a plan names a draft template", file: "infra/infra.ts", from: 'if (v.status !== "approved") return "template_not_approved";', to: "" },
+	{ name: "L48: a plan names another venture's template", file: "infra/infra.ts", from: "if (!v || (v.business !== null && v.business !== business)) return", to: "if (!v) return" },
+	{ name: "L48: a plan gives other variables than the template's", file: "infra/infra.ts", from: '[...v.variables].sort().join() ? null : "wrong_variables"', to: '[...v.variables].sort().join() ? null : null' },
+	{ name: "L48: a withdrawn template is handed over", file: "infra/infra.ts", from: '!["approved", "deprecated"].includes(v.status) || ', to: "" },
+	{ name: "L48: apply hands over no template", file: "infra/infra.ts", from: "atCall, v ? v.template : null)", to: "atCall, null)" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.

@@ -7,6 +7,7 @@
 // is how reconciliation records a change whose call never answered. Every deployment's end goes to `record`.
 import { createHash } from "node:crypto";
 import type { Applied, Applier, ApplyCall } from "../../core/infra/grant.ts";
+import { templateSha } from "../../core/infra/plan.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Clock } from "../connector.ts";
 import type { Send } from "./send.ts";
@@ -17,13 +18,24 @@ export type Deployed = { idempotency_key: string; resource: string; name: string
 export type ApplierConfig = {
 	send: Send;
 	clock: Clock;
-	// The template and parameters that make this change. A change with none fails with no call.
-	deployment: (call: ApplyCall) => Deployment | null;
 	record: (d: Deployed) => Promise<void>;
 	pollMs?: number;
 	// How long a deployment may run before apply gives up on it. The change stays in flight for reconciliation.
 	timeoutMs?: number;
 };
+
+// The ARM deployment of a change (L48): the `infra` library template control handed over with the call, and the
+// plan's value of each of its parameters. The template must hash to the SHA-256 the plan names, which the board
+// approved under the plan's digest, and the plan gives exactly the template's parameters. Otherwise there is none, and
+// the change fails with no call.
+export function deployment(call: ApplyCall): Deployment | null {
+	const t = call.template;
+	if (!t || templateSha(t.body) !== t.sha256) return null;
+	const declared = t.body.parameters;
+	const names = typeof declared === "object" && declared !== null && !Array.isArray(declared) ? Object.keys(declared).sort() : [];
+	if (names.join() !== Object.keys(t.variables).sort().join()) return null;
+	return { template: t.body, parameters: Object.fromEntries(names.map((n) => [n, { value: t.variables[n] }])) };
+}
 
 export const deploymentName = (key: string): string => `office-change-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 
@@ -52,7 +64,7 @@ export function azureApplier(cfg: ApplierConfig): Applier & { lookup(call: Apply
 	return {
 		async apply(call, recheck) {
 			const p = params(call);
-			const d = cfg.deployment(call);
+			const d = deployment(call);
 			if (!d) return { receipt: `no-template/${p.deployment}`, outcome: "failed" };
 			const refused = await recheck(new Date(cfg.clock.now()).toISOString() as Instant);
 			if (refused) return { outcome: "refused", refused };

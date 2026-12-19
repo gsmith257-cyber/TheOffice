@@ -7,7 +7,7 @@ import type { RoleTitle } from "../authority/kinds.ts";
 import type { Instant } from "../treasury/keys.ts";
 import { approveS1, type BoardPolicy, boardState, type Incident, oneBusinessDayAfter, parseBoardPolicy, type Vote, voteRefusal } from "./board.ts";
 import { type Applier, type ApplyCall, applyChange, changeRefusal, type InfraGrant, type Issuer, grantRefusal } from "./grant.ts";
-import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanState, parsePlan, parseResourceId, planDigest, type ResourceId } from "./plan.ts";
+import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanState, parsePlan, parseResourceId, planDigest, type ResourceId, templateSha } from "./plan.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const policy = ((): BoardPolicy => {
@@ -93,6 +93,21 @@ function fakeAzure(): Applier & { calls: ApplyCall[]; state: Map<ResourceId, str
 		},
 	};
 }
+
+test("L48: a resource names its infra template, the plan's digest covers it, and the call carries it with the template's JSON", async () => {
+	const json = { parameters: { serverName: { type: "string" } }, resources: [] };
+	const ref = { item: newId("library_item"), version: "1.0.0", sha256: templateSha(json), variables: { serverName: "office-pg" } };
+	const res = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template }] });
+	const p = plan(res(ref));
+	assert.deepEqual(p.body.resources[0]!.template, ref);
+	assert.notEqual(p.digest, plan(res({ ...ref, sha256: templateSha({ ...json, resources: [{}] }) })).digest);
+	assert.notEqual(p.digest, plan(res({ ...ref, variables: { serverName: "other" } })).digest);
+	for (const bad of [{ ...ref, item: "x" }, { ...ref, sha256: "x" }, { ...ref, variables: { serverName: 1 } }, { ...ref, extra: 1 }]) assert.equal(parsePlan(raw(res(bad))).ok, false);
+	const azure = fakeAzure();
+	await applyChange(azure, worker.role, { resource: server, change: "start", size: "Standard_B1ms" }, [grant(p, ceo)], NOW, pass, json);
+	await applyChange(azure, worker.role, { resource: server, change: "start", size: "Standard_B1ms" }, [grant(plan(), ceo)], NOW, pass, json);
+	assert.deepEqual(azure.calls.map((c) => c.template), [{ ...ref, body: json }, null]);
+});
 
 test("PR-09b Unit SOD-10: a plan its requester approved is refused", () => {
 	const p = plan();
@@ -199,7 +214,7 @@ test("PR-09b Result: a plan to start a database is approved, reserved, delegated
 	step("apply");
 	assert.equal(state, "applied");
 	assert.equal(azure.state.get(server), "running");
-	assert.deepEqual(azure.calls, [{ resource: server, change: "start", size: "Standard_B1ms", region: "eastus2", idempotency_key: `${p.id}:${server}:start` }]);
+	assert.deepEqual(azure.calls, [{ resource: server, change: "start", size: "Standard_B1ms", region: "eastus2", idempotency_key: `${p.id}:${server}:start`, template: null }]);
 	// The board's record: the plan, the votes that approved it and the receipt of what applied.
 	assert.deepEqual({ plan: result.plan, applied: result.applied }, { plan: p.id, applied: { receipt: "arm-op-1", outcome: "succeeded" } });
 });

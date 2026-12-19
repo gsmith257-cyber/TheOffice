@@ -11,7 +11,8 @@ import type { Blocker } from "../../core/authority/hold.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { approveS1, type BoardPolicy, type BoardReview, type BoardState, boardState, type S1Refusal, type Vote, type VoteRefusal, voteRefusal } from "../../core/infra/board.ts";
 import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Recheck, type Target } from "../../core/infra/grant.ts";
-import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest } from "../../core/infra/plan.ts";
+import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest, type TemplateRef, templateSha } from "../../core/infra/plan.ts";
+import { type InfraVersion, infraVersion } from "../library/library.ts";
 import type { Digest } from "../../core/authority/digest.ts";
 import { OPEN, type TicketState } from "../../core/tickets/tickets.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
@@ -21,7 +22,7 @@ import { type RecheckResult, recheck } from "../../core/treasury/treasury.ts";
 import type { Authority, Result } from "../authority/authority.ts";
 import { stateOn, treasury } from "../treasury/treasury.ts";
 
-export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | "in_flight" | "recheck_failed" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
+export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | "in_flight" | "recheck_failed" | "template_unavailable" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal | Exclude<Result<never>, { ok: true }>["reason"]; treasury?: string; blockers?: Blocker[]; recheck?: RecheckResult };
 
 export type Config = {
@@ -63,6 +64,16 @@ const refuse = (reason: Refusal): never => {
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
+
+// L48: a resource that names an `infra` library template names an approved version of the entity's, the company's or
+// the plan's own business's, by the SHA-256 the version pins, with a value for exactly its parameters.
+type TemplateRefusal = "unknown_template" | "template_not_approved" | "template_mismatch" | "wrong_variables";
+function templateProblem(ref: TemplateRef, v: InfraVersion | undefined, business: BusinessId | null): TemplateRefusal | null {
+	if (!v || (v.business !== null && v.business !== business)) return "unknown_template";
+	if (v.status !== "approved") return "template_not_approved";
+	if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return "template_mismatch";
+	return Object.keys(ref.variables).sort().join() === [...v.variables].sort().join() ? null : "wrong_variables";
+}
 
 export function infra(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -141,6 +152,10 @@ export function infra(cfg: Config) {
 		if (!parsed.ok) return { ok: false as const, reason: "invalid_plan" as const };
 		const body = parsed.value;
 		if (body.entity !== entity) return { ok: false as const, reason: "wrong_entity" as const };
+		for (const x of body.resources) {
+			const why = x.template && templateProblem(x.template, await infraVersion(pool, entity, x.template.item, x.template.version), body.business);
+			if (why) return { ok: false as const, reason: why };
+		}
 		const id = newId("change_plan") as ChangePlanId;
 		const digest = planDigest(body);
 		const draft = { kind: "infra.change", entity, business: body.business, plan: id, category: r.category, ceilings: r.ceilings ?? [], expires_at: body.expires_at };
@@ -289,6 +304,11 @@ export function infra(cfg: Config) {
 		const covered = changeRefusal(r.worker, r.target, grants, r.at);
 		if (!covered.ok) return covered;
 		const { grant } = covered;
+		// L48: the template the resource names, read again from the library and handed over with the call. A version
+		// withdrawn since the board's approval, or one whose template no longer hashes to the plan's SHA-256, is not.
+		const ref = grant.scope.resources.find((x) => x.id === r.target.resource)?.template;
+		const v = ref && (await infraVersion(pool, entity, ref.item, ref.version));
+		if (ref && (!v || !["approved", "deprecated"].includes(v.status) || templateSha(v.template) !== ref.sha256)) return { ok: false, reason: "template_unavailable" };
 		const q = await requestOf(pool, { id: grant.plan, digest: grant.digest });
 		if (!q) return { ok: false, reason: "no_request" };
 		const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);
@@ -341,7 +361,7 @@ export function infra(cfg: Config) {
 				throw e;
 			});
 		const withdraw = () => pool.query("update change_attempt a set withdrawn_at = $3 where plan = $1 and resource = $2 and withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [grant.plan, r.target.resource, r.at]);
-		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall).catch(async (e: unknown) => {
+		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall, v ? v.template : null).catch(async (e: unknown) => {
 			if (checkThrew) await withdraw();
 			throw e;
 		});

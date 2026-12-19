@@ -10,7 +10,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BoardPolicy, parseBoardPolicy } from "../../core/infra/board.ts";
 import type { Applier, ApplyCall } from "../../core/infra/grant.ts";
-import { parsePlan, parseResourceId, planDigest, type ResourceId } from "../../core/infra/plan.ts";
+import { parsePlan, parseResourceId, planDigest, type ResourceId, templateSha } from "../../core/infra/plan.ts";
 import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
@@ -171,7 +171,7 @@ test("PR-09b Result: a plan to start a database is approved, reserved, delegated
 	const done = ok(await w.x.apply({ worker: w.platformWorker, target: { resource: server, change: "start", size: "Standard_B1ms" }, applier: azure, at: hoursAfter(T1, 1) }));
 	assert.deepEqual(done, { plan: sub.plan, receipt: "arm-op-1", outcome: "succeeded", state: "applied" });
 	assert.equal(azure.state.get(server), "running");
-	assert.deepEqual(azure.calls, [{ resource: server, change: "start", size: "Standard_B1ms", region: "eastus2", idempotency_key: `${sub.plan}:${server}:start` }]);
+	assert.deepEqual(azure.calls, [{ resource: server, change: "start", size: "Standard_B1ms", region: "eastus2", idempotency_key: `${sub.plan}:${server}:start`, template: null }]);
 	// The board's record links the plan, its votes and its request to the executor's result.
 	const rec = ok(await w.x.record(sub.plan));
 	assert.equal(rec.plan.state, "applied");
@@ -186,6 +186,63 @@ test("PR-09b Result: a plan to start a database is approved, reserved, delegated
 	// A retry of the same change finds the plan applied and no live grant: nothing reaches Azure again.
 	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: { resource: server, change: "start", size: "Standard_B1ms" }, applier: azure, at: hoursAfter(T1, 2) })), "no_delegation");
 	assert.equal(azure.calls.length, 1);
+});
+
+// An `infra` library version with its JSON template, written as the library leaves an approved one (L48).
+const APP = { $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", contentVersion: "1.0.0.0", parameters: { serverName: { type: "string" } }, resources: [] };
+async function infraItem(w: W, o: { business?: BusinessId | null; status?: "draft" | "approved"; template?: Record<string, unknown> } = {}) {
+	const item = newId("library_item");
+	const t = o.template ?? APP;
+	await s.admin.query("insert into library_item (id, name, entity, kind, business) values ($1, $2, $3, 'infra', $4)", [item, `server-${item.slice(-6).toLowerCase()}`, w.entity, o.business ?? null]);
+	await s.admin.query(
+		`insert into library_version (item, version, status, title, description, owner_role, author, license, files, variables, provenance, submitted_at, template)
+		values ($1, '1.0.0', 'draft', 'A server', 'A server, started.', $2, $2, 'company-owned', $3, $4, '{}', $5, $6)`,
+		[item, w.role.platform_lead, JSON.stringify([{ path: "template.json", sha256: templateSha(t) }]), Object.keys(t.parameters as object), T0, JSON.stringify(t)],
+	);
+	if ((o.status ?? "approved") === "approved") await s.admin.query("update library_version set status = 'approved', reviewer = $2, approved_at = $3 where item = $1", [item, w.role.controller, T0]);
+	return { item, version: "1.0.0", sha256: templateSha(t), variables: { serverName: "office-pg" } };
+}
+
+test("L48: a plan's resource names an approved infra template by its SHA-256, under the plan's digest, and apply hands the executor that template", async () => {
+	const w = await world();
+	const ref = await infraItem(w);
+	const res = (template: unknown) => ({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template }] });
+	const other = { ...APP, resources: [{ type: "Microsoft.Network/dnsZones", name: "x" }] };
+	assert.deepEqual(
+		[
+			reason(await w.submit(res({ ...ref, item: newId("library_item") }))),
+			reason(await w.submit(res({ ...ref, sha256: templateSha(other) }))),
+			reason(await w.submit(res({ ...ref, variables: { serverName: "x", image: "y" } }))),
+			reason(await w.submit(res(await infraItem(w, { status: "draft" })))),
+			reason(await w.submit(res(await infraItem(w, { business: w.business })))),
+			reason(await w.submit(res({ ...ref, sha256: "A".repeat(64) }))),
+		],
+		["unknown_template", "template_mismatch", "wrong_variables", "template_not_approved", "unknown_template", "invalid_plan"],
+	);
+	// The digest covers the reference: the same plan naming another template is another digest.
+	const body = (t: unknown) => (parsePlan(w.plan(res(t))) as { ok: true; value: never }).value;
+	assert.notEqual(planDigest(body(ref)), planDigest(body({ ...ref, variables: { serverName: "other" } })));
+	const sub = ok(await w.submit(res(ref)));
+	await approved(w, sub.plan);
+	ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	const azure = fakeAzure();
+	const target = { resource: server, change: "start" as const, size: "Standard_B1ms" };
+	ok(await w.x.apply({ worker: w.platformWorker, target, applier: azure, at: hoursAfter(T1, 1) }));
+	assert.deepEqual(azure.calls.map((c) => c.template), [{ ...ref, body: APP }]);
+});
+
+test("L48: a template withdrawn after the board's approval is not handed over, and no call goes", async () => {
+	const w = await world();
+	const ref = await infraItem(w);
+	const sub = ok(await w.submit({ resources: [{ id: ARM + "Microsoft.DBforPostgreSQL/flexibleServers/office-pg", change: "start", size: "Standard_B1ms", template: ref }] }));
+	await approved(w, sub.plan);
+	ok(await w.x.reserve({ plan: sub.plan, at: T1 }));
+	ok(await w.x.delegate({ plan: sub.plan, by: w.role.ceo, worker: w.platformWorker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	await s.admin.query("update library_version set status = 'withdrawn', withdrawn_reason = 'found wrong' where item = $1", [ref.item]);
+	const azure = fakeAzure();
+	assert.equal(reason(await w.x.apply({ worker: w.platformWorker, target: { resource: server, change: "start", size: "Standard_B1ms" }, applier: azure, at: hoursAfter(T1, 1) })), "template_unavailable");
+	assert.deepEqual([azure.calls.length, await w.stateOf(sub.plan)], [0, "delegated"]);
 });
 
 test("PR-09b Unit SOD-10: a plan its requester approved is refused, and treasury reserves nothing before the board approves", async () => {

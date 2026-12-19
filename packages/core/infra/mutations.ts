@@ -12,7 +12,7 @@ const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
 const repo = join(here, "../../..");
 
-type Mutation = [name: string, file: "board.ts" | "grant.ts", from: string, to: string];
+type Mutation = [name: string, file: "board.ts" | "grant.ts" | "plan.ts", from: string, to: string];
 
 const mutations: Mutation[] = [
 	["the requester may vote on its own plan", "board.ts", 'if (v.role === plan.requester.role || v.title === plan.requester.title) return "requester";', ""],
@@ -37,6 +37,10 @@ const mutations: Mutation[] = [
 	["a grant covers any size", "grant.ts", "r.size === t.size", "true"],
 	["a plan is delegated before treasury reserves it", "grant.ts", 'if (state !== "reserved") return "not_reserved";', ""],
 	["a grant may cover part of the plan", "grant.ts", "g.scope.resources.length !== want.size || ", ""],
+	// L48: the resource's template reference, under the digest and on the call.
+	["L48: a resource's template is left out of the plan, so its digest does not cover it", "plan.ts", "size: text, template });", "size: text, template: () => ok(undefined) });"],
+	["L48: a template reference parses with any SHA-256", "plan.ts", "object({ item: (r, p) => parseId(\"library_item\", r, p), version: text, sha256, variables })", "object({ item: (r, p) => parseId(\"library_item\", r, p), version: text, sha256: text, variables })"],
+	["L48: the call carries no template", "grant.ts", "template: ref && body ? { ...ref, body } : null", "template: null"],
 ];
 
 function copy(): string {

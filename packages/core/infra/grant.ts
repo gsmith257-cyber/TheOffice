@@ -7,7 +7,7 @@ import type { Blocker } from "../authority/hold.ts";
 import type { RoleTitle } from "../authority/kinds.ts";
 import type { Instant } from "../treasury/keys.ts";
 import type { RecheckResult } from "../treasury/treasury.ts";
-import type { Actor, Change, ChangePlan, PlannedResource, PlanState, ResourceId } from "./plan.ts";
+import type { Actor, Change, ChangePlan, PlannedResource, PlanState, ResourceId, TemplateRef } from "./plan.ts";
 
 export type Scope = { region: string; resources: readonly PlannedResource[] };
 
@@ -64,7 +64,11 @@ export function changeRefusal(worker: RoleId, t: Target, grants: readonly InfraG
 
 // The executor's boundary to the provider. A real applier calls Azure Resource Manager under the executor's identity
 // (packages/executor/infra/applier.ts); tests pass a fake.
-export type ApplyCall = Target & { region: string; idempotency_key: string };
+// The template the change deploys: the plan resource's library reference, with the template's JSON that control read
+// from that library version. The executor deploys it only when the JSON hashes to the reference's SHA-256. Null for a
+// resource that names no template, which makes no provider call.
+export type CallTemplate = TemplateRef & { body: Readonly<Record<string, unknown>> };
+export type ApplyCall = Target & { region: string; idempotency_key: string; template: CallTemplate | null };
 // Why control's check at the provider call stopped a change: authority.blockers and treasury's recheck again, on a plan
 // still delegated.
 export type Refused = { reason: "blocked"; blockers: Blocker[] } | { reason: "recheck_failed"; recheck: RecheckResult } | { reason: "no_delegation" };
@@ -81,10 +85,16 @@ export interface Applier {
 export type ApplyResult = { ok: true; plan: ChangePlanId; grant: InfraGrant; applied: Applied } | { ok: false; reason: ChangeRefusal };
 
 // The one way to reach an applier: the change check first, so a change no grant covers never reaches the provider.
-// The idempotency key names the plan, the resource and the change, so a retry repeats the same operation.
-export async function applyChange(applier: Applier, worker: RoleId, t: Target, grants: readonly InfraGrant[], now: Instant, recheck: Recheck): Promise<ApplyResult> {
+// The idempotency key names the plan, the resource and the change, so a retry repeats the same operation. `body` is the
+// JSON of the template the grant's resource names, as control read it from the library.
+export const callOf = (grant: InfraGrant, t: Target, body: Readonly<Record<string, unknown>> | null): ApplyCall => {
+	const ref = grant.scope.resources.find((r) => r.id === t.resource)?.template;
+	return { ...t, region: grant.scope.region, idempotency_key: `${grant.plan}:${t.resource}:${t.change}`, template: ref && body ? { ...ref, body } : null };
+};
+
+export async function applyChange(applier: Applier, worker: RoleId, t: Target, grants: readonly InfraGrant[], now: Instant, recheck: Recheck, body: Readonly<Record<string, unknown>> | null = null): Promise<ApplyResult> {
 	const c = changeRefusal(worker, t, grants, now);
 	if (!c.ok) return c;
-	const applied = await applier.apply({ ...t, region: c.grant.scope.region, idempotency_key: `${c.grant.plan}:${t.resource}:${t.change}` }, recheck);
+	const applied = await applier.apply(callOf(c.grant, t, body), recheck);
 	return { ok: true, plan: c.grant.plan, grant: c.grant, applied };
 }

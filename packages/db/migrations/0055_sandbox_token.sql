@@ -9,3 +9,8 @@ set role office_owner;
 -- still need their action request.
 delete from capability_operation where provider = 'gitlab' and operation = 'tokens.create';
 insert into tool_operation (provider, operation) values ('gitlab', 'tokens.create');
+
+-- Batch 7, lane R3a (lead decision L48): an `infra` library version holds its JSON template, which control hands the
+-- executor with a change plan resource that names the version (docs/spec/19-company-library.md). control writes it
+-- with the version, and office_control's update grant on library_version leaves it out, so it never changes.
+alter table library_version add column template jsonb check (template is null or jsonb_typeof(template) = 'object');
