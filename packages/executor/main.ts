@@ -46,6 +46,7 @@ import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
+import { projectMaker } from "./infra/project.ts";
 import { dispatchPort, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
 import { versionCheck } from "./infra/version.ts";
@@ -68,6 +69,9 @@ export type ExecutorEnv = {
 	// The company GitLab VM's resource id and region. Without them the GitLab ports answer that nothing ran.
 	GITLAB_VM?: string;
 	GITLAB_LOCATION?: string;
+	// The id of the internal GitLab's ventures group, where gitlab.create_project makes each venture's project. Without
+	// it /execute runs no gitlab.create_project.
+	GITLAB_VENTURES_GROUP?: number;
 	// The mailbox the Microsoft 365 connector reads. The mail adapter lists an effects feed only when it has one.
 	M365_MAILBOX?: string;
 	// The business's Entra tenant and app (client) id, which the Graph transport mints its token with, from the client
@@ -96,6 +100,9 @@ export type ExecutorDeps = {
 	transports?: Readonly<Record<string, Transport>>;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailbox: string | null }) => ReadonlyMap<string, Adapter>;
+	// Keeps a new venture runner's token for its business (A14). The vault is read-only to the executor, so the deployed
+	// executor passes none, and it refuses every gitlab.create_project as no_token_store until one is decided.
+	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
 };
 
 // The executor's own secrets, in PROCESS_SCOPE.
@@ -383,6 +390,20 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			if (!deploy) throw new Error("no deployer runs here: VENTURE_APPS or OFFICE_CONTROL_URL is unset");
 			return deploy;
 		};
+		// A14 and A12: an approved gitlab.create_project, each call checked by the GitLab adapter for its action and recorded
+		// under its request before it is sent.
+		const makeProject = env.GITLAB_VENTURES_GROUP
+			? projectMaker({
+					pool,
+					entity: env.ENTITY,
+					controlKey,
+					now,
+					namespace: env.GITLAB_VENTURES_GROUP,
+					gitlab: (record, action) => direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: (r) => glAdapter.check?.(r, action), record }),
+					allowed: OPEN_SOURCE_ALLOWED,
+					keep: deps.runnerTokens ?? null,
+				})
+			: null;
 		if (env.GITLAB_VM) {
 			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
 			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
@@ -463,15 +484,17 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);
 					return { installed: String(b.business), exceptions: [...exceptions].sort() };
 				},
-				// An approved action's capability. The executor runs a deploy.release through the deployer, on the action
-				// control stored for the capability's request, which the deployer checks against the signed digest.
+				// An approved action's capability, run on the action control stored for its request, which the handler checks
+				// against the signed digest: a deploy.release through the deployer, a gitlab.create_project through makeProject.
 				"/execute": async (b) => {
 					const signed = b.capability as SignedCapability;
 					const kind = signed?.payload?.kind;
-					if (kind !== "deploy.release") throw new Error(`no handler runs a ${String(kind)} capability here`);
-					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | undefined;
+					if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);
+					if (kind === "gitlab.create_project" && !makeProject) throw new Error("no gitlab.create_project runs here: GITLAB_VENTURES_GROUP is unset");
+					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | ActionOf<"gitlab.create_project"> | undefined;
 					if (!stored) return { ok: false, reason: "unknown_capability" };
-					return deployed().release(signed, stored);
+					if (stored.kind !== kind) return { ok: false, reason: "not_this_action" };
+					return stored.kind === "deploy.release" ? deployed().release(signed, stored) : makeProject!(signed, stored);
 				},
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
@@ -510,6 +533,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		INTERNAL_PORT: Number(e.INTERNAL_PORT ?? 0),
 		PUBLIC_BASE: e.PUBLIC_BASE ?? "",
 		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
+		...(/^[1-9][0-9]{0,15}$/.test(e.GITLAB_VENTURES_GROUP ?? "") ? { GITLAB_VENTURES_GROUP: Number(e.GITLAB_VENTURES_GROUP) } : {}),
 		...(e.M365_MAILBOX ? { M365_MAILBOX: e.M365_MAILBOX } : {}),
 		...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 		...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),

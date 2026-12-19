@@ -31,6 +31,7 @@ const SUITES = {
 	auditjobdb: ["packages/audit/job.db.test.ts"],
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
+	projectdb: ["packages/executor/infra/project.db.test.ts"],
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
@@ -80,6 +81,9 @@ const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as S
 const DIRECT_CHECK_AWAITED = "B2: a check that refuses through a Promise leaves the call unrecorded and unsent";
 const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
 const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
+const PROJECT = "packages/executor/infra/project.ts";
+const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
+const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -204,6 +208,12 @@ const all: Mutation[] = [
 	m("B2: the SendGrid check passes whatever the view answers", SENDGRID, "Promise.all([from, f]).then(([x, y]) => judge(x, y))", "Promise.all([from, f]).then(() => undefined)", "maildb", SENDGRID_FOOTER),
 	m("B2: the executor sends without waiting for an adapter's check", "packages/executor/executor.ts", "await conn.adapter.check?.(req, action);", "conn.adapter.check?.(req, action);", "executordb", CHECK_AWAITED),
 	m("B2: the direct seam records and sends without waiting for its check", "packages/executor/infra/send.ts", "await o.check?.(r, null, ref);", "o.check?.(r, null, ref);", "send", DIRECT_CHECK_AWAITED),
+	m("A14: the project's first call claims no capability", PROJECT, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "projectdb", PROJECT_MADE),
+	m("A14: the CI template installs with no license exceptions", PROJECT, "await installCi(send, a.business, cfg.allowed, a.exceptions);", "await installCi(send, a.business, cfg.allowed, []);", "projectdb", PROJECT_MADE),
+	m("A14: the runner's token is not kept", PROJECT, "await keep(a.business, runner.token);", "", "projectdb", PROJECT_MADE),
+	m("A14: another project than the business's is made", PROJECT, "if (a.project !== a.business.toLowerCase()) return", "if (a.project === null) return", "projectdb", PROJECT_REFUSED),
+	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
+	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
