@@ -38,6 +38,8 @@ const runs = {} as Record<RoleTitle, { run: string; key: string }>;
 let a: ReturnType<typeof authority>;
 let route: ReturnType<typeof contactChange>;
 let server: ReturnType<typeof toolServer>;
+const inbox = newId("connector");
+const other = { business: newId("business") as BusinessId, connector: newId("connector") };
 before(async () => {
 	s = await scratch("contact");
 	entity = newId("legal_entity") as LegalEntityId;
@@ -63,13 +65,34 @@ before(async () => {
 	server = toolServer({ pool: s.control, authority: a, now });
 	// The business sends new messages through its live SendGrid connector.
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [newId("connector"), business]);
+	// Customers write to the business's shared mailbox through its Microsoft 365 connector, and to another business's.
+	for (const [b, name] of [[business, null], [other.business, "Elsewhere"]] as const) {
+		if (name) await s.admin.query("insert into business (id, entity, name) values ($1, $2, $3)", [b, entity, name]);
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [b === business ? inbox : other.connector, b]);
+	}
 });
 after(async () => {
 	await s.drop();
 });
 
 const call = (t: RoleTitle, tool: string, input: unknown) => server.call({ ...runs[t], tool, input });
-const change = (customer: string, address: string) => ({ kind: "customer.change_contact", entity, business, customer, address, expires_at: LATER });
+// L60: a contact change names the lead the customer sent from the new address, never the address: an inbound message
+// as the executor stores it from a business's mailbox, with its sender, or none.
+const MAILBOX = "support@fixture.example.com";
+const leadFrom = async (from: string | null, to = { business, connector: inbox }) => {
+	const graph = `msg-${randomBytes(6).toString("hex")}`;
+	const body = "Please send my mail to this address from now on.";
+	await s.admin.query(
+		`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+		values ($1, $2, $3, 'inbox', $4, $5, $6, '{}', 'A new address', $7, $8, now())`,
+		[to.connector, to.business, MAILBOX, graph, `<${graph}@mail.example.org>`, from, body, sha256(body)],
+	);
+	return graph;
+};
+const change = (customer: string, lead: string) => ({ kind: "customer.change_contact", entity, business, customer, lead, expires_at: LATER });
+// No customer's address, old or new, in a draft, an action or an answer a session gets; the only address in an action
+// is the business's own mailbox, which a lead's binding names.
+const addresses = (x: unknown) => [OLD, NEW, "pat.newer@customer.example.org"].filter((a) => JSON.stringify(x).includes(a));
 const ok = (r: { ok: boolean }) => (r.ok ? (r as { ok: true; result: Record<string, unknown> }).result : assert.fail(`refused: ${JSON.stringify(r)}`));
 const contacts = async (customer: string) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
 const approve = (request: unknown) => call("gm", "decide", { request, decision: { outcome: "approved", expires_at: LATER } });
@@ -80,20 +103,26 @@ const confirmedRow = async (customer: string, address: string) => ({ contact: (a
 const requests = async (customer: string) => (await s.admin.query("select seq::text as seq, address from contact_request where business = $1 and customer = $2 order by seq", [business, customer])).rows;
 const requestedRow = async (customer: string, address: string) => ({ seq: (await requests(customer)).find((r) => r.address === address)?.seq, sha256: sha256(address) });
 
-test("G-23: Compliance requests a contact change, the GM's approval records it pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
+test("G-23 and L60: Compliance requests a contact change naming the lead the customer sent from the new address, the GM's approval records that address pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
 	await recordContact(s.control, { business, customer: "cus_a", address: OLD, at: now() });
-	const asked = ok(await call("compliance", "request_action", { draft: change("cus_a", NEW) }));
+	const lead = await leadFrom(NEW);
+	// What Compliance's session sends and gets back, which its transcript holds, names no address (L60, G-25).
+	const draft = change("cus_a", lead);
+	const asked = ok(await call("compliance", "request_action", { draft }));
+	assert.deepEqual([addresses(draft), addresses(asked)], [[], []]);
 	assert.deepEqual(asked.approvers, ["gm"]);
-	// The action holds no address (L53). The digest covers the new address and the old one the link goes to, each bound
-	// by its row and its SHA-256: the contact_request row the draft wrote, and the confirmed contact (L47).
+	// The action holds no address (L53). It binds the lead's message as a reply binds its lead (L60), and the digest
+	// covers the new address and the old one the link goes to, each bound by its row and its SHA-256: the contact_request
+	// row control wrote from the lead's sender, and the confirmed contact (L47).
 	const q = (await s.admin.query("select digest, action from action_request where id = $1", [asked.request])).rows[0];
-	assert.equal(JSON.stringify(q.action).includes("@"), false);
+	assert.equal(JSON.stringify({ ...q.action, thread: { ...q.action.thread, mailbox: "" } }).includes("@"), false);
+	assert.deepEqual(q.action.thread, { connector: inbox, mailbox: MAILBOX, message: lead });
 	assert.deepEqual(q.action.requested, await requestedRow("cus_a", NEW));
 	assert.deepEqual(q.action.previous, await confirmedRow("cus_a", OLD));
 	assert.equal(q.digest, digestOf(q.action));
 	assert.notEqual(digestOf({ ...q.action, requested: { ...q.action.requested, sha256: sha256("pat.other@customer.example.org") } }), q.digest);
 	assert.deepEqual(await contacts("cus_a"), [`${OLD} confirmed`], "nothing changes before the approval");
-	// The approval records the requested address pending, and its answer to the GM's run names no address.
+	// The approval records the lead's address pending, and its answer to the GM's run names no address.
 	const decided = ok(await approve(asked.request));
 	assert.equal(JSON.stringify(decided).includes("@"), false);
 	const pending = (decided.applied as { contact: { state: string; confirmation_sha256: string } }).contact;
@@ -116,7 +145,7 @@ test("G-23: a link for an earlier change confirms nothing through the confirm ro
 	await recordContact(s.control, { business, customer: "cus_b", address: OLD, at: now() });
 	const links: string[] = [];
 	for (const address of [NEW, "pat.newer@customer.example.org"]) {
-		const asked = ok(await call("compliance", "request_action", { draft: change("cus_b", address) }));
+		const asked = ok(await call("compliance", "request_action", { draft: change("cus_b", await leadFrom(address)) }));
 		// Each change's link goes to the latest confirmed contact, never to a pending one.
 		assert.deepEqual((await s.admin.query("select action -> 'previous' as p from action_request where id = $1", [asked.request])).rows[0].p, await confirmedRow("cus_b", OLD));
 		const { contact } = ok(await approve(asked.request)).applied as { contact: { confirmation_sha256: string } };
@@ -127,15 +156,29 @@ test("G-23: a link for an earlier change confirms nothing through the confirm ro
 	assert.equal((await route.handle({ method: "POST", url: links[1]! }, now())).status, 200);
 });
 
-test("G-23: only Compliance requests a contact change, for a customer on file and an address that changes something", async () => {
+test("G-23: only Compliance requests a contact change, for a customer on file and a lead whose address changes something", async () => {
 	await recordContact(s.control, { business, customer: "cus_c", address: OLD, at: now() });
-	for (const t of ["worker", "gm", "ceo"] as const) assert.equal(((await call(t, "request_action", { draft: change("cus_c", NEW) })) as { refused?: string }).refused, "not_requester", t);
-	assert.equal(((await call("compliance", "request_action", { draft: change("cus_nobody", NEW) })) as { refused: string }).refused, "unknown_customer");
-	assert.equal(((await call("compliance", "request_action", { draft: change("cus_c", OLD) })) as { refused: string }).refused, "no_change");
-	assert.equal(((await call("compliance", "request_action", { draft: change("cus_c", "Pat@Customer.example.org") })) as { refused: string }).refused, "invalid_draft");
+	const lead = await leadFrom(NEW);
+	for (const t of ["worker", "gm", "ceo"] as const) assert.equal(((await call(t, "request_action", { draft: change("cus_c", lead) })) as { refused?: string }).refused, "not_requester", t);
+	assert.equal(((await call("compliance", "request_action", { draft: change("cus_nobody", lead) })) as { refused: string }).refused, "unknown_customer");
+	assert.equal(((await call("compliance", "request_action", { draft: change("cus_c", await leadFrom(OLD)) })) as { refused: string }).refused, "no_change");
 	assert.equal(((await call("compliance", "request_action", { draft: { kind: "mail.send", entity, business, to: { customer: "cus_c" }, data: ["customer_personal"], expires_at: LATER } })) as { refused: string }).refused, "bad_input");
 	assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'customer' = 'cus_c'")).rows[0].n, 0);
 	assert.deepEqual(await requests("cus_c"), [], "a refused draft writes no contact_request row");
+});
+
+test("L60: a draft names a lead, never an address, and a lead that is not an inbound message of the business with a sender is refused and writes no row", async () => {
+	await recordContact(s.control, { business, customer: "cus_h", address: OLD, at: now() });
+	const refused = async (draft: unknown) => ((await call("compliance", "request_action", { draft })) as { refused?: string }).refused;
+	// A draft that names the address, beside its lead or in its place, fails the parser.
+	assert.equal(await refused({ ...change("cus_h", await leadFrom(NEW)), address: NEW }), "invalid_draft");
+	const { lead: _, ...bare } = change("cus_h", "");
+	assert.equal(await refused({ ...bare, address: NEW }), "invalid_draft");
+	// No such message, another business's message from the same address, and a message with no sender.
+	const foreign = await leadFrom(NEW, other);
+	for (const lead of ["msg-nowhere", foreign, await leadFrom(null)]) assert.equal(await refused(change("cus_h", lead)), "unknown_lead", lead);
+	assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'customer' = 'cus_h'")).rows[0].n, 0);
+	assert.deepEqual(await requests("cus_h"), [], "a refused lead writes no contact_request row");
 });
 
 test("L53: an approval applies its own contact_request row, and nothing when that row is missing or holds another address", async () => {
@@ -143,8 +186,8 @@ test("L53: an approval applies its own contact_request row, and nothing when tha
 	const state = async (request: unknown) => (await s.admin.query("select q.state, (select count(*)::int from decision d where d.action_request = q.id) as decisions from action_request q where q.id = $1", [request])).rows[0];
 	const row = async (request: unknown) => (await s.admin.query("select action -> 'requested' ->> 'seq' as seq from action_request where id = $1", [request])).rows[0].seq;
 	// Two requests wait at once, and the first one's approval records its own address, not the later request's.
-	const first = ok(await call("compliance", "request_action", { draft: change("cus_e", NEW) }));
-	const edited = ok(await call("compliance", "request_action", { draft: change("cus_e", "pat.newer@customer.example.org") }));
+	const first = ok(await call("compliance", "request_action", { draft: change("cus_e", await leadFrom(NEW)) }));
+	const edited = ok(await call("compliance", "request_action", { draft: change("cus_e", await leadFrom("pat.newer@customer.example.org")) }));
 	ok(await approve(first.request));
 	assert.deepEqual(await contacts("cus_e"), [`${OLD} confirmed`, `${NEW} pending`]);
 	// The owner's role edits the row a request binds: its address no longer hashes to the approved one, so the decision
@@ -153,7 +196,7 @@ test("L53: an approval applies its own contact_request row, and nothing when tha
 	assert.equal(((await approve(edited.request)) as { refused?: string }).refused, "digest_mismatch");
 	assert.deepEqual(await state(edited.request), { state: "pending_approval", decisions: 0 });
 	// A row that is gone is refused too.
-	const gone = ok(await call("compliance", "request_action", { draft: change("cus_e", "pat.third@customer.example.org") }));
+	const gone = ok(await call("compliance", "request_action", { draft: change("cus_e", await leadFrom("pat.third@customer.example.org")) }));
 	await s.admin.query("delete from contact_request where seq = $1", [await row(gone.request)]);
 	assert.equal(((await approve(gone.request)) as { refused?: string }).refused, "not_filed");
 	assert.deepEqual(await state(gone.request), { state: "pending_approval", decisions: 0 });
@@ -166,7 +209,7 @@ const complianceTask = async () => (await s.admin.query("select task from agent_
 
 test("L58: a submit refused after its draft resolved leaves no contact_request row", async () => {
 	await recordContact(s.control, { business, customer: "cus_f", address: OLD, at: now() });
-	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_f", NEW), at: now() });
+	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_f", await leadFrom(NEW)), at: now() });
 	if (!ready.ok) assert.fail(ready.reason);
 	assert.deepEqual(await requests("cus_f"), [], "resolving the draft writes no row");
 	// Before the request is recorded the customer's latest contact becomes the requested address, so the submit is
@@ -179,7 +222,8 @@ test("L58: a submit refused after its draft resolved leaves no contact_request r
 
 test("L58: a failure between the contact_request row and its request leaves no row, though the caller commits", async () => {
 	await recordContact(s.control, { business, customer: "cus_g", address: OLD, at: now() });
-	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_g", NEW), at: now() });
+	const lead = await leadFrom(NEW);
+	const ready = await a.prepare({ requester: role.compliance, task: await complianceTask(), draft: change("cus_g", lead), at: now() });
 	if (!ready.ok) assert.fail(ready.reason);
 	// The caller's transaction, as a tool call's: the request's insert fails after the row was written.
 	const client = await s.control.connect();
@@ -193,7 +237,7 @@ test("L58: a failure between the contact_request row and its request leaves no r
 	}
 	assert.deepEqual(await requests("cus_g"), []);
 	// The same draft submitted again records its request and its one row.
-	ok(await call("compliance", "request_action", { draft: change("cus_g", NEW) }));
+	ok(await call("compliance", "request_action", { draft: change("cus_g", lead) }));
 	assert.deepEqual((await requests("cus_g")).map((r) => r.address), [NEW]);
 });
 
@@ -201,7 +245,7 @@ test("G-23: a contact change's approval does not land without its apply, and a r
 	await recordContact(s.control, { business, customer: "cus_d", address: OLD, at: now() });
 	const bare = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
 	const task = (await s.admin.query("select task from agent_run where id = $1", [runs.compliance.run])).rows[0].task;
-	const submitted = await bare.submit({ requester: role.compliance, task, draft: change("cus_d", NEW), at: now() });
+	const submitted = await bare.submit({ requester: role.compliance, task, draft: change("cus_d", await leadFrom(NEW)), at: now() });
 	if (!submitted.ok) assert.fail(submitted.reason);
 	const { request } = submitted.value;
 	assert.deepEqual(await bare.decide({ request, approver: role.gm, outcome: { outcome: "approved", expires_at: LATER }, at: now() }), { ok: false, reason: "apply_missing" });

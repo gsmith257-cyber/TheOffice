@@ -22,11 +22,14 @@ const SERVER = "control/tools/server.ts";
 const TOOLS = "control/tools/tools.ts";
 const LAUNCH = "control/tools/launch.ts";
 const all: Mutation[] = [
-	// The digest covers the new address.
-	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
-	// L53: the action holds no address. It binds the contact_request row the draft wrote, which only a resolved draft writes.
-	{ name: "c2: the resolved action holds the new address", file: AUTHORITY, from: "return { ...kept, requested:", to: "return { ...d, requested:" },
-	{ name: "c11: a refused draft writes its contact_request row", file: AUTHORITY, from: 'if (!now || !confirmed) return refuse("unknown_customer");', to: 'await one(pool, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4)", [d.business, d.customer, d.address, at]);\n\t\tif (!now || !confirmed) return refuse("unknown_customer");' },
+	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
+	// sender from an inbound message of the business, which the action binds as a reply binds its lead.
+	{ name: "c1: a draft may name the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, lead: text },', to: '"customer.change_contact": { ...business, customer: text, lead: text, address: optional(text) },' },
+	{ name: "c19: a contact change takes another business's lead", file: AUTHORITY, from: 'where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.lead]', to: 'where $1::text is not null and graph_id = $2 and from_address is not null", [d.business, d.lead]' },
+	{ name: "c20: the action does not bind its lead's message", file: AUTHORITY, from: "return { ...d, thread, requested:", to: "return { ...d, requested:" },
+	// L53: the action holds no address. It binds the contact_request row control wrote, which only a resolved draft writes.
+	{ name: "c2: the resolved action holds the new address", file: AUTHORITY, from: "return { ...d, thread, requested:", to: "return { ...d, address, thread, requested:" },
+	{ name: "c11: a refused draft writes its contact_request row", file: AUTHORITY, from: 'if (now.address === address) return refuse("no_change");', to: 'await one(pool, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4)", [d.business, d.customer, address, at]);\n\t\tif (now.address === address) return refuse("no_change");' },
 	// L58: the row is written in the transaction that records its request, which checks the draft again, and nowhere else.
 	{ name: "c16: the contact_request row is written outside its request's transaction", file: AUTHORITY, from: 'into ? await one(into, "insert into contact_request', to: 'into ? await one(pool, "insert into contact_request' },
 	{ name: "c17: resolving a draft for routing writes its contact_request row", file: AUTHORITY, from: "return resolveContactChange(d, at, null);", to: "return resolveContactChange(d, at, pool as never);" },
@@ -35,7 +38,7 @@ const all: Mutation[] = [
 	// Only the role the spec names starts it.
 	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
 	{ name: "c5: authority asks nobody's title before a request", file: AUTHORITY, from: 'if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };', to: "" },
-	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === d.address) return refuse("no_change");', to: "" },
+	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === address) return refuse("no_change");', to: "" },
 	// The approval reaches recordContact, and lands only with it.
 	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];', to: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];' },
 	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address, at: d.at });", to: "const contact = { address, state: \"pending\", confirmation_sha256: \"\" };" },

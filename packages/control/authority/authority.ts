@@ -491,24 +491,30 @@ export function authority(cfg: Config) {
 		return { ...d, recipient_sha256: recipientSha256(String(to?.address)), in_pattern: true, thread: null, contact: String(to?.seq), ...(sale ? { sale: String(sale.charge) } : {}) };
 	}
 
-	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which
-	// would change nothing. Its link goes to the latest confirmed contact, the old address. Read in contact.ts's order.
-	// L47 and L53 (G-25): the action stores no address. It binds that contact by its row's seq and its address's
-	// SHA-256, and the new address by the contact_request row written here, as office_control, by its seq and SHA-256.
-	// The approval's apply reads that row (packages/control/tools/contact.ts). L58: the row is written only `into` the
-	// transaction that records the request, prepare's `again`, which checks the draft again under the chain heads, so a
-	// submit refused after resolve, or one that fails before its request, leaves no row. resolve() checks the draft for
-	// routing alone: it writes no row and binds none, and its action is never recorded.
+	// G-23: a contact change names a customer on file and the lead the customer sent from the new address (L60): an
+	// inbound message of this business with a sender, read as a reply reads its lead (unknown_lead). Its sender is the new
+	// address, so no draft, and no session's transcript, holds one (G-25). An address that is the customer's latest
+	// contact would change nothing. The link goes to the latest confirmed contact, the old address. Read in contact.ts's
+	// order. L47 and L53: the action stores no address. It binds the lead's message as a reply does, that contact by its
+	// row's seq and its address's SHA-256, and the new address by the contact_request row written here, as
+	// office_control, by its seq and SHA-256. The approval's apply reads that row (packages/control/tools/contact.ts).
+	// L58: the row is written only `into` the transaction that records the request, prepare's `again`, which checks the
+	// draft again under the chain heads, so a submit refused after resolve, or one that fails before its request, leaves
+	// no row. resolve() checks the draft for routing alone: it writes no row and binds none, and its action is never
+	// recorded.
 	async function resolveContactChange(d: DraftOf<"customer.change_contact">, at: Instant, into: Db | null): Promise<ActionOf<"customer.change_contact">> {
 		const latest = "select seq::text as seq, address from customer_contact where business = $1 and customer = $2";
 		const first = "order by recorded_at desc, seq desc limit 1";
 		const now = await one(into ?? pool, `${latest} ${first}`, [d.business, d.customer]);
 		const confirmed = await one(into ?? pool, `${latest} and state = 'confirmed' ${first}`, [d.business, d.customer]);
 		if (!now || !confirmed) return refuse("unknown_customer");
-		if (now.address === d.address) return refuse("no_change");
-		const { address, ...kept } = d;
+		const m = await one(into ?? pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.lead]);
+		if (!m) return refuse("unknown_lead");
+		const address = String(m.from_address);
+		if (now.address === address) return refuse("no_change");
 		const asked = into ? await one(into, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4) returning seq::text as seq", [d.business, d.customer, address, at]) : null;
-		return { ...kept, requested: { seq: String(asked?.seq ?? ""), sha256: recipientSha256(address) }, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
+		const thread = { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) };
+		return { ...d, thread, requested: { seq: String(asked?.seq ?? ""), sha256: recipientSha256(address) }, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
 	}
 
 	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
