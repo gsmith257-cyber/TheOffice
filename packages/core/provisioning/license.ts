@@ -6,6 +6,22 @@
 // one joins this list only by an owner decision, and until then `X WITH Y` needs a compliance case.
 export const ALLOWED_EXCEPTIONS: readonly string[] = [];
 
+// The dependencies a decided compliance case allows for a business, as `name@version`, sorted: what venture CI passes
+// beside the allowed licenses. A case.opened with reason license_exception names the dependency, and the case's latest
+// decision or reopening, in the events' order, is a decision to allow. control computes it for gitlab.create_project's
+// action (packages/control/authority), so the executor never reads a case.
+export function exceptionsOf(events: readonly { type: string; business: string | null; payload: Record<string, unknown> }[], business: string): string[] {
+	const opened = new Map<string, string>();
+	const state = new Map<string, boolean>();
+	for (const e of events) {
+		const id = String(e.payload.case ?? "");
+		if (e.type === "case.opened" && e.payload.reason === "license_exception" && e.business === business && typeof e.payload.dependency === "string") opened.set(id, e.payload.dependency);
+		if (e.type === "case.decided") state.set(id, e.payload.outcome === "allow" || e.payload.outcome === "allow_with_conditions");
+		if (e.type === "case.reopened") state.set(id, false);
+	}
+	return [...opened].filter(([id]) => state.get(id) === true).map(([, dep]) => dep).sort();
+}
+
 // An SPDX license expression (SPDX 2.3 Annex D) against the allowed list: OR binds looser than AND, AND looser than
 // WITH, parentheses nest, and identifiers match without regard to case while the operators are upper case. An OR needs
 // one allowed side and an AND both; `id WITH exception` needs both on their lists. Anything that does not parse, an

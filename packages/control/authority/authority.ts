@@ -17,6 +17,7 @@ import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUESTERS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
+import { exceptionsOf } from "../../core/provisioning/license.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
@@ -324,6 +325,8 @@ export function authority(cfg: Config) {
 				const why = releaseGate(f);
 				return why ? refuse(why) : { ...d, revision, pipeline: f.ci!.pipeline, preview_check: f.preview!.id };
 			}
+			case "gitlab.create_project":
+				return resolveProject(d);
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
@@ -481,6 +484,23 @@ export function authority(cfg: Config) {
 		if (!now || !confirmed) return refuse("unknown_customer");
 		if (now.address === d.address) return refuse("no_change");
 		return { ...d, previous: String(confirmed.address), in_pattern: true };
+	}
+
+	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
+	// business id in lower case, the path the executor's GitLab connector builds, and carries the dependencies the
+	// business's decided license_exception cases allow now, which its execution installs with the CI template. control
+	// reads them from the case events, in their chain's order, so no agent names its own exceptions, and the digest the GM
+	// approves covers them.
+	async function resolveProject(d: DraftOf<"gitlab.create_project">): Promise<ActionOf<"gitlab.create_project">> {
+		const events = (
+			await pool.query(
+				`select e.type, e.business, e.payload from event e where e.entity = $1 and e.type in ('case.opened', 'case.decided', 'case.reopened')
+				and e.payload ->> 'case' in (select o.payload ->> 'case' from event o where o.entity = $1 and o.type = 'case.opened' and o.business = $2 and o.payload ->> 'reason' = 'license_exception')
+				order by e.seq`,
+				[entity, d.business],
+			)
+		).rows;
+		return { ...d, project: d.business.toLowerCase(), exceptions: exceptionsOf(events, d.business) };
 	}
 
 	// G-13 and G-23: the vendor's dated quote must agree with the purchase's price and term, and the payment details

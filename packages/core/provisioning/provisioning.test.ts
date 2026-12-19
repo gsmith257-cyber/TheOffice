@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
+import { exceptionsOf } from "./license.ts";
 import { check, itemKind, type Limits, nextSteps, parsePlan, type ProvisioningPlan, type StepState, teardownOrder } from "./plan.ts";
 import { addMonths, LIFECYCLE, noticeDeadline, type Registered, review, SUBSCRIPTION_STATES, transition } from "./subscription.ts";
 
@@ -118,4 +119,26 @@ test("a subscription unused for idle_days_before_cancel gets one cancel task", (
 	assert.deepEqual(review([idle], "2026-12-01", L), [{ subscription: "sub_a", act: "idle_cancel" }]);
 	assert.deepEqual(review([{ ...idle, cancel_task_open: true }], "2026-12-01", L), []);
 	assert.deepEqual(review([{ ...idle, state: "cancelled", ends_on: "2027-06-01" }], "2026-12-01", L), []);
+});
+
+test("only an allowing decision on a license_exception case of the business makes an exception, and a reopening ends it", () => {
+	const ev = (type: string, business: string | null, payload: Record<string, unknown>) => ({ type, business, payload });
+	const events = [
+		ev("case.opened", "biz_a", { case: "c1", reason: "license_exception", dependency: "readline-gpl@2.0.0" }),
+		ev("case.opened", "biz_a", { case: "c2", reason: "license_exception", dependency: "blocked@1.0.0" }),
+		ev("case.opened", "biz_b", { case: "c3", reason: "license_exception", dependency: "other@1.0.0" }),
+		ev("case.opened", "biz_a", { case: "c4", reason: "terms_review", dependency: "terms@1.0.0" }),
+		ev("case.opened", "biz_a", { case: "c5", reason: "license_exception", dependency: "reopened@1.0.0" }),
+		ev("case.opened", "biz_a", { case: "c6", reason: "license_exception", dependency: "again@1.0.0" }),
+		ev("case.decided", "biz_a", { case: "c1", outcome: "allow_with_conditions" }),
+		ev("case.decided", "biz_a", { case: "c2", outcome: "block" }),
+		ev("case.decided", "biz_b", { case: "c3", outcome: "allow" }),
+		ev("case.decided", "biz_a", { case: "c4", outcome: "allow" }),
+		ev("case.decided", "biz_a", { case: "c5", outcome: "allow" }),
+		ev("case.reopened", "biz_a", { case: "c5" }),
+		ev("case.reopened", "biz_a", { case: "c6" }),
+		ev("case.decided", "biz_a", { case: "c6", outcome: "allow" }),
+	];
+	assert.deepEqual(exceptionsOf(events, "biz_a"), ["again@1.0.0", "readline-gpl@2.0.0"]);
+	assert.deepEqual(exceptionsOf(events, "biz_b"), ["other@1.0.0"]);
 });
