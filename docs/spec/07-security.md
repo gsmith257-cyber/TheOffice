@@ -103,7 +103,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `processor_posting` | `control`, with the ledger entry it posts from a processor event | nobody. Each event posts once. |
 | `holdback` | `control`, with the treasury obligation each sale's holdback is | nobody. Its obligation's `closed_at` records the release. |
 | `capability_operation` | the migrations, with each provider operation only a capability may call | the migrations |
-| `tool_operation` | the migrations, with each company-tool operation the executor may record with no connector and no business | the migrations |
+| `tool_operation` | the migrations, with each company-tool operation the executor may record with no connector and no business. GitLab's only write here is a sandboxed task's `tokens.create`, whose authority is `control`'s check of the task ([the internal GitLab](18-venture-infrastructure.md#the-internal-gitlab)); every other GitLab write is in `capability_operation` | the migrations |
 | `write_freeze` | the migrations, once | `audit`, only `frozen`. It sets it before it restores events, and clears it only through verification, which a trigger runs on the clearing update. |
 | `event` | `append_event()`, `append_events()` for `control`, and `restore_events()` for the audit job | nobody. A trigger refuses it, even for the table's owner. |
 | `chain_head` | the migrations | `append_event()`, `append_events()` and `restore_events()` only |
