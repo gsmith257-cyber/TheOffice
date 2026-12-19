@@ -1,12 +1,16 @@
-// L66 fulfillment: control opens one venture.fulfill_order task per posted sale of a digital offer, for the sale's
-// customer and order, and none for a refunded sale, a physical or service offer, a sale that names no offer, or an
-// unposted one. A rerun opens no second task. The task's mail.send binds the customer's contact row (L47): its input
-// and its draft hold the customer's id, never an address.
+// L66 fulfillment: control opens one venture.fulfill_order task per recorded sale of a digital offer, for the sale's
+// customer and order, and none for a refunded sale, a physical or service offer, a sale that names no offer, or a sale
+// at another business's connector. L69: it opens as soon as the executor has recorded the verified charge.succeeded,
+// before any posting, and a delivery the executor cannot verify is never recorded. A rerun opens no second task. The
+// task's mail.send binds the customer's contact row (L47): its input and its draft hold the customer's id, never an
+// address.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
-import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import { FakeStripe } from "../../connectors/processor/fake.ts";
+import { type Receiver, receive } from "../../connectors/processor/receive.ts";
+import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
@@ -61,26 +65,21 @@ after(async () => {
 const DIGITAL = "d".repeat(64);
 const PHYSICAL = "e".repeat(64);
 const SERVICE = "f".repeat(64);
-// A charge.succeeded of the business at its connector, for an offer and an order, posted by control with journal.posted
-// as the ledger's postOne posts it, unless `post` is false.
-async function sale(o: { offer: string | null; order: string; customer: string; post?: boolean; at?: string }) {
+// A charge.succeeded of the business at its connector, for an offer and an order, as the executor records it.
+async function sale(o: { offer: string | null; order: string; customer: string; at?: string }) {
 	const id = `evt_${o.order.replace(/[^A-Za-z0-9]/g, "")}`;
 	const charge = `ch_${o.order.replace(/[^A-Za-z0-9]/g, "")}`;
 	await s.admin.query(
 		"insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer, offer, order_ref) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, now() - interval '1 hour', $6, $7, $8)",
 		[o.at ?? connector, id, entity, business, charge, o.customer, o.offer, o.order],
 	);
-	if (o.post !== false) await post(id, charge, o.at ?? connector);
 	return { id, charge };
-}
-async function post(id: string, charge: string, at: string) {
-	await s.control.query("select append_event($1, 'journal.posted', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), entity, { entry: newId("journal_entry"), memo: `stripe sale: ${charge}`, processor_event: `${at}/${id}` }]);
 }
 const open = async () => (await openFulfillment(s.control, tc, entity, at())).opened;
 const fulfilling = async () =>
 	(await s.admin.query(`select t.business, t.owner_role as owner, t.input from task t join task_type y on y.id = t.task_type where y.name = $1 order by t.input ->> 'order'`, [FULFILL_TASK])).rows as { business: string; owner: string; input: { business: string; customer: string; order: string } }[];
 
-test("L66: one venture.fulfill_order per posted sale of a digital offer, for its GM, its customer and its order, and a rerun opens no second", async () => {
+test("L66: one venture.fulfill_order per recorded sale of a digital offer, for its GM, its customer and its order, and a rerun opens no second", async () => {
 	const customer = newId("customer");
 	await sale({ offer: DIGITAL, order: "ord-a", customer });
 	assert.equal(await open(), 1);
@@ -94,7 +93,7 @@ test("L66: one venture.fulfill_order per posted sale of a digital offer, for its
 	assert.deepEqual((await fulfilling()).map((t) => t.input.order), ["ord-a", "ord-b"]);
 });
 
-test("L66: a refunded sale, a physical or service offer, a sale that names no offer, an unposted sale and a sale at another business's connector open nothing", async () => {
+test("L66: a refunded sale, a physical or service offer, a sale that names no offer and a sale at another business's connector open nothing", async () => {
 	const before = (await fulfilling()).length;
 	const refunded = await sale({ offer: DIGITAL, order: "ord-refunded", customer: newId("customer") });
 	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, $2, $3, $4, 'charge.refunded', $5, 2900, now())", [connector, `${refunded.id}r`, entity, business, refunded.charge]);
@@ -106,11 +105,25 @@ test("L66: a refunded sale, a physical or service offer, a sale that names no of
 	await sale({ offer: PHYSICAL, order: "ord-physical", customer: newId("customer") });
 	await sale({ offer: SERVICE, order: "ord-service", customer: newId("customer") });
 	await sale({ offer: null, order: "ord-no-offer", customer: newId("customer") });
-	await sale({ offer: DIGITAL, order: "ord-unposted", customer: newId("customer"), post: false });
 	const foreign = newId("connector");
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [foreign, other]);
 	await sale({ offer: DIGITAL, order: "ord-foreign", customer: newId("customer"), at: foreign });
 	assert.equal(await open(), 0);
 	assert.equal((await fulfilling()).length, before);
 	assert.ok(!JSON.stringify(await fulfilling()).includes(ADDRESS));
+});
+
+test("L69: the executor's verified charge.succeeded opens its venture.fulfill_order before any posting, and a delivery whose signature fails is never recorded and opens none", async () => {
+	const secret = "whsec_fulfill_fixture";
+	const receiver: Receiver = { pool: executor, connector: connector as ConnectorId, webhookSecret: secret, call: async () => assert.fail("a sale's delivery makes no call"), environment: "development", now: () => Math.floor(Date.now() / 1000) };
+	const customer = newId("customer");
+	const bought = { offer: DIGITAL, customer };
+	const forged = new FakeStripe("whsec_not_the_endpoints", () => Date.now()).pay(2900, "US", "ord-verified", bought);
+	assert.equal((await receive(receiver, forged.header, forged.body)).status, 400);
+	assert.equal(await open(), 0, "an unverified delivery opens nothing");
+	const paid = new FakeStripe(secret, () => Date.now()).pay(2900, "US", "ord-verified", bought);
+	assert.equal((await receive(receiver, paid.header, paid.body)).stored, true);
+	assert.equal(await open(), 1, "the recorded sale opens its task with no journal.posted");
+	assert.equal((await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'journal.posted'", [entity])).rows[0].n, 0);
+	assert.deepEqual((await fulfilling()).find((t) => t.input.order === "ord-verified")?.input, { business, customer, order: "ord-verified" });
 });

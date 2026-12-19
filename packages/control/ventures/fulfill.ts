@@ -1,7 +1,8 @@
 // Fulfillment of a paid digital order (lead decision L66, G-43). A customer who paid for a digital offer gets nothing
-// until the venture mails it to them, so control opens the venture's GM one venture.fulfill_order task for each posted
-// sale of a digital offer: a charge.succeeded at one of the business's own processor connectors that control posted
-// with journal.posted, naming its customer, its order and a registered offer of kind digital, and with no refund at
+// until the venture mails it to them, so control opens the venture's GM one venture.fulfill_order task for each
+// recorded sale of a digital offer, without waiting for the daily posting (L69): a charge.succeeded the executor stored
+// at one of the business's own processor connectors, which it stores only once the webhook's signature or Stripe's own
+// events list verifies it, naming its customer, its order and a registered offer of kind digital, and with no refund at
 // the processor and no executed refund of its charge, since the processor's refund event can arrive after the venture's
 // own refund executed. The task's run requests the transactional mail.send to that customer naming the order, the routed
 // approver decides it, and control's dispatch sends it, which is the fulfillment launch test's evidence. A physical or
@@ -16,12 +17,12 @@ export const FULFILL_TASK = "venture.fulfill_order";
 const DAY_MS = 86_400_000;
 
 const DUE = `select distinct on (p.business, p.order_ref) p.business, g.id as owner, p.customer, p.order_ref
-	from event e join processor_event p on e.payload ->> 'processor_event' = p.connector || '/' || p.id
+	from processor_event p
 	join connector c on c.id = p.connector and c.business = p.business
 	join business b on b.id = p.business
 	join offer o on o.business = p.business and o.digest = p.offer
 	cross join lateral (select r.id from role r where r.business = p.business and r.name = 'gm' order by r.id limit 1) g
-	where e.entity = $1 and b.entity = $1 and e.type = 'journal.posted' and p.type = 'charge.succeeded' and o.kind = 'digital'
+	where p.entity = $1 and b.entity = $1 and p.type = 'charge.succeeded' and o.kind = 'digital'
 	and p.customer is not null and p.order_ref is not null
 	and not exists (select from processor_event x where x.connector = p.connector and x.charge = p.charge and x.type = 'charge.refunded')
 	and not exists (select from event r join action_request q on q.id = r.payload ->> 'action_request' where r.entity = $1 and r.type = 'action.executed'
