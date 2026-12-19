@@ -196,6 +196,19 @@ test("L35: the GM's wind-down notice session sends one notice per listed custome
 	assert.deepEqual(report.body.requests, ["req_00000000000000000000000001", "req_00000000000000000000000002"]);
 });
 
+test("L66: the GM's fulfillment session requests one transactional mail.send to the customer its task names, by id and naming the order, holds no address, and reports the request", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("venture.fulfill_order")!.output;
+	const calls = mailSession("", "venture.fulfill_order", { business: "biz_a", customer: "cust_a", order: "ord-a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "report"]);
+	const { draft, body } = calls[1]!.input as { draft: Record<string, unknown>; body: string };
+	assert.deepEqual([draft.kind, draft.business, draft.to, draft.purpose, draft.data], ["mail.send", "biz_a", { customer: "cust_a" }, { transactional: { order: "ord-a" } }, ["business_internal"]]);
+	assert.ok(!JSON.stringify(calls).includes("@"), "the session holds no address: the executor binds the customer's contact row (L47)");
+	assert.ok(/^[^\n]*ord-a[^\n]*\n\n/.test(body), "the body's subject line names the order");
+	const report = calls[2]!.input as { kind: string; body: { request: string; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.equal(report.body.request, "req_00000000000000000000000001");
+});
+
 test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {
 	const hold = "hold_01MA3Q30Q5MNYKNAA270PZ7K2G";
 	const prompt = `playbook\n\n## Task tsk_c\n\n${JSON.stringify({ ref: "stripe:ch_dash", connector: "processor", kind: "charge", hold })}`;

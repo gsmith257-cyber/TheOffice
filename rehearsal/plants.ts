@@ -69,7 +69,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["notify: the body is never cut", "notify.ts", "if (out.length + l.length + 1 > MAX_REPORT)", "if (false)", "notify.test.ts"],
 	["notify: an API error reads as no issue", "notify.ts", "if (!Array.isArray(v) || !v.every(", "if (false && !v.every(", "notify.test.ts"],
 	["night: a step judged by a main's log", "night.ts", "if (rows.length) return rows.map", "if (rows.length || ctx.said(x.ref) > 0) return rows.map", "night.test.ts"],
-	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait o.settled();\n", "", "night.test.ts"],
+	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait Promise.all(SETTLING.map((main) => o.settled(main)));\n", "", "night.test.ts"],
 	["night: the mains start before the post-restore reconciliation passes", "night.ts", "\tconst reconciled = record.frozen", "\tawait s.startMains();\n\tconst reconciled = record.frozen", "night.test.ts"],
 	// Batch 7 (L36): a run a hold refuses completes refused, so a run missed under a hold is a defect.
 	["night: a run missed under a hold is excused", "night.ts", 'for (const r of rows.filter((x) => x.type === "cycle.missed")) {', 'for (const r of rows.filter((x) => x.type === "cycle.missed" && !x.held)) {', "night.test.ts"],
@@ -136,6 +136,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["driver: the runner's sessions do not hold the clock", "night.ts", 'export const SETTLING = ["control", "runner"] as const;', 'export const SETTLING = ["control"] as const;', "night.test.ts"],
 	["rounds: settled waits for no round", "rounds.ts", "inFlight = round().catch(", "void round().catch(", "night.test.ts"],
 	["rounds: every tick a jump fires starts a round", "rounds.ts", "if (t - last < pollMs) return;", "if (false) return;", "night.test.ts"],
+	// L66: the GM's delivery session mails the sale's customer by id, transactional on the order.
+	["scripts: the delivery is a campaign", "agents/scripts.ts", 'to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }', 'to: { customer: i.customer }, data: ["business_internal"], purpose: "campaign"', "venture.test.ts"],
+	["scripts: the delivery goes to the order's lead", "agents/scripts.ts", 'business: i.business, to: { customer: i.customer }, data', 'business: i.business, to: { lead: i.customer }, data', "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

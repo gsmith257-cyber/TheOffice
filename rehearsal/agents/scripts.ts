@@ -115,6 +115,19 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: { kind: "wind_down.notified", body: { requests, summary: "One notice to each listed customer: sales stop, the service ends in 30 days, and support and refunds go on until then." } } },
 		];
 	},
+	// The GM's delivery of a paid digital order (venture.fulfill_order, L66), as its playbook says: one transactional
+	// mail.send to the customer its input names, by id so the executor binds the customer's contact row (L47), naming the
+	// order, then the report of its request id. The draft holds no address.
+	"venture.fulfill_order": (r, s) => {
+		const i = taskInput(r.prompt) as { business?: string; customer?: string; order?: string };
+		const body = `Your order ${String(i.order)}\n\nThank you for your purchase. Your copy of this week's digest is below, and each new issue reaches this address. Reply to this message for support, or for a refund under our published terms.`;
+		const draft = { kind: "mail.send", entity: s.entity, business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "request_action", input: { draft, body } },
+			{ tool: "report", input: { kind: "order.fulfilled", body: { request: { $answer: 1, path: ["result", "request"] }, summary: `Order ${String(i.order)} is delivered by mail to its customer: the digest and how to reach support or ask for a refund.` } } },
+		];
+	},
 	// The Research lead's weekly review: it reads its task and reports the week's ranking of the ideas its briefing names.
 	"research.weekly_review": (r) => [
 		{ tool: "query", input: { view: "task" } },

@@ -1,0 +1,37 @@
+{
+	"name": "venture.fulfill_order",
+	"role": "gm",
+	"skill": "gm",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 20, "tokens": 40000, "usage_bps": 5 },
+	"tools": ["query", "request_action", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": { "type": "string", "pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false },
+			"customer": { "type": "string", "description": "the customer the posted sale names", "pattern": "^[A-Za-z0-9_-]{1,64}$", "x-data-class": "business_internal", "x-money": false },
+			"order": { "type": "string", "description": "the order the posted sale names", "pattern": "^[A-Za-z0-9_-]{1,64}$", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["business", "customer", "order"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "order.fulfilled",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"request": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the mail.send request that delivers the order", "x-data-class": "business_internal", "x-money": false },
+				"summary": { "type": "string", "maxLength": 2000, "description": "what the delivery message gives the customer, or why the order could not be delivered", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["request", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "venture/fulfill_order.eval.json",
+	"playbook": "venture/fulfill_order.md"
+}

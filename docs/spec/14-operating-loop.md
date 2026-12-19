@@ -102,6 +102,8 @@ The [mail connector](08-connectors.md) opens two task types, for an inbound mess
 - `mail.inbound` is registered. The venture's GM runs it with the `support` skill, since no venture has hired a support worker yet. Its run reads the message its task answers, and no other, with `read_message`: its text labeled `untrusted`, its lead, and its sender as a customer id with that customer's sales, never an address. It answers with `request_action`: a `mail.send` to the lead, which replies on the message's thread, and a `refund` of the original charge when the customer asks for one. The owner accepts its result, so the owner sees every answer and refund the GM requested.
 - `mail.draft_left` is outside the registry. No task-type file describes its work: a person deletes a left draft in the mailbox.
 
+`control` opens `venture.fulfill_order`, P1, once for each posted sale of a digital offer that is not refunded, for the venture's GM, as [launch tests](10-research-and-ventures.md#funding-and-incubation) says (lead decision L66). Its input names the business, the sale's customer by id and its order. Its run requests one transactional `mail.send` to that customer naming the order, and holds no address: the request binds the customer's contact row. A reviewer model accepts its result.
+
 A task of a type outside the registry reaches `done` when `control` records the owner's acceptance of it, the way it records a person's acceptance for a task type whose file names one. The owner role of the task never accepts it. Test fixtures insert other task types that run only in tests.
 
 ### The automation ladder

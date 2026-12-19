@@ -171,6 +171,9 @@ const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mai
 const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
 // SendGrid's too (L44 E4): a development manifest sends each new message in SendGrid's sandbox mode, as the fake checks.
 const sendgridManifest = { environment: "development", account: { ...(SENDGRID.account as object), owner_recoverable_verified_at: VERIFIED } };
+// The key the night's fake SendGrid account takes: run.ts puts it in the operating venture's connector scope, and
+// sendgridAccount in a new venture's.
+const SENDGRID_KEY = "sendgrid-key-rehearsal";
 // The GitLab VM's idle minutes in the night: runners.dispatch's night deadline (CADENCE in mains/control.ts), 30 minutes
 // past its hourly interval, so the VM outlasts one dispatch interval after its last work.
 const NIGHT_IDLE_MINUTES = 90;
@@ -183,7 +186,7 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
+		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid(SENDGRID_KEY), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
@@ -258,6 +261,17 @@ try {
 			const entry = (ref: string, secret: string): FileEntry => ({ connector, ref, environment: env.OFFICE_ENV, secret });
 			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
 			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("stripe-restricted-key", key), entry("stripe-webhook-secret", account.secret)]), { mode: 0o600 });
+			return connector;
+		},
+		// The operator's setup of a venture's sendgrid connector once its launch plan's SendGrid step wrote it (L66): the
+		// connector's API key goes into the vault under the connector's scope (spec 07), as stripeAccount puts Stripe's. The
+		// night's one fake SendGrid account takes one key, so the venture's subuser key is that account's key. Answers the
+		// connector, never a secret.
+		sendgridAccount: async (a) => {
+			const connector = String(a.connector);
+			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
+			if (entries.some((x) => x.connector === connector && x.ref === "sendgrid/api-key")) return connector;
+			writeFileSync(env.VAULT, JSON.stringify([...entries, { connector, ref: "sendgrid/api-key", environment: env.OFFICE_ENV, secret: SENDGRID_KEY }]), { mode: 0o600 });
 			return connector;
 		},
 		// A visitor signs up on a venture's form, which posts to the executor's public host (A1), as a browser would.

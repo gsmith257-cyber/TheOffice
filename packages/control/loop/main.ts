@@ -49,6 +49,7 @@ import { closeMonth } from "../tasks/close.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
+import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { SERVES } from "../../executor/executor.ts";
@@ -541,6 +542,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// The launch plan's and each release's tasks, from the records each waits on (16's releases), and each connector a
 			// provisioning step made moved on from its first call that landed (18's connectors).
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
+			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
+			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
 			// changes whose answer was lost (L45, L48).
@@ -556,6 +559,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
 		let opening: Promise<unknown> | null = null;
+		let fulfilling: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
 		let applying: Promise<unknown> | null = null;
 		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
