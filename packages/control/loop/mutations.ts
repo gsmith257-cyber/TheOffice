@@ -121,6 +121,10 @@ const all: Mutation[] = [
 	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV) });", " });", "^L41: ", "main"),
 	m("L41: the offer registry keeps only each document's template", "packages/control/compliance/offers.ts", "const terms = { renewal: o.renewal, documents: o.documents };", "const terms = { renewal: o.renewal, documents: Object.fromEntries(Object.entries(o.documents).map(([k, d]) => [k, d.template])) };", "^L41: ", "compliance"),
 	m("L41: the launch source answers for the business's first registered offer", "packages/control/compliance/gate.ts", "order by registered_at desc, id desc limit 1", "order by registered_at, id limit 1", "^L41: ", "compliance"),
+	// L41: the wind-down notice task names each customer's latest order, so the notice to that customer is transactional.
+	m("L41: the wind-down notice task names no order", MAIN, "input: { business: x.business, customers, orders },", "input: { business: x.business, customers, orders: [] },", "G-43", "main"),
+	m("L41: the wind-down notice task names each customer's first order", MAIN, "order by customer, occurred_at desc, id desc) latest", "order by customer, occurred_at, id) latest", "G-43", "main"),
+	m("L41: the wind-down notice task names a sale with no order", MAIN, "and order_ref is not null and customer = any($3)", "and customer = any($3)", "G-43", "main"),
 	m("L41: a business with no registered offer may send a campaign", "packages/control/compliance/gate.ts", 'if (!r) return ["no_offer"];', "if (!r) return [];", "^L41: ", "compliance"),
 ];
 

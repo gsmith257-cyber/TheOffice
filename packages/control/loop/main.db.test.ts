@@ -599,10 +599,22 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	const w = await venture(true);
 	const contact = (customer: string, address: string, confirmed: boolean) =>
 		s.admin.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, $4, now(), $5)", [w.business, customer, address, confirmed ? "confirmed" : "pending", confirmed ? new Date() : null]);
-	await contact("cus_b", "b@customers.example.com", true);
-	await contact("cus_a", "a@customers.example.com", true);
-	await contact("cus_a", "a2@customers.example.com", true);
-	await contact("cus_c", "c@customers.example.com", false);
+	const ids: string[] = [newId("customer"), newId("customer")].sort();
+	const [ca, cb] = [ids[0]!, ids[1]!];
+	const cc = newId("customer");
+	await contact(cb, "b@customers.example.com", true);
+	await contact(ca, "a@customers.example.com", true);
+	await contact(ca, "a2@customers.example.com", true);
+	await contact(cc, "c@customers.example.com", false);
+	// L41: ca's latest sale names its order, cb's only sale names none, and cc's contact is unconfirmed.
+	const stripe = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [stripe, w.business]);
+	const sale = (id: string, customer: string, order: string | null, on: string) =>
+		s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, $6, $7, $8)", [stripe, `evt_${id}`, entity, w.business, `ch_${id}`, order, on, customer]);
+	await sale("a1", ca, "ord-a-1", "2026-12-01T10:00:00Z");
+	await sale("a2", ca, "ord-a-2", "2026-12-05T10:00:00Z");
+	await sale("b1", cb, null, "2026-12-02T10:00:00Z");
+	await sale("c1", cc, "ord-c-1", "2026-12-03T10:00:00Z");
 	const move = "2026-12-14T17:00:00.000Z";
 	// The hook runs in the move's transaction: a rollback takes its task with it.
 	const inMove = async (business: string, commit: boolean) => {
@@ -622,7 +634,7 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	await inMove(w.business, false);
 	assert.deepEqual(await notices(), [], "a move that rolls back opens no task");
 	await inMove(w.business, true);
-	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: ["cus_a", "cus_b"] }, at(Date.parse(move) + 86_400_000)]]);
+	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: [ca, cb], orders: [{ customer: ca, order: "ord-a-2" }] }, at(Date.parse(move) + 86_400_000)]]);
 	const orphan = await venture(false);
 	await assert.rejects(inMove(orphan.business, true), /has no GM/);
 });

@@ -128,15 +128,25 @@ export function bundleDir(dir: string, now: () => Date): BundleStore {
 }
 
 // G-43's notice receipts (10's intervention and shutdown): the move to winding_down opens the venture GM's
-// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact, due a day after
-// the move. A venture with no GM, or a task the registry refuses, refuses the move. Every process that builds ventures()
-// passes this, so a move opens the task wherever it is made.
+// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact and the order
+// of each one's latest sale, due a day after the move. A venture with no GM, or a task the registry refuses, refuses
+// the move. Every process that builds ventures() passes this, so a move opens the task wherever it is made.
 export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): NonNullable<Parameters<typeof ventures>[0]["onWindingDown"]> {
 	return async (c, x) => {
 		const gm = (await c.query("select min(id) as id from role where business = $1 and name = 'gm'", [x.business])).rows[0]?.id;
 		if (!gm) throw new Error(`venture ${x.business} has no GM to send its wind-down notices`);
 		const customers = (await c.query(`select distinct customer collate "C" as customer from customer_contact where business = $1 and state = 'confirmed' order by 1`, [x.business])).rows.map((r) => String(r.customer));
-		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
+		// L41: the order of each such customer's latest sale of the venture, so its notice is transactional and names that
+		// order. A customer with no sale that names an order gets a campaign, which asks the launch gate.
+		const orders = (
+			await c.query(
+				`select customer, order_ref from (select distinct on (customer) customer, order_ref from processor_event
+				where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref is not null and customer = any($3)
+				order by customer, occurred_at desc, id desc) latest order by customer collate "C"`,
+				[x.entity, x.business, customers],
+			)
+		).rows.map((r) => ({ customer: String(r.customer), order: String(r.order_ref) }));
+		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers, orders }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
 		if (!r.ok) throw new Error(`venture ${x.business}'s wind-down notice task was refused: ${r.reason}: ${r.message}`);
 	};
 }
