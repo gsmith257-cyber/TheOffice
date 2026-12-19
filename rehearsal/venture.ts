@@ -596,7 +596,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			if (!tasks.length) throw new Error(`no mail.inbound task of ${b} reported mail.handled for the owner to accept: the GM's answer never ran`);
 			const decided: string[] = [];
 			for (const task of tasks) {
-				const a = await night.acceptByPerson({ task, by: w.roles.owner!, accepted: true, reason: null });
+				const run = String((await w.q("select run from task_report where task = $1 and kind = 'mail.handled' order by recorded_at desc, run desc, n desc limit 1", [task]))[0]?.run);
+				const a = await night.acceptByPerson({ task, run, by: w.roles.owner!, accepted: true, reason: null });
 				if (!a.ok) throw new Error(`the owner's acceptance of ${task} was refused: ${JSON.stringify(a)}`);
 				decided.push(...(await decidePending(task, b, day)));
 			}
@@ -622,7 +623,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const handed = await handedOff(b);
 		if (!handed.length) throw new Error(`no mail.inbound task of ${b} handed a contact change to Compliance: the GM's answer to ${CONTACT_CHANGE.customer}'s mail of day ${CONTACT_CHANGE.day} never ran`);
 		for (const t of handed) {
-			const a = await night.acceptByPerson({ task: String(t.id), by: w.roles.owner!, accepted: true, reason: null });
+			const run = String((await w.q("select run from task_report where task = $1 and kind = 'mail.handled' order by recorded_at desc, run desc, n desc limit 1", [t.id]))[0]?.run);
+			const a = await night.acceptByPerson({ task: String(t.id), run, by: w.roles.owner!, accepted: true, reason: null });
 			if (!a.ok) throw new Error(`the owner's acceptance of ${String(t.id)} was refused: ${JSON.stringify(a)}`);
 		}
 		const opened = await changeTasks(b);
