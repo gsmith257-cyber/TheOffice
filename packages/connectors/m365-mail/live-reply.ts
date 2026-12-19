@@ -14,7 +14,7 @@
 // manifest's landing bound, or a call failed or was refused, which the report's `error` names; 2 on a refused run.
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
-import type { ActionOf } from "../../core/authority/action.ts";
+import type { Addressed } from "../../core/authority/action.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, NoResponse, type Request, requestFor, urlOf } from "../../executor/connector.ts";
@@ -32,7 +32,8 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		// A throwaway key, so the test reply's link unsubscribes nobody.
 		unsubscribe: { base: "https://example.com/unsubscribe", key: randomBytes(32) },
 	});
-	const action: ActionOf<"mail.send"> = {
+	// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind (L47).
+	const action: Addressed = {
 		kind: "mail.send",
 		entity: "ent_live_test" as LegalEntityId,
 		business: "biz_live_test" as BusinessId,
@@ -40,9 +41,11 @@ export async function liveReply(send: (r: Request) => Promise<unknown>, o: { mai
 		to: { lead: o.message },
 		body_sha256: sha256(body),
 		data: ["public"],
-		recipients: [o.to],
+		recipient_sha256: sha256(o.to),
 		in_pattern: true,
 		thread: { connector: "con_live_test" as ConnectorId, mailbox: o.mailbox, message: o.message },
+		contact: null,
+		address: o.to,
 	};
 	const calls: string[] = [];
 	const report = (r: Partial<Report> & Pick<Report, "code">): Report => ({ calls, found_after_seconds: null, sent_to: [], sent_cc: [], sent_bcc: [], error: null, ...r });

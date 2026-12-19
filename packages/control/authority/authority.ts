@@ -6,7 +6,7 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, type LedgerAccount, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, type LedgerAccount, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, recipientSha256, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
@@ -455,7 +455,9 @@ export function authority(cfg: Config) {
 	// message needs the business's live SendGrid connector (no_sender). L41: a transactional one names an order or
 	// charge of that customer, resolved as a refund's original charge is, to the sale's charge (unknown_sale), and only a
 	// campaign, or a message that names no purpose, asks the launch gate's pass for the business's offer (launch_gate).
-	// A reply answers its lead's own message, so it names no purpose (purpose_on_reply).
+	// A reply answers its lead's own message, so it names no purpose (purpose_on_reply). L47 (G-25): the action stores no
+	// address. It binds the row the recipient was read from, the lead's message or the chosen contact's seq, and the
+	// SHA-256 of that row's address, which the executor checks against the same row at send time.
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
 		const open: readonly DataClass[] = ["public", "business_internal"];
 		if ("lead" in d.to) {
@@ -463,12 +465,12 @@ export function authority(cfg: Config) {
 			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.to.lead]);
 			if (!m) return refuse("unknown_lead");
 			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
-			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };
+			return { ...d, recipient_sha256: recipientSha256(String(m.from_address)), in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) }, contact: null };
 		}
 		// Latest first, as contact.ts orders them (migration 0028). Written out, not imported, so authority.ts loads without
 		// a connector package, as infra's mutation copy of core, db and control needs.
 		const first = "order by recorded_at desc, seq desc";
-		const latest = "select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2";
+		const latest = "select seq::text as seq, address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2";
 		const c = await one(pool, `${latest} ${first} limit 1`, [d.business, d.to.customer]);
 		if (!c) return refuse("unknown_customer");
 		if (!d.data.every((x) => x === "customer_personal" || open.includes(x))) return refuse("data_flow");
@@ -486,7 +488,7 @@ export function authority(cfg: Config) {
 			: null;
 		if (about && !sale) return refuse("unknown_sale");
 		if (!confirmation && !sale && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");
-		return { ...d, recipients: [String(to?.address)], in_pattern: true, thread: null, ...(sale ? { sale: String(sale.charge) } : {}) };
+		return { ...d, recipient_sha256: recipientSha256(String(to?.address)), in_pattern: true, thread: null, contact: String(to?.seq), ...(sale ? { sale: String(sale.charge) } : {}) };
 	}
 
 	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which

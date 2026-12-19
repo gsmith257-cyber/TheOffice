@@ -92,7 +92,7 @@ test("G-23: Compliance requests a contact change, the GM's approval records it p
 	// The confirmation body is the one mail the customer gets, and it goes to the old address.
 	const mail = ok(await call("compliance", "request_action", { draft: { kind: "mail.send", entity, business, to: { customer: "cus_a" }, data: ["customer_personal"], expires_at: LATER } }));
 	const sent = (await s.admin.query("select action from action_request where id = $1", [mail.request])).rows[0].action;
-	assert.deepEqual([sent.recipients, sent.body_sha256], [[OLD], pending.confirmation_sha256]);
+	assert.deepEqual([JSON.stringify(sent).includes("@"), sent.contact, sent.recipient_sha256, sent.body_sha256], [false, (await s.admin.query("select seq::text as seq from customer_contact where business = $1 and customer = 'cus_a' and address = $2", [business, OLD])).rows[0].seq, createHash("sha256").update(OLD).digest("hex"), pending.confirmation_sha256]);
 	// Opening the link shows the form and changes nothing; posting it confirms the new address.
 	const url = new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_a", sha256: pending.confirmation_sha256 })).pathname;
 	assert.equal(route.path, "/confirm");

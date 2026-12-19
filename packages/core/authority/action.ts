@@ -1,6 +1,7 @@
 // Typed action requests (docs/spec/04-authority.md#approval-binds-the-whole-action). An agent submits a Draft, which
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
-// covers the Action. The executor uses only the Action's fields.
+// covers the Action. The executor uses only the Action's fields, and for a mail.send the one row it binds (L47).
+import { createHash } from "node:crypto";
 import { type Cents, parseCents } from "../cents.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, type LibraryItemId, parseId, type ProvisioningPlanId, type StaffingRequestId } from "../ids.ts";
 import type { StaffingTerms } from "../staffing/staffing.ts";
@@ -89,9 +90,12 @@ export type Resolved = {
 	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
 	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
 	refund: { original_charge: string; currency: "USD" };
-	// A reply names the inbound message it answers and the connector it came in through. Null for a new message. A
-	// transactional message carries the charge of the sale it is about.
-	"mail.send": { recipients: readonly string[]; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null; sale?: string };
+	// L47 (G-25): a mail.send stores no address. It binds its one recipient by an immutable row and that row address's
+	// SHA-256, `recipient_sha256`, which the digest covers. A reply binds its lead's mail_message, `thread`: the connector
+	// it came in through, the mailbox and its graph_id. A new message binds the customer_contact row control chose,
+	// `contact`, by its seq as the database's decimal text; null for a reply. A transactional message carries the charge
+	// of the sale it is about.
+	"mail.send": { recipient_sha256: string; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null; contact: string | null; sale?: string };
 	"connector.grant_scope": { provider: string; in_pattern: boolean };
 	"connector.set_data_classes": { provider: string; in_pattern: boolean };
 	"vendor.update_payment_details": { merchant: string; usable_after_hours: 72 };
@@ -128,6 +132,12 @@ export type Resolved = {
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
 export type ActionOf<K extends ActionKind> = Drafts[K] & Resolved[K];
+
+// L47: what the executor hands a mail adapter: the stored mail.send and the address it read at send time from the row
+// the action binds, only once that address hashed to recipient_sha256. Only the executor's memory holds it.
+export type Addressed = ActionOf<"mail.send"> & { address: string };
+// The SHA-256 a mail.send binds: of the address exactly as its row stores it, in lowercase hex.
+export const recipientSha256 = (address: string): string => createHash("sha256").update(address, "utf8").digest("hex");
 export type Draft = { [K in ActionKind]: DraftOf<K> }[ActionKind];
 export type Action = { [K in ActionKind]: ActionOf<K> }[ActionKind];
 

@@ -11,7 +11,7 @@ Build plan [PR-11a](../../../docs/spec/13-build-plan.md#pr-11a-sendgrid-new-mess
 | `live-sandbox.ts` | the operator's sandbox check, step 5 below |
 | `fake.ts` | a fake SendGrid account that answers as the documents below say |
 | `sendgrid.unit.test.ts`, `live-sandbox.unit.test.ts` | the adapter, the check, the links and the transport, without a database |
-| `sendgrid.db.test.ts` | the build plan's Result and Unit items through control and the executor, `no_sender`, the launch gate, and gates G-16, G-23 and G-50 |
+| `sendgrid.db.test.ts` | the build plan's Result and Unit items through control and the executor, `no_sender`, the launch gate, gates G-16, G-23 and G-50, and G-25's recipient binding (L47) with the executor's column grant (L51) |
 
 ## What a send can never do
 
@@ -20,13 +20,15 @@ SendGrid's [Mail Send reference](https://www.twilio.com/docs/sendgrid/api-refere
 - any top-level key but `personalizations`, `from`, `subject`, `content`, `headers`, `mail_settings` and `tracking_settings`. So `asm`, `send_at`, `batch_id`, `template_id` and the rest never go.
 - `mail_settings` other than sandbox mode as the adapter set it and SendGrid's own footer off.
 - tracking turned on. Click tracking would rewrite the unsubscribe and confirmation links, and subscription tracking adds a link that skips the business's own list.
-- recipients other than the action's one, a key other than the send's own, a `from` other than exactly the business's sender, or a `subject` that is not one line of 1 to 200 characters, as the approved body's first line is. A CR or LF in it would start another header.
+- recipients other than the one address the executor hands it, a key other than the send's own, a `from` other than exactly the business's sender, or a `subject` that is not one line of 1 to 200 characters, as the approved body's first line is. A CR or LF in it would start another header.
 - headers other than `List-Unsubscribe` and `List-Unsubscribe-Post` with the footer's link (RFC 8058). An `X-SMTPAPI` header cannot carry a bypass filter.
 - content other than exactly one `text/plain` part, with no key but `type` and `value`, that carries PR-11's disclosure, postal address and unsubscribe link.
 
 So every key the check lets through, at any depth, is one the adapter sets. The check does not compare the text with the approved body: it runs synchronously, and the body store is read asynchronously. The approval's digest names the body, and `write` renders it.
 
 The executor checks `mail_suppression` when it claims the capability, as it does for a reply.
+
+The stored action holds no address (G-25). It binds the `customer_contact` row control chose, by its `seq` in `contact`, and that row's address by `recipient_sha256`, which the digest covers. The executor reads the row at send time and refuses `recipient_missing` or `recipient_mismatch` before any provider call; otherwise it hands the adapter the address with the action, and `dataFlowProblem` checks the hash again ([approval binds the whole action](../../../docs/spec/04-authority.md#approval-binds-the-whole-action)). A contact row is never rewritten or removed, so a message approved before a contact change still goes to the address its approver approved. `office_executor` reads only `business`, `customer`, `seq` and `address` of `customer_contact`.
 
 ## A new contact
 

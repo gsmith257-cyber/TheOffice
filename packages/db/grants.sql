@@ -105,6 +105,7 @@ grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;
 grant select on table customer_contact to office_console;
 grant select, insert (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256), update (state, confirmed_at) on table customer_contact to office_control;
+grant select (business, customer, seq, address) on table customer_contact to office_executor;
 grant select on table customer_contact to office_runner;
 grant select on table cycle_run to office_console;
 grant select, insert on table cycle_run to office_control;
