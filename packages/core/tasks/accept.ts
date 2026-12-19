@@ -17,8 +17,9 @@ export type Verdict =
 	| { via: "sample"; accepted: true; reason: null; draw: number }
 	| { via: "person"; waiting_on: string }
 	// A result a reviewer model accepts, with no reviewer at hand: control parks the run and opens a REVIEW_TYPE task, and
-	// the reviewer run's verdict records the acceptance (docs/spec/14-operating-loop.md#task-types).
-	| { via: "awaiting_review"; tier: Tier; draw: number | null };
+	// the reviewer run's verdict records the acceptance (docs/spec/14-operating-loop.md#task-types). `accepted` is null:
+	// the run is neither accepted nor rejected yet.
+	| { via: "awaiting_review"; accepted: null; tier: Tier; draw: number | null };
 
 export type Reviewer = (x: { type: TaskType; input: unknown; output: unknown }) => Promise<{ reviewer: string; accepted: boolean; reason: string | null }>;
 export class SelfReview extends Error {}
@@ -107,7 +108,7 @@ export async function judge(x: { type: TaskType; level: Level; input: unknown; o
 	if (a.kind === "person") return { via: "person", waiting_on: a.role };
 	const draw = x.level === "L1" ? null : x.draw();
 	if (!x.type.adhoc && draw !== null && !sampled(x.level, draw, x.policy)) return { via: "sample", accepted: true, reason: null, draw };
-	if (!x.review) return { via: "awaiting_review", tier: a.tier, draw };
+	if (!x.review) return { via: "awaiting_review", accepted: null, tier: a.tier, draw };
 	const r = await x.review({ type: x.type, input: x.input, output: x.output });
 	if (r.reviewer === x.claimant) throw new SelfReview(`${x.claimant} may not accept its own result`);
 	return { via: "reviewer", accepted: r.accepted, reason: r.reason, reviewer: r.reviewer, draw };

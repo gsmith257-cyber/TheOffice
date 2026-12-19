@@ -97,8 +97,8 @@ test("L33: with no reviewer port, a result a reviewer must judge waits on a revi
 	const t = registry.types.get("support.reply")!;
 	const output = { summary: "ok" };
 	// Every L1 run, and an L2 run inside the sample, waits on a review at the type's reviewer tier.
-	assert.deepEqual(await judge({ ...base, type: t, level: "L1", input: {}, output, review: null }), { via: "awaiting_review", tier: "strong", draw: null });
-	assert.deepEqual(await judge({ ...base, type: t, level: "L2", input: {}, output, draw: () => policy.l2_sample_bps - 1, review: null }), { via: "awaiting_review", tier: "strong", draw: policy.l2_sample_bps - 1 });
+	assert.deepEqual(await judge({ ...base, type: t, level: "L1", input: {}, output, review: null }), { via: "awaiting_review", accepted: null, tier: "strong", draw: null });
+	assert.deepEqual(await judge({ ...base, type: t, level: "L2", input: {}, output, draw: () => policy.l2_sample_bps - 1, review: null }), { via: "awaiting_review", accepted: null, tier: "strong", draw: policy.l2_sample_bps - 1 });
 	// An unsampled L2 run is accepted by the sample, and a result its schema refuses never waits.
 	assert.deepEqual(await judge({ ...base, type: t, level: "L2", input: {}, output, draw: () => policy.l2_sample_bps, review: null }), { via: "sample", accepted: true, reason: null, draw: policy.l2_sample_bps });
 	assert.equal((await judge({ ...base, type: t, level: "L1", input: {}, output: { summary: 1 }, review: null })).via, "schema");

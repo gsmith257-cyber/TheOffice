@@ -43,7 +43,7 @@ const mutations: Mutation[] = [
 	["Nit: a hyphen splits a word", "adhoc.ts", '.replace(/\\p{Pd}/gu, "")', '.replace(/\\p{Pd}/gu, " ")'],
 	["Nit: punctuation alone is work with a key", "adhoc.ts", "return words ? createHash", "return true ? createHash"],
 	["G-34: a claimant may accept its own result", "accept.ts", "if (r.reviewer === x.claimant) throw new SelfReview", "if (false) throw new SelfReview"],
-	["L33: with no reviewer, a result a reviewer must judge is accepted", "accept.ts", 'if (!x.review) return { via: "awaiting_review", tier: a.tier, draw };', 'if (!x.review) return { via: "sample", accepted: true, reason: null, draw: draw ?? 0 };'],
+	["L33: with no reviewer, a result a reviewer must judge is accepted", "accept.ts", 'if (!x.review) return { via: "awaiting_review", accepted: null, tier: a.tier, draw };', 'if (!x.review) return { via: "sample", accepted: true, reason: null, draw: draw ?? 0 };'],
 	["L33: a review's verdict may name another run", "accept.ts", "return o.run === i.run ? null :", "return true ? null :"],
 	["G-34: L1 results are sampled like L2", "ladder.ts", 'level === "L1" || draw < p.l2_sample_bps', "draw < p.l2_sample_bps"],
 	["G-35: a task-type file may declare its level", "registry.ts", "const FIELDS = [", 'const FIELDS = ["level", "stats", '],
