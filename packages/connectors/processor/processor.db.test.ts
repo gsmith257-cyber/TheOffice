@@ -3,7 +3,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/connectors/processor/processor.db.test.ts
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { after, afterEach, before, test } from "../../db/db-test.ts";
 import { promisify } from "node:util";
@@ -61,6 +61,8 @@ const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => 
 const reason = (r: { ok: boolean; reason?: string }) => (r.ok ? "ok" : r.reason);
 const REFUND_WINDOW_DAYS = 30;
 const offerOf: OfferOf = () => ({ refund_window_days: REFUND_WINDOW_DAYS, delivered_at: null });
+// The manifest's dispute window, which G-14 holds the policy's dispute_days to.
+const WINDOW = PARSED.disputes!.window_days;
 const iso = (ms: number) => new Date(ms).toISOString() as Instant;
 
 // The shared world on the fake Stripe, whose sales happen in the past. A test may put a transport in front of it.
@@ -80,8 +82,8 @@ test("Result: a test-mode sale, a refund and a payout reach the ledger and recon
 	const sale = w.fake.pay(4900, "US", "ord_1");
 	assert.deepEqual(await w.deliver(sale), { status: 200, stored: true });
 	assert.deepEqual(await w.deliver(sale), { status: 200, stored: false }, "a duplicated delivery stores nothing");
-	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf), { posted: 1 });
-	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf), { posted: 0 }, "a second run posts nothing");
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 1 });
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 0 }, "a second run posts nothing");
 	assert.deepEqual(await w.balances(), { "1100": 4900, "4000": -4900 });
 
 	// A partial refund, to the original charge, through authority and the executor.
@@ -94,14 +96,14 @@ test("Result: a test-mode sale, a refund and a payout reach the ledger and recon
 	const refunded = w.fake.refundedDelivery(sale.charge);
 	await w.deliver(refunded);
 	await w.deliver(refunded);
-	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf), { posted: 1 });
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 1 });
 
 	// Stripe pays out the sale less its fee and the refund.
 	w.salesClock.t += DAY;
 	const p = w.fake.payout(2);
 	assert.equal(p.amount, 4900 - fee(4900) - 1000);
 	await w.deliver(p);
-	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf), { posted: 1 });
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 1 });
 	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
 	const before = (await w.t.snapshot(T0)).state.cleared;
 	const imported = await importStatement(w.db, w.ctx, [line(p.amount, arrival)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK });
@@ -126,7 +128,7 @@ test("Unit: a refund total delivered out of order posts what it adds once, and a
 	const second = w.fake.refundedDelivery(sale.charge);
 	await w.deliver(second);
 	await w.deliver(first);
-	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf), { posted: 3 });
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 3 });
 	assert.deepEqual(await w.balances(), { "1100": 3900, "4000": -4900, "4900": 1000 });
 	assert.equal(reason(await w.refundRequest(sale.charge, 3901)), "refund_above_charge");
 	assert.equal(w.fake.refunds.length, 2);
@@ -165,7 +167,7 @@ test("Unit: a sale opens a refund holdback at refund_window_share_bps, then a di
 	const w = await world();
 	const sale = w.fake.pay(4900);
 	await w.deliver(sale);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	const refundCloses = iso(SALE_AT + REFUND_WINDOW_DAYS * DAY);
 	// Expected amounts from the launch policy and the manifest's fee: 100% of 4,900, then 10% of 4,900 plus 1,500.
 	const refundHold = (4900 * launch.holdbacks.refund_window_share_bps) / 10_000;
@@ -174,9 +176,9 @@ test("Unit: a sale opens a refund holdback at refund_window_share_bps, then a di
 	const held = async () => [...(await w.t.snapshot(T0)).state.obligations.values()].reduce((x, y) => x + y, 0);
 	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.amount, o.releases_at.toISOString(), o.closed_at]), [["refund", refundHold, refundCloses, null]]);
 	assert.equal(await held(), refundHold);
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(Date.parse(refundCloses) - 1000), offerOf), { released: 0 }, "nothing releases a second early");
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf), { released: 1 });
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf), { released: 0 });
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(Date.parse(refundCloses) - 1000), offerOf, WINDOW), { released: 0 }, "nothing releases a second early");
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, WINDOW), { released: 1 });
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, WINDOW), { released: 0 });
 	// The dispute window runs dispute_days from the sale; it opens when the refund window closes, so the two never stack.
 	const dispute = iso(SALE_AT + launch.holdbacks.dispute_days * DAY);
 	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.amount, o.releases_at.toISOString(), o.closed_at?.toISOString() ?? null]), [
@@ -184,7 +186,7 @@ test("Unit: a sale opens a refund holdback at refund_window_share_bps, then a di
 		["dispute", disputeHold, dispute, null],
 	]);
 	assert.equal(await held(), disputeHold);
-	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, dispute, offerOf), { released: 1 });
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, dispute, offerOf, WINDOW), { released: 1 });
 	assert.equal(await held(), 0);
 });
 
@@ -192,7 +194,7 @@ test("G-51: a sale billed outside the checkout countries opens a case, and its r
 	const w = await world();
 	const sale = w.fake.pay(4900, "CA");
 	await w.deliver(sale);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	const cases = (await s.admin.query("select e.payload from event e where e.entity = $1 and e.type = 'case.opened'", [w.entity])).rows.map((r) => r.payload);
 	assert.equal(cases.length, 1);
 	assert.deepEqual([cases[0].charge, cases[0].country, cases[0].refund], [sale.charge, "CA", "original_charge"]);
@@ -201,7 +203,7 @@ test("G-51: a sale billed outside the checkout countries opens a case, and its r
 	assert.deepEqual(w.fake.refunds.map((r) => [r.charge, r.amount]), [[sale.charge, 4900]]);
 	const us = w.fake.pay(4900, "US");
 	await w.deliver(us);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	assert.equal((await s.admin.query("select from event where entity = $1 and type = 'case.opened'", [w.entity])).rowCount, 1, "a US sale opens no case");
 });
 
@@ -213,7 +215,7 @@ test("Unit: a payout whose sales the ledger never posted, or that carries an une
 	const p = w.fake.payout(2);
 	await w.deliver(sale);
 	await w.deliver(p);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
 	assert.deepEqual(await importStatement(w.db, w.ctx, [line(p.amount, arrival)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK }), { matched: 0, suspense: 1, duplicates: 0 });
 	// A payout whose amount is not its sales less their fees and refunds explains nothing either.
@@ -224,7 +226,7 @@ test("Unit: a payout whose sales the ledger never posted, or that carries an une
 	const q = v.fake.payout(2);
 	const body = JSON.parse(q.body);
 	await v.deliver(v.fake.delivery("payout.paid", { ...body.data.object, amount: q.amount + 100 }));
-	await postProcessorEvents(v.db, v.ctx, offerOf);
+	await postProcessorEvents(v.db, v.ctx, offerOf, WINDOW);
 	assert.deepEqual(await importStatement(v.db, v.ctx, [line(q.amount + 100, arrival)], new Date().toISOString() as Instant, { owner: v.role.controller, deadline: WEEK }), { matched: 0, suspense: 1, duplicates: 0 });
 });
 
@@ -1526,7 +1528,7 @@ test("Backfill: each event type is read on its own, payouts first, and stored as
 	const reads = w.fake.received.length;
 	assert.deepEqual(await backfill({ ...w.receiver, maxPages: 2 }, since), { stored: 201, refused: null, truncated: ["charge.succeeded"], items: [] });
 	const listed = w.fake.received.slice(reads).filter((r) => r.path === "/v1/events");
-	assert.deepEqual([...new Set(listed.map((r) => r.query.type))], ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"]);
+	assert.deepEqual([...new Set(listed.map((r) => r.query.type))], ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded", "charge.dispute.created"]);
 	assert.ok(listed.length > 4 && listed.every((r) => r.query["created[gte]"] === String(since)), "every page, a continuation too, reads from `since`");
 	assert.equal((await s.admin.query("select count(*)::int as n from processor_event where connector = $1 and type = 'charge.succeeded'", [w.connector])).rows[0].n, 200);
 	assert.equal((await s.admin.query("select count(*)::int as n from processor_event where connector = $1 and payout = $2", [w.connector, payout.payout])).rows[0].n, 1);
@@ -1585,7 +1587,7 @@ test("Backfill: only events created at or after `since` are read, so older ones 
 	const events = w.fake.received.slice(reads).filter((r) => r.path === "/v1/events");
 	assert.deepEqual(
 		events.map((r) => [r.query.type, r.query["created[gte]"]]),
-		["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"].map((type) => [type, String(since)]),
+		["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded", "charge.dispute.created"].map((type) => [type, String(since)]),
 	);
 	assert.equal((await s.admin.query("select from event where type = 'backfill.truncated' and entity = $1", [w.entity])).rowCount, 0);
 });
@@ -1758,7 +1760,7 @@ test("Should-fix 5: a payout's items are read only once Stripe has reconciled it
 	assert.deepEqual(await w.deliver(p), { status: 200, stored: false, reason: "not_reconciled" });
 	assert.ok(!w.fake.received.some((r) => r.path === "/v1/balance_transactions"), "nothing is read before reconciliation");
 	assert.deepEqual(await w.deliver(w.fake.reconcile(p.payout)), { status: 200, stored: true });
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	const arrival = new Date(SALE_AT + 3 * DAY).toISOString().slice(0, 10);
 	assert.deepEqual(await importStatement(w.db, w.ctx, [line(p.amount, arrival)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK }), { matched: 1, suspense: 0, duplicates: 0 });
 	assert.deepEqual(await w.balances(), { "1000": p.amount, "1100": 0, "4000": -6900, "5100": fee(4900) + fee(2000) });
@@ -1777,7 +1779,7 @@ test("Blocker 4: a payout whose refund the ledger never posted goes to suspense,
 		w.salesClock.t += DAY;
 		const p = w.fake.payout(2);
 		await w.deliver(p);
-		await postProcessorEvents(w.db, w.ctx, offerOf);
+		await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 		assert.deepEqual(await bank(w, p.amount), webhook ? { matched: 1, suspense: 0, duplicates: 0 } : { matched: 0, suspense: 1, duplicates: 0 }, `refund webhook ${webhook}`);
 	}
 });
@@ -1797,7 +1799,7 @@ test("Blocker 4: a later payout's refund counts with the charge's earlier ones, 
 	w.salesClock.t += DAY;
 	const second = w.fake.payout(2);
 	await w.deliver(second);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	const on = (days: number) => new Date(SALE_AT + days * DAY).toISOString().slice(0, 10);
 	const bank = (amount: number, day: string) => importStatement(w.db, w.ctx, [line(amount, day)], new Date().toISOString() as Instant, { owner: w.role.controller, deadline: WEEK });
 	assert.deepEqual(await bank(first.amount, on(3)), { matched: 1, suspense: 0, duplicates: 0 });
@@ -1813,16 +1815,16 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, the dispute hol
 	const part = w.fake.pay(4900);
 	await w.deliver(full);
 	await w.deliver(part);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	assert.equal(await held(w), 9800);
 	ok(await w.ex.execute(ok(await w.refundRequest(full.charge, 4900)).cap));
 	ok(await w.ex.execute(ok(await w.refundRequest(part.charge, 1000)).cap));
 	await w.deliver(w.fake.refundedDelivery(full.charge));
 	await w.deliver(w.fake.refundedDelivery(part.charge));
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	// A refunded payment can still be disputed, and Stripe keeps its dispute fee (05-treasury, receipts and holdbacks).
 	assert.equal(await held(w), 3900 + FEE, "the fully refunded sale holds the dispute fee from its refund on, the other what it has left");
-	await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf);
+	await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, WINDOW);
 	// 10% of the 3,900 cents left plus the fee, and the fee for the sale refunded in full.
 	assert.equal(await held(w), 390 + FEE + FEE);
 	// A refund posted before its sale sizes the sale's holdback when the sale posts.
@@ -1832,7 +1834,7 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, the dispute hol
 	ok(await v.ex.execute(ok(await v.refundRequest(late.charge, 4000)).cap));
 	await v.deliver(v.fake.refundedDelivery(late.charge));
 	await s.admin.query("update processor_event set received_at = received_at + interval '1 hour' where connector = $1 and type = 'charge.succeeded'", [v.connector]);
-	await postProcessorEvents(v.db, v.ctx, offerOf);
+	await postProcessorEvents(v.db, v.ctx, offerOf, WINDOW);
 	assert.equal(await held(v), 900);
 	// A sale whose refund in full posted first holds the dispute fee alone.
 	const u = await world();
@@ -1841,7 +1843,7 @@ test("Should-fix 7: a refund shrinks the sale's refund holdback, the dispute hol
 	ok(await u.ex.execute(ok(await u.refundRequest(gone.charge, 4900)).cap));
 	await u.deliver(u.fake.refundedDelivery(gone.charge));
 	await s.admin.query("update processor_event set received_at = received_at + interval '1 hour' where connector = $1 and type = 'charge.succeeded'", [u.connector]);
-	await postProcessorEvents(u.db, u.ctx, offerOf);
+	await postProcessorEvents(u.db, u.ctx, offerOf, WINDOW);
 	assert.deepEqual((await u.obligations()).map((o) => [o.kind, o.amount, o.closed_at]), [["dispute", FEE, null]]);
 });
 
@@ -1853,17 +1855,17 @@ test("Holdback: a delivery after payment moves each dispute holdback's release t
 	// The dispute holdback that replaces the refund holdback when the refund window closes.
 	const w = await world();
 	await w.deliver(w.fake.pay(4900));
-	await postProcessorEvents(w.db, w.ctx, deliveredOf);
-	await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), deliveredOf);
+	await postProcessorEvents(w.db, w.ctx, deliveredOf, WINDOW);
+	await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), deliveredOf, WINDOW);
 	assert.deepEqual(await disputes(w), [releases]);
 	// The dispute fee a sale refunded in full holds from its refund on.
 	const u = await world();
 	const gone = u.fake.pay(4900);
 	await u.deliver(gone);
-	await postProcessorEvents(u.db, u.ctx, deliveredOf);
+	await postProcessorEvents(u.db, u.ctx, deliveredOf, WINDOW);
 	ok(await u.ex.execute(ok(await u.refundRequest(gone.charge, 4900)).cap));
 	await u.deliver(u.fake.refundedDelivery(gone.charge));
-	await postProcessorEvents(u.db, u.ctx, deliveredOf);
+	await postProcessorEvents(u.db, u.ctx, deliveredOf, WINDOW);
 	assert.deepEqual(await disputes(u), [releases]);
 });
 
@@ -1883,7 +1885,7 @@ test("Blocker 2, G-14: a policy whose dispute_days is shorter than the processor
 			continue;
 		}
 		assert.deepEqual(loaded.refused, [{ connector: w.connector, problems: ["holdbacks.dispute_days is 30, shorter than stripe's 120-day dispute window"] }]);
-		await assert.rejects(postProcessorEvents(w.db, w.ctx, offerOf), /holdbacks\.dispute_days is 30, shorter than stripe's 120-day dispute window/);
+		await assert.rejects(postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), /holdbacks\.dispute_days is 30, shorter than stripe's 120-day dispute window/);
 		assert.deepEqual(await w.obligations(), [], "no holdback opens under the short policy");
 	}
 });
@@ -1897,7 +1899,7 @@ test("Should-fix 9: a payout whose sales never reached the ledger, or that carri
 	w.salesClock.t += DAY;
 	const p = w.fake.payout(2);
 	await w.deliver(p);
-	await postProcessorEvents(w.db, w.ctx, offerOf);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
 	assert.deepEqual(await bank(w, p.amount), { matched: 0, suspense: 1, duplicates: 0 });
 	// Two adjustments that cancel out: the amount adds up, and the items still explain nothing.
 	const v = await world();
@@ -1907,7 +1909,7 @@ test("Should-fix 9: a payout whose sales never reached the ledger, or that carri
 	const q = v.fake.payout(2);
 	assert.equal(q.amount, 4900 - fee(4900));
 	await v.deliver(q);
-	await postProcessorEvents(v.db, v.ctx, offerOf);
+	await postProcessorEvents(v.db, v.ctx, offerOf, WINDOW);
 	assert.deepEqual(await bank(v, q.amount), { matched: 0, suspense: 1, duplicates: 0 });
 	// A refund-typed item that adds money is no refund.
 	const u = await world();
@@ -1960,7 +1962,7 @@ test("Should-fix 9: two posters of the same events post each once, and a sale wi
 	await w.deliver(w.fake.pay(2000, "US"));
 	const second = await s.control.connect();
 	clients.push(second);
-	await Promise.all([postProcessorEvents(w.db, w.ctx, offerOf), postProcessorEvents(second, w.ctx, offerOf)]);
+	await Promise.all([postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), postProcessorEvents(second, w.ctx, offerOf, WINDOW)]);
 	assert.deepEqual(await w.balances(), { "1100": 6900, "4000": -6900 });
 	const cases = (await s.admin.query("select payload from event where entity = $1 and type = 'case.opened'", [w.entity])).rows;
 	assert.deepEqual(cases.map((c) => c.payload.country), [null]);
@@ -1980,4 +1982,80 @@ test("Should-fix 9: a refund runs on its own business's processor connector, nev
 	assert.equal(ok(await w.ex.execute(r.cap)).state, "succeeded");
 	const on = (await s.admin.query("select distinct payload ->> 'connector' as c from event where type = 'provider.called' and payload ->> 'action_request' = $1", [r.request])).rows.map((x) => x.c);
 	assert.deepEqual(on, [w.connector]);
+});
+
+test("A9: a verified dispute is stored once, and its posting opens one case for the Controller naming the charge, and the dispute's holdback in place of the sale's", async () => {
+	const w = await world();
+	const sale = w.fake.pay(4900);
+	await w.deliver(sale);
+	await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW);
+	const disputed = w.fake.dispute(sale.charge, 4900);
+	assert.deepEqual(await w.deliver(disputed), { status: 200, stored: true });
+	assert.deepEqual(await w.deliver(disputed), { status: 200, stored: false }, "a second delivery stores nothing");
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 1 });
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, WINDOW), { posted: 0 }, "a second post opens nothing");
+	const cases = (await s.admin.query("select payload from event where entity = $1 and type = 'case.opened'", [w.entity])).rows.map((r) => r.payload);
+	assert.deepEqual(
+		cases.map((c) => [c.reason, c.charge, c.amount_cents, c.answered_by]),
+		[["dispute", sale.charge, 4900, "controller"]],
+	);
+	assert.equal((await s.admin.query("select state from compliance_case where id = $1", [cases[0].case])).rows[0]?.state, "open");
+	assert.deepEqual(await w.balances(), { "1100": 4900, "4000": -4900 }, "a dispute posts no entry");
+	// The refund holdback closes at the dispute, and the disputed amount plus Stripe's fee is held for dispute_days.
+	const fee = PARSED.disputes!.fee_cents;
+	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.amount, o.releases_at.toISOString(), o.closed_at?.toISOString() ?? null]), [
+		["refund", 4900, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), iso(SALE_AT)],
+		["dispute", 4900 + fee, iso(SALE_AT + launch.holdbacks.dispute_days * DAY), null],
+	]);
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + REFUND_WINDOW_DAYS * DAY), offerOf, WINDOW), { released: 0 }, "the closed refund holdback opens no second dispute holdback");
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, iso(SALE_AT + launch.holdbacks.dispute_days * DAY), offerOf, WINDOW), { released: 1 });
+});
+
+test("A2, B1: a sale stores the offer, the customer and a keyed payer its checkout named, never the billing email, and a malformed value stores null without losing the sale", async () => {
+	const w = await world();
+	const key = Buffer.alloc(32, 7);
+	const keyed = { ...w.receiver, payerKey: key };
+	const digest = "a".repeat(64);
+	const customer = newId("customer");
+	const good = w.fake.pay(2900, "US", "ord_k1", { offer: digest, customer, email: " Pay.Er@Example.com " });
+	const bad = w.fake.pay(2900, "US", "ord_k2", { offer: "not-a-digest", customer: "cus_123", email: "pay.er@example.com" });
+	const other = w.fake.pay(2900, "US", "ord_k3", { email: "other@example.com" });
+	for (const d of [good, bad, other]) assert.deepEqual(await receive(keyed, d.header, d.body), { status: 200, stored: true });
+	const unkeyed = w.fake.pay(2900, "US", "ord_k4", { email: "pay.er@example.com" });
+	assert.deepEqual(await w.deliver(unkeyed), { status: 200, stored: true });
+	const rows = new Map((await s.admin.query("select charge, offer, customer, payer from processor_event where entity = $1 and type = 'charge.succeeded'", [w.entity])).rows.map((r) => [r.charge, [r.offer, r.customer, r.payer]]));
+	const payer = (email: string) => createHmac("sha256", key).update(email).digest("hex");
+	assert.deepEqual(
+		[good, bad, other, unkeyed].map((d) => rows.get(d.charge)),
+		[
+			[digest, customer, payer("pay.er@example.com")],
+			[null, null, payer("pay.er@example.com")],
+			[null, null, payer("other@example.com")],
+			[null, null, null],
+		],
+	);
+	const stored = JSON.stringify((await s.admin.query("select * from processor_event where entity = $1", [w.entity])).rows);
+	assert.doesNotMatch(stored, /example\.com/i, "no billing email is stored");
+});
+
+test("A2: a sale's refund holdback releases on the window offerOf answers for the offer its checkout named", async () => {
+	const w = await world();
+	const digest = "b".repeat(64);
+	const byOffer: OfferOf = (sale) => ({ refund_window_days: sale.offer === digest ? 7 : 14, delivered_at: null });
+	await w.deliver(w.fake.pay(2900, "US", "ord_w1", { offer: digest }));
+	await w.deliver(w.fake.pay(2900, "US", "ord_w2"));
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, byOffer, WINDOW), { posted: 2 });
+	assert.deepEqual((await w.obligations()).map((o) => o.releases_at.toISOString()).sort(), [iso(SALE_AT + 7 * DAY), iso(SALE_AT + 14 * DAY)]);
+});
+
+test("G-14: postProcessorEvents and releaseHoldbacks hold the policy's dispute_days to the connector's window they are given", async () => {
+	const w = await world();
+	await w.deliver(w.fake.pay(4900));
+	await assert.rejects(postProcessorEvents(w.db, w.ctx, offerOf, launch.holdbacks.dispute_days + 1), /shorter than/);
+	assert.deepEqual(await w.obligations(), [], "no holdback opens");
+	assert.deepEqual(await postProcessorEvents(w.db, w.ctx, offerOf, launch.holdbacks.dispute_days), { posted: 1 });
+	const refundCloses = iso(SALE_AT + REFUND_WINDOW_DAYS * DAY);
+	await assert.rejects(releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, launch.holdbacks.dispute_days + 1), /shorter than/);
+	assert.deepEqual((await w.obligations()).map((o) => [o.kind, o.closed_at]), [["refund", null]], "nothing releases and no dispute holdback opens");
+	assert.deepEqual(await releaseHoldbacks(w.db, w.ctx, refundCloses, offerOf, launch.holdbacks.dispute_days), { released: 1 });
 });

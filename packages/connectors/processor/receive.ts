@@ -19,6 +19,9 @@ export type Receiver = {
 	connector: ConnectorId;
 	// The webhook endpoint's secret, from the business's vault scope. It stays in memory.
 	webhookSecret: string;
+	// The entity's payer key, from its vault scope: a sale's payer is the HMAC of its billing email under it (webhook.ts).
+	// Without one, sales store no payer. It stays in memory.
+	payerKey?: Buffer;
 	// The executor's `call` on this connector.
 	call(call: Call): Promise<Answer>;
 	environment: "development" | "production";
@@ -81,13 +84,13 @@ const ITEMS_CUT = "items_truncated";
 // delivery of a stored event or payout stores nothing. A call the executor refused answers 503. The row's entity and
 // business come from the connector's own row, never from the delivery.
 export async function receive(r: Receiver, header: string, body: string): Promise<Received> {
-	const v = verify(r.webhookSecret, header, body, r.now(), r.environment);
+	const v = verify(r.webhookSecret, header, body, r.now(), r.environment, r.payerKey);
 	if (!v.ok) return v.reason === "ignored" || v.reason === "not_usd" ? { status: 200, stored: false, reason: v.reason } : { status: 400, stored: false, reason: v.reason };
 	return store(r, v.event);
 }
 
 // The event types the ledger needs, which backfill reads from Stripe's events list, payouts first.
-const BACKFILLED = ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded"] as const;
+const BACKFILLED = ["payout.paid", "payout.reconciliation_completed", "charge.succeeded", "charge.refunded", "charge.dispute.created"] as const;
 // How far back Stripe's events list reaches (docs.stripe.com/api/events/list, read 5 December 2026).
 export const EVENTS_DAYS = 30;
 
@@ -107,7 +110,7 @@ export async function backfill(r: Receiver, since = r.now() - EVENTS_DAYS * 86_4
 	const out: Backfilled = { stored: 0, refused: null, truncated: [], items: [] };
 	const storeAll = async (events: Record<string, unknown>[]) => {
 		for (const e of events) {
-			const v = parseEvent(e, r.environment);
+			const v = parseEvent(e, r.environment, r.payerKey);
 			if (!v.ok) continue;
 			const got = await store(r, v.event);
 			if (got.stored) out.stored++;
@@ -174,10 +177,11 @@ async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 		await truncated(r, { list: "balance_transactions", type: e.type, ...once, pages: err.pages }, once);
 		return { status: 200, stored: false, reason: ITEMS_CUT };
 	}
+	const sale = e.type === "charge.succeeded" ? e : null;
 	const stored = await underChainHeads(r, (c) =>
 		c.query(
-			`insert into processor_event (connector, id, entity, business, type, charge, payout, amount_cents, country, order_ref, occurred_at, arrival_on, items)
-			select k.id, $2, b.entity, b.id, $3, $4, $5, $6, $7, $8, $9, $10, $11 from connector k join business b on b.id = k.business where k.id = $1
+			`insert into processor_event (connector, id, entity, business, type, charge, payout, amount_cents, country, order_ref, occurred_at, arrival_on, items, offer, customer, payer)
+			select k.id, $2, b.entity, b.id, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14 from connector k join business b on b.id = k.business where k.id = $1
 			on conflict do nothing`,
 			[
 				r.connector,
@@ -186,11 +190,14 @@ async function store(r: Receiver, e: ProcessorEvent): Promise<Received> {
 				"charge" in e ? e.charge : null,
 				payout ? payout.payout : null,
 				e.type === "charge.refunded" ? e.refunded_cents : e.amount_cents,
-				e.type === "charge.succeeded" ? e.country : null,
-				e.type === "charge.succeeded" ? e.order : null,
+				sale ? sale.country : null,
+				sale ? sale.order : null,
 				e.at,
 				payout ? payout.arrival_on : null,
 				items === null ? null : JSON.stringify(items),
+				sale ? sale.offer : null,
+				sale ? sale.customer : null,
+				sale ? sale.payer : null,
 			],
 		),
 	);

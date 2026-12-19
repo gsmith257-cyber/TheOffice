@@ -9,7 +9,9 @@
 // no sender does yet (spec 11, "What is not wired").
 import type pg from "pg";
 import { type Receiver, openCheckout as stripeCheckout, Unsent } from "../../connectors/processor/receive.ts";
+import type { CustomerId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { registerOffer } from "./offers.ts";
 import { type LegalInstance, legalInstances, withdrawnLegal } from "../library/library.ts";
 import { CHECKS } from "./checks.ts";
 import { append, caseState, type Ctx, dayAfter, openCase, reopenCase, tx } from "./cases.ts";
@@ -74,6 +76,8 @@ export async function runLaunchGate(pool: pg.Pool, ctx: Ctx, r: Receiver, v: Ven
 		const passed = failures.length === 0;
 		await c.query("update compliance_case set state = 'decided', review_on = $2 where id = $1", [id, review_on]);
 		await append(c, ctx, "case.decided", v.offer.business, { case: id, outcome: passed ? "allow" : "block", conditions: [], review_on, launch: { offer_digest: digest, rehearsal, checks: applied, failures } });
+		// G-49: the pass registers the offer under its digest, so a sale that names it posts with its refund window.
+		if (passed) await registerOffer(c, ctx, v.offer, { digest, case: id, at });
 		return { case: id, digest, passed, failures };
 	});
 }
@@ -106,14 +110,17 @@ export type Checkout =
 // gate checked nor bill the renewal. Refused while an S1 holds the business's checkout
 // (docs/spec/16-objectives-and-delivery.md#qa-and-tickets): read before the call, and, for a hold filed after that
 // read, from the executor's blocked answer, which the hold's trigger gives before the call leaves.
-export async function openCheckout(pool: pg.Pool, r: Receiver, o: Offer, order: { order: string; success_url: string; cancel_url: string }): Promise<Checkout> {
+// The checkout names the offer's digest, and the customer when the venture knows them, so the sale posts with the
+// registered offer's refund window.
+export async function openCheckout(pool: pg.Pool, r: Receiver, o: Offer, order: { order: string; customer?: CustomerId; success_url: string; cancel_url: string }): Promise<Checkout> {
 	const blockers = await launchBlockers(pool, o, r.environment);
 	if (blockers.length) return { ok: false, reason: "launch_gate", blockers };
 	if (o.renewal) return { ok: false, reason: "no_subscription_checkout" };
 	const held = async () => (await pool.query("select checkout_held($1) as held", [o.business])).rows[0].held === true;
 	if (await held()) return { ok: false, reason: "checkout_held" };
 	try {
-		return { ok: true, url: await stripeCheckout(r, { ...order, name: o.name, amount_cents: o.price_cents }) };
+		const { digest } = await digestOf(pool, o);
+		return { ok: true, url: await stripeCheckout(r, { ...order, offer: digest, customer: order.customer ?? null, name: o.name, amount_cents: o.price_cents }) };
 	} catch (e) {
 		if (e instanceof Unsent && e.message === "blocked" && (await held())) return { ok: false, reason: "checkout_held" };
 		throw e;

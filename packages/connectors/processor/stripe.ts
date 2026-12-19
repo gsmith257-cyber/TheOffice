@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import type { Action, StoredRestore } from "@theoffice/core/authority/action.ts";
 import { canonical } from "@theoffice/core/authority/digest.ts";
 import { type Manifest, parseManifest } from "@theoffice/core/connector/manifest.ts";
+import type { CustomerId } from "@theoffice/core/ids.ts";
 import { type Adapter, type Call, callFromLink, Disallowed, type Effect, type FeedEffect, type Step } from "@theoffice/executor/connector.ts";
 
 export const MANIFEST: Record<string, unknown> = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"));
@@ -175,8 +176,12 @@ export class Stripe implements Adapter {
 
 // Hosted checkout for one order of an offer. Cards only, so the manifest's 120-day dispute window holds (G-14), and
 // the billing address is required, so the sale event carries its country (G-51). The card never reaches the system.
-export type Offer = { order: string; name: string; amount_cents: number; success_url: string; cancel_url: string };
+// The metadata names the registered offer's digest, so the sale posts with that offer's refund window (G-49), and the
+// customer who checks out, when the venture knows them (A1). Stripe copies the payment intent's metadata to its charge.
+// control's openCheckout always names the offer; a checkout without one posts with O-10's refund window.
+export type Offer = { order: string; offer?: string; customer?: CustomerId | null; name: string; amount_cents: number; success_url: string; cancel_url: string };
 export function checkoutCall(o: Offer, key: string): Call {
+	const metadata = { order: o.order, ...(o.offer ? { offer: o.offer } : {}), ...(o.customer ? { customer: o.customer } : {}) };
 	return {
 		operation: "checkout",
 		params: {},
@@ -186,8 +191,8 @@ export function checkoutCall(o: Offer, key: string): Call {
 			payment_method_types: ["card"],
 			billing_address_collection: "required",
 			line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: o.amount_cents, product_data: { name: o.name } } }],
-			payment_intent_data: { metadata: { order: o.order } },
-			metadata: { order: o.order },
+			payment_intent_data: { metadata },
+			metadata,
 			success_url: o.success_url,
 			cancel_url: o.cancel_url,
 		},

@@ -202,6 +202,8 @@ The CEO may propose more owner cash when all of these hold:
 
 The 60-day, 30-order test replaces the source plan's "two consecutive 30-day periods". Under the delivery reviewer's assumed cost model, two 30-day periods let a venture losing $40 a month pass within six months about one time in five. The 60-day, 30-order values are launch defaults chosen without a simulation. At launch volume, 30 orders may take several months, renewals included. Revisit the values before the first capital request.
 
+A paying customer is a distinct payer of a sale that was neither refunded in full nor disputed, counted as the [venture lifecycle](03-domain-model.md#venture-lifecycle) says. No record yet names the payers the owner knows to be related, so the count does not subtract them, and the owner's approval of the capital stays the check on that.
+
 `mayProposeOwnerCapital` in [`packages/core/ventures`](../../packages/core/ventures/capital.ts) checks these conditions from the venture's records (G-18), and then the downside and concentration limits:
 
 - The downside limit, `downside_limit_cents`, bounds the proposal's loss in the low case of its option in the capital memo: the low case's incremental cash, negated, when it is negative. A loss above the limit refuses as `over_downside_limit`.

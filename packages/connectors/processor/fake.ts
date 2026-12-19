@@ -6,7 +6,9 @@ import { randomBytes } from "node:crypto";
 import { NoResponse, type Request, type Transport, urlOf } from "@theoffice/executor/connector.ts";
 import { signature } from "./webhook.ts";
 
-type Charge = { id: string; amount: number; refunded: number; country: string; order: string | null; created: number };
+// What the checkout put in the charge besides its order: the offer's digest, the customer id and the billing email.
+export type Bought = { offer?: string; customer?: string; email?: string };
+type Charge = { id: string; amount: number; refunded: number; country: string; order: string | null; created: number; bought: Bought };
 type Refund = { id: string; object: "refund"; amount: number; charge: string; currency: "usd"; status: "succeeded"; metadata: Record<string, string>; created: number };
 type Txn = { id: string; object: "balance_transaction"; type: string; amount: number; fee: number; net: number; source: string; payout: string | null; created?: number };
 
@@ -62,15 +64,22 @@ export class FakeStripe implements Transport {
 
 	// A customer pays at checkout: the charge, its balance transaction, and the charge.succeeded delivery. The charge
 	// keeps the order the checkout put in its metadata. A charge made in Stripe's dashboard has none: pass null.
-	pay(amount: number, country = "US", order: string | null = `ord_${this.n + 1}`) {
-		const c: Charge = { id: this.id("ch"), amount, refunded: 0, country, order, created: this.seconds() };
+	pay(amount: number, country = "US", order: string | null = `ord_${this.n + 1}`, bought: Bought = {}) {
+		const c: Charge = { id: this.id("ch"), amount, refunded: 0, country, order, created: this.seconds(), bought };
 		this.charges.push(c);
 		this.txns.push({ id: this.id("txn"), object: "balance_transaction", type: "charge", amount, fee: fee(amount), net: amount - fee(amount), source: c.id, payout: null, created: c.created });
 		return { charge: c.id, ...this.delivery("charge.succeeded", this.chargeObject(c)) };
 	}
 
 	private chargeObject(c: Charge) {
-		return { id: c.id, object: "charge", amount: c.amount, amount_refunded: c.refunded, currency: "usd", paid: true, billing_details: { address: { country: c.country } }, metadata: c.order === null ? {} : { order: c.order } };
+		const { email, ...named } = c.bought;
+		return { id: c.id, object: "charge", amount: c.amount, amount_refunded: c.refunded, currency: "usd", paid: true, billing_details: { address: { country: c.country }, ...(email ? { email } : {}) }, metadata: c.order === null ? {} : { order: c.order, ...named } };
+	}
+
+	// The customer's bank disputes the charge: Stripe's charge.dispute.created delivery, with the disputed amount.
+	dispute(charge: string, amount: number) {
+		if (!this.charges.some((x) => x.id === charge)) throw new Error(`no charge ${charge}`);
+		return this.delivery("charge.dispute.created", { id: this.id("du"), object: "dispute", amount, charge, currency: "usd", reason: "fraudulent", status: "needs_response" });
 	}
 
 	private sourceObject(id: string): unknown {

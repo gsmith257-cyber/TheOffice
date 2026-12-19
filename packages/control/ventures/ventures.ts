@@ -78,7 +78,15 @@ export async function openVenture(c: pg.ClientBase, x: { entity: LegalEntityId; 
 
 // ownerKey: the owner's public key, which G-18's limits in force are verified under. ownerCapital needs it.
 // now: control's clock, which dates a G-18 proposal; the system clock unless given.
-export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: Partial<VentureSources>; ownerKey?: KeyObject; now?: () => Instant }) {
+export function ventures(cfg: {
+	pool: pg.Pool;
+	policy: VenturePolicy;
+	sources?: Partial<VentureSources>;
+	ownerKey?: KeyObject;
+	now?: () => Instant;
+	// Runs inside a move to winding_down's transaction; a throw refuses the move.
+	onWindingDown?: (c: pg.ClientBase, x: { entity: LegalEntityId; business: BusinessId; at: string }) => Promise<void>;
+}) {
 	const { pool, policy } = cfg;
 	const now = cfg.now ?? (() => new Date().toISOString() as Instant);
 	const sources: VentureSources = { ...closeSources(pool), ...cfg.sources };
@@ -206,6 +214,9 @@ export function ventures(cfg: { pool: pg.Pool; policy: VenturePolicy; sources?: 
 		const d = decide(from, x.event, { ...x.actors, held: await held(c, x.entity, x.business), guards });
 		if (!d.ok) throw new Refused(d.reason);
 		await record(c, { ...x, from, to: d.to });
+		// G-43's notice receipts: the move to winding_down opens the GM's gm.wind_down_notice task in the same transaction
+		// (control's main wires it to the task registry), so the close counts every customer it has not reached.
+		if (d.to === "winding_down") await cfg.onWindingDown?.(c, { entity: x.entity, business: x.business, at: x.at });
 		return { ok: true as const, from, to: d.to };
 	}
 
