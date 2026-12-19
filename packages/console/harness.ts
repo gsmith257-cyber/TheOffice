@@ -106,6 +106,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// control's taskControl, built as control's main builds it, with the same acceptance effects: the registry the
 	// Results page reads, and the owner's acceptance of a result.
 	const registry = loadTaskTypes();
+	// Each acceptance the console hands control, as the console passed it, so a test sees which run it named.
+	const accepts: Parameters<ReturnType<typeof taskControl>["acceptByPerson"]>[0][] = [];
 	const tasks: ReturnType<typeof taskControl> = taskControl({
 		pool: s.control,
 		registry,
@@ -134,7 +136,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		now,
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
-		results: { registry, accept: (x) => tasks.acceptByPerson(x) },
+		results: { registry, accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 
@@ -168,6 +170,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 
 	return {
 		fill,
+		accepts,
 		s,
 		consolePool,
 		entity,

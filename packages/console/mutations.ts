@@ -27,6 +27,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "read: an older run's result stands for the redo", file: READ, from: "order by t.id, a.started_at desc, a.id desc", to: "order by t.id, a.started_at asc, a.id asc" },
 	{ name: "command: a result that no longer waits is judged", file: SERVER, from: '.find((x) => x.task === f.get("task") && x.run === f.get("run"));', to: '.find((x) => x.task === f.get("task") && x.run === f.get("run")) ?? { task: f.get("task"), run: f.get("run"), taskType: "", businessName: "" };' },
 	{ name: "command: a rejection without a reason is filed", file: SERVER, from: 'if (reason !== null && (reason.length < 1 || reason.length > REASON_MAX)) return refused("reason_required");', to: "" },
+	{ name: "command: server.ts passes no run, so control judges the newest result", file: SERVER, from: "accept({ task: row.task, run: row.run, by: cfg.owner", to: "accept({ task: row.task, by: cfg.owner" },
 	{ name: "command: the owner's session is not passed to control", file: SERVER, from: "by: cfg.owner, accepted, reason, session: by });", to: "by: cfg.owner, accepted, reason });" },
 	{ name: "control: acceptByPerson drops the session from task.judged", file: TASKS, from: ", ...(x.session ? { session: x.session } : {}) });", to: " });" },
 ];

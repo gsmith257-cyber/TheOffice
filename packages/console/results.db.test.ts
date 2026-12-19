@@ -116,6 +116,7 @@ test("the owner accepts a result in the console: control records a person's acce
 	const accepted = await c.post("/results/judge", { task: change.task, run: change.run, outcome: "accepted" });
 	assert.equal(banner(accepted.html), "Accepted the mail.inbound result for Ledgerline Templates.");
 	assert.ok(!accepted.html.includes(`data-task="${change.task}"`), "the accepted result waits no more");
+	assert.equal(w.accepts.at(-1)?.run, change.run, "the console names the run whose result the owner judged");
 	const row = (await w.s.admin.query("select via, accepted, reviewer, run from task_acceptance where task = $1", [change.task])).rows;
 	assert.deepEqual(row, [{ via: "person", accepted: true, reviewer: w.role.owner, run: null }]);
 	const judged = (await w.s.admin.query("select payload from event where type = 'task.judged' and payload ->> 'task' = $1", [change.task])).rows.map((r) => r.payload);
