@@ -538,18 +538,23 @@ test("L61 B: a customer's checkout the executor serves reaches control's /checko
 		assert.equal(refused.status, 500, "an answer control did not sign is not served");
 		assert.equal(refused.headers.get("location"), null);
 		assert.equal((await fetch(`${closed.url}/checkout/${business}`, form)).status, 503, "without control's address the route stays closed");
-		// The internal /checkout opens a hosted checkout through the connector and refuses any other operation unsent.
+		// The internal /checkout opens a hosted checkout through the connector and refuses every other operation of the
+		// manifest unsent. Each call is well-formed for its operation, so the reads among them are calls the executor's
+		// `call` sends: only the operation pin refuses them.
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
-		const refund = { operation: "refund", params: {}, query: {}, body: { charge: "ch_k", amount: 100 }, key: "refund/ch_k" };
-		assert.deepEqual(await ports.checkout({ connector, call: refund }), { ok: false, reason: "disallowed" });
-		const read = { operation: "refunds", params: {}, query: { limit: "100" }, body: null, key: null };
-		assert.deepEqual(await ports.checkout({ connector, call: read }), { ok: false, reason: "disallowed" }, "a read the executor's call would allow is not a checkout");
+		const others = Object.entries(STRIPE.operations as Record<string, { effect: string; path: string }>).filter(([op]) => op !== "checkout");
+		assert.ok(others.some(([, o]) => o.effect === "read"), "the manifest has reads the executor's call sends");
+		for (const [operation, o] of others) {
+			const params = Object.fromEntries([...o.path.matchAll(/\{(\w+)\}/g)].map(([, k]) => [k, `${k}_k`]));
+			const call = { operation, params, query: {}, body: o.effect === "write" ? {} : null, key: o.effect === "write" ? `${operation}/k` : null };
+			assert.deepEqual(await ports.checkout({ connector, call }), { ok: false, reason: "disallowed" }, `${operation} is not a checkout`);
+		}
 		assert.deepEqual([sent.length, await called()], [0, 0], "a refused operation reaches neither the trail nor the provider");
 		const opened = await ports.checkout({ connector, call: checkoutCall({ order: "ord_k", name: "Fixture guide", amount_cents: 2900, success_url: "https://hooks.example.com/checkout/k/paid", cancel_url: "https://hooks.example.com/checkout/k/cancelled" }, "checkout/ord_k") });
 		assert.equal(opened.ok, true, JSON.stringify(opened));
 		assert.match(String((opened as { answer: { url: string } }).answer.url), /^https:\/\/checkout\.stripe\.com\/c\/pay\/cs_test_/);
 		assert.deepEqual([sent.map((q) => [q.method, q.path]), await called()], [[["POST", "/v1/checkout/sessions"]], 1]);
-		const anyone = await fetch(`${x.internal}/checkout`, { method: "POST", body: JSON.stringify({ connector, call: refund }) });
+		const anyone = await fetch(`${x.internal}/checkout`, { method: "POST", body: JSON.stringify({ connector, call: { operation: "refunds", params: {}, query: {}, body: null, key: null } }) });
 		assert.equal(anyone.status, 401, "the internal port needs the key");
 	} finally {
 		await Promise.all([x.stop(), closed.stop()]);
