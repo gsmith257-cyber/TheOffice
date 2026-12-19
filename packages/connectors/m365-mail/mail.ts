@@ -49,11 +49,13 @@ export type Footer = { disclosure: string; postal_address: string; unsubscribe_u
 
 export const render = (body: string, f: Footer): string => `${f.disclosure}\n\n${body}\n\n--\n${f.postal_address}\nUnsubscribe: ${f.unsubscribe_url}\n`;
 
-// The parts of the footer a rendered body lacks. The disclosure must come first.
+// The parts of the footer a rendered body lacks. The disclosure must come first. A part that is not text, such as a
+// postal address the database holds as null, is lacking, so the send is refused rather than broken.
+const present = (part: unknown): part is string => typeof part === "string" && part.trim() !== "";
 export function missingParts(rendered: string, f: Footer): string[] {
 	const out: string[] = [];
-	if (!f.disclosure.trim() || !rendered.startsWith(f.disclosure)) out.push("disclosure");
-	if (!f.postal_address.trim() || !rendered.includes(f.postal_address)) out.push("postal_address");
+	if (!present(f.disclosure) || !rendered.startsWith(f.disclosure)) out.push("disclosure");
+	if (!present(f.postal_address) || !rendered.includes(f.postal_address)) out.push("postal_address");
 	if (!/^https:\/\/\S+$/.test(f.unsubscribe_url) || !rendered.includes(f.unsubscribe_url)) out.push("unsubscribe_url");
 	return out;
 }

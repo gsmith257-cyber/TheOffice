@@ -46,7 +46,7 @@ test("a body over MAX_BODY_BYTES is answered 413 and never reaches the host; one
 	}
 });
 
-test("A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page; no other path reaches it", { timeout: 10_000 }, async () => {
+test("A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it", { timeout: 10_000 }, async () => {
 	const forwarded: { method: string; url: string; body: string }[] = [];
 	const page: Page = { status: 200, contentType: "text/html; charset=utf-8", body: "signed up" };
 	const host = mailHost({

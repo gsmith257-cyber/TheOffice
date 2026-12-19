@@ -205,9 +205,12 @@ test("B2: an adapter check that refuses through a Promise, as SendGrid's does on
 	const w = await world();
 	const { request, cap } = await w.ready();
 	const { ex, fake } = await w.start();
+	// The refusal is handled where it is made, so a request that does not wait for it fails this test's own assertions.
 	Object.assign(fake, {
-		check: async () => {
-			throw new Disallowed("example-hosting: refused once the database answered");
+		check: () => {
+			const refusal = Promise.reject(new Disallowed("example-hosting: refused once the database answered"));
+			refusal.catch(() => {});
+			return refusal;
 		},
 	});
 	assert.equal(reason(await ex.execute(cap)), "disallowed");

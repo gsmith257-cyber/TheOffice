@@ -74,7 +74,7 @@ const RECORD = "packages/executor/infra/record.ts";
 const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their entity or of the portfolio, and not under a released stop or another entity's";
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
 const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
-const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page; no other path reaches it";
+const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it";
 const MAIL_FOOTER = "B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call";
 const SENDGRID_FOOTER = "B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built";
 const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider";
@@ -83,6 +83,7 @@ const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
 const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
 const PROJECT = "packages/executor/infra/project.ts";
 const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
+const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
 const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
 
 const all: Mutation[] = [
@@ -201,7 +202,7 @@ const all: Mutation[] = [
 	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
-	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", MAIL_FOOTER),
+	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
 	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
 	m("B2: a reply takes the footer's Promise for the footer", "packages/connectors/m365-mail/mail.ts", "const parts = await cfg.footer(a.business);", "const parts = cfg.footer(a.business);", "maildb", MAIL_FOOTER),
 	m("B2: a SendGrid send takes the sender's Promise for the sender", SENDGRID, "const from = await cfg.sender(a.business);", "const from = cfg.sender(a.business);", "maildb", SENDGRID_FOOTER),
@@ -214,6 +215,8 @@ const all: Mutation[] = [
 	m("A14: another project than the business's is made", PROJECT, "if (a.project !== a.business.toLowerCase()) return", "if (a.project === null) return", "projectdb", PROJECT_REFUSED),
 	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
+	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw', 'if (kind !== "deploy.release") throw', "maindb", PROJECT_EXECUTED),
+	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

@@ -5,12 +5,16 @@
 // lists (G-70, migration 0047).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
-import { type BusinessId, type LegalEntityId, newId } from "../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type LegalEntityId, newId } from "../core/ids.ts";
+import type { ActionOf } from "../core/authority/action.ts";
+import { signCapability } from "../core/authority/capability.ts";
+import { digestOf } from "../core/authority/digest.ts";
+import { FakeGitLab } from "../connectors/gitlab/fake.ts";
 import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
 import { MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
@@ -566,6 +570,54 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 		assert.deepEqual(tokens, ["client-secret-a", "scan-secret-a"], "each app's token from its own vault secret");
 		assert.ok(seen.filter((q) => q.url.pathname.includes("/users/")).every((q) => q.auth === "Bearer tok-client-a"), "the mailbox reads carry the business app's token");
 		await assert.rejects(bares.mailIsolation(at), /the isolation test needs M365_MAILBOX/);
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
+	}
+});
+
+test("A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none", async () => {
+	const ent = await entity();
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	entries.push({ connector: PROCESS_SCOPE, ref: GITLAB_AUTOMATION, environment: "development", secret: "glpat-automation-a" });
+	writeFileSync(path, JSON.stringify(entries));
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
+	const business = newId("business") as BusinessId;
+	const gm = newId("role");
+	const taskType = newId("task_type");
+	const task = newId("task");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture')", [business, ent]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [taskType]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, taskType, gm]);
+	// control's ready request and its capability, signed over the action's digest.
+	const a: ActionOf<"gitlab.create_project"> = { kind: "gitlab.create_project", entity: ent, business, expires_at: new Date(Date.now() + 86_400_000).toISOString() as Instant, project: business.toLowerCase(), exceptions: ["left-pad@1.3.0"] };
+	const request = newId("action_request") as ActionRequestId;
+	const capability = newId("capability") as CapabilityId;
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'ready')", [request, task, gm, digestOf(a), a]);
+	const issued = Date.now();
+	const payload = { capability, request, digest: digestOf(a), kind: "gitlab.create_project" as const, entity: ent, business, reservation: null, nonce: randomBytes(16).toString("hex"), idempotency_key: request, issued_at: new Date(issued).toISOString() as Instant, expires_at: new Date(issued + 9 * 60_000).toISOString() as Instant };
+	const signed = signCapability(payload, control.privateKey);
+	await s.admin.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, $3, $4, $5, $6, $7)", [capability, request, payload.nonce, payload.issued_at, payload.expires_at, payload, signed.signature]);
+	// The wall clock, since the claim is checked against the database's.
+	const wall: MainClock = { now: Date.now, sleep: async () => {}, every: () => () => {} };
+	const kept: [string, string][] = [];
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async (b, t) => void kept.push([b, t]) });
+	const bare = await startExecutor(envOf(ent, path), { clock: wall, transports: { "gitlab.office.internal": gl } });
+	try {
+		await assert.rejects(executorPorts(bare.internal, async () => "internal-key-a").execute(signed), /GITLAB_VENTURES_GROUP is unset/);
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const made = (await port.execute(signed)) as unknown as { ok: boolean; project?: number };
+		assert.ok(made.ok, JSON.stringify(made));
+		const [project] = [...gl.projects.values()];
+		assert.deepEqual([gl.projects.size, project?.id, project?.path, project?.visibility, project?.namespace], [1, made.project, business.toLowerCase(), "private", gl.group.id]);
+		assert.deepEqual(kept, [[business, gl.runners[0]?.token]]);
+		assert.equal(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS"), JSON.stringify(["left-pad@1.3.0"]));
+		assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'action.executed' and payload ->> 'action_request' = $1", [request])).rows[0].n, 1);
+		// A replay through the port sends nothing.
+		const sent = gl.received.length;
+		assert.deepEqual(await port.execute(signed), { ok: false, reason: "already_claimed" });
+		assert.equal(gl.received.length, sent);
 	} finally {
 		await Promise.all([x.stop(), bare.stop()]);
 	}

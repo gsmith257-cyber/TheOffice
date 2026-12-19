@@ -100,8 +100,8 @@ export type ExecutorDeps = {
 	transports?: Readonly<Record<string, Transport>>;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailbox: string | null }) => ReadonlyMap<string, Adapter>;
-	// Keeps a new venture runner's token for its business (A14). The vault is read-only to the executor, so the deployed
-	// executor passes none, and it refuses every gitlab.create_project as no_token_store until one is decided.
+	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
+	// rehearsal pass a fake keeper. Without one, every gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
 };
 
