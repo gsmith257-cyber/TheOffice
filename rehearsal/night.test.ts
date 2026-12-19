@@ -9,7 +9,9 @@ import { test } from "node:test";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { offsetClock, parkedSleep } from "./clock.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
-import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
+import { FakeStripe } from "../packages/connectors/processor/fake.ts";
+import { verify } from "../packages/connectors/processor/webhook.ts";
+import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, refundWebhooks, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
 import { pollRounds } from "./rounds.ts";
 import { advance, type Driver } from "./run.ts";
 
@@ -238,4 +240,21 @@ test("after a restore the mains start only once the reconciliation that follows 
 	const frozen = await restoreInOrder({ ...steps([]), recover: async () => (order.push("recover"), { ...record, frozen: true }) });
 	assert.deepEqual(order.splice(0), ["stop", "recover"], "a restore that left writes frozen reconciles nothing and starts nothing");
 	assert.match(restartFailures(frozen).join(), /could not run under the freeze/);
+});
+
+test("L69: a refund made at a venture's fake Stripe account sends its connector Stripe's signed charge.refunded once, before the call's answer, and a replay or a lookup sends none", async () => {
+	const now = Date.parse("2026-12-19T12:00:00Z");
+	const account = new FakeStripe("whsec_night_fixture", () => now);
+	const { charge } = account.pay(2900, "US", "ord-a");
+	const sent: { header: string; body: string }[] = [];
+	const host = refundWebhooks(account, async (d) => void sent.push(d));
+	const refund = { method: "POST", host: "api.stripe.com", path: "/v1/refunds", query: {}, body: { charge, amount: 2900 }, key: "refund-a", credential: "rk_test_a" } as const;
+	const answer = (await host.send(refund)) as { id: string; charge: string };
+	assert.equal(answer.charge, charge);
+	assert.equal(sent.length, 1, "the webhook went out before the answer returned");
+	const v = verify("whsec_night_fixture", sent[0]!.header, sent[0]!.body, now / 1000, "development");
+	assert.ok(v.ok && v.event.type === "charge.refunded" && "charge" in v.event && v.event.charge === charge, JSON.stringify(v));
+	await host.send(refund);
+	await host.send({ ...refund, method: "GET", path: `/v1/refunds/${answer.id}`, body: null, key: null });
+	assert.equal(sent.length, 1, "a replayed refund call and a lookup send nothing");
 });

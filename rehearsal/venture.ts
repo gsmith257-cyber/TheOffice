@@ -415,8 +415,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an hour
 	// before day 2, and the GM's gm.launch_tests opens on it at the next minute, so the launch tests are on the log from
 	// before day 2; the ledger's record is judged an hour after day 2. The launch waits for the fulfillment area (L66):
-	// the delivery of the second sale, which the reconcile posts with the first, takes three steps after the posting's
-	// row, an hour apart, so the launch is four hours after it.
+	// the second sale's delivery, which opens on the recorded sale before the posting (L69), and the GM's gm.launch_tests
+	// session after the posting that records it, so the launch is four hours after the posting.
 	const SALE_DAY = 1.75;
 	const POSTED_DAY = 2 + 1 / 24;
 	const LAUNCH_DAY = POSTED_DAY + 4 / 24;
@@ -1010,7 +1010,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!refund.length) throw new Error(`no executed refund of ${charge} for ${b}: the approved refund request was not dispatched`);
 		const support = await w.q(`${EVIDENCE.support("$1", "$2")} and t.id = $3`, [w.entity, b, task]);
 		if (!support.length) throw new Error(`no accepted task.judged of ${task} for ${b}`);
-		return [...refund.map((r) => `action.executed ${String(r.id)} refunds ${charge}`), ...support.map((r) => `task.judged ${String(r.id)} accepts ${task}`)];
+		// L69: Stripe's charge.refunded webhook for the venture's own refund, which the executor stores at its connector.
+		const hook = await w.q("select id from processor_event where business = $1 and type = 'charge.refunded' and charge = $2", [b, charge]);
+		if (!hook.length) throw new Error(`the venture's connector stored no charge.refunded of ${charge}: the fake Stripe sent no refund webhook`);
+		return [...refund.map((r) => `action.executed ${String(r.id)} refunds ${charge}`), ...hook.map((r) => `processor_event ${String(r.id)} charge.refunded`), ...support.map((r) => `task.judged ${String(r.id)} accepts ${task}`)];
 	});
 	// The GM's gm.launch_tests session on the posted sale names the refund and support areas with the checkout (L64). The
 	// fulfillment area comes from the venture.fulfill_order delivery below (L66).
@@ -1023,19 +1026,20 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return out;
 	});
 
-	// Fulfillment (lead decision L66): control opens the GM's venture.fulfill_order once for each posted, unrefunded sale
-	// of a digital offer, and the GM's session requests the transactional mail.send to the sale's customer naming the
-	// order. The refunded test sale opens none, so the test customer buys again after the refund, before the reconcile
-	// posts both sales. The routed approver decides the request, control's minute dispatch sends it through the venture's
-	// own sendgrid connector, which serves it while the venture incubates, and the GM's next gm.launch_tests session
-	// records it as the fulfillment area against the first sale, the checkout on file. Each stage is its own step, so the
-	// driver stops between them and each control tick and runner round lands before the next stage reads it.
+	// Fulfillment (lead decision L66): control opens the GM's venture.fulfill_order once for each recorded, unrefunded
+	// sale of a digital offer, as soon as the executor records its verified charge.succeeded and before the reconcile
+	// posts it (L69), and the GM's session requests the transactional mail.send to the sale's customer naming the order.
+	// So the first test sale's task opened when it was paid, before its refund, and the test customer buys again after the
+	// refund. The routed approver decides each delivery, control's minute dispatch sends it through the venture's own
+	// sendgrid connector, which serves it while the venture incubates, and the GM's gm.launch_tests session after the
+	// posting records it as the fulfillment area against the first sale, the checkout on file. Each stage is its own step,
+	// so the driver stops between them and each control tick and runner round lands before the next stage reads it.
 	const REBUY_DAY = PILOT_REFUND_DAY + 1 / 24;
-	const FULFILL_DAY = POSTED_DAY + 1 / 24;
+	const FULFILL_DAY = REBUY_DAY + 1 / 24;
 	const DELIVERED_DAY = FULFILL_DAY + 1 / 24;
-	const FULFILLED_DAY = DELIVERED_DAY + 1 / 24;
+	const FULFILLED_DAY = Math.max(DELIVERED_DAY, POSTED_DAY) + 1 / 24;
 	const REBUY = "pilot: the refunded test customer buys the venture's digital offer again, at its hosted checkout";
-	const FULFILL = "pilot: control opens venture.fulfill_order on the posted, unrefunded sale and none on the refunded one, the GM's session requests the delivery mail to the sale's customer naming its order, and the routed approver decides it";
+	const FULFILL = "pilot: control opens venture.fulfill_order on the second sale before the reconcile posts it, the GM's session requests the delivery mail to the sale's customer naming its order, and the routed approver decides it";
 	const DELIVERED = "pilot: control's minute dispatch sends the delivery through the venture's sendgrid connector, the fulfillment area's evidence";
 	const fulfil: { order?: string; customer?: string; task?: string; request?: string } = {};
 	step(REBUY_DAY, REBUY, async () => {
@@ -1057,8 +1061,16 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const order = need(fulfil.order ?? null, `the second order: ${after(REBUY)}`);
 		const tasks = await w.q("select t.id, t.input ->> 'order' as ord, t.input ->> 'customer' as customer, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where y.name = 'venture.fulfill_order' and t.business = $1 group by t.id order by t.id", [b]);
 		const task = tasks.find((t) => t.ord === order);
-		if (!task) throw new Error(`control opened no venture.fulfill_order for ${order} of ${b} (${tasks.length} other(s)): the opener reads the sale's journal.posted, ${after(REBUY)}`);
-		if (tasks.length !== 1) throw new Error(`control opened ${tasks.length} venture.fulfill_order tasks for ${b}, ${tasks.map((t) => String(t.ord)).join(", ")}: only the unrefunded sale is due`);
+		if (!task) throw new Error(`control opened no venture.fulfill_order for ${order} of ${b} (${tasks.length} other(s)), ${after(REBUY)}`);
+		// The first sale's task opened when it was paid, before its refund; no other sale is the pilot's.
+		if (tasks.length > 2) throw new Error(`control opened ${tasks.length} venture.fulfill_order tasks for ${b}, ${tasks.map((t) => String(t.ord)).join(", ")}: one per sale is due`);
+		// L69: the task opens on the recorded sale, before the reconcile posts it.
+		const early = await w.q(
+			`select (select min(t.at) from event t where t.entity = $1 and t.type = 'task.created' and t.payload ->> 'task' = $2)
+			< coalesce((select min(e.at) from event e join processor_event p on e.payload ->> 'processor_event' = p.connector || '/' || p.id where e.entity = $1 and e.type = 'journal.posted' and p.order_ref = $3), 'infinity') as early`,
+			[w.entity, task.id, order],
+		);
+		if (early[0]?.early !== true) throw new Error(`venture.fulfill_order ${String(task.id)} opened only after the reconcile posted ${order}: the opener waits for journal.posted`);
 		if (task.customer !== fulfil.customer) throw new Error(`the fulfillment task names customer ${String(task.customer)}, not the sale's ${String(fulfil.customer)}`);
 		fulfil.task = String(task.id);
 		const asked = await w.q("select q.id, q.state, q.action -> 'to' as to from action_request q where q.task = $1 and q.action ->> 'kind' = 'mail.send'", [task.id]);
@@ -1067,7 +1079,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			throw new Error(`the GM's session on ${String(task.id)} (${String(task.runs)} run(s)) holds no mail.send request; the venture's sendgrid connector is ${String(sender ?? "missing")}, and control's request check for a new message (authority.ts resolveMail) takes only a live one, so it answers no_sender while the venture incubates`);
 		}
 		if (JSON.stringify(asked[0]!.to) !== JSON.stringify({ customer: fulfil.customer })) throw new Error(`the delivery is addressed ${JSON.stringify(asked[0]!.to)}, not the sale's customer by id`);
-		const decided = await decidePending(String(task.id), b, FULFILL_DAY);
+		const decided: string[] = [];
+		for (const t of tasks) decided.push(...(await decidePending(String(t.id), b, FULFILL_DAY)));
 		fulfil.request = String(asked[0]!.id);
 		const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, FULFILL_DAY * DAY, "the approval recorded nothing")))).flat();
 		return [`venture.fulfill_order ${String(task.id)} for ${order} with ${String(task.runs)} run(s)`, `mail.send ${fulfil.request} to customer ${String(fulfil.customer)}`, ...approved];

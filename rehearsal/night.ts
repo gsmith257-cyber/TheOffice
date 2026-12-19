@@ -2,11 +2,31 @@
 // step expects on the event log and needs from control, when the clock may jump, and the order a restore follows.
 // run.ts wires these to the cluster, the mains and the audit job. A step's evidence is always a query on the event log.
 // A main's log or answer is never evidence: a failure only quotes how often the logs name the step's ref.
+import type { FakeStripe } from "../packages/connectors/processor/fake.ts";
+import type { Request, Transport } from "../packages/executor/connector.ts";
 import { type Customer, type CustomerId, customer, SCRIPT, type Scripted } from "./customers.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
 import type { StepDef } from "./run.ts";
 
 export const HOUR = 3_600_000;
+
+// L69: Stripe sends `charge.refunded` to a connector's webhook endpoint once a refund of its charge succeeds. A
+// venture's account at the night's fake Stripe answers through this transport, which delivers that event through
+// `deliver` for each new refund a call makes there, before the call's answer returns, as a webhook may reach the
+// executor before the caller reads its answer. A replay of an earlier refund call, or a lookup, sends nothing.
+export function refundWebhooks(account: Pick<FakeStripe, "send" | "refundedDelivery">, deliver: (d: { header: string; body: string }) => Promise<unknown>): Transport {
+	const sent = new Set<string>();
+	return {
+		send: async (r: Request) => {
+			const answer = (await account.send(r)) as { object?: unknown; id?: unknown; charge?: unknown } | null;
+			if (r.method === "POST" && r.path === "/v1/refunds" && answer?.object === "refund" && typeof answer.id === "string" && typeof answer.charge === "string" && !sent.has(answer.id)) {
+				sent.add(answer.id);
+				await deliver(account.refundedDelivery(answer.charge));
+			}
+			return answer;
+		},
+	};
+}
 export const DAY = 24 * HOUR;
 
 export type Query = (sql: string, args: unknown[]) => Promise<Record<string, unknown>[]>;

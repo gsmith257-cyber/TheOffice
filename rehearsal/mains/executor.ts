@@ -28,6 +28,7 @@ import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { MANIFEST as SENDGRID, sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
 import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
+import { refundWebhooks } from "../night.ts";
 import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
@@ -54,9 +55,14 @@ const stripe = new FakeStripe(HOOKS?.secret ?? "webhook-secret-rehearsal", c.now
 // with its own restricted key and webhook secret, since the processor's code reads one account per connector: receive.ts
 // stores each delivery under its connector's business, and the backfill and the effects read the whole account. Its
 // calls reach it by their key. After a restart the accounts come back from the vault, without their charges.
-const accounts = new Map<string, FakeStripe>();
+// Each account answers through refundWebhooks, which sends Stripe's charge.refunded to the connector's endpoint for a
+// refund made there (L69), once the executor's public host is up.
+const accounts = new Map<string, Transport>();
+let deliverRefund = async (connector: string, _d: { header: string; body: string }): Promise<unknown> => {
+	throw new Error(`the executor's host is not up for ${connector}'s charge.refunded`);
+};
 const ventureStripe = new Map<string, FakeStripe>();
-const openAccount = (connector: string, key: string, account: FakeStripe) => (accounts.set(key, account), ventureStripe.set(connector, account), account);
+const openAccount = (connector: string, key: string, account: FakeStripe) => (accounts.set(key, refundWebhooks(account, (d) => deliverRefund(connector, d))), ventureStripe.set(connector, account), account);
 for (const k of VAULTED.filter((x) => x.ref === "stripe-restricted-key" && x.connector !== HOOKS?.connector)) {
 	const hook = VAULTED.find((x) => x.connector === k.connector && x.ref === "stripe-webhook-secret");
 	if (hook) openAccount(k.connector, k.secret, new FakeStripe(hook.secret, c.nowMs));
@@ -224,6 +230,7 @@ try {
 		if (r.status !== 200) throw new Error(`the executor's host answered ${r.status} to Stripe's webhook: ${await r.text()}`);
 		return d;
 	};
+	deliverRefund = (connector, d) => signed(d, connector as ConnectorId);
 	answer({
 		// A customer pays at the hosted checkout the executor opened for the order through its `call` on the business's
 		// Stripe connector (receive.ts openCheckout), so the call's provider.called row keeps `checkout/<order>` and the
