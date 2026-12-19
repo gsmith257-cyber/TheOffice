@@ -32,6 +32,7 @@ const SUITES = {
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
 	projectdb: ["packages/executor/infra/project.db.test.ts"],
+	deploy: ["packages/executor/deploy/deploy.unit.test.ts"],
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
@@ -84,6 +85,8 @@ const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
 const PROJECT = "packages/executor/infra/project.ts";
 const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
 const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
+const DEPLOY = "packages/executor/deploy/deploy.ts";
+const VENTURE_APP = "A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written";
 const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
 
 const all: Mutation[] = [
@@ -217,6 +220,10 @@ const all: Mutation[] = [
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
 	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw', 'if (kind !== "deploy.release") throw', "maindb", PROJECT_EXECUTED),
 	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("A10: a preview does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(x.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
+	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
+	m("A10: an untagged app passes as the business's", DEPLOY, "return tag === business ? null :", "return tag === business || tag === undefined ? null :", "deploy", VENTURE_APP),
+	m("A10: an app tagged for any business passes", DEPLOY, "return tag === business ? null :", "return tag !== undefined ? null :", "deploy", VENTURE_APP),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

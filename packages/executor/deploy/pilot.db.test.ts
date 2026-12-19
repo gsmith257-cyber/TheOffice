@@ -24,6 +24,7 @@ import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, world } from "../infra/wo
 import { runnerJob } from "../infra/runners.ts";
 import { CONTROL_KEY, executorPorts, GITLAB_AUTOMATION, INTERNAL_KEY, type MainClock, startExecutor, UNSUBSCRIBE_KEY } from "../main.ts";
 import { PROCESS_SCOPE } from "../vault.ts";
+import { VENTURE_TAG } from "./deploy.ts";
 import { ciImage, FakeContainerApps } from "./fake.ts";
 
 const signing = generateKeyPairSync("ed25519");
@@ -86,7 +87,7 @@ export async function ventureWorld(entity: LegalEntityId, o: { connector?: boole
 	};
 	const app = "pilot-web";
 	const apps = new FakeContainerApps(ARM_TOKEN, w.clock.now);
-	apps.addApp(app, "registry.office.internal/pilot:base", "base");
+	apps.addApp(app, "registry.office.internal/pilot:base", "base", { [VENTURE_TAG]: business });
 	// The managed identity's token for Resource Manager, which the fake Container Apps takes.
 	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: ARM_TOKEN, expires_on: String(Math.floor(w.clock.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
 	return { w, business, connector, app, apps, change, identity, transports: { "gitlab.office.internal": w.gl, "management.azure.com": apps } };
