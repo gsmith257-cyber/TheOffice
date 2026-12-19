@@ -1,4 +1,5 @@
-// Plant one defect at a time in the venture close sources (gate G-43, sources.ts) in a copy of the packages, and check
+// Plant one defect at a time in the venture close sources (gate G-43, sources.ts) and the fulfillment opener (L66,
+// fulfill.ts) in a copy of the packages, and check
 // that this package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/ventures/mutations.ts [name ...]
@@ -15,6 +16,7 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 type Mutation = { name: string; file: string; from: string; to: string };
 
 const SOURCES = "control/ventures/sources.ts";
+const FULFILL = "control/ventures/fulfill.ts";
 const all: Mutation[] = [
 	// Each source counts what its own record holds: the launch tests, the campaigns, the notices and the payers.
 	{ name: "s1: the launch tests count another business's", file: SOURCES, from: "from launch_test where business = $1", to: "from launch_test where $1::text is not null" },
@@ -38,6 +40,15 @@ const all: Mutation[] = [
 	{ name: "s8: ventures() takes no live subscription from its register", file: "control/ventures/ventures.ts", from: "{ ...closeSources(pool), ...cfg.sources }", to: "{ ...closeSources(pool), liveSubscriptions: async () => 0, ...cfg.sources }" },
 	// A move's lock on its venture never blocks the foreign-key check of an event that names it (L65, night r3h-n2).
 	{ name: "s17: a move locks its venture for update", file: "control/ventures/ventures.ts", from: "and not research for no key update", to: "and not research for update" },
+	// L66: one fulfillment task per posted, unrefunded sale of a digital offer at the business's own connector.
+	{ name: "f1: a refunded sale opens a fulfillment task", file: FULFILL, from: "and not exists (select from processor_event x where x.connector = p.connector and x.charge = p.charge and x.type = 'charge.refunded')", to: "" },
+	{ name: "f6: a sale whose refund executed opens a fulfillment task before the processor's refund event", file: FULFILL, from: "and q.action ->> 'kind' = 'refund' and", to: "and q.action ->> 'kind' = 'no_such_kind' and" },
+	{ name: "f2: a physical or service offer opens a fulfillment task", file: FULFILL, from: "and o.kind = 'digital'", to: "" },
+	{ name: "f3: a rerun opens a second fulfillment task", file: FULFILL, from: "and t.input ->> 'order' = p.order_ref)", to: "and t.input ->> 'order' = p.order_ref and false)" },
+	{ name: "f4: a sale at another business's connector opens a fulfillment task", file: FULFILL, from: "on c.id = p.connector and c.business = p.business", to: "on c.id = p.connector" },
+	{ name: "f5: a fulfillment task names its business, not its order", file: FULFILL, from: "customer: r.customer, order: r.order_ref }", to: "customer: r.customer, order: r.business }" },
+	// L69: the task opens on the recorded, verified sale, without waiting for the daily posting.
+	{ name: "f7: a sale opens its fulfillment task only once control posts it", file: FULFILL, from: "\tfrom processor_event p\n", to: "\tfrom processor_event p join event e on e.entity = p.entity and e.type = 'journal.posted' and e.payload ->> 'processor_event' = p.connector || '/' || p.id\n" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

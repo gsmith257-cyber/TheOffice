@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import type { Action, Restore } from "../core/authority/action.ts";
 import { canonical } from "../core/authority/digest.ts";
+import type { ConnectorId } from "../core/ids.ts";
 import { bankAllows, isBank, type Manifest, type Method, movesRoute, type Operation, sendsMoney } from "../core/connector/manifest.ts";
 
 // One call an adapter asks for: a manifest operation, the values of its path's placeholders, the values of the query
@@ -57,8 +58,9 @@ export interface Adapter {
 	// and footer from the database; the executor awaits it before the row.
 	check?(r: Request, action: Action | null): void | Promise<void>;
 	// The window read of the manifest's effects feed, for an adapter whose feed can list a time window (G-71): the first
-	// call for [since, until), on the feed's operation, and what each answer lists with the call after it, or null.
-	readonly effects?: { window(since: string, until: string): Call; read(call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } };
+	// call for [since, until) of one connector, on the feed's operation, and what each answer lists with the call after it,
+	// or null. The connector names what its own account holds, such as a business's shared mailbox.
+	readonly effects?: { window(since: string, until: string, connector: ConnectorId): Call; read(call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } };
 }
 
 // One effect the provider's own record lists, as the audit job matches it against the trail. `order` is the order a

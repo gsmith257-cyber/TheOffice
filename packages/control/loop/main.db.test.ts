@@ -468,6 +468,31 @@ test("A13: control's tick moves a Stripe connector a provisioning step made from
 	}
 });
 
+test("L64: a failed weekly isolation test holds every m365-mail connector the executor serves, an incubating venture's approved or tested one too, and no other", async () => {
+	const entity = await world();
+	const connector = async (state: "incubating" | "operating", provider: string, at: string) => {
+		const [business, id] = [newId("business"), newId("connector")];
+		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $3, $4)", [business, entity, `Fixture ${id.slice(-4)}`, state]);
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, $4)", [id, business, provider, at]);
+		return id;
+	};
+	// SERVES: a live connector, or a launch plan's partner connector in approved or tested while its venture incubates.
+	const served = [await connector("incubating", "m365-mail", "approved"), await connector("incubating", "m365-mail", "tested"), await connector("operating", "m365-mail", "live")];
+	const unserved = [await connector("incubating", "m365-mail", "proposed"), await connector("operating", "m365-mail", "approved"), await connector("incubating", "m365-mail", "revoked"), await connector("incubating", "sendgrid", "approved")];
+	const failed = { ok: true, mailbox: "support@a.example.com", code: 1 as const, checks: [{ check: "graph", pass: false, detail: "another business's mailbox was read" }] };
+	// Sunday 03:00 in the entity's zone, when the weekly isolation test is planned.
+	const x = await stepped(entity, zoned("2026-12-13", "03:00", TZ) + 30_000, { ports: { ...fakePorts, mailIsolation: async () => failed } });
+	try {
+		await x.tick(60_000);
+	} finally {
+		await x.c.stop();
+	}
+	const run = (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = 'mail.isolation_test'", [entity])).rows;
+	assert.deepEqual(run.map((r) => [r.state, r.output?.code]), [["completed", 1]], x.log.join("\n"));
+	const held = (await s.admin.query("select scope_ref from hold where scope = 'connector' and class = 'compliance' and released_at is null and scope_ref = any($1) order by scope_ref", [[...served, ...unserved]])).rows.map((r) => r.scope_ref);
+	assert.deepEqual(held, [...served].sort(), "each served m365-mail connector is held, and no other");
+});
+
 // A live run of the venture's developer, a worker hired with the developer skill, and its tool key.
 async function developerRun(entity: LegalEntityId, business: string) {
 	const [role, gm, stf, route, task, run, key, tty] = [newId("role"), newId("role"), newId("staffing_request"), `route-${randomBytes(4).toString("hex")}`, newId("task"), newId("agent_run"), randomBytes(16).toString("hex"), newId("task_type")];

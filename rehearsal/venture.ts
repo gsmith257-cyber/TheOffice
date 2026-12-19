@@ -40,7 +40,7 @@ import { library } from "../packages/control/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import type { VendorKey } from "../packages/core/treasury/keys.ts";
-import { PILOT_APP, PILOT_PITCH } from "./agents/launch.ts";
+import { PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } from "./agents/launch.ts";
 import { PILOT_IMAGES } from "./agents/scripts.ts";
 import { CONTACT_CHANGE, customer } from "./customers.ts";
 import { CONTACT_SQL, DAY, HOUR, type Query, toSecond } from "./night.ts";
@@ -114,6 +114,45 @@ export const APP_TEMPLATE = {
 		},
 	],
 } as const;
+
+// The library's `infra` item for a venture's sending domain (L48, L64): an App Service domain, which Azure registers at
+// its registrar and bills yearly to the subscription, tagged with its business, with privacy on and auto-renew on, as
+// spec 18's domain section says. The registrant and the other three contacts are the company at its virtual mailbox
+// (O-11), and the consent names the registrar's legal agreement keys and when and from where they were accepted. The
+// resource's properties are Microsoft.DomainRegistration/domains 2024-11-01's ARM template reference (Microsoft Learn,
+// read 19 December 2026), each value a parameter of the plan.
+const CONTACT = {
+	email: "[parameters('contactEmail')]",
+	nameFirst: "Agentic First",
+	nameLast: "LLC",
+	organization: "Agentic First LLC",
+	phone: "[parameters('contactPhone')]",
+	addressMailing: { address1: "[parameters('address1')]", city: "[parameters('city')]", state: "[parameters('state')]", postalCode: "[parameters('postalCode')]", country: "US" },
+};
+export const DOMAIN_TEMPLATE = {
+	$schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	contentVersion: "1.0.0.0",
+	parameters: Object.fromEntries(["domainName", "business", "contactEmail", "contactPhone", "address1", "city", "state", "postalCode", "agreementKeys", "agreedAt", "agreedBy"].map((p) => [p, { type: "string" }])),
+	resources: [
+		{
+			type: "Microsoft.DomainRegistration/domains",
+			apiVersion: "2024-11-01",
+			name: "[parameters('domainName')]",
+			location: "global",
+			tags: { "office-business": "[parameters('business')]" },
+			properties: {
+				autoRenew: true,
+				privacy: true,
+				dnsType: "AzureDns",
+				consent: { agreementKeys: "[split(parameters('agreementKeys'), ',')]", agreedAt: "[parameters('agreedAt')]", agreedBy: "[parameters('agreedBy')]" },
+				contactAdmin: CONTACT,
+				contactBilling: CONTACT,
+				contactRegistrant: CONTACT,
+				contactTech: CONTACT,
+			},
+		},
+	],
+};
 
 // The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
 // at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. A night
@@ -385,9 +424,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// The paid order's day (L32): the GM reports the Stripe step once the app is up, and a test-mode customer pays on the
 	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an hour
 	// before day 2, and the GM's gm.launch_tests opens on it at the next minute, so the launch tests are on the log from
-	// before day 2; the ledger's record is judged an hour after day 2.
+	// before day 2; the ledger's record is judged an hour after day 2. The launch waits for the fulfillment area (L66):
+	// the second sale's delivery, which opens on the recorded sale before the posting (L69), and the GM's gm.launch_tests
+	// session after the posting that records it, so the launch is four hours after the posting.
 	const SALE_DAY = 1.75;
 	const POSTED_DAY = 2 + 1 / 24;
+	const LAUNCH_DAY = POSTED_DAY + 4 / 24;
 	const SALE = "pilot: a test-mode customer signs up and pays at the venture's hosted checkout on its own stripe connector, and Stripe's webhook stores the sale";
 	const releaseTasks = async (b: BusinessId) =>
 		(await w.q("select y.name, t.state, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where t.business = $1 and y.name in ('qa.release_check', 'developer.release', 'gm.release_approval') group by 1, 2 order by 1, 2", [b])).map((r) => `${String(r.name)} ${String(r.state)} with ${String(r.runs)} run(s)`);
@@ -546,6 +588,110 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...applied, ...done, ...approved, `app ${r!.app} serving ${r!.live}, tagged office-business ${b}`];
 	});
+	// The sending domain and the support mailbox (L61 D, L64). The domain step takes the app step's path: the Platform
+	// lead's `infra` item for an App Service domain, approved by the Controller; the GM's change plan on it, on the
+	// project's day once the day's bank export is in; two board seats, the routed spend approver, treasury's reservation
+	// and the GM's grant; then control's minute tick applies it through the executor's /infra/apply, whose deployment
+	// registers the domain at the fake Azure, and the connectors pass makes the step done. The mailbox's configure step
+	// writes the venture's m365-mail connector, and the operator registers the venture's app and writes its id, secret
+	// and mailbox into the vault (m365 bootstrap step 1), which mains/executor.ts acts out at the fake tenant. The GM then
+	// reports the SendGrid step with its sender on the new domain, which control writes as the venture's mail identity.
+	const site: { template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; mailbox?: string } = {};
+	const DOMAIN_ACCEPTED_AT = "2026-12-19T00:00:00Z";
+	step(1.5, "pilot: the Platform lead submits the venture domain's infra template to the company library, and the Controller approves it", async () => {
+		const at = w.now();
+		const sha256 = templateSha(DOMAIN_TEMPLATE);
+		const lead = w.roles.platform_lead!;
+		const item = await one(
+			shelf.submit({ role: lead, kind: "infra", slug: "venture-domain-app-service", business: null, version: "1.0.0", title: "A venture's sending domain, an App Service domain", description: "One venture's domain at Azure's registrar, billed yearly to the subscription, with privacy and auto-renew on, registered to the company at its virtual mailbox and tagged with its business.", owner_role: lead, license: "company-owned", files: [{ path: "template.json", sha256 }], variables: Object.keys(DOMAIN_TEMPLATE.parameters), provenance: { task: null, from: [] }, template: DOMAIN_TEMPLATE, at }),
+			"the Platform lead's domain item",
+		);
+		await one(shelf.approve({ role: w.roles.controller!, item: item.item, version: item.version, at }), "the Controller's approval of the domain item");
+		site.template = { item: item.item, version: item.version, sha256 };
+		return [...(await log("library.submitted", item.item, 1.5 * DAY, "the library recorded no submission")), ...(await log("library.approved", item.item, 1.5 * DAY, "the library recorded no approval"))];
+	});
+	step(PROJECT_DAY, "pilot: the GM starts the domain step with a change plan on the approved domain template, two board seats approve it, its spend is approved and reserved, and the GM delegates it", async () => {
+		const b = need(pilot, "pilot venture");
+		const g = need(gm, "GM");
+		const at = w.now();
+		const s = (await w.q("select s.plan, s.owner_role, (select x from jsonb_array_elements(p.body -> 'steps') x where x ->> 'id' = s.step) as def from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'domain' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no domain step in a launch plan of ${b}`);
+		const def = s.def as { monthly_cents: number; setup_cents: number; min_term_months: number };
+		const template = need(site.template ?? null, "the domain's infra template");
+		const expires_at = new Date(Date.parse(at) + 7 * DAY).toISOString() as Instant;
+		const variables = { domainName: PILOT_DOMAIN, business: b, contactEmail: "domains@agenticfirst.example", contactPhone: "+1.8015550100", address1: "100 Virtual Mailbox Way", city: "Salt Lake City", state: "UT", postalCode: "84101", agreementKeys: "DNRA", agreedAt: DOMAIN_ACCEPTED_AT, agreedBy: "203.0.113.10" };
+		const body = parsePlan({
+			entity: w.entity,
+			business: b,
+			provider: "azure",
+			region: "global",
+			resources: [{ id: String(await w.executor("domainResource", { domain: PILOT_DOMAIN })), change: "create", size: "domain", template: { ...template, variables } }],
+			cost: { terms: { period: "month", unit_cents: def.monthly_cents, min_term_months: def.min_term_months, fees_cents: def.setup_cents, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the launch plan's domain step (spec 18's example plan, a fixture price)", priced_on: "2026-11-29" },
+			lifetime: { removal_condition: "the venture winds down and its dispute window ends" },
+			data: ["business_internal"],
+			network: { public_endpoint: false, egress: [] },
+			rollback: "turn off auto-renew; the registration lapses at its term's end",
+			test: "the registrar lists the domain, tagged for its business",
+			incident: null,
+			expires_at,
+		});
+		if (!body.ok) throw new Error(`the domain step's change plan does not parse: ${body.errors.join("; ")}`);
+		const tranche = (await w.q("select id from ceiling where business = $1 and kind = 'tranche'", [b])).map((r) => String(r.id) as CeilingId);
+		const started = await one(plans.startChange({ plan: s.plan as ProvisioningPlanId, step: "domain", by: s.owner_role as RoleId, body: body.value, task: need(deploy.plan ?? null, "gm.launch_plan task"), category: "pilot", ceilings: tranche, at }), "the GM's domain step");
+		const change = started.change_plan;
+		site.change = change;
+		for (const seat of ["controller", "independent_reviewer"]) await one(changes.vote({ plan: change, by: w.roles[seat]!, ballot: { vote: "approve" }, at }), `the ${seat}'s vote`);
+		const title = started.approvers[0];
+		const approver = title === "gm" ? g : w.roles[title ?? ""];
+		if (!approver) throw new Error(`the domain step's spend routes to ${started.approvers.join(", ") || "nobody"}, and the night holds no such role`);
+		await delegated(approver, "spend", `the ${title}'s spend delegation`);
+		await one(changes.decideSpend({ plan: change, approver, outcome: { outcome: "approved", expires_at }, at }), `the ${title}'s spend approval`);
+		const reserved = await changes.reserve({ plan: change, at });
+		if (!reserved.ok) throw new Error(`treasury's reservation of the domain step was refused: ${reserved.reason}${"treasury" in reserved ? ` (${String(reserved.treasury)})` : ""}`);
+		const developer = String((await w.q("select role from worker where business = $1 and skill = 'developer'", [b]))[0]?.role ?? "") as RoleId;
+		await one(changes.delegate({ plan: change, by: g, worker: need(developer || null, "the venture's developer"), expires_at: new Date(Date.parse(at) + DAY).toISOString() as Instant, at }), "the GM's grant of the domain step");
+		return [`spend approved by the ${title}`, ...(await log("change.approved", change, PROJECT_DAY * DAY, "the board approved no domain step")), ...(await log("change.delegated", change, PROJECT_DAY * DAY, "the GM delegated no domain step"))];
+	});
+	step(APP_DAY, "pilot: control's minute tick applies the domain step through the executor's /infra/apply, the fake Azure registers the domain from its deployment, and the connectors pass makes the step done", async () => {
+		const b = need(pilot, "pilot venture");
+		const change = need(site.change ?? null, "the domain step's change plan");
+		const applied = await log("change.applied", change, PROJECT_DAY * DAY, "control's tick applied no domain step");
+		const plan = String((await w.q("select plan from provisioning_step where change_plan = $1", [change]))[0]?.plan ?? "");
+		const done = await log("provisioning.step_done", [`"plan": "${plan}"`, '"step": "domain"'], PROJECT_DAY * DAY, "the connectors pass made the domain step done");
+		const d = (await w.executor("domain", { domain: PILOT_DOMAIN })) as { domain: string; tags: Record<string, string>; autoRenew: boolean; privacy: boolean } | null;
+		const missing = !d ? [`no domain ${PILOT_DOMAIN} at the fake registrar`] : [...(d.tags["office-business"] === b ? [] : [`${PILOT_DOMAIN} is tagged ${JSON.stringify(d.tags)}, not for ${b}`]), ...(d.autoRenew && d.privacy ? [] : [`${PILOT_DOMAIN} has auto-renew ${d.autoRenew} and privacy ${d.privacy}`])];
+		if (missing.length) throw new Error(missing.join("; "));
+		return [...applied, ...done, `domain ${d!.domain} registered, tagged office-business ${b}, auto-renew and privacy on`];
+	});
+	step(APP_DAY, "pilot: the GM reports the launch plan's mailbox step, which writes the venture's m365-mail connector approved, and the operator puts the venture's app and mailbox in the vault", async () => {
+		const b = need(pilot, "pilot venture");
+		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'mailbox' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no mailbox step in a launch plan of ${b}`);
+		await one(plans.configured({ plan: s.plan as ProvisioningPlanId, step: "mailbox", by: s.owner_role as RoleId, at: w.now() }), "the GM's report of the mailbox step");
+		const done = await log("provisioning.step_done", [`"plan": "${String(s.plan)}"`, '"step": "mailbox"'], APP_DAY * DAY, "the GM's report made no mailbox step done");
+		const approved = await log("connector.transitioned", ['"provider": "m365-mail"', `"evidence": "${done[0]!.split(" ").pop()!}"`], APP_DAY * DAY, "the mailbox step's completion wrote no m365-mail connector");
+		const connector = String((await w.q("select id from connector where business = $1 and provider = 'm365-mail' and state = 'approved'", [b]))[0]?.id ?? "");
+		if (!connector) throw new Error(`no approved m365-mail connector of ${b}`);
+		site.mailbox = PILOT_MAILBOX;
+		await w.executor("mailboxApp", { connector, mailbox: PILOT_MAILBOX });
+		return [...done, ...approved, `the operator's app id, secret and mailbox ${PILOT_MAILBOX} for ${connector} in the vault`];
+	});
+	step(APP_DAY, "pilot: the GM reports the launch plan's SendGrid step with its sender on the new domain, which control writes as the venture's mail identity and which writes its sendgrid connector approved", async () => {
+		const b = need(pilot, "pilot venture");
+		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'sendgrid' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no SendGrid step in a launch plan of ${b}`);
+		await one(plans.configured({ plan: s.plan as ProvisioningPlanId, step: "sendgrid", by: s.owner_role as RoleId, at: w.now(), sender: { ...PILOT_SENDER } }), "the GM's report of the SendGrid step");
+		const done = await log("provisioning.step_done", [`"plan": "${String(s.plan)}"`, '"step": "sendgrid"'], APP_DAY * DAY, "the GM's report made no SendGrid step done");
+		const approved = await log("connector.transitioned", ['"provider": "sendgrid"', `"evidence": "${done[0]!.split(" ").pop()!}"`], APP_DAY * DAY, "the SendGrid step's completion wrote no sendgrid connector");
+		const sender = (await w.q("select sender_email from mail_identity where business = $1 order by set_at desc, id desc limit 1", [b]))[0]?.sender_email;
+		if (sender !== PILOT_SENDER.email) throw new Error(`the venture's mail identity is ${String(sender ?? "none")}, not ${PILOT_SENDER.email}`);
+		// The operator puts the connector's API key in the vault under its scope (L66), as for the Stripe step, so the
+		// executor can send the venture's delivery mail through it while the venture incubates.
+		const connector = String((await w.q("select id from connector where business = $1 and provider = 'sendgrid' and state = 'approved'", [b]))[0]?.id ?? "");
+		if (!connector) throw new Error(`no approved sendgrid connector of ${b}`);
+		await w.executor("sendgridAccount", { connector });
+		return [...done, ...approved, `mail_identity ${String(sender)}`, `the operator's API key for ${connector} in the vault`];
+	});
 	step(CHANGE_DAY, "pilot: a developer's change and its green CI on the venture's runner", async () => {
 		deploy.since = w.now();
 		const r = (await w.executor("change", { business: need(pilot, "pilot venture"), branch: "pilot-launch", title: "Pilot launch", files: { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }), "index.html": "<p>Pilot</p>" } })) as { commit: string; status: string };
@@ -687,7 +833,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 
 	// Pilot: the GM's launch, verified by the venture's director, on the day-1.75 paid order and the launch tests on file.
-	step(2, LAUNCH, async () => {
+	step(LAUNCH_DAY, LAUNCH, async () => {
 		const b = need(pilot, "pilot venture");
 		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
 		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
@@ -934,6 +1080,142 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const latest = (await w.q("select state from customer_contact where business = $1 and customer = $2 order by recorded_at desc, seq desc limit 1", [b, await changeFor()]))[0];
 		if (latest?.state !== "confirmed") throw new Error(`the POST left ${CONTACT_CHANGE.customer}'s latest contact ${String(latest?.state)}, not confirmed`);
 		return [...(await log("action.executed", String(q.id), 14.25 * DAY, "the executor recorded no executed confirmation")), `the link's POST answered ${posted.status}`];
+	});
+	// The pilot's refund and support launch tests (L64): the test customer who paid on day 1.75 writes to the venture's
+	// support mailbox for a refund. Graph notifies the executor's subscription on the mailbox, which control keeps for the
+	// venture's own m365-mail connector while it incubates, and control opens mail.inbound for the GM, whose session
+	// replies on the message's thread and requests the refund of the sale read_message lists (agents/scripts.ts). The
+	// owner accepts the answer, since mail.inbound's acceptance is a person's, which is the support area's evidence, and
+	// each request's routed approver decides it, so control's minute dispatch refunds the sale on the venture's own stripe
+	// connector, which is the refund area's evidence. All of it lands before reconcile.daily posts the sale, so the GM's
+	// gm.launch_tests session on that posting names every area the launch_tests view lists.
+	const REFUND_MAIL_DAY = SALE_DAY + 1 / 24;
+	const PILOT_ANSWER_DAY = SALE_DAY + 3 / 24;
+	const PILOT_REFUND_DAY = SALE_DAY + 4 / 24;
+	const pilotMail: { task?: string } = {};
+	step(REFUND_MAIL_DAY, "pilot: the test customer writes to the venture's support mailbox asking for a refund", async () => {
+		const b = need(pilot, "pilot venture");
+		const buyer = (await w.q("select address from customer_contact where business = $1 order by recorded_at, seq limit 1", [b]))[0]?.address;
+		if (!buyer) throw new Error(`no customer of ${b} is on file to write to its mailbox: ${after(SALE)}`);
+		const sent = String(await w.executor("mail", { to: PILOT_MAILBOX, from: String(buyer), subject: "Refund, please", body: "I bought the digest yesterday and it is not for me. Please refund my order." }));
+		if (sent.endsWith(" 0 notifications")) throw new Error(`Graph notified no subscription on the venture's mailbox (${sent}): control's mail.subscriptions keeps one on each mail connector the executor serves, the venture's approved m365-mail connector among them`);
+		return [`mail ${sent} at the fake Graph, in the venture's support mailbox`];
+	});
+	step(PILOT_ANSWER_DAY, "pilot: the owner accepts the GM's answer to the test customer's refund mail, and each request's routed approver decides it", async () => {
+		const b = need(pilot, "pilot venture");
+		const tasks = (await w.q(ANSWERED_SQL, [b])).map((t) => String(t.id));
+		if (!tasks.length) throw new Error(`no mail.inbound task of ${b} reported mail.handled for the owner to accept: the executor read nothing from the venture's mailbox, or the GM's answer never ran`);
+		const decided: string[] = [];
+		for (const task of tasks) {
+			const a = await night.acceptByPerson({ task, by: w.roles.owner!, accepted: true, reason: null });
+			if (!a.ok) throw new Error(`the owner's acceptance of ${task} was refused: ${JSON.stringify(a)}`);
+			decided.push(...(await decidePending(task, b, PILOT_ANSWER_DAY)));
+		}
+		pilotMail.task = tasks[0]!;
+		const judged = (await Promise.all(tasks.map((t) => log("task.judged", t, PILOT_ANSWER_DAY * DAY, "the owner's acceptance recorded nothing")))).flat();
+		const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, PILOT_ANSWER_DAY * DAY, "the approval recorded nothing")))).flat();
+		return [...judged, ...approved];
+	});
+	const PILOT_REFUND = "pilot: control's minute dispatch refunds the test sale on the venture's own stripe connector, so the refund and support areas have evidence before the sale posts";
+	step(PILOT_REFUND_DAY, PILOT_REFUND, async () => {
+		const b = need(pilot, "pilot venture");
+		const charge = need(deploy.sale ?? null, "the test-mode sale");
+		const task = need(pilotMail.task ?? null, "the owner's acceptance of the GM's answer");
+		const refund = await w.q(`${EVIDENCE.refund("$1", "$2")} and q.action ->> 'charge' = $3`, [w.entity, b, charge]);
+		if (!refund.length) throw new Error(`no executed refund of ${charge} for ${b}: the approved refund request was not dispatched`);
+		const support = await w.q(`${EVIDENCE.support("$1", "$2")} and t.id = $3`, [w.entity, b, task]);
+		if (!support.length) throw new Error(`no accepted task.judged of ${task} for ${b}`);
+		// L69: Stripe's charge.refunded webhook for the venture's own refund, which the executor stores at its connector.
+		const hook = await w.q("select id from processor_event where business = $1 and type = 'charge.refunded' and charge = $2", [b, charge]);
+		if (!hook.length) throw new Error(`the venture's connector stored no charge.refunded of ${charge}: the fake Stripe sent no refund webhook`);
+		return [...refund.map((r) => `action.executed ${String(r.id)} refunds ${charge}`), ...hook.map((r) => `processor_event ${String(r.id)} charge.refunded`), ...support.map((r) => `task.judged ${String(r.id)} accepts ${task}`)];
+	});
+	// The GM's gm.launch_tests session on the posted sale names the refund and support areas with the checkout (L64). The
+	// fulfillment area comes from the venture.fulfill_order delivery below (L66).
+	step(POSTED_DAY + P1_FOLLOW_UP_DAYS, "pilot: the GM's gm.launch_tests session records the refund and support areas", async () => {
+		const b = need(pilot, "pilot venture");
+		need(deploy.posted ?? null, "the sale's posting");
+		const out: string[] = [];
+		const tasks = (await w.q("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1 order by t.id", [b])).map((t) => String(t.id));
+		for (const area of ["refund", "support"]) out.push(...(await log("launch.tested", `"area": "${area}"`, SALE_DAY * DAY, `the GM's gm.launch_tests sessions (${tasks.join(", ") || "none opened"}) recorded no ${area} test; the refund's row: ${after(PILOT_REFUND)}`)));
+		return out;
+	});
+
+	// Fulfillment (lead decision L66): control opens the GM's venture.fulfill_order once for each recorded, unrefunded
+	// sale of a digital offer, as soon as the executor records its verified charge.succeeded and before the reconcile
+	// posts it (L69), and the GM's session requests the transactional mail.send to the sale's customer naming the order.
+	// So the first test sale's task opened when it was paid, before its refund, and the test customer buys again after the
+	// refund. The routed approver decides each delivery, control's minute dispatch sends it through the venture's own
+	// sendgrid connector, which serves it while the venture incubates, and the GM's gm.launch_tests session after the
+	// posting records it as the fulfillment area against the first sale, the checkout on file. Each stage is its own step,
+	// so the driver stops between them and each control tick and runner round lands before the next stage reads it.
+	const REBUY_DAY = PILOT_REFUND_DAY + 1 / 24;
+	const FULFILL_DAY = REBUY_DAY + 1 / 24;
+	const DELIVERED_DAY = FULFILL_DAY + 1 / 24;
+	const FULFILLED_DAY = Math.max(DELIVERED_DAY, POSTED_DAY) + 1 / 24;
+	const REBUY = "pilot: the refunded test customer buys the venture's digital offer again, at its hosted checkout";
+	const FULFILL = "pilot: control opens venture.fulfill_order on the second sale before the reconcile posts it, the GM's session requests the delivery mail to the sale's customer naming its order, and the routed approver decides it";
+	const DELIVERED = "pilot: control's minute dispatch sends the delivery through the venture's sendgrid connector, the fulfillment area's evidence";
+	const fulfil: { order?: string; customer?: string; task?: string; request?: string } = {};
+	step(REBUY_DAY, REBUY, async () => {
+		const b = need(pilot, "pilot venture");
+		const connector = need(deploy.stripe ?? null, "the venture's stripe connector");
+		const first = (await w.q("select customer, offer from processor_event where connector = $1 and charge = $2 and type = 'charge.succeeded'", [connector, need(deploy.sale ?? null, "the test-mode sale")]))[0];
+		if (!first?.customer) throw new Error(`the test sale names no customer: ${after(SALE)}`);
+		const offer = (await w.q("select digest, name, price_cents, kind from offer where business = $1 and digest = $2", [b, first.offer]))[0];
+		if (offer?.kind !== "digital") throw new Error(`the test sale's offer ${String(first.offer)} is ${String(offer?.kind ?? "not registered")}, not digital`);
+		// The customer posts the checkout form again with the address on file, and control's gated checkout (L61 B) mints
+		// the order and names the customer it recorded for that address.
+		const email = (await w.q("select address from customer_contact where business = $1 and customer = $2 and state = 'confirmed' order by recorded_at desc, seq desc limit 1", [b, first.customer]))[0]?.address;
+		if (typeof email !== "string") throw new Error(`the test customer ${String(first.customer)} has no confirmed address on file to buy again with`);
+		const charge = String(await w.executor("pay", { business: b, email, amount_cents: Number(offer.price_cents) }));
+		const sale = (await w.q("select id, order_ref, customer, offer from processor_event where connector = $1 and business = $2 and type = 'charge.succeeded' and charge = $3", [connector, b, charge]))[0];
+		if (!sale?.order_ref) throw new Error(`the executor stored no charge.succeeded of ${charge} with an order at ${connector}`);
+		if (sale.customer !== first.customer || sale.offer !== offer.digest) throw new Error(`the second sale names customer ${String(sale.customer)} and offer ${String(sale.offer)}, not ${String(first.customer)} and ${String(offer.digest)}`);
+		const order = String(sale.order_ref);
+		[fulfil.order, fulfil.customer] = [order, String(first.customer)];
+		return [`POST /checkout/${b} opened checkout/${order} at ${connector}`, `charge ${charge} stored as processor_event ${String(sale.id)}`];
+	});
+	step(FULFILL_DAY, FULFILL, async () => {
+		const b = need(pilot, "pilot venture");
+		const order = need(fulfil.order ?? null, `the second order: ${after(REBUY)}`);
+		const tasks = await w.q("select t.id, t.input ->> 'order' as ord, t.input ->> 'customer' as customer, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where y.name = 'venture.fulfill_order' and t.business = $1 group by t.id order by t.id", [b]);
+		const task = tasks.find((t) => t.ord === order);
+		if (!task) throw new Error(`control opened no venture.fulfill_order for ${order} of ${b} (${tasks.length} other(s)), ${after(REBUY)}`);
+		// The first sale's task opened when it was paid, before its refund; no other sale is the pilot's.
+		if (tasks.length > 2) throw new Error(`control opened ${tasks.length} venture.fulfill_order tasks for ${b}, ${tasks.map((t) => String(t.ord)).join(", ")}: one per sale is due`);
+		// L69: the task opens on the recorded sale, before the reconcile posts it.
+		const early = await w.q(
+			`select (select min(t.at) from event t where t.entity = $1 and t.type = 'task.created' and t.payload ->> 'task' = $2)
+			< coalesce((select min(e.at) from event e join processor_event p on e.payload ->> 'processor_event' = p.connector || '/' || p.id where e.entity = $1 and e.type = 'journal.posted' and p.order_ref = $3), 'infinity') as early`,
+			[w.entity, task.id, order],
+		);
+		if (early[0]?.early !== true) throw new Error(`venture.fulfill_order ${String(task.id)} opened only after the reconcile posted ${order}: the opener waits for journal.posted`);
+		if (task.customer !== fulfil.customer) throw new Error(`the fulfillment task names customer ${String(task.customer)}, not the sale's ${String(fulfil.customer)}`);
+		fulfil.task = String(task.id);
+		const asked = await w.q("select q.id, q.state, q.action -> 'to' as to from action_request q where q.task = $1 and q.action ->> 'kind' = 'mail.send'", [task.id]);
+		if (!asked.length) {
+			const sender = (await w.q("select string_agg(state, ', ') as s from connector where business = $1 and provider = 'sendgrid'", [b]))[0]?.s;
+			throw new Error(`the GM's session on ${String(task.id)} (${String(task.runs)} run(s)) holds no mail.send request; the venture's sendgrid connector is ${String(sender ?? "missing")}, and control's request check for a new message (authority.ts resolveMail) takes only a live one, so it answers no_sender while the venture incubates`);
+		}
+		if (JSON.stringify(asked[0]!.to) !== JSON.stringify({ customer: fulfil.customer })) throw new Error(`the delivery is addressed ${JSON.stringify(asked[0]!.to)}, not the sale's customer by id`);
+		const decided: string[] = [];
+		for (const t of tasks) decided.push(...(await decidePending(String(t.id), b, FULFILL_DAY)));
+		fulfil.request = String(asked[0]!.id);
+		const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, FULFILL_DAY * DAY, "the approval recorded nothing")))).flat();
+		return [`venture.fulfill_order ${String(task.id)} for ${order} with ${String(task.runs)} run(s)`, `mail.send ${fulfil.request} to customer ${String(fulfil.customer)}`, ...approved];
+	});
+	step(DELIVERED_DAY, DELIVERED, async () => {
+		const b = need(pilot, "pilot venture");
+		const request = need(fulfil.request ?? null, `the delivery request: ${after(FULFILL)}`);
+		const sent = await w.q(`${EVIDENCE.fulfillment("$1", "$2")} and q.id = $3`, [w.entity, b, request]);
+		if (!sent.length) throw new Error(`no executed mail.send ${request} for ${b}: the approved delivery was not dispatched`);
+		return sent.map((r) => `action.executed ${String(r.id)} sends ${request}`);
+	});
+	step(FULFILLED_DAY, "pilot: control opens gm.launch_tests on the delivery, and the GM's session records the fulfillment area", async () => {
+		const b = need(pilot, "pilot venture");
+		need(fulfil.request ?? null, `the delivery: ${after(DELIVERED)}`);
+		return log("launch.tested", '"area": "fulfillment"', SALE_DAY * DAY, `the GM's gm.launch_tests sessions recorded no fulfillment test; the delivery's row: ${after(DELIVERED)}`);
 	});
 
 	// Wind-down (lead decision L21): the venture's GM requests venture.wind_down from a task of its venture, the

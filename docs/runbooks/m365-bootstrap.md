@@ -48,6 +48,8 @@ Do not use an exclusive scope to fence the owner or recovery mailbox: exclusive 
 
 Write down the time of the last command. That is the last scope change.
 
+Then make a client secret for the business's app in the Entra admin center, and write three entries into the vault under the scope of the business's `m365-mail` connector: the app's application id as `m365-mail/client-id`, the secret as `m365-mail/client-secret`, and the shared mailbox's address as `m365-mail/mailbox`. This is the operator's step, since it handles a credential; builders never hold one. The executor serves the connector only once all three are there, and refuses it alone until then ([security](../spec/07-security.md#microsoft-365-isolation)). From then on the weekly isolation test covers the business's app, and a failed check holds its connector, also while the venture is still incubating.
+
 ## 2. Exchange's own test
 
 Run right away; it bypasses the permission cache. This step only exports what the cmdlets return, as one file, and decides nothing: every role assignment, every service principal Exchange RBAC for Applications knows, every management scope, the recipients `theoffice-<biz>` selects, and each service principal's `Test-ServicePrincipalAuthorization` result against each of the four mailboxes, or the cmdlet's error message in its place. Exchange's grants add to Entra's and the Graph scan in step 3 cannot see them, so this is how the isolation test finds another app given `Application Mail.Read` with no scope, or with a scope that holds A's mailbox. The owner and recovery mailboxes are outside the tenant, so the cmdlet fails for them.

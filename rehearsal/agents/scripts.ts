@@ -44,17 +44,30 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	},
 	// The GM's approval of a release that waits on it (gm.release_approval): approved within the venture (spec 16).
 	"gm.release_approval": (r, s) => [{ tool: "decide", input: { request: taskInput(r.prompt).request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } }],
-	// The GM's launch tests (gm.launch_tests, L24), as its playbook says: it reads its venture's launch_tests view, records
-	// the checkout test's sale the view pairs the other areas with, and reports the area control answers on file by its
-	// name, as the output's schema takes it (control answers each with its event). The night acts out no refund,
-	// fulfillment or support at the pilot yet, so the record names the checkout alone.
+	// The GM's launch tests (gm.launch_tests, L24, L64), as its playbook says: it reads its venture's launch_tests view,
+	// records the checkout test's sale the view pairs the other areas with and the newest candidate of each other area
+	// the view lists (an area with none is left out of the record), and reports every area control answers on file by
+	// its name, as the output's schema takes it (control answers each with its event). The report is the one for the
+	// number of areas on file, since a script cannot map control's answer.
 	"gm.launch_tests": () => {
 		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
 		const [view, record] = [0, 1];
+		const areas = ["refund", "fulfillment", "support"] as const;
+		const report = (n: number): Step => ({
+			tool: "report",
+			input: {
+				kind: "launch_tests.recorded",
+				body: {
+					tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),
+					summary: `${n} of 4 areas are on file, each by the event the launch_tests view listed for it. Each area not on file has no event on the log yet that its check accepts against the checkout test's sale.`,
+				},
+			},
+			when: { ...answer(record, "tested", "length"), includes: String(n) },
+		});
 		return [
 			{ tool: "query", input: { view: "launch_tests" } },
-			{ tool: "submit", input: { record: { kind: "launch.tests", checkout: answer(view, "sale") } } },
-			{ tool: "report", input: { kind: "launch_tests.recorded", body: { tested: [answer(record, "tested", 0, "area")], summary: "The checkout test's sale is on file. Refund, fulfillment and support have no event on the log for this venture yet." } } },
+			{ tool: "submit", input: { record: { kind: "launch.tests", checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)])) } } },
+			...[1, 2, 3, 4].map(report),
 		];
 	},
 	// The GM's answer to a customer's mail (mail.inbound, L34), as its playbook says: it reads its task for the business
@@ -134,6 +147,19 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "query", input: { view: "task" } },
 			...customers.map(notice),
 			{ tool: "report", input: { kind: "wind_down.notified", body: { requests, summary: "One notice to each listed customer: sales stop, the service ends in 30 days, and support and refunds go on until then." } } },
+		];
+	},
+	// The GM's delivery of a paid digital order (venture.fulfill_order, L66), as its playbook says: one transactional
+	// mail.send to the customer its input names, by id so the executor binds the customer's contact row (L47), naming the
+	// order, then the report of its request id. The draft holds no address.
+	"venture.fulfill_order": (r, s) => {
+		const i = taskInput(r.prompt) as { business?: string; customer?: string; order?: string };
+		const body = `Your order ${String(i.order)}\n\nThank you for your purchase. Your copy of this week's digest is below, and each new issue reaches this address. Reply to this message for support, or for a refund under our published terms.`;
+		const draft = { kind: "mail.send", entity: s.entity, business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "request_action", input: { draft, body } },
+			{ tool: "report", input: { kind: "order.fulfilled", body: { request: { $answer: 1, path: ["result", "request"] }, summary: `Order ${String(i.order)} is delivered by mail to its customer: the digest and how to reach support or ask for a refund.` } } },
 		];
 	},
 	// The Research lead's weekly review: it reads its task and reports the week's ranking of the ideas its briefing names.

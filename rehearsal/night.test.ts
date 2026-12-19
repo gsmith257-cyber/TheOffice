@@ -9,7 +9,10 @@ import { test } from "node:test";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { offsetClock, parkedSleep } from "./clock.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
-import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
+import { FakeStripe } from "../packages/connectors/processor/fake.ts";
+import { verify } from "../packages/connectors/processor/webhook.ts";
+import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, refundWebhooks, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
+import { pollRounds } from "./rounds.ts";
 import { advance, type Driver } from "./run.ts";
 
 const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
@@ -192,6 +195,32 @@ test("work parked on a virtual sleep lets the clock jump to that sleep, and work
 	assert.deepEqual(log, ["busy cycle done", "jump to +120m"]);
 });
 
+test("L66: a session the virtual clock starts at a cycle's planned time finishes before the driver jumps past it", async () => {
+	// The driver and the runner main hold their own clocks on one offset file, as the night's processes do.
+	const file = join(mkdtempSync(join(tmpdir(), "night-")), "offset");
+	const clock = offsetClock(file);
+	const start = clock.nowMs();
+	const planned = start + 30 * 60_000;
+	const runnerClock = offsetClock(file);
+	// A round at or after the cycle's planned time finds the task the cycle opened and runs its session, whose CLI takes
+	// a second of wall time with Postgres idle, as a scripted session's child does between its tool calls.
+	const ended: number[] = [];
+	const round = async () => {
+		if (runnerClock.nowMs() < planned || ended.length) return;
+		await new Promise((r) => setTimeout(r, 1000));
+		ended.push(runnerClock.nowMs());
+	};
+	const rounds = pollRounds(runnerClock, round, 60_000, () => {});
+	const d: Driver = { clock, procs: [], cron: [], maxJump: HOUR, quietMs: 20_000, stops: [planned], idle: idleOf({ settled: async (main) => (main === "runner" ? rounds.settled() : undefined), idle: async () => true }) };
+	try {
+		await advance(d, planned + 3 * HOUR, new Map());
+	} finally {
+		rounds.cancel();
+	}
+	assert.equal(ended.length, 1, "the session ran once");
+	assert.ok(ended[0]! - planned < 60_000, `the session ended ${Math.round((ended[0]! - planned) / 60_000)} virtual minutes after its planned time, so the driver jumped while it ran`);
+});
+
 test("after a restore the mains start only once the reconciliation that follows it passed", async () => {
 	const record: RestoreRecord = { target: "2027-01-13T00:30:01.000Z", anchored: { general: 2 }, lost: [], after: [], job: [{ type: "audit.restored" }], frozen: false };
 	const order: string[] = [];
@@ -210,4 +239,21 @@ test("after a restore the mains start only once the reconciliation that follows 
 	const frozen = await restoreInOrder({ ...steps([]), recover: async () => (order.push("recover"), { ...record, frozen: true }) });
 	assert.deepEqual(order.splice(0), ["stop", "recover"], "a restore that left writes frozen reconciles nothing and starts nothing");
 	assert.match(restartFailures(frozen).join(), /could not run under the freeze/);
+});
+
+test("L69: a refund made at a venture's fake Stripe account sends its connector Stripe's signed charge.refunded once, before the call's answer, and a replay or a lookup sends none", async () => {
+	const now = Date.parse("2026-12-19T12:00:00Z");
+	const account = new FakeStripe("whsec_night_fixture", () => now);
+	const { charge } = account.pay(2900, "US", "ord-a");
+	const sent: { header: string; body: string }[] = [];
+	const host = refundWebhooks(account, async (d) => void sent.push(d));
+	const refund = { method: "POST", host: "api.stripe.com", path: "/v1/refunds", query: {}, body: { charge, amount: 2900 }, key: "refund-a", credential: "rk_test_a" } as const;
+	const answer = (await host.send(refund)) as { id: string; charge: string };
+	assert.equal(answer.charge, charge);
+	assert.equal(sent.length, 1, "the webhook went out before the answer returned");
+	const v = verify("whsec_night_fixture", sent[0]!.header, sent[0]!.body, now / 1000, "development");
+	assert.ok(v.ok && v.event.type === "charge.refunded" && "charge" in v.event && v.event.charge === charge, JSON.stringify(v));
+	await host.send(refund);
+	await host.send({ ...refund, method: "GET", path: `/v1/refunds/${answer.id}`, body: null, key: null });
+	assert.equal(sent.length, 1, "a replayed refund call and a lookup send nothing");
 });

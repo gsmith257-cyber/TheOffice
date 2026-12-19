@@ -69,7 +69,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["notify: the body is never cut", "notify.ts", "if (out.length + l.length + 1 > MAX_REPORT)", "if (false)", "notify.test.ts"],
 	["notify: an API error reads as no issue", "notify.ts", "if (!Array.isArray(v) || !v.every(", "if (false && !v.every(", "notify.test.ts"],
 	["night: a step judged by a main's log", "night.ts", "if (rows.length) return rows.map", "if (rows.length || ctx.said(x.ref) > 0) return rows.map", "night.test.ts"],
-	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait o.settled();\n", "", "night.test.ts"],
+	["night: a jump while a cycle is in flight", "night.ts", "\t\tawait Promise.all(SETTLING.map((main) => o.settled(main)));\n", "", "night.test.ts"],
 	["night: the mains start before the post-restore reconciliation passes", "night.ts", "\tconst reconciled = record.frozen", "\tawait s.startMains();\n\tconst reconciled = record.frozen", "night.test.ts"],
 	// Batch 7 (L36): a run a hold refuses completes refused, so a run missed under a hold is a defect.
 	["night: a run missed under a hold is excused", "night.ts", 'for (const r of rows.filter((x) => x.type === "cycle.missed")) {', 'for (const r of rows.filter((x) => x.type === "cycle.missed" && !x.held)) {', "night.test.ts"],
@@ -82,9 +82,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: no daily evaluation runs between the S1 and the turnaround", "venture.ts", 'step(10.5, "operational miss', 'step(11.5, "operational miss', "venture.test.ts"],
 	["venture: the launch's refusal names every area untested", "venture.ts", "const untested = LAUNCH_AREAS.filter((a) => !tested.includes(a));", "const untested = LAUNCH_AREAS;", "venture.test.ts"],
 	["venture: the launch passes over a refusal it does not name", "venture.ts", 'if (reason !== "launch_untested") throw new Error(`the launch was refused ${reason}`);', 'if (reason !== "launch_untested") throw new Error(LAUNCH_TESTS);', "venture.test.ts"],
-	["agents: the GM's launch tests record names no checkout", "agents/scripts.ts", 'record: { kind: "launch.tests", checkout: answer(view, "sale") }', 'record: { kind: "launch.tests" }', "venture.test.ts"],
-	["agents: the GM's launch tests report what it did not record", "agents/scripts.ts", 'tested: [answer(record, "tested", 0, "area")]', 'tested: ["checkout", "refund", "fulfillment", "support"]', "venture.test.ts"],
-	["agents: the GM's launch tests report control's answer as it came", "agents/scripts.ts", 'tested: [answer(record, "tested", 0, "area")]', 'tested: answer(record, "tested")', "venture.test.ts"],
+	["agents: the GM's launch tests record names no checkout", "agents/scripts.ts", 'record: { kind: "launch.tests", checkout: answer(view, "sale"), ...', 'record: { kind: "launch.tests", ...', "venture.test.ts"],
+	["agents: the GM's launch tests report what it did not record", "agents/scripts.ts", 'tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),', 'tested: ["checkout", "refund", "fulfillment", "support"],', "venture.test.ts"],
+	["agents: the GM's launch tests report control's answer as it came", "agents/scripts.ts", 'tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),', 'tested: answer(record, "tested"),', "venture.test.ts"],
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
 	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
 	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])", "JSON.stringify(script(x as Request, { now, entity }))", "venture.test.ts"],
@@ -131,6 +131,25 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["L63: the GM's hand-off names a fixed order, not the message's", "agents/scripts.ts", 'contact_change: { order: { ...answer(message, "message", "body"), match: ORDER } }', 'contact_change: { order: "ord-cus-a-4" }', "venture.test.ts"],
 	// L65: Compliance's confirmation is a mail.send with no body, so control names the pending contact's confirmation.
 	["L65: Compliance's confirmation carries a drafted body", "agents/scripts.ts", '{ tool: "request_action", input: { draft } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', '{ tool: "request_action", input: { draft, body: "Your address changed." } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', "venture.test.ts"],
+	// Batch 7 (L64): the pilot's plan buys its sending domain by change plan, its SendGrid step waits for it, and its
+	// support mailbox's connector comes from a configure step.
+	["launch: the SendGrid step waits for no domain", "agents/launch.ts", 'const needs = p === NEW_MESSAGE_PROVIDER ? ["domain"] : [];', "const needs: string[] = [];", "venture.test.ts"],
+	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'on_no_decision: "renew", after_dispute_window: true', 'on_no_decision: "cancel", after_dispute_window: true', "venture.test.ts"],
+	["launch: the mailbox's connector rides on an owner exception", "agents/launch.ts", '{ id: "mailbox", kind: "configure",', '{ id: "mailbox", kind: "owner_exception",', "venture.test.ts"],
+	["venture: the domain template turns privacy off", "venture.ts", "privacy: true,", "privacy: false,", "venture.test.ts"],
+	// Batch 7 (L64): the GM's launch tests session names each area's newest candidate and reports every area on file.
+	["agents: the GM's launch tests record names the checkout alone", "agents/scripts.ts", 'checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)]))', 'checkout: answer(view, "sale")', "venture.test.ts"],
+	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
+	// Batch 7 (L66): the driver waits for the runner's rounds, and a round the clock started is in flight until it ends.
+	["driver: the runner's sessions do not hold the clock", "night.ts", 'export const SETTLING = ["control", "runner"] as const;', 'export const SETTLING = ["control"] as const;', "night.test.ts"],
+	["rounds: settled waits for no round", "rounds.ts", "inFlight = round().catch(", "void round().catch(", "night.test.ts"],
+	["rounds: every tick a jump fires starts a round", "rounds.ts", "if (t - last < pollMs) return;", "if (false) return;", "night.test.ts"],
+	// L66: the GM's delivery session mails the sale's customer by id, transactional on the order.
+	["scripts: the delivery is a campaign", "agents/scripts.ts", 'to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }', 'to: { customer: i.customer }, data: ["business_internal"], purpose: "campaign"', "venture.test.ts"],
+	["scripts: the delivery goes to the order's lead", "agents/scripts.ts", 'business: i.business, to: { customer: i.customer }, data', 'business: i.business, to: { lead: i.customer }, data', "venture.test.ts"],
+	// L69: a refund at a venture's fake Stripe account sends its connector Stripe's charge.refunded, once.
+	["fake Stripe: a venture's refund sends no charge.refunded", "night.ts", "\t\t\t\tawait deliver(account.refundedDelivery(answer.charge));\n", "", "night.test.ts"],
+	["fake Stripe: a replayed refund call sends charge.refunded again", "night.ts", "&& !sent.has(answer.id)) {", ") {", "night.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

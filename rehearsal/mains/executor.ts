@@ -10,14 +10,14 @@
 // dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
 // stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
 // app's live revision.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
 import type { BusinessId, ConnectorId, CustomerId, LegalEntityId } from "../../packages/core/ids.ts";
 import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
-import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
+import { FakeGraph, GraphError } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
 import { approvedBody, mailIdentity } from "../../packages/connectors/m365-mail/store.ts";
@@ -27,6 +27,7 @@ import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
 import { MANIFEST as SENDGRID, sendgrid } from "../../packages/connectors/sendgrid/sendgrid.ts";
 import type { Adapter, Request, Transport } from "../../packages/executor/connector.ts";
+import { refundWebhooks } from "../night.ts";
 import { ciImage, FakeContainerApps } from "../../packages/executor/deploy/fake.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
@@ -42,9 +43,7 @@ const e = process.env;
 const c = offsetClock(need("OFFICE_CLOCK_FILE"));
 const clock = { ...executorClock(c), every: c.every };
 const requests = need("REHEARSAL_REQUESTS");
-const mailbox = e.M365_MAILBOX ?? "";
 // The fakes' own tokens. Each is a fake's, not a provider's, and none leaves this process.
-const GRAPH_TOKEN = "graph-token-rehearsal";
 const SCAN_TOKEN = "graph-scan-token-rehearsal";
 // The fake Stripe signs its webhooks with the endpoint secret the vault holds for the connector, as Stripe signs with
 // the secret the operator copied into the vault, and sends each to the executor's public host (STRIPE_PATH).
@@ -55,9 +54,16 @@ const stripe = new FakeStripe(HOOKS?.secret ?? "webhook-secret-rehearsal", c.now
 // with its own restricted key and webhook secret, since the processor's code reads one account per connector: receive.ts
 // stores each delivery under its connector's business, and the backfill and the effects read the whole account. Its
 // calls reach it by their key. After a restart the accounts come back from the vault, without their charges.
-const accounts = new Map<string, FakeStripe>();
+// Each account answers through refundWebhooks, which sends Stripe's charge.refunded to the connector's endpoint for a
+// refund made there (L69), once the executor's public host is up.
+const accounts = new Map<string, Transport>();
+let deliverRefund = async (connector: string, _d: { header: string; body: string }): Promise<unknown> => {
+	throw new Error(`the executor's host is not up for ${connector}'s charge.refunded`);
+};
 const ventureStripe = new Map<string, FakeStripe>();
-const openAccount = (connector: string, key: string, account: FakeStripe) => (accounts.set(key, account), ventureStripe.set(connector, account), account);
+// The fake account behind each key, so a checkout session records the account its customer pays at.
+const accountOf = new Map<string, FakeStripe>();
+const openAccount = (connector: string, key: string, account: FakeStripe) => (accounts.set(key, refundWebhooks(account, (d) => deliverRefund(connector, d))), accountOf.set(key, account), ventureStripe.set(connector, account), account);
 for (const k of VAULTED.filter((x) => x.ref === "stripe-restricted-key" && x.connector !== HOOKS?.connector)) {
 	const hook = VAULTED.find((x) => x.connector === k.connector && x.ref === "stripe-webhook-secret");
 	if (hook) openAccount(k.connector, k.secret, new FakeStripe(hook.secret, c.nowMs));
@@ -67,8 +73,8 @@ for (const k of VAULTED.filter((x) => x.ref === "stripe-restricted-key" && x.con
 const sessions = new Map<string, { account: FakeStripe; amount: number; metadata: Record<string, string> }>();
 const stripeHost: Transport = {
 	send: async (r: Request) => {
-		const account = accounts.get(r.credential) ?? stripe;
-		const answer = await account.send(r);
+		const answer = await (accounts.get(r.credential) ?? stripe).send(r);
+		const account = accountOf.get(r.credential) ?? stripe;
 		if (r.method === "POST" && r.path === "/v1/checkout/sessions") {
 			const b = r.body as { metadata?: Record<string, string>; line_items?: { price_data?: { unit_amount?: number } }[] };
 			sessions.set(String((answer as { url?: unknown }).url), { account, amount: Number(b.line_items?.[0]?.price_data?.unit_amount), metadata: b.metadata ?? {} });
@@ -76,12 +82,34 @@ const stripeHost: Transport = {
 		return answer;
 	},
 };
-const graph = new FakeGraph(new Map([[GRAPH_TOKEN, [mailbox]]]), c.nowMs);
-// Entra mints one token per app: the business app's reads only its mailbox, and the isolation test's scan app reads
-// the tenant's directory.
-const entra: Transport = { send: async (r: Request) => ({ token_type: "Bearer", expires_in: 3599, access_token: r.body?.client_id === e.M365_SCAN_CLIENT_ID ? SCAN_TOKEN : GRAPH_TOKEN }) };
-// Graph: mail goes to FakeGraph. The weekly isolation test (G-27) reads one page of the business's inbox with the
-// business app's token, which lists nothing here, and FakeGraph denies that token every other mailbox. The directory
+// The fake tenant (L61 D). Each business has its own Entra app and shared mailbox, which the operator registers and
+// writes into the vault under the business's m365-mail connector: its client id, client secret and mailbox. Entra mints
+// a token only for an app's own id and secret, and FakeGraph serves each app's token its own mailbox alone, as the
+// app's Exchange RBAC scope does. A venture's app the operator registers in the night (`mailboxApp` below) joins it, and
+// after a restart every app comes back from the vault.
+const tenantApps = new Map<string, { secret: string; mailbox: string }>();
+const scopes = new Map<string, string[]>();
+const tokenOf = (clientId: string) => `graph-token-${clientId}`;
+const registerApp = (clientId: string, secret: string, mailbox: string) => (tenantApps.set(clientId, { secret, mailbox }), scopes.set(tokenOf(clientId), [mailbox]));
+for (const id of VAULTED.filter((x) => x.ref === "m365-mail/client-id")) {
+	const of = (ref: string) => VAULTED.find((x) => x.connector === id.connector && x.ref === ref)?.secret;
+	const [secret, box] = [of("m365-mail/client-secret"), of("m365-mail/mailbox")];
+	if (secret && box) registerApp(id.secret, secret, box);
+}
+const SCAN_SECRET = VAULTED.find((x) => x.connector === PROCESS_SCOPE && x.ref === "m365/scan-client-secret")?.secret;
+const graph = new FakeGraph(scopes, c.nowMs);
+// Entra mints one token per app, for its own client id and secret: a business app's reads only its mailbox, and the
+// isolation test's scan app reads the tenant's directory. Any other id or secret is refused, as invalid_client.
+const entra: Transport = {
+	send: async (r: Request) => {
+		const [id, secret] = [String(r.body?.client_id ?? ""), String(r.body?.client_secret ?? "")];
+		const own = id === e.M365_SCAN_CLIENT_ID ? SCAN_SECRET : tenantApps.get(id)?.secret;
+		if (own === undefined || secret !== own) throw new GraphError(401, "invalid_client");
+		return { token_type: "Bearer", expires_in: 3599, access_token: id === e.M365_SCAN_CLIENT_ID ? SCAN_TOKEN : tokenOf(id) };
+	},
+};
+// Graph: mail goes to FakeGraph. The weekly isolation test (G-27) reads one page of each business's inbox with that
+// business's app's token, which lists nothing here, and FakeGraph denies that token every other mailbox. The directory
 // the scan reads is a tenant set up by the runbook: Graph's own service principal, with no application permission
 // assigned on it, and no role-assignable group or Entra role, so every other read of it lists nothing.
 const MAIL_PATHS = /^\/v1\.0\/(users|subscriptions)(\/|$)/;
@@ -90,7 +118,7 @@ const directory = (r: Request): unknown => (r.path === "/v1.0/servicePrincipals"
 const graphHost: Transport = {
 	send: async (r: Request) => {
 		const box = INBOX_READ.exec(r.path)?.[1];
-		if (box !== undefined && r.credential === GRAPH_TOKEN && decodeURIComponent(box) === mailbox) return { value: [] };
+		if (box !== undefined && (scopes.get(r.credential) ?? []).includes(decodeURIComponent(box))) return { value: [] };
 		return MAIL_PATHS.test(r.path) ? graph.send(r) : directory(r);
 	},
 };
@@ -98,7 +126,24 @@ const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
 // apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).
-azure.onDeployed = (body) => void apps.deploy(body);
+// Azure's registrar (L64): a deployment's Microsoft.DomainRegistration/domains resource registers its domain, with the
+// tags, auto-renew and privacy the template gives, as an App Service domain purchase does.
+const domains = new Map<string, { tags: Record<string, string>; autoRenew: boolean; privacy: boolean }>();
+const register = (body: unknown): void => {
+	type Domain = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { autoRenew?: unknown; privacy?: unknown } };
+	const p = (body as { properties?: { template?: { resources?: Domain[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+	const value = (x: unknown): string => {
+		const m = typeof x === "string" ? /^\[parameters\('([^']+)'\)\]$/.exec(x) : null;
+		return String(m ? p.parameters?.[m[1]!]?.value : x);
+	};
+	for (const r of p.template?.resources ?? [])
+		if (r.type === "Microsoft.DomainRegistration/domains" && !domains.has(value(r.name)))
+			domains.set(value(r.name), { tags: Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)])), autoRenew: r.properties?.autoRenew === true, privacy: r.properties?.privacy === true });
+};
+azure.onDeployed = (body) => {
+	register(body);
+	void apps.deploy(body);
+};
 // GitLab keeps its data when the executor restarts, as at the day-10 restore drill (L40): this main saves the fake in
 // the night's work folder, beside the vault, when it stops, and the next start loads it.
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
@@ -131,10 +176,9 @@ const env: ExecutorEnv = {
 	// The fake GitLab's ventures group, where an executed gitlab.create_project makes each venture's project (A14).
 	GITLAB_VENTURES_GROUP: gl.group.id,
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
-	...(mailbox ? { M365_MAILBOX: mailbox } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
 	...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
-	...(e.M365_TENANT && e.M365_CLIENT_ID ? { M365_TENANT: e.M365_TENANT, M365_CLIENT_ID: e.M365_CLIENT_ID } : {}),
+	...(e.M365_TENANT ? { M365_TENANT: e.M365_TENANT } : {}),
 	...(e.M365_SCAN_CLIENT_ID ? { M365_SCAN_CLIENT_ID: e.M365_SCAN_CLIENT_ID } : {}),
 	...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
 	...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
@@ -147,8 +191,11 @@ const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mai
 const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
 // SendGrid's too (L44 E4): a development manifest sends each new message in SendGrid's sandbox mode, as the fake checks.
 const sendgridManifest = { environment: "development", account: { ...(SENDGRID.account as object), owner_recoverable_verified_at: VERIFIED } };
-// The fake SendGrid account, whose sent messages hold a contact change's confirmation link for the customer to post.
-const sendgridHost = new FakeSendGrid("sendgrid-key-rehearsal");
+// The key the night's fake SendGrid account takes: run.ts puts it in the operating venture's connector scope, and
+// sendgridAccount in a new venture's. The account's sent messages hold a contact change's confirmation link for the
+// customer to post.
+const SENDGRID_KEY = "sendgrid-key-rehearsal";
+const sendgridHost = new FakeSendGrid(SENDGRID_KEY);
 const CONFIRM_LINK = /\/confirm\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
 // The GitLab VM's idle minutes in the night: runners.dispatch's night deadline (CADENCE in mains/control.ts), 30 minutes
 // past its hourly interval, so the VM outlasts one dispatch interval after its last work.
@@ -177,7 +224,7 @@ try {
 			const { footer, sender } = mailIdentity(b.pool);
 			return new Map<string, Adapter>([
 				["stripe", new NightStripe()],
-				["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: b.unsubscribe, manifest: m365Manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))],
+				["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: b.unsubscribe, manifest: m365Manifest, mailboxOf: b.mailboxOf }))],
 				["sendgrid", sendgrid({ body, footer, sender, unsubscribe: b.unsubscribe, confirm: b.confirm, manifest: sendgridManifest })],
 				["gitlab", gitlab({ now: c.nowMs })],
 			]);
@@ -201,6 +248,7 @@ try {
 		if (r.status !== 200) throw new Error(`the executor's host answered ${r.status} to Stripe's webhook: ${await r.text()}`);
 		return d;
 	};
+	deliverRefund = (connector, d) => signed(d, connector as ConnectorId);
 	answer({
 		// A customer posts the business's checkout form, with their address, to the executor's public host at
 		// /checkout/<business>, which forwards it to control's gated /checkout (L61 B). Control asks the internal /checkout
@@ -237,6 +285,17 @@ try {
 			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("stripe-restricted-key", key), entry("stripe-webhook-secret", account.secret)]), { mode: 0o600 });
 			return connector;
 		},
+		// The operator's setup of a venture's sendgrid connector once its launch plan's SendGrid step wrote it (L66): the
+		// connector's API key goes into the vault under the connector's scope (spec 07), as stripeAccount puts Stripe's. The
+		// night's one fake SendGrid account takes one key, so the venture's subuser key is that account's key. Answers the
+		// connector, never a secret.
+		sendgridAccount: async (a) => {
+			const connector = String(a.connector);
+			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
+			if (entries.some((x) => x.connector === connector && x.ref === "sendgrid/api-key")) return connector;
+			writeFileSync(env.VAULT, JSON.stringify([...entries, { connector, ref: "sendgrid/api-key", environment: env.OFFICE_ENV, secret: SENDGRID_KEY }]), { mode: 0o600 });
+			return connector;
+		},
 		// A visitor signs up on a venture's form, which posts to the executor's public host (A1), as a browser would.
 		signup: async (a) => {
 			const r = await fetch(`${x.url}${SIGNUP_PATH}/${String(a.business)}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: String(a.email) }).toString() });
@@ -252,10 +311,12 @@ try {
 			return { links: links.length, status: r.status };
 		},
 		customer: async (a) => (await signed(stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }))).body,
-		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
-		// host, as Graph does, with the subscription's clientState. The host answers and then runs the delta round.
+		// A customer's mail lands in the business's mailbox `to`, and Graph notifies each subscription on it at the
+		// executor's public host, as Graph does, with the subscription's clientState. The host answers and then runs the
+		// delta round with that business's app.
 		mail: async (a) => {
 			const id = `msg-${++mails}-rehearsal`;
+			const mailbox = String(a.to);
 			graph.deliver(mailbox, { id, internetMessageId: `<${id}@customers.example.com>`, from: String(a.from), subject: String(a.subject), body: String(a.body), receivedDateTime: c.now() });
 			const subs = [...graph.subscriptions].filter(([, s]) => s.resource.includes(mailbox));
 			for (const [subscriptionId, s] of subs) {
@@ -268,6 +329,31 @@ try {
 		appResource: async (a) => {
 			const [subscription, group] = String(e.VENTURE_APPS).split("/");
 			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.App/containerApps/${String(a.app)}`;
+		},
+		// The Resource Manager id of a venture's App Service domain in VENTURE_APPS's group, which a domain step creates, and
+		// the registrar's record of the domain once its deployment succeeded, or null.
+		domainResource: async (a) => {
+			const [subscription, group] = String(e.VENTURE_APPS).split("/");
+			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.DomainRegistration/domains/${String(a.domain)}`;
+		},
+		domain: async (a) => {
+			const d = domains.get(String(a.domain));
+			return d ? { domain: String(a.domain), ...d } : null;
+		},
+		// The operator's setup of a venture's m365-mail connector once its launch plan's mailbox step wrote it (m365
+		// bootstrap step 1): the owner's tenant registers the venture's own Entra app, scoped to its shared mailbox, and the
+		// operator writes the app's id, a client secret and the mailbox into the vault under the connector's scope. The
+		// executor reads them at its next load of the connector's app. Answers the connector, never a secret.
+		mailboxApp: async (a) => {
+			const connector = String(a.connector);
+			const mailbox = String(a.mailbox).toLowerCase();
+			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
+			if (entries.some((x) => x.connector === connector && x.ref === "m365-mail/client-id")) return connector;
+			const [clientId, secret] = [randomUUID(), randomBytes(24).toString("base64url")];
+			registerApp(clientId, secret, mailbox);
+			const entry = (ref: string, value: string): FileEntry => ({ connector, ref, environment: env.OFFICE_ENV, secret: value });
+			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("m365-mail/client-id", clientId), entry("m365-mail/client-secret", secret), entry("m365-mail/mailbox", mailbox)]), { mode: 0o600 });
+			return connector;
 		},
 		// The venture's app at the fake Container Apps, as the applied app step's deployment left it: the revision it serves
 		// and its tags (A10), or null before it exists. The runner's token is the keeper's, from the executed

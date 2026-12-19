@@ -11,12 +11,12 @@ import type { Environment } from "../../core/connector/manifest.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type ConnectorId, type LegalEntityId, newId, type RoleId, type TaskId, ulid } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import { authority } from "../../control/authority/authority.ts";
+import { authority, SERVED } from "../../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../../control/treasury/treasury.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import type { Adapter, Call, Transport } from "../../executor/connector.ts";
-import { executor } from "../../executor/executor.ts";
+import { executor, SERVES } from "../../executor/executor.ts";
 import { virtualClock } from "../../executor/fake.ts";
 import { mailHost } from "../../executor/host.ts";
 import { m365Mail, MANIFEST as M365, sha256 } from "../m365-mail/mail.ts";
@@ -510,6 +510,39 @@ test("Unit: a body without the footer or the unsubscribe link is refused before 
 	assert.equal(w.fake.received.length, 0, "nothing reached SendGrid");
 });
 
+// The business's state alone, past the venture transition trigger, which these tests are not about.
+async function moveTo(business: BusinessId, state: string) {
+	const c = await s.admin.connect();
+	try {
+		await c.query("begin");
+		await c.query("set local session_replication_role = replica");
+		await c.query("update business set state = $1 where id = $2", [state, business]);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+}
+
+test("L69: an incubating venture's approved or tested SendGrid connector, which the executor serves, sends its transactional mail, and a campaign still asks the launch gate", async () => {
+	const w = await world("approved");
+	const customer = newId("customer");
+	await recordContact(s.control, { business: w.business, customer, address: OLD, at: T0 });
+	const stripe = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'approved')", [stripe, w.business]);
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer, order_ref) values ($1, 'evt_L69a', $2, $3, 'charge.succeeded', 'ch_L69a', 2900, $4, $5, 'ord-L69-a')", [stripe, w.entity, w.business, T0, customer]);
+	const delivery = { to: { customer }, purpose: { transactional: { order: "ord-L69-a" } } };
+	w.gate.blockers.push("terms");
+	assert.equal(await w.submit(delivery), "ok", "the venture's first message is its delivery, which no launch blocker stops");
+	assert.equal(await w.submit({ to: { customer }, purpose: "campaign" }), "launch_gate");
+	assert.deepEqual(w.gate.asked, [w.business], "only the campaign asked the gate");
+	await s.admin.query("update connector set state = 'tested' where id = $1", [w.connector]);
+	assert.equal(await w.submit(delivery), "ok");
+	// Once the venture launches, only a live connector sends.
+	await moveTo(w.business, "operating");
+	assert.equal(await w.submit(delivery), "no_sender");
+	assert.equal(SERVED, SERVES, "control's sender rule reads the connectors the executor serves");
+});
+
 test("no_sender: refused while the business has no live SendGrid connector, and not once it has one", async () => {
 	const w = await world(null);
 	assert.equal(await w.submit(), "no_sender");
@@ -524,6 +557,8 @@ test("no_sender: refused while the business has no live SendGrid connector, and 
 	const other = await world();
 	assert.equal(await other.submit(), "ok");
 	assert.equal(await w.submit(), "no_sender");
+	// A live venture's connector that is not yet live sends nothing (L69: only an incubating venture's launch test may).
+	await moveTo(w.business, "operating");
 	const connector = newId("connector") as ConnectorId;
 	for (const state of ["proposed", "approved", "tested"]) {
 		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', $3) on conflict (id) do update set state = $3", [connector, w.business, state]);

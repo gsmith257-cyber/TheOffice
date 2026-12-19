@@ -51,8 +51,10 @@ import { loadTaskTypes } from "../tasks/load.ts";
 import { type OnAccept, taskControl } from "../tasks/tasks.ts";
 import { contactChange } from "../tools/contact.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
+import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
+import { SERVES } from "../../executor/executor.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
@@ -456,7 +458,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
 			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the hourly
-			// renewals, and the weekly isolation test, whose failed check holds every live mail connector for Compliance (G-27).
+			// renewals, and the weekly isolation test, whose failed check holds for Compliance every mail connector the executor
+			// serves (SERVES), an incubating venture's approved or tested one as well as a live one (G-27, L64).
 			"mail.subscriptions": (p) => l.run("mail.subscriptions", null, p, () => deps.ports.mailSubscriptions(now()), now),
 			"mail.isolation_test": (p) =>
 				l.run(
@@ -464,7 +467,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 					null,
 					p,
 					async () => {
-						const mail = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [entity])).rows.map((x) => x.id as ConnectorId);
+						const mail = (await pool.query(`select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and ${SERVES} order by c.id`, [entity])).rows.map((x) => x.id as ConnectorId);
 						const held = async (connector: ConnectorId) => {
 							const h = await a.placeHold({ scope: { scope: "connector", connector }, class: "compliance", by: r.compliance, at: now() });
 							if (!h.ok) throw new Error(`the hold on ${connector} was refused: ${JSON.stringify(h)}`);
@@ -573,6 +576,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// The launch plan's and each release's tasks, from the records each waits on (16's releases), and each connector a
 			// provisioning step made moved on from its first call that landed (18's connectors).
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
+			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
+			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
 			// changes whose answer was lost (L45, L48).
@@ -588,6 +593,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
 		let opening: Promise<unknown> | null = null;
+		let fulfilling: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
 		let applying: Promise<unknown> | null = null;
 		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is

@@ -167,6 +167,7 @@ const all: Mutation[] = [
 	m("L56: a claimed action whose outcome control has not applied raises no alert", STORE, "and (q.state in ('ready', 'executing', 'ambiguous') or not exists", "and (not exists", "^L56: ", "loop"),
 	m("L56: a stuck action alerts before the landing bound has passed", WATCH, ".filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)", ".filter((x) => s.now > x.expires)", "^L56: ", "unit", "loop"),
 	m("L56: a stuck action's alert is keyed by the pass's time", WATCH, "key: `actions/${x.kind}/${x.request}`,", "key: `actions/${x.kind}/${x.request}/${iso(s.now)}`,", "^L56: ", "unit", "loop"),
+	m("L64: a failed isolation test holds only live mail connectors", MAIN, "and c.provider = 'm365-mail' and ${SERVES} order by c.id`", "and c.provider = 'm365-mail' and c.state = 'live' order by c.id`", "L64: a failed weekly isolation", "main"),
 	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 ];
 

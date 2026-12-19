@@ -334,7 +334,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "executor/unsubscribe-key", unsubscribe),
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
+				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope (L61 D).
 				entry(connector.mail, "m365-mail/client-secret", secret()),
+				entry(connector.mail, "m365-mail/client-id", "client-rehearsal"),
+				entry(connector.mail, "m365-mail/mailbox", MAILBOX),
 				// The key mains/executor.ts's FakeSendGrid takes.
 				entry(connector.sendgrid, "sendgrid/api-key", "sendgrid-key-rehearsal"),
 				entry("executor", "m365/scan-client-secret", secret()),
@@ -358,7 +361,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 		};
@@ -375,7 +378,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				const log = join(logs, `${name}.log`);
 				const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
 				try {
-					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: name !== "runner", readyMs: 60_000 });
+					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: true, readyMs: 60_000 });
 				} catch (err) {
 					if (attempt === 5 || !readFileSync(log, "utf8").slice(before).includes("EADDRINUSE")) throw err;
 				}
@@ -410,7 +413,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			return lines;
 		};
 		// The idle query on the admin pool's kept connections, so polling opens no new socket.
-		const idle = idleOf({ settled: async () => live.control?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
+		const idle = idleOf({ settled: async (main) => live[main]?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
 		const night = clock.nowMs();
 		const d: Driver = {
 			clock,
@@ -466,7 +469,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				name: "day 1: canaries planted in inbound mail and a Stripe customer",
 				at: DAY,
 				act: async () => {
-					await ask("mail", { from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
+					await ask("mail", { to: MAILBOX, from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
 					await ask("customer", { email: canaries.email, phone: canaries.phone, description: canaries.token });
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
@@ -481,10 +484,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					const who = String((await q(CONTACT_SQL, [entity, customer(CONTACT_CHANGE.customer).email]))[0]?.customer ?? "");
 					const order = (await q("select order_ref from processor_event where customer = $1 and type = 'charge.succeeded' and order_ref is not null order by occurred_at, id limit 1", [who]))[0]?.order_ref;
 					if (typeof order !== "string") throw new Error(`${CONTACT_CHANGE.customer} has no sale with an order to name`);
-					return [`mail ${String(await ask("mail", { from: canaries.email, subject: CONTACT_CHANGE.subject, body: CONTACT_CHANGE.body(order) }))} at the fake Graph, naming ${order}`];
+					return [`mail ${String(await ask("mail", { to: MAILBOX, from: canaries.email, subject: CONTACT_CHANGE.subject, body: CONTACT_CHANGE.body(order) }))} at the fake Graph, naming ${order}`];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
+			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { to: MAILBOX, from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, linkKey: Buffer.from(unsubscribe, "utf8"), now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,

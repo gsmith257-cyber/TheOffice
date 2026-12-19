@@ -96,6 +96,8 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | any non-terminal | the owner stop, a hold on its scope, or its supervisor cancels | `cancelled` | `control` |
 | any non-terminal | a subscription's review or cancel task, once its role decides the renewal or cancels the subscription ([subscriptions](18-venture-infrastructure.md#subscriptions-and-licenses)) | `cancelled` | `control` |
 
+Unbuilt, for batch 8 (lead decision L69): an owner exception never clears in production, because `control`'s main passes provisioning a `verify` that always answers no and no port checks the account at the provider. So a task or provisioning step that waits on an owner exception reaches its deadline and fails. [Venture infrastructure](18-venture-infrastructure.md#from-bill-of-materials-to-a-running-stack) records the same gap and the `verify` port batch 8 builds.
+
 `done`, `failed` and `cancelled` are terminal. A follow-up (`fup_`) is no task and leaves the task's state alone: it is a record on the task, naming the role that must act on it, and it closes only once a typed action is recorded on it and its condition has cleared. See [accountability](14-operating-loop.md#accountability).
 
 ## Action request lifecycle

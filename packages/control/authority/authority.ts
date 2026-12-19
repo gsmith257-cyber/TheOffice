@@ -15,6 +15,7 @@ import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type ReleaseFacts, type ReleaseRefusal, releaseGate, revisionOf } from "../../core/authority/release.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUESTERS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { exceptionsOf } from "../../core/provisioning/license.ts";
@@ -176,6 +177,14 @@ const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 // How long the owner has to approve the billing.resume that owner.resume opens. One that runs out before it runs is
 // replaced by a fresh one (openResumes, issue).
 const RESUME_HOURS = 7 * 24;
+// L69: the connectors `c` of business `b` that the executor serves, its SERVES clause (packages/executor/executor.ts),
+// which a test holds equal to this one: a live connector, or a launch plan's configure-step connector, approved or
+// tested, while its venture incubates. Written out from core's table, not imported, so authority.ts loads without the
+// executor package, as the infra and staffing suites' copies of core, db and control need.
+export const SERVED = `(c.state = 'live' or (c.state in ('approved', 'tested') and b.state = 'incubating' and c.provider in (${Object.entries(STEP_CONNECTORS)
+	.filter(([, r]) => r.step === "configure")
+	.map(([p]) => `'${p}'`)
+	.join(", ")})))`;
 // The triggers of the receipt a runbook's run ends with.
 const ENDED = "'effect_confirmed', 'effect_found', 'no_effect_confirmed', 'no_effect_found'";
 // A billing.resume that may still run: not dead, and its run has not ended. resolveResume holds one per pause.
@@ -454,7 +463,8 @@ export function authority(cfg: Config) {
 	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
 	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation link,
 	// the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23). A new
-	// message needs the business's live SendGrid connector (no_sender). L41: a transactional one names an order or
+	// message needs a SendGrid connector of the business that the executor serves (no_sender, L69): a live one, or, while
+	// the venture incubates, its approved or tested one, whose first call is a launch test. L41: a transactional one names an order or
 	// charge of that customer, resolved as a refund's original charge is, to the sale's charge (unknown_sale), and only a
 	// campaign, or a message that names no purpose, asks the launch gate's pass for the business's offer (launch_gate).
 	// A reply answers its lead's own message, so it names no purpose (purpose_on_reply). L47 (G-25): the action stores no
@@ -479,7 +489,7 @@ export function authority(cfg: Config) {
 		const confirmation = c.state !== "confirmed";
 		const to = confirmation ? await one(pool, `${latest} and state = 'confirmed' ${first} limit 1`, [d.business, d.to.customer]) : c;
 		if (confirmation && (d.body_sha256 !== c.confirmation_sha256 || !to)) return refuse("contact_pending");
-		if (!(await one(pool, "select from connector where business = $1 and provider = $2 and state = 'live'", [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
+		if (!(await one(pool, `select from connector c join business b on b.id = c.business where c.business = $1 and c.provider = $2 and ${SERVED}`, [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
 		const about = typeof d.purpose === "object" ? d.purpose.transactional : null;
 		const sale = about
 			? await one(

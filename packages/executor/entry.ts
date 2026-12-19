@@ -52,9 +52,9 @@ export type InboundConfig = {
 	notificationUrl: string;
 	now: () => Instant;
 	maxPages?: number;
-	// The business's shared mailbox the connector reads (M365_MAILBOX), and the entity the executor serves (ENTITY).
-	// Customer mail arrives in its inbox, through the entity's own live mail connector.
-	mailbox?: { entity: LegalEntityId; address: string };
+	// Each mail connector the executor serves with the shared mailbox its business's app reads (spec 07: one app and one
+	// mailbox per business). Customer mail arrives in each one's inbox, through that business's own connector.
+	mailboxes: () => Promise<readonly { connector: ConnectorId; mailbox: string }[]>;
 };
 
 const answered = (a: unknown): { id: string; expires_at: Instant } => {
@@ -67,12 +67,9 @@ export function mailInbound(cfg: InboundConfig) {
 	const { pool } = cfg;
 	const iso = (t: unknown) => new Date(t instanceof Date ? t.getTime() : Date.parse(String(t))).toISOString() as Instant;
 
-	// The inbox of the configured mailbox, for each live Microsoft 365 connector.
+	// The inbox of each served connector's own mailbox.
 	async function folders(): Promise<Folder[]> {
-		const watched = cfg.mailbox;
-		if (!watched) return [];
-		const rows = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [watched.entity])).rows;
-		return rows.map((r) => ({ connector: r.id as ConnectorId, mailbox: watched.address, folder: "inbox" }));
+		return (await cfg.mailboxes()).map((m) => ({ connector: m.connector, mailbox: m.mailbox, folder: "inbox" }));
 	}
 
 	async function subscriptions(): Promise<Kept[]> {

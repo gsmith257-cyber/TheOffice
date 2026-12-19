@@ -411,6 +411,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"research.weekly_review",
 		"reviewer.acceptance",
 		"reviewer.monthly_scoring",
+		"venture.fulfill_order",
 	]);
 	const dir = join(tmp, "bad-types");
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
