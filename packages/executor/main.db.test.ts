@@ -663,6 +663,10 @@ test("PR-17: control's rollback, mail subscriptions and isolation ports reach th
 });
 
 // A business's own mail app in its connector's vault scope (L61 D): its client secret and id, and its shared mailbox.
+// The executor serves the apps in connector-id order, and two ids made in one millisecond have no fixed order, so these
+// tests compare by connector, never by position (L69).
+const byConnector = <T extends { connector: string }>(xs: readonly T[]): T[] => [...xs].sort((p, q) => (p.connector < q.connector ? -1 : p.connector > q.connector ? 1 : 0));
+
 function appEntries(connector: string, app: string, mailbox: string): FileEntry[] {
 	const e = (ref: string, secret: string): FileEntry => ({ connector, ref, environment: "development", secret });
 	return [e("m365-mail/client-secret", `client-secret-${app}`), e("m365-mail/client-id", `client-${app}`), e("m365-mail/mailbox", mailbox)];
@@ -755,13 +759,16 @@ test("L61 D: each business's app comes from its own connector's vault scope: a r
 		// Each served connector's effects read goes through its own app, and the refused one is not served.
 		const since = new Date(T0 - 86_400_000).toISOString() as never;
 		const effects = await executorPorts(x.internal, async () => "internal-key-a").effects(since, new Date(T0).toISOString() as never);
-		assert.deepEqual(effects, [
-			{ connector: a.connector, ok: true, effects: 0 },
-			{ connector: b.connector, ok: true, effects: 0 },
-			{ connector: c.connector, ok: false, reason: "no_connector" },
-		]);
+		assert.deepEqual(
+			byConnector(effects),
+			byConnector([
+				{ connector: a.connector, ok: true, effects: 0 },
+				{ connector: b.connector, ok: true, effects: 0 },
+				{ connector: c.connector, ok: false, reason: "no_connector" },
+			]),
+		);
 		const sent = t.graph.calls.filter((r) => r.path.includes("sentitems")).map((r) => `${r.credential} ${decodeURIComponent(r.path.split("/")[3] ?? "")}`);
-		assert.deepEqual(sent, [`tok-client-a ${a.mailbox}`, `tok-client-b ${b.mailbox}`]);
+		assert.deepEqual(sent.sort(), [`tok-client-a ${a.mailbox}`, `tok-client-b ${b.mailbox}`]);
 	} finally {
 		await x.stop();
 		await pool.end();
@@ -777,7 +784,7 @@ test("L61 D: the executor subscribes to and receives each business's mail throug
 	try {
 		assert.deepEqual(await executorPorts(x.internal, async () => "internal-key-a").mailSubscriptions(new Date(T0).toISOString() as never), { renewed: 0, created: 2 });
 		const subs = t.graph.calls.filter((r) => r.method === "POST" && r.path === "/v1.0/subscriptions").map((r) => `${r.credential} ${String(r.body?.resource)}`);
-		assert.deepEqual(subs, [`tok-client-a users/${a.mailbox}/mailFolders/inbox/messages`, `tok-client-b users/${b.mailbox}/mailFolders/inbox/messages`]);
+		assert.deepEqual(subs.sort(), [`tok-client-a users/${a.mailbox}/mailFolders/inbox/messages`, `tok-client-b users/${b.mailbox}/mailFolders/inbox/messages`]);
 		for (const [w, n] of [[a, 1], [b, 2]] as const) {
 			t.graph.deliver(w.mailbox, { id: `msg-${n}`, internetMessageId: `<${n}@sender.example.net>`, from: `pat${n}@sender.example.net`, subject: "Where is my order?", body: "Hello", receivedDateTime: new Date(T0).toISOString() });
 			for (const [subscriptionId, sub] of [...t.graph.subscriptions].filter(([, sub]) => sub.resource.includes(w.mailbox))) {
@@ -795,7 +802,7 @@ test("L61 D: the executor subscribes to and receives each business's mail throug
 			],
 		);
 		const rounds = t.graph.calls.filter((r) => r.path.endsWith("/messages/delta")).map((r) => `${r.credential} ${decodeURIComponent(r.path.split("/")[3] ?? "")}`);
-		assert.deepEqual([...new Set(rounds)], [`tok-client-a ${a.mailbox}`, `tok-client-b ${b.mailbox}`], "each delta round read its own mailbox with its own app");
+		assert.deepEqual([...new Set(rounds)].sort(), [`tok-client-a ${a.mailbox}`, `tok-client-b ${b.mailbox}`], "each delta round read its own mailbox with its own app");
 	} finally {
 		await x.stop();
 	}
@@ -814,10 +821,13 @@ test("L61 D: the weekly isolation test runs once per business app, each denied e
 	const y = await startExecutor(env, { clock: clock(), fetchFn: leaky.fetchFn, adapters: m365Adapters });
 	try {
 		const iso = await executorPorts(x.internal, async () => "internal-key-a").mailIsolation(at);
-		assert.deepEqual(iso.apps, [
-			{ connector: a.connector, mailbox: a.mailbox, code: 0 },
-			{ connector: b.connector, mailbox: b.mailbox, code: 0 },
-		]);
+		assert.deepEqual(
+			byConnector(iso.apps),
+			byConnector([
+				{ connector: a.connector, mailbox: a.mailbox, code: 0 },
+				{ connector: b.connector, mailbox: b.mailbox, code: 0 },
+			]),
+		);
 		assert.equal(iso.code, 0);
 		const pass = Object.fromEntries(iso.checks.map((c) => [c.check, c.pass]));
 		for (const [w, other] of [[a, b], [b, a]] as const) {
@@ -825,10 +835,10 @@ test("L61 D: the weekly isolation test runs once per business app, each denied e
 			assert.equal(pass[`${w.connector}: graph: app is denied ${other.mailbox}`], true, `${w.mailbox}'s app is tested against ${other.mailbox}`);
 			assert.equal(pass[`${w.connector}: graph: app is denied owner@example.com`], true);
 		}
-		assert.deepEqual(good.tokens, ["scan-a", "client-a", "client-b"], "one token per business app, each from its own client id and secret");
+		assert.deepEqual([good.tokens[0], ...good.tokens.slice(1).sort()], ["scan-a", "client-a", "client-b"], "one token per business app, each from its own client id and secret");
 		const bad = await executorPorts(y.internal, async () => "internal-key-a").mailIsolation(at);
 		assert.equal(bad.code, 1);
-		assert.deepEqual(bad.apps.map((p) => [p.connector, p.code]), [[a.connector, 0], [b.connector, 1]]);
+		assert.deepEqual(byConnector(bad.apps).map((p) => [p.connector, p.code]), byConnector([{ connector: a.connector, code: 0 }, { connector: b.connector, code: 1 }]).map((p) => [p.connector, p.code]));
 		assert.deepEqual(bad.checks.filter((c) => c.pass === false).map((c) => c.check), [`${b.connector}: graph: app is denied ${a.mailbox}`]);
 	} finally {
 		await Promise.all([x.stop(), y.stop()]);
