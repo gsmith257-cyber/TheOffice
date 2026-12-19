@@ -28,6 +28,7 @@ import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
 import { PARSED } from "../../connectors/processor/stripe.ts";
 import { confirmEndpoint, signupEndpoint } from "../../connectors/sendgrid/contact.ts";
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
+import { sandboxTokens } from "../delivery/sandbox.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { openReleaseTasks } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
@@ -538,6 +539,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
 		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
+		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
 		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: deploy.release ${d.request}: ${JSON.stringify(d.outcome)}`));
 		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
@@ -568,7 +570,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
 			}
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if ((!handler && path !== "/signup" && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/signup" && path !== "/runner/request" && path !== "/runner/mint" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			const raw = await read(BODY_LIMIT);
 			if (raw === null) return void res.writeHead(413).end();
@@ -586,6 +588,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				// request (holds, the owner stop and G-60's facts), or null when the release may go.
 				if (typeof body.action !== "object" || body.action === null || typeof body.release !== "string") return void res.writeHead(400).end();
 				answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };
+			} else if (path === "/runner/mint") {
+				// The runner's ask for a sandboxed task's project token, which the executor mints once control checked the task (L30).
+				if (typeof body.task !== "string") return void res.writeHead(400).end();
+				answer = await mintFor(body.task);
 			} else {
 				// The runner's request for a task's run, with control's briefing, or the refusal.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();

@@ -92,6 +92,9 @@ export type ExecutorPorts = {
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
 	execute(capability: SignedCapability): Promise<unknown>;
+	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
+	// task (L30, packages/control/delivery/sandbox.ts).
+	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string }>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
