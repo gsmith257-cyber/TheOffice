@@ -48,6 +48,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["canary: the email canary in mail_message.from_address fails", "drills/canary.ts", 'const kept = (h: Hit) => h.canary === "email" &&', 'const kept = (h: Hit) => false && h.canary === "email" &&', "drills/drills.test.ts"],
 	["canary: the email canary in any column of a kept table passes", "drills/canary.ts", "k.table === h.table && k.column === h.column", "k.table === h.table", "drills/drills.test.ts"],
 	["canary: any canary in a kept column passes", "drills/canary.ts", 'h.canary === "email" && ADDRESS_KEPT', "ADDRESS_KEPT", "drills/drills.test.ts"],
+	// L60 (R3f): the requested address is kept only in contact_request.address, and never in a stored mail body.
+	["canary: a contact change's requested address fails", "drills/canary.ts", '\t{ table: "contact_request", column: "address" },\n', "", "drills/drills.test.ts"],
+	["canary: a stored mail body may hold an address", "drills/canary.ts", '\t{ table: "contact_request", column: "address" },\n];', '\t{ table: "contact_request", column: "address" },\n\t{ table: "mail_body", column: "body" },\n];', "drills/drills.test.ts"],
 	["canary: a row's hit names only its first column", "drills/canary.ts", "row.columns.filter((_, k) => re.test(values[k]!))", "row.columns.filter((_, k) => re.test(values[k]!)).slice(0, 1)", "drills/drills.test.ts"],	["fetch: the idempotency key is dropped", "fetch.ts", 'key: headers.get("idempotency-key"),', "key: null,", "fetch.test.ts"],
 	["fetch: Graph's innerError is dropped", "fetch.ts", "innerError: x.innererror ?? null", "innerError: null", "fetch.test.ts"],
 	["policy: the launch dispute window", "policy.ts", "dispute_days: DISPUTE_DAYS", "dispute_days: launch.holdbacks.dispute_days", "setup.test.ts"],
