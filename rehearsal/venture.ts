@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import pg from "pg";
-import { newId, type BusinessId, type CeilingId, type ChangePlanId, type IdeaId, type LegalEntityId, type MemoryClaimId, type PolicyVersionId, type ProvisioningPlanId, type RoleId, type TaskId } from "../packages/core/ids.ts";
+import { newId, type BusinessId, type CeilingId, type ChangePlanId, type IdeaId, type LegalEntityId, type MemoryClaimId, type OwnerExceptionId, type PolicyVersionId, type ProvisioningPlanId, type RoleId, type TaskId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import type { Authority } from "../packages/control/authority/authority.ts";
 import { brain } from "../packages/control/brain/brain.ts";
@@ -58,6 +58,9 @@ const manifestOf: ManifestOf = (p) => MANIFESTS[p];
 // $300 of owner cash: a $200 limit basis, so the $80 tranche is material and the pitch needs its challenge (G-28).
 const FUNDING_CENTS = 30_000;
 const TRANCHE_CENTS = 8_000;
+// The owner minutes the operator records for the vault step: making a connector's restricted key and webhook endpoint at
+// the provider and putting both secrets in the vault (L67).
+const VAULT_STEP_MINUTES = 10;
 // The pilot's pitch (agents/launch.ts), which the GM's launch plan session plans from.
 export { PILOT_PITCH };
 
@@ -614,7 +617,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// venture's setup inside the company's Stripe account, which writes the venture's stripe connector `approved` in the
 	// step's transaction. The operator then makes the connector's restricted key and its webhook endpoint at Stripe and
 	// puts both secrets in the vault under the connector's scope (spec 07), which mains/executor.ts acts out at the fake.
-	step(SALE_DAY, "pilot: the GM reports the launch plan's Stripe step, which writes the venture's stripe connector approved, and the operator puts the connector's keys in the vault", async () => {
+	// Then the operator clears the owner exception that asked for them through authority's clearException, with owner
+	// minutes, as the console's Done does (L67).
+	step(SALE_DAY, "pilot: the GM reports the launch plan's Stripe step, which writes the venture's stripe connector approved, and the operator puts the connector's keys in the vault and clears the owner exception that asked for them", async () => {
 		const b = need(pilot, "pilot venture");
 		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'stripe' order by s.plan limit 1", [b]))[0];
 		if (!s) throw new Error(`no Stripe step in a launch plan of ${b}`);
@@ -626,7 +631,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		// The same transaction asks the operator for the two secrets by name (L61 C).
 		const asked = await log("owner.exception_opened", [`"connector": "${connector}"`, '"secrets": ["stripe-restricted-key", "stripe-webhook-secret"]'], SALE_DAY * DAY, "the Stripe step opened no owner exception for the connector's vault secrets");
 		deploy.stripe = String(await w.executor("stripeAccount", { connector }));
-		return [...done, ...approved, ...asked, `the operator's restricted key and webhook secret for ${connector} in the vault`];
+		const exception = String((await w.q("select payload ->> 'owner_exception' as id from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'connector' = $2", [w.entity, connector]))[0]?.id ?? "");
+		await one(w.auth.clearException({ exception: exception as OwnerExceptionId, owner: w.roles.owner!, minutes: VAULT_STEP_MINUTES, at: w.now() }), "the operator's clear of the vault exception");
+		const open = (await w.q("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [exception]))[0]?.n;
+		if (open !== 0) throw new Error(`the vault exception ${exception} of ${connector} is still open after the operator cleared it`);
+		const cleared = await log("owner.exception_cleared", [`"owner_exception": "${exception}"`, `"minutes": ${VAULT_STEP_MINUTES}`], SALE_DAY * DAY, "the operator's clear recorded no owner.exception_cleared");
+		return [...done, ...approved, ...asked, `the operator's restricted key and webhook secret for ${connector} in the vault`, ...cleared];
 	});
 	// The paid order (L32): a test-mode customer signs up at the venture's form, then posts its checkout form to the
 	// executor's public host at /checkout/<business> (L61 B). Control runs the gate's openCheckout on the offer the day-1
