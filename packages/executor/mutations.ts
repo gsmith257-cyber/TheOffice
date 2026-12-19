@@ -223,7 +223,7 @@ const all: Mutation[] = [
 	m("A14: another project than the business's is made", PROJECT, "if (a.project !== a.business.toLowerCase()) return", "if (a.project === null) return", "projectdb", PROJECT_REFUSED),
 	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
-	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw', 'if (kind !== "deploy.release") throw', "maindb", PROJECT_EXECUTED),
+	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") return', 'if (kind !== "deploy.release") return', "maindb", PROJECT_EXECUTED),
 	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
 	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
