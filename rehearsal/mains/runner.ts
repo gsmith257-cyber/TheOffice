@@ -1,16 +1,18 @@
 // The night's runner (lead decision L23). It reads packages/runner/main.ts's environment, plus OFFICE_CLOCK_FILE, and
 // starts the runner on the offset clock with packages/runner/fake-cli.ts as its CLI: the night never runs a real agent
 // CLI, so a RUNNER_CLI naming anything else stops it. Its one ready line is the entry's runner.started line.
+import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import type { Environment } from "../../packages/core/connector/manifest.ts";
 import type { LegalEntityId } from "../../packages/core/ids.ts";
 import type { AccountConfig } from "../../packages/runner/ledger.ts";
 import { controlRequest, startRunner } from "../../packages/runner/main.ts";
 import { parseRegistry } from "../../packages/runner/registry.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
-import { scripted } from "../agents/scripts.ts";
+import { DAY_MS, scripted } from "../agents/scripts.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { need } from "./ipc.ts";
 
@@ -29,7 +31,7 @@ const fromControl = controlRequest(control, readFileSync(need("INTERNAL_KEY"), "
 const request = async (task: string) => {
 	const r = await fromControl(task);
 	console.error("ok" in r ? `runner: request ${task} refused ${r.reason}: ${r.message}` : `runner: request ${task} ${r.task_type}`);
-	return scripted(r, clock.nowMs());
+	return scripted(r, clock.nowMs(), need("ENTITY"));
 };
 const clock = offsetClock(need("OFFICE_CLOCK_FILE"));
 const runner = await startRunner(
@@ -47,6 +49,11 @@ const runner = await startRunner(
 			timeoutMs: file.timeoutMs ?? 30 * 60_000,
 			...(file.pollMs ? { pollMs: file.pollMs } : {}),
 			request,
+			// A shortcut, the night's owner question deploy-path/release-tasks: no main mints a sandbox token, so the
+			// runner refuses every sandboxed task (qa.release_check, developer.release) as no_sandbox. The night mints a
+			// token for the venture's own project, as the executor's tokens.create would, and the night's release row
+			// stays seeded until a main does.
+			mint: async (business) => ({ project: projectPath(business), value: `night-sandbox-${randomBytes(12).toString("hex")}`, expires_at: new Date(clock.nowMs() + DAY_MS).toISOString().slice(0, 10) }),
 		},
 	},
 );

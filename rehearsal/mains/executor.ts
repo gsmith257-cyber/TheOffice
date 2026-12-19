@@ -18,7 +18,7 @@ import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
 import { FakeGraph } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
-import { approvedBody } from "../../packages/connectors/m365-mail/store.ts";
+import { approvedBody, mailIdentity } from "../../packages/connectors/m365-mail/store.ts";
 import pg from "pg";
 import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
 import { openCheckout } from "../../packages/connectors/processor/receive.ts";
@@ -31,7 +31,7 @@ import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
 import { runnerJob } from "../../packages/executor/infra/runners.ts";
 import { direct } from "../../packages/executor/infra/send.ts";
-import { type ExecutorEnv, NOTIFY_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
+import { type ExecutorEnv, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { executorClock, offsetClock } from "../clock.ts";
 import { fakeFetch, withControl } from "../fetch.ts";
 import { DISPUTE_DAYS } from "../policy.ts";
@@ -99,6 +99,8 @@ const env: ExecutorEnv = {
 	HOST_PORT: Number(e.HOST_PORT ?? 0),
 	INTERNAL_PORT: Number(need("INTERNAL_PORT")),
 	PUBLIC_BASE: need("PUBLIC_BASE"),
+	// The fake GitLab's ventures group, where an executed gitlab.create_project makes each venture's project (A14).
+	GITLAB_VENTURES_GROUP: gl.group.id,
 	...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM, GITLAB_LOCATION: e.GITLAB_LOCATION ?? "" } : {}),
 	...(mailbox ? { M365_MAILBOX: mailbox } : {}),
 	...(e.OFFICE_CONTROL_URL ? { CONTROL_URL: e.OFFICE_CONTROL_URL } : {}),
@@ -125,12 +127,17 @@ try {
 		clock,
 		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripe, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
+		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
+		// it in production (L17), and the venture's CI jobs run with it.
+		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),
 		adapters: (b) => {
 			const body = approvedBody(b.pool);
+			// Each business's footer and sender, from the mail_footer view as office_executor (B2).
+			const { footer, sender } = mailIdentity(b.pool);
 			return new Map<string, Adapter>([
 				["stripe", new NightStripe()],
-				["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: b.unsubscribe, manifest: m365Manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))],
-				["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: b.unsubscribe, confirm: b.confirm })],
+				["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: b.unsubscribe, manifest: m365Manifest, ...(b.mailbox === null ? {} : { mailbox: b.mailbox }) }))],
+				["sendgrid", sendgrid({ body, footer, sender, unsubscribe: b.unsubscribe, confirm: b.confirm })],
 				["gitlab", gitlab({ now: c.nowMs })],
 			]);
 		},
@@ -160,7 +167,12 @@ try {
 			await openCheckout(x.receiver(await stripeConnector()), { order, name: "Rehearsal order", amount_cents: amount, success_url: "https://sites.rehearsal.example.com/paid", cancel_url: "https://sites.rehearsal.example.com/cancelled" });
 			return (await signed(stripe.pay(amount, "US", order))).charge;
 		},
-		dispute: async (a) => (await signed(stripe.delivery("charge.dispute.created", { object: "dispute", charge: String(a.charge), amount: Number(a.amount_cents), status: "needs_response" }))).body,
+		dispute: async (a) => (await signed(stripe.dispute(String(a.charge), Number(a.amount_cents)))).body,
+		// A visitor signs up on a venture's form, which posts to the executor's public host (A1), as a browser would.
+		signup: async (a) => {
+			const r = await fetch(`${x.url}${SIGNUP_PATH}/${String(a.business)}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: String(a.email) }).toString() });
+			return `${r.status} ${await r.text()}`;
+		},
 		customer: async (a) => (await signed(stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }))).body,
 		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public
 		// host, as Graph does, with the subscription's clientState. The host answers and then runs the delta round.
@@ -174,16 +186,19 @@ try {
 			}
 			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
 		},
-		// The venture's stack as an applied launch plan would leave it: its private project on the internal GitLab, a
-		// project runner whose token its runner job under runnerJob(business) holds, and its app on Container Apps in
-		// multiple revision mode, serving a base revision.
-		venture: async (a) => {
-			const business = String(a.business) as BusinessId;
-			const project = (await setupGitlab(calls.createProject(business, gl.group.id))) as { id: number };
-			const runner = (await setupGitlab(calls.projectRunner(project.id, `runner-${runnerJob(business)}`))) as { id: number; token: string };
-			runnerTokens.set(runnerJob(business), runner.token);
-			apps.addApp(String(a.app), String(a.image), "base");
-			return { project: project.id, runner: runner.id, job: runnerJob(business), app: String(a.app), live: apps.live(String(a.app)) };
+		// The venture's app as its launch plan's applied app step would leave it (the night's owner question
+		// deploy-path/connector-rows: no change plan applies in the night): on Container Apps in multiple revision mode,
+		// serving a base revision, tagged with its business (A10). The project and its runner come from the executed
+		// gitlab.create_project, whose runner token the keeper above holds.
+		app: async (a) => {
+			apps.addApp(String(a.app), String(a.image), "base", { "office-business": String(a.business) });
+			return { app: String(a.app), live: apps.live(String(a.app)), runner: runnerTokens.has(runnerJob(String(a.business) as BusinessId)) };
+		},
+		// The venture's project at the fake GitLab, its project runners and the CI template on main, once they exist.
+		project: async (a) => {
+			const path = projectPath(String(a.business) as BusinessId).split("/").pop();
+			const p = [...gl.projects.values()].find((x) => x.namespace === gl.group.id && x.path === path);
+			return p ? { project: p.id, runners: gl.runners.filter((r) => r.projects.includes(p.id)).map((r) => r.id), ci: Object.hasOwn(p.branches.get("main") ?? {}, ".gitlab-ci.yml") } : null;
 		},
 		// A developer's change: its files pushed on a branch with a sandbox token, a merge request to main, and every CI
 		// job it starts run to its end on the venture's runner. Answers the pipeline's commit and status.

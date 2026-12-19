@@ -52,7 +52,7 @@ test("a seeded step is never a pass: its row names the owner question its state 
 	assert.deepEqual(steps.map((s) => [s.name, s.verdict, s.evidence]), [["Preview", "seeded", ["revision pilot-web--0123456789ab"]], ["Release", "pass", ["release.deployed general:9"]], ["Rollback", "fail", []]]);
 	assert.deepEqual(steps[0]!.failures, [`seeded until owner question deploy-path/preview: ${questionText("deploy-path/preview")}`]);
 	assert.deepEqual(steps[2]!.failures, ["the step cites no evidence"], "a step that cites nothing is no pass");
-	assert.match(steps[0]!.failures[0]!, /Who asks for a preview\?/);
+	assert.match(steps[0]!.failures[0]!, /Who asks for a venture's first preview\?/);
 	assert.equal(verdictOf({ commit: "c", started_at: clock.now(), steps, drills: [], wall_ms: 0 }), "fail");
 });
 

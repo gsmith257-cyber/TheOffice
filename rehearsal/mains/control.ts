@@ -16,6 +16,7 @@ import { brainPaths } from "../venture.ts";
 import { serveFiles, siteFiles } from "../checks/run.ts";
 import { executorPorts } from "../../packages/executor/main.ts";
 import { loopClock, offsetClock } from "../clock.ts";
+import { DISPUTE_DAYS } from "../policy.ts";
 import { answer, need } from "./ipc.ts";
 
 const env: ControlEnv = {
@@ -79,6 +80,9 @@ try {
 		keys,
 		fetchFn: controlFetch,
 		cadence: CADENCE,
+		// The fake processor's disputes.window_days, which the rehearsal policy's dispute_days matches: reconcile.daily holds
+		// the policy to it (G-14), and to the Stripe manifest's 120 days without it.
+		disputeDays: DISPUTE_DAYS,
 		ports: executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch),
 		log: (line) => process.stderr.write(`${line}\n`),
 	});

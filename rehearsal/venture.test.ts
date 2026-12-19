@@ -172,8 +172,8 @@ test("venture: a step that cannot act without an earlier one fails quoting that 
 	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
 	const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
-	const question = QUESTIONS["wind-down-task"].slice(0, 60);
-	await assert.rejects(act("wind-down: the CEO's"), (e: Error) => e.message.includes(question));
+	const question = "the GM of biz_a holds no task in its venture to request the wind-down from";
+	await assert.rejects(act("wind-down: the GM's"), (e: Error) => e.message.includes(question));
 	await assert.rejects(act("close: the venture closes commercially"), (e: Error) => e.message.startsWith("the venture is turnaround, not winding_down, because the day-13 wind-down failed: ") && e.message.includes(question));
 });
 

@@ -318,6 +318,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				// The internal GitLab's automation token, which the executor's GitLab path reads (packages/executor/main.ts
 				// GITLAB_AUTOMATION); the fake GitLab in mains/executor.ts answers this one.
 				entry("executor", "platform/gitlab-automation-token", "gitlab-token-rehearsal"),
+				// The entity's key for a sale's payer hash (packages/executor/main.ts PAYER_KEY), so G-18 counts payers.
+				entry("executor", "executor/payer-key", secret()),
 			]),
 		);
 		const runnerRegistry = NIGHT_REGISTRY;
@@ -446,12 +448,11 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })) }, isoAt),
+			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
 				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
-				controlUrl: `http://127.0.0.1:${ports.control}`,
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),
 			}),
 			// Mid-afternoon, inside one daily effects read's window.

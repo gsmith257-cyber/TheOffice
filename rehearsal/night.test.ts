@@ -34,7 +34,7 @@ test("a step's bound on the log is the whole second its instant falls in, since 
 
 test("a failure names control's finding, the owner question the step waits on with its text, or a defect", () => {
 	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "control lacks cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
-	assert.equal(blame(["question dispute"], FINDINGS), `owner question: ${QUESTIONS.dispute}`);
+	assert.equal(blame(["question customer-mail"], FINDINGS), `owner question: ${QUESTIONS["customer-mail"]}`);
 	assert.equal(blame(["cycle processor.backfill"], FINDINGS), "a defect: control lacks none of cycle processor.backfill");
 });
 
@@ -44,6 +44,7 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 		pay: async (n: number, order: string) => (done.push(`pay ${n} ${order}`), "ch_a"),
 		dispute: async (c: string) => done.push(`dispute ${c}`),
 		mail: async (from: string, subject: string) => (done.push(`mail ${from} ${subject}`), "msg-a, 1 notification"),
+		signup: async (email: string) => (done.push(`signup ${email}`), "201"),
 	};
 	const seen: unknown[][] = [];
 	const ctx: Ctx = { q: async (sql, args) => (seen.push(args), sql === SALE_SQL ? [{ connector: "con_a", id: "evt_s" }] : [{ ev: "accounting:1 evt_b" }]), entity: "ent_a", findings: () => [], said: () => 0 };
@@ -80,13 +81,16 @@ test("the script acts on its day at the fakes and checks a day and ten hours lat
 
 test("a step that waits on an owner question fails with the question's text, and a sale never stored is a defect", async () => {
 	const ctx: Ctx = { q: async () => [], entity: "ent_a", findings: () => [], said: () => 0 };
-	const fakes = { pay: async () => "ch_a", dispute: async () => null, mail: async () => "msg-a" };
+	const signed: string[] = [];
+	const fakes = { pay: async () => "ch_a", dispute: async () => null, mail: async () => "msg-a", signup: async (email: string) => (signed.push(email), "201 thanks") };
 	const steps = scriptSteps(ctx, fakes, (t) => new Date(t).toISOString(), [
 		{ day: 3, customer: "cus-a", act: { kind: "signup" } },
 		{ day: 4, customer: "cus-a", act: { kind: "pay", amount_cents: 2900 } },
 	]);
 	const step = (name: string) => steps.find((s) => s.name === name)!.act();
-	await assert.rejects(step("day 3: cus-a signs up, recorded"), (e: Error) => e.message.endsWith(`owner question: ${QUESTIONS["first-contact"]}`));
+	assert.deepEqual(await step("day 3: cus-a signs up"), ["signup 201 thanks"]);
+	assert.deepEqual(signed, ["ada@customers.example.com"], "the visitor signs up with the customer's address");
+	await assert.rejects(step("day 3: cus-a signs up, recorded"), (e: Error) => e.message.startsWith("no contact.recorded naming ada@customers.example.com") && e.message.includes("no customer_contact holds the address") && e.message.endsWith("a defect: control lacks none of port signup"));
 	await step("day 4: cus-a pays 2900");
 	await assert.rejects(step("day 4: cus-a pays 2900, recorded"), /ch_a was never stored as a processor event .*a defect: control lacks none of port backfill/);
 });
