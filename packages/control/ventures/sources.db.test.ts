@@ -110,7 +110,6 @@ async function mailSend(task: string, requester: RoleId, x: { business: Business
 		body_sha256: "0".repeat(64),
 		data: ["customer_personal"],
 		expires_at: new Date(Date.now() + 86_400_000 * (x.expiresIn === "past" ? -1 : 1)).toISOString(),
-		recipients: [],
 		in_pattern: false,
 		thread: x.thread ? { connector: "con_x", mailbox: "m", message: "x" } : null,
 		...(x.sale ? { purpose: { transactional: { charge: x.sale } }, sale: x.sale } : {}),
