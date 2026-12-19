@@ -1553,6 +1553,75 @@ test("L61 C: a configure step that writes a Stripe connector approved opens one 
 	assert.deepEqual((await vaultAsks(l.business)).map((x) => x.id), [ask.id]);
 });
 
+// L74 (docs/spec/03-domain-model.md#connector-lifecycle): an m365-mail connector needs the owner's bootstrap, which the
+// owner records by clearing the connector's own vault exception. A tested one goes live in the clear's transaction, and
+// an approved one goes live as its landed call makes it tested. No other clear moves a connector.
+const MAILBOX_STEP = (p: { steps: Record<string, unknown>[] }) => {
+	CONNECTED(p);
+	step(p, "checkout").connector = "m365-mail";
+};
+async function landed(l: L, connector: string): Promise<string> {
+	const request = newId("action_request");
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, l.task, l.worker, createHash("sha256").update(request).digest("hex"), { kind: "mail.send", business: l.business }]);
+	const call = await executorEvent(l, "provider.called", { action_request: request, connector, operation: "sendMail" });
+	await executorEvent(l, "action.executed", { action_request: request, capability: `cap-${request}`, receipt: `rcpt-${request}`, trigger: "effect_confirmed" });
+	return call;
+}
+const clearedOf = async (exception: string) => (await s.admin.query("select id from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [exception])).rows.map((r) => r.id as string);
+const transitions = async (business: BusinessId) => Number((await s.admin.query("select count(*) as n from event where business = $1 and type = 'connector.transitioned'", [business])).rows[0].n);
+
+test("L74: clearing an m365-mail connector's vault exception moves it from tested to live in the clear's transaction, once; cleared while approved it waits and goes live as its landed call makes it tested; another exception's clear moves nothing", async () => {
+	// Tested first: the landed call stops at tested, since the owner has not recorded the bootstrap.
+	const l = await launched(MAILBOX_STEP);
+	const mail = await connectorOf(l.business, "m365-mail");
+	const [ask] = await vaultAsks(l.business);
+	assert.deepEqual(ask?.payload.secrets, ["m365-mail/client-secret", "m365-mail/client-id", "m365-mail/mailbox"]);
+	const call = await landed(l, mail);
+	assert.deepEqual((await l.p.connectors({ at: T1 })).map((m) => m.to), ["tested"]);
+	// An owner exception of another kind, cleared, moves nothing.
+	const other = newId("owner_exception");
+	await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'sign the lease')", [other, l.business]);
+	ok(await l.a.clearException({ exception: other as never, owner: l.role.owner, minutes: 5, at: T1 }));
+	assert.deepEqual(await connectorsOf(l.business), [["m365-mail", "tested"]]);
+	const before = await transitions(l.business);
+	ok(await l.a.clearException({ exception: ask!.id, owner: l.role.owner, minutes: 10, at: hoursAfter(T1, 1) }));
+	const [cleared] = await clearedOf(ask!.id);
+	assert.deepEqual(await connectorsOf(l.business), [["m365-mail", "live"]], "the clear records the bootstrap");
+	assert.deepEqual((await movesOf(l.business, "m365-mail")).slice(1), [["approved", "tested", call], ["tested", "live", cleared]]);
+	const tx = (id: string) => s.admin.query("select xmin::text as x from event where id = $1", [id]).then((r) => r.rows[0].x);
+	const live = (await s.admin.query("select id from event where type = 'connector.transitioned' and payload ->> 'connector' = $1 and payload ->> 'to' = 'live'", [mail])).rows[0].id;
+	assert.equal(await tx(live), await tx(cleared!), "the move is in the clear's transaction");
+	// A rerun changes nothing: the exception is cleared, and the pass has nothing to move.
+	assert.equal(reason(await l.a.clearException({ exception: ask!.id, owner: l.role.owner, minutes: 10, at: hoursAfter(T1, 2) })), "wrong_state");
+	assert.deepEqual(await l.p.connectors({ at: hoursAfter(T1, 2) }), []);
+	assert.equal(await transitions(l.business), before + 1);
+
+	// Cleared while approved: the clear moves nothing, and the landed call's pass then moves it through tested to live.
+	const m = await launched(MAILBOX_STEP);
+	const mail2 = await connectorOf(m.business, "m365-mail");
+	const [ask2] = await vaultAsks(m.business);
+	ok(await m.a.clearException({ exception: ask2!.id, owner: m.role.owner, minutes: 10, at: T1 }));
+	assert.deepEqual(await connectorsOf(m.business), [["m365-mail", "approved"]], "an approved connector waits for its landed call");
+	assert.deepEqual(await m.p.connectors({ at: T1 }), []);
+	const call2 = await landed(m, mail2);
+	assert.deepEqual((await m.p.connectors({ at: hoursAfter(T1, 1) })).map((x) => x.to), ["live"]);
+	assert.deepEqual((await movesOf(m.business, "m365-mail")).slice(1), [["approved", "tested", call2], ["tested", "live", (await clearedOf(ask2!.id))[0]]]);
+	assert.deepEqual(await m.p.connectors({ at: hoursAfter(T1, 2) }), []);
+});
+
+test("L74: a Stripe connector's vault exception, cleared, moves nothing extra: an approved one stays approved, and its landed call moves it live as before", async () => {
+	const l = await launched(CONNECTED);
+	const stripe = await connectorOf(l.business, "stripe");
+	const [ask] = await vaultAsks(l.business);
+	const before = await transitions(l.business);
+	ok(await l.a.clearException({ exception: ask!.id, owner: l.role.owner, minutes: 10, at: T1 }));
+	assert.deepEqual(await connectorsOf(l.business), [["stripe", "approved"]]);
+	assert.equal(await transitions(l.business), before);
+	const call = await landed(l, stripe);
+	await l.p.connectors({ at: T1 });
+	assert.deepEqual((await movesOf(l.business, "stripe")).slice(1), [["approved", "tested", call], ["tested", "live", call]]);
+});
+
 test("G-12: a change plan step's request names the ceilings its spend draws on, so a funded venture's step that names its tranche reserves, and one that names none is refused missing_ceiling", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));

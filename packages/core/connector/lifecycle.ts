@@ -20,11 +20,11 @@ export const STEP_CONNECTORS: Readonly<Record<string, { step: "change_plan" | "c
 
 // The move a step-made connector takes next, or null while it waits. `landed`: a call through it landed. A provider no
 // call goes through is tested by its step's own completion. A connector that needs the owner's bootstrap waits in
-// `tested` for the owner.
-export function nextMove(provider: string, state: ConnectorState, landed: boolean): ConnectorState | null {
+// `tested` until `bootstrapped`: the owner cleared the connector's own vault exception, which records it (L74).
+export function nextMove(provider: string, state: ConnectorState, landed: boolean, bootstrapped = false): ConnectorState | null {
 	const rule = STEP_CONNECTORS[provider];
 	if (!rule) return null;
 	if (state === "approved") return landed || Object.hasOwn(NO_EFFECTS_FEED, provider) ? "tested" : null;
-	if (state === "tested") return rule.bootstrap ? null : "live";
+	if (state === "tested") return rule.bootstrap && !bootstrapped ? null : "live";
 	return null;
 }

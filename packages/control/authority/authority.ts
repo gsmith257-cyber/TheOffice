@@ -1330,7 +1330,19 @@ export function authority(cfg: Config) {
 			if (!x) return refuse("wrong_state");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
-			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
+			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
+			// The clear of a connector's vault exception (L61 C) records the owner's bootstrap (L74): a tested connector whose
+			// provider needs it goes live in this transaction. An approved one goes live once its landed call makes it
+			// tested (provisioning's connectors pass). Any other exception, or provider, moves nothing.
+			const k = await one(
+				c,
+				"select k.id, k.business, k.provider from event o join connector k on k.id = o.payload ->> 'connector' where o.entity = $1 and o.type = 'owner.exception_opened' and o.payload ->> 'owner_exception' = $2 and k.state = 'tested' for update of k",
+				[entity, r.exception],
+			);
+			if (k && STEP_CONNECTORS[String(k.provider)]?.bootstrap) {
+				await c.query("update connector set state = 'live' where id = $1", [k.id]);
+				await append(c, "connector.transitioned", k.business as BusinessId, { connector: k.id, provider: k.provider, from: "tested", to: "live", evidence: cleared });
+			}
 			return null;
 		});
 	}

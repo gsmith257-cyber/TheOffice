@@ -275,16 +275,22 @@ export function provisioning(cfg: Config) {
 		await append(c, "owner.exception_opened", business, { owner_exception: ox, act, connector: id, secrets });
 	}
 
-	// Each move the lifecycle allows from `landed`, one event each, naming the same evidence.
-	async function move(c: pg.ClientBase, k: { id: string; business: BusinessId; provider: string; state: ConnectorState }, landed: boolean, evidence: string): Promise<ConnectorState> {
+	// Each move the lifecycle allows from `landed`, one event each, naming the same evidence. `cleared`: the owner's clear
+	// of the connector's vault exception, the evidence of a bootstrap provider's move to live (L74).
+	async function move(c: pg.ClientBase, k: { id: string; business: BusinessId; provider: string; state: ConnectorState }, landed: boolean, evidence: string, cleared?: string): Promise<ConnectorState> {
 		let from = k.state;
-		for (let to = nextMove(k.provider, from, landed); to; to = nextMove(k.provider, from, landed)) {
+		for (let to = nextMove(k.provider, from, landed, cleared !== undefined); to; to = nextMove(k.provider, from, landed, cleared !== undefined)) {
 			await c.query("update connector set state = $2 where id = $1", [k.id, to]);
-			await append(c, "connector.transitioned", k.business, { connector: k.id, provider: k.provider, from, to, evidence });
+			const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;
+			await append(c, "connector.transitioned", k.business, { connector: k.id, provider: k.provider, from, to, evidence: why });
 			from = to;
 		}
 		return from;
 	}
+
+	// The owner's clear of the vault exception a connector's step opened (L61 C), which records its bootstrap (L74).
+	const CLEARED = `select x.id from event o join event x on x.entity = o.entity and x.type = 'owner.exception_cleared' and x.payload ->> 'owner_exception' = o.payload ->> 'owner_exception'
+		where o.entity = $1 and o.type = 'owner.exception_opened' and o.payload ->> 'connector' = $2 and not (x.payload ? 'withdrawn') order by x.at, x.chain, x.seq limit 1`;
 
 	// The first call at a connector that landed: a capability call whose request executed with its effect, or a preview
 	// call whose revision the executor recorded as previewed.
@@ -311,7 +317,8 @@ export function provisioning(cfg: Config) {
 			for (const k of rows) {
 				const call = (await c.query(LANDED, [entity, k.id])).rows[0]?.id as string | undefined;
 				if (!call) continue;
-				const to = await move(c, k, true, call);
+				const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;
+				const to = await move(c, k, true, call, cleared);
 				if (to !== k.state) moved.push({ connector: k.id, provider: k.provider, to });
 			}
 			return moved;

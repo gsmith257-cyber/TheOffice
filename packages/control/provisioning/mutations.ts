@@ -19,6 +19,7 @@ const SERVER = "packages/control/tools/server.ts";
 const PLAN = "packages/core/provisioning/plan.ts";
 const SUBS = "packages/core/provisioning/subscription.ts";
 const LIFECYCLE = "packages/core/connector/lifecycle.ts";
+const AUTH = "packages/control/authority/authority.ts";
 
 const all: Mutation[] = [
 	// Unit: each broken plan is refused with the model's code.
@@ -171,7 +172,7 @@ const all: Mutation[] = [
 	{ name: "connector-rows: an approval cites no evidence", file: CONTROL, from: '{ connector: id, provider, from: "proposed", to: "approved", evidence }', to: '{ connector: id, provider, from: "proposed", to: "approved", evidence: null }' },
 	{ name: "connector-rows: a step names a connector its kind does not make", file: PLAN, from: "STEP_CONNECTORS[s.connector]!.step !== s.kind", to: "false" },
 	{ name: "connector-rows: a runner waits for a call it never makes", file: LIFECYCLE, from: "landed || Object.hasOwn(NO_EFFECTS_FEED, provider)", to: "landed" },
-	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap ? null : "live";', to: 'return "live";' },
+	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return "live";' },
 	{ name: "connector-rows: a call with no effect tests its connector", file: CONTROL, from: "x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found')", to: "x.payload ->> 'trigger' is not null" },
 	{ name: "connector-rows: a preview never recorded tests its connector", file: CONTROL, from: "and v.payload ->> 'revision' = p.payload ->> 'preview'", to: "and v.payload ? 'revision'" },
 	// L61 C: a step that writes a connector approved whose manifest names vault secrets opens one owner exception for them.
@@ -197,6 +198,15 @@ const all: Mutation[] = [
 	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },
 	// L50: a purchase the executor ends failed fails its step, as a rejected, expired or returned one does.
 	{ name: "L50: a purchase request that ends failed leaves its step started", file: CONTROL, from: '"returned", "failed"].includes(q)', to: '"returned"].includes(q)' },
+	// L74: the owner's clear of a connector's vault exception records its bootstrap, so a tested m365-mail connector goes
+	// live in the clear's transaction, and an approved one at its landed call.
+	{ name: "L74: the clear moves no tested connector live", file: AUTH, from: "if (k && STEP_CONNECTORS[String(k.provider)]?.bootstrap) {", to: "if (k && false) {" },
+	{ name: "L74: any exception's clear moves a tested connector live", file: AUTH, from: "and o.payload ->> 'owner_exception' = $2 and k.state = 'tested' for update of k", to: "and k.business = (select business from owner_exception where id = $2) and k.state = 'tested' for update of k" },
+	{ name: "L74: the clear moves an approved connector live", file: AUTH, from: "and k.state = 'tested' for update of k", to: "and k.state in ('approved', 'tested') for update of k" },
+	{ name: "L74: the clear's move names the exception, not its clear", file: AUTH, from: 'to: "live", evidence: cleared });', to: 'to: "live", evidence: r.exception });' },
+	{ name: "L74: the connectors pass ignores the clear", file: CONTROL, from: "const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;", to: "const cleared = undefined as string | undefined;" },
+	{ name: "L74: a bootstrap provider's live move names its landed call", file: CONTROL, from: 'const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;', to: "const why = evidence;" },
+	{ name: "L74: the lifecycle ignores the bootstrap record", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return rule.bootstrap ? null : "live";' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The
