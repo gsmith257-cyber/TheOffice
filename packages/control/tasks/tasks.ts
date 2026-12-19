@@ -60,8 +60,10 @@ const REDO = `exists (select from (select r.id, r.finished_at from agent_run r w
 	or exists (select from task_acceptance x where x.task = t.id and x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))`;
 const DUE = `${IDLE} and (${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))`;
 const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;
-// Whether the task is due a run now, as control's request answers the runner.
-export const isDue = async (q: pg.Pool | pg.ClientBase, task: string): Promise<boolean> => (await q.query(`select from task t where t.id = $1 and ${DUE}`, [task, MAX_RUNS])).rowCount === 1;
+// The task's runs so far when it is due its next run now, or null when it is not: the one due rule, which control's
+// request answers the runner with and the sandbox mint checks (L76).
+export const dueRuns = async (q: pg.Pool | pg.ClientBase, task: string): Promise<number | null> => (await q.query(`select ${RUNS}::int as runs from task t where t.id = $1 and ${DUE}`, [task, MAX_RUNS])).rows[0]?.runs ?? null;
+export const isDue = async (q: pg.Pool | pg.ClientBase, task: string): Promise<boolean> => (await dueRuns(q, task)) !== null;
 
 // A task type's state row in one business: $1 the task type's name, $2 the entity, $3 the business or null.
 const STATE = "task_type = (select id from task_type where name = $1) and entity = $2 and coalesce(business, '') = coalesce($3, '')";
