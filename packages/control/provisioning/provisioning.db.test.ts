@@ -11,7 +11,7 @@ import { signDocument } from "../../core/authority/signed.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import type { Applier } from "../../core/infra/grant.ts";
 import { type ChangePlanBody, parsePlan, parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
-import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
 import { type Instant, type VendorKey } from "../../core/treasury/keys.ts";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
@@ -1473,6 +1473,29 @@ test("A13: a connector's first call that landed makes it tested, then live, and 
 	assert.deepEqual(await l.p.connectors({ at: hoursAfter(T1, 1) }), []);
 	// office_control may move a connector's state and nothing else.
 	await assert.rejects(s.control.query("update connector set provider = 'other' where id = $1", [stripe]), { code: "42501" });
+});
+
+test("G-12: a change plan step's request names the ceilings its spend draws on, so a funded venture's step that names its tranche reserves, and one that names none is refused missing_ceiling", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	// The venture's funding set its tranche, as the move into Incubate does.
+	const tranche = newId("ceiling") as CeilingId;
+	const set = await treasury(s.control, w.entity).post({ type: "ceiling.set", id: `${tranche}/set`, ceiling: tranche, limit: 50_000, at: T1, links: { business: w.business, kind: "tranche" } } as never);
+	assert.equal((set as { kind: string }).kind, "applied");
+	// Two steps that cost something: the runner costs nothing, so it reserves nothing.
+	const unnamed = ok(await w.p.startChange({ plan, step: "domain", by: await w.ownerOf(plan, "domain"), body: w.body("domain"), task: w.task, category: "pilot", at: T1 }));
+	const named = ok(await w.p.startChange({ plan, step: "app", by: await w.ownerOf(plan, "app"), body: w.body("app"), task: w.task, category: "pilot", ceilings: [tranche], at: T1 }));
+	const ceilingsOf = async (change: ChangePlanId) => (await s.admin.query("select q.action -> 'ceilings' as c from action_request q where q.action ->> 'plan' = $1", [change])).rows[0].c;
+	assert.deepEqual([await ceilingsOf(unnamed.change_plan), await ceilingsOf(named.change_plan)], [[], [tranche]]);
+	for (const c of [unnamed, named]) {
+		ok(await w.x.vote({ plan: c.change_plan, by: w.role.controller, ballot: { vote: "approve" }, at: T1 }));
+		ok(await w.x.vote({ plan: c.change_plan, by: w.role.independent_reviewer, ballot: { vote: "approve" }, at: T1 }));
+		if (c.approvers.length) ok(await w.x.decideSpend({ plan: c.change_plan, approver: w.role[c.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	}
+	assert.deepEqual(await w.x.reserve({ plan: unnamed.change_plan, at: T1 }), { ok: false, reason: "treasury_rejected", treasury: "missing_ceiling" });
+	ok(await w.x.reserve({ plan: named.change_plan, at: T1 }));
+	assert.equal((await s.admin.query("select state from change_plan where id = $1", [named.change_plan])).rows[0].state, "reserved");
 });
 
 test("L52 (b): the minute's connectors pass first advances each running plan's started change plan steps, so an applied step is done on the next minute and writes its connector once, while a change in flight or withdrawn moves nothing", async () => {

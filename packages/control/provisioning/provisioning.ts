@@ -14,7 +14,7 @@ import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/conne
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { planDigest } from "../../core/infra/plan.ts";
-import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
 import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, parsePlan, type ProvisioningPlan, type ProvisioningStep, type StepState, teardownOrder, totals } from "../../core/provisioning/plan.ts";
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -368,9 +368,10 @@ export function provisioning(cfg: Config) {
 	const sameCost = (def: ProvisioningStep, t: { unit_cents: number; tax_cents: number; usage_cap_cents: number; fees_cents: number; min_term_months: number; period: string }) =>
 		monthlyCents(t as never) === def.monthly_cents && t.fees_cents === def.setup_cents && (t.period === "once" ? def.monthly_cents === 0 : t.min_term_months === def.min_term_months);
 
-	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted. The plan must
-	// cost what the step committed. A retry after a crash finds the plan it submitted by its digest and links it.
-	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
+	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted and the ceilings
+	// its spend draws on, such as the venture's tranche, which treasury requires (G-12). The plan must cost what the step
+	// committed. A retry after a crash finds the plan it submitted by its digest and links it.
+	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; ceilings?: readonly CeilingId[]; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
 		const got = await readyStep(r.plan, r.step, "change_plan", r.by);
 		if (!got.ok) return got;
 		const { p, s, def } = got.value;
@@ -379,7 +380,7 @@ export function provisioning(cfg: Config) {
 		let id = (await pool.query("select id from change_plan c where entity = $1 and digest = $2 and not exists (select from provisioning_step s where s.change_plan = c.id)", [entity, digest])).rows[0]?.id as ChangePlanId | undefined;
 		let approvers: readonly string[] = [];
 		if (!id) {
-			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, at: r.at });
+			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, ceilings: r.ceilings ?? [], at: r.at });
 			if (!sub.ok) return refuse(sub.reason);
 			({ plan: id, approvers } = sub.value);
 		}

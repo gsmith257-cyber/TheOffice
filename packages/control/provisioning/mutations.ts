@@ -184,6 +184,8 @@ const all: Mutation[] = [
 	{ name: "L52: the connectors pass advances no plan", file: CONTROL, from: "for (const { id } of changing.rows) await advance({ plan: id, at: r.at });", to: "" },
 	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state <> 'running' and s.kind = 'change_plan' and s.state = 'started'" },
 	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'pending'" },
+	// G-12: a change plan step's request names the ceilings its spend draws on.
+	{ name: "G-12: a change step's request names no ceiling", file: CONTROL, from: "ceilings: r.ceilings ?? [], at: r.at });", to: "at: r.at });" },
 	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },
 ];
 

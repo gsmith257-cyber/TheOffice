@@ -66,6 +66,27 @@ export class FakeContainerApps implements Transport {
 		const r = { name: `${name}--${suffix}`, image, at: this.now() };
 		this.apps.set(name, { revisions: [r], traffic: [{ revisionName: r.name, weight: 100 }], labels: new Map(), tags });
 	}
+	// The container apps a succeeded template deployment made (Resource Manager's Microsoft.App/containerApps resources in
+	// its template), each with its first revision from its image and its tags. Incremental mode leaves an app that exists
+	// as it is. A string that is exactly `[parameters('name')]` takes that parameter's value; the fake resolves no other
+	// template expression. Returns the apps it made.
+	deploy(body: unknown): string[] {
+		type Resource = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { template?: { revisionSuffix?: unknown; containers?: { image?: unknown }[] } } };
+		const p = (body as { properties?: { template?: { resources?: Resource[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+		const value = (x: unknown): string => {
+			const m = typeof x === "string" ? /^\[parameters\('([^']+)'\)\]$/.exec(x) : null;
+			return String(m ? p.parameters?.[m[1]!]?.value : x);
+		};
+		const made: string[] = [];
+		for (const r of p.template?.resources ?? []) {
+			const name = value(r.name);
+			if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;
+			const tags = Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)]));
+			this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix), tags);
+			made.push(name);
+		}
+		return made;
+	}
 	live(name: string): string {
 		return this.apps.get(name)!.traffic.find((t) => t.weight === 100)?.revisionName ?? "";
 	}

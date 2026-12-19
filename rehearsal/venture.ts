@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import pg from "pg";
-import { newId, type BusinessId, type IdeaId, type LegalEntityId, type MemoryClaimId, type PolicyVersionId, type RoleId, type TaskId } from "../packages/core/ids.ts";
+import { newId, type BusinessId, type CeilingId, type ChangePlanId, type IdeaId, type LegalEntityId, type MemoryClaimId, type PolicyVersionId, type ProvisioningPlanId, type RoleId, type TaskId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import type { Authority } from "../packages/control/authority/authority.ts";
 import { brain } from "../packages/control/brain/brain.ts";
@@ -32,9 +32,16 @@ import type { Office } from "../packages/console/office/project.ts";
 import type { executorPorts } from "../packages/executor/main.ts";
 import { ACTION_KINDS } from "../packages/core/authority/kinds.ts";
 import { revisionOf } from "../packages/core/authority/release.ts";
+import { parseBoardPolicy } from "../packages/core/infra/board.ts";
+import { parsePlan, templateSha } from "../packages/core/infra/plan.ts";
+import { infra } from "../packages/control/infra/infra.ts";
+import { importStatement } from "../packages/control/ledger/ledger.ts";
+import { library } from "../packages/control/library/library.ts";
+import { provisioning } from "../packages/control/provisioning/provisioning.ts";
+import type { VendorKey } from "../packages/core/treasury/keys.ts";
 import { PILOT_APP, PILOT_PITCH } from "./agents/launch.ts";
 import { PILOT_IMAGES } from "./agents/scripts.ts";
-import { DAY, HOUR, type Query, type QuestionKey, questionText, toSecond } from "./night.ts";
+import { DAY, HOUR, type Query, toSecond } from "./night.ts";
 import type { StepDef } from "./run.ts";
 
 const ROOT = new URL("..", import.meta.url);
@@ -68,8 +75,32 @@ export async function onLog(q: Query, said: (ref: string) => number, x: { entity
 	throw new Error(`no ${x.type} naming ${refs.join(" and ")} since ${x.since} (the mains' logs name it ${said(refs[0]!)} times, which is not evidence): ${why}`);
 }
 
-// A P1 follow-up's due time, in days, from the operating policy control runs on (spec 14's accountability).
-const P1_FOLLOW_UP_DAYS = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).accountability.followup_due_hours.P1 / 24;
+// The operating policy control runs on, and a P1 follow-up's due time from it, in days (spec 14's accountability).
+const OPERATING = JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const P1_FOLLOW_UP_DAYS = OPERATING.accountability.followup_due_hours.P1 / 24;
+// The night's treasury policy (rehearsal/policy.json), whose forecast horizon a provisioning plan is costed to.
+const HORIZON_MONTHS = JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months as number;
+// The company library's first `infra` item (L48): a venture's app on Container Apps in multiple revision mode, scaled to
+// zero, serving its base image as revision `base` and tagged with its business (A10). The Platform lead writes it and the
+// Controller approves it; the launch plan's app step names it by its SHA-256 with a value for each parameter.
+export const APP_TEMPLATE = {
+	$schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	contentVersion: "1.0.0.0",
+	parameters: { appName: { type: "string" }, image: { type: "string" }, business: { type: "string" } },
+	resources: [
+		{
+			type: "Microsoft.App/containerApps",
+			apiVersion: "2024-03-01",
+			name: "[parameters('appName')]",
+			location: "[resourceGroup().location]",
+			tags: { "office-business": "[parameters('business')]" },
+			properties: {
+				configuration: { activeRevisionsMode: "Multiple", ingress: { external: true, targetPort: 8080 } },
+				template: { revisionSuffix: "base", containers: [{ name: "web", image: "[parameters('image')]" }], scale: { minReplicas: 0, maxReplicas: 1 } },
+			},
+		},
+	],
+} as const;
 
 // The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
 // at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. A night
@@ -163,6 +194,23 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const log = (type: string, ref: string | readonly string[], since: number, why: string) => onLog(w.q, w.said, { entity: w.entity, type, ref, since: w.iso(since) }, why);
 	// Tickets as control files them (spec 16): its delivery module over its task control, as control's main builds them.
 	const tickets = () => delivery({ pool: w.control, policy: operating as never, tasks: night });
+	// The review board, the provisioning plan's steps and the company library, through the modules control's main builds
+	// for them (packages/control/loop/main.ts). The roles act through them here; control's own tick applies a delegated
+	// change plan through the executor and moves the plan's steps and connectors on (L45, L52).
+	const board = parseBoardPolicy(OPERATING.review_board);
+	if (!board.ok) throw new Error(`the operating policy's review board does not parse: ${board.errors.join("; ")}`);
+	const changes = infra({ pool: w.control, entity: w.entity, authority: w.auth, board: board.value, tz: "UTC" });
+	const plans = provisioning({
+		pool: w.control,
+		entity: w.entity,
+		tz: "UTC",
+		infra: changes,
+		tasks: night,
+		roles: { ceo: w.roles.ceo!, owner: w.roles.owner!, leads: {} },
+		limits: { forecast_horizon_months: HORIZON_MONTHS, ...OPERATING.provisioning },
+		verify: async () => false,
+	});
+	const shelf = library({ pool: w.control, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
 	// The research team and the independent reviewer: hired as the staffing tables hold them, as team-fixture.ts does,
 	// since no staffing decision in the night hires them.
 	const hired: Partial<Record<"lead" | "reviewer" | "quant" | "sims", RoleId>> = {};
@@ -296,22 +344,25 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("case.decided", run.case, 0, "the gate decided no case");
 	});
 
-	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. The state the spec names no producer for yet is
-	// created here, each on its own seeded row with the owner question it waits for; every act after a seed goes through
-	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
-	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${Number(day.toFixed(2))}: ${name}`, at: day * DAY, act, seeded: question });
+	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. Every act goes through the production path: the
+	// roles' acts through control's modules, the executor's ports and deployer, control's /tool and its minute tick.
 	const P = { app: PILOT_APP, base: PILOT_IMAGES.base, image: PILOT_IMAGES.launch };
 	// The project's day: control sends the approved gitlab.create_project at its next minute tick, within the hour in the
 	// night, and the executor starts the deallocated GitLab VM for it first (L45), within power's two 15-minute start
-	// bounds (packages/executor/infra/power.ts), so the project is judged an hour after that tick. The change's day is the
-	// project's. The preview's, judged when developer.release's run is due: the executor reads the merged commit's CI on
-	// the first dispatch run while the VM is up (L39), within the hour in the night, and the task is P1, due a day after it
-	// opens; and the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
+	// bounds (packages/executor/infra/power.ts), so the project is judged an hour after that tick. The app step's change
+	// plan goes to the board on the project's day, once the Platform lead reports the project. control's tick applies the
+	// delegated plan at its next minute, and its connectors pass makes the step done at a minute after the apply ends
+	// (L45, L52), each within the hour in the night, so the app and its connector are judged two hours later. The change's
+	// day is the app's: its preview needs the app. The preview's, judged when developer.release's run is due: the executor
+	// reads the merged commit's CI on the first dispatch run while the VM is up (L39), within the hour in the night, and the
+	// task is P1, due a day after it opens; and the day the release acts are judged: three P1 tasks after it, each due a
+	// day after it opens.
 	const PROJECT_DAY = 1.5 + 2 / 24;
-	const CHANGE_DAY = PROJECT_DAY;
+	const APP_DAY = PROJECT_DAY + 2 / 24;
+	const CHANGE_DAY = APP_DAY;
 	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
-	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string } = {};
+	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId } = {};
 	const releaseTasks = async (b: BusinessId) =>
 		(await w.q("select y.name, t.state, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where t.business = $1 and y.name in ('qa.release_check', 'developer.release', 'gm.release_approval') group by 1, 2 order by 1, 2", [b])).map((r) => `${String(r.name)} ${String(r.state)} with ${String(r.runs)} run(s)`);
 	// Incubate: control's tick opens gm.launch_plan for the incubating venture's GM, and the runner's session on it turns
@@ -348,6 +399,28 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		for (const kind of ["infra", "data", "scope"]) await one(w.auth.delegate(w.ownerSign({ role: g, kind, scope: { entity: w.entity }, limits: {}, version: 1, revoked: false })) as never, `the GM's ${kind} delegation`);
 		return hires;
 	});
+	// An infra change's spend names its provider's vendor row (authority's resolveInfra). The company's Azure account is the
+	// owner's, which enters the vendor registry by the owner's exception and control's check at the provider (spec 07).
+	// That path is unbuilt, so the owner's record goes through authority's registerVendor, as the console's harness does.
+	step(1.5, "pilot: the owner records the company's Azure account in the vendor registry", async () => {
+		const at = w.now();
+		await one(w.auth.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.example.com", payment_ref: "company-card-on-file", at }), "the owner's Azure account");
+		return log("vendor.recorded", '"vendor": "azure"', 1.5 * DAY, "the vendor registry recorded no Azure account");
+	});
+	// The app's template takes the library's real path (L48): the Platform lead submits the company's first infra item,
+	// one JSON template pinned by its SHA-256, and the Controller, an infra reviewer who is not its author, approves it.
+	step(1.5, "pilot: the Platform lead submits the venture app's infra template to the company library, and the Controller approves it", async () => {
+		const at = w.now();
+		const sha256 = templateSha(APP_TEMPLATE);
+		const lead = w.roles.platform_lead!;
+		const item = await one(
+			shelf.submit({ role: lead, kind: "infra", slug: "venture-app-container-apps", business: null, version: "1.0.0", title: "A venture's app on Container Apps, scaled to zero", description: "One venture's app in multiple revision mode, serving its base image as revision base, scaled to zero, tagged with its business.", owner_role: lead, license: "company-owned", files: [{ path: "template.json", sha256 }], variables: Object.keys(APP_TEMPLATE.parameters), provenance: { task: null, from: [] }, template: APP_TEMPLATE, at }),
+			"the Platform lead's infra item",
+		);
+		await one(shelf.approve({ role: w.roles.controller!, item: item.item, version: item.version, at }), "the Controller's approval of the infra item");
+		deploy.template = { item: item.item, version: item.version, sha256 };
+		return [...(await log("library.submitted", item.item, 1.5 * DAY, "the library recorded no submission")), ...(await log("library.approved", item.item, 1.5 * DAY, "the library recorded no approval"))];
+	});
 	// The repository step: the Platform lead requests gitlab.create_project from the venture's gm.launch_plan task, and the
 	// venture's GM approves it (A14, lead decision L22). control's minute tick sends it to the executor.
 	step(1.5, "pilot: the Platform lead requests the venture's gitlab.create_project from its launch plan task, and the GM approves it", async () => {
@@ -369,12 +442,83 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...out, `project ${p!.project}`, `runner ${p!.runners.join(", ")}`, "the CI template on main"];
 	});
-	seed(PROJECT_DAY, "pilot: the venture's app, tagged for it, and its live azure-containerapps connector, written as an applied app step would leave them", "deploy-path/connector-rows", async () => {
+	// The app step on its own path (L32): the Platform lead reports the repository step once the project exists, and the
+	// GM starts the app step with a change plan that names the approved infra template. Two of the board's three seats
+	// approve it, never its requester, each under its owner-signed infra delegation; the spend approver authority routed
+	// decides its cost, within its own limit, so the owner's batch decides nothing here; treasury reserves it; and the GM
+	// delegates it to the venture's developer. control's tick does the rest.
+	step(PROJECT_DAY, "pilot: the Platform lead reports the venture's project, the GM starts the app step with a change plan on the approved infra template, two board seats approve it, its spend is approved and reserved, and the GM delegates it", async () => {
 		const b = need(pilot, "pilot venture");
-		const r = (await w.executor("app", { business: b, app: P.app, image: P.base })) as Record<string, unknown>;
-		const id = newId("connector");
-		await w.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'live')", [id, b]);
-		return [`app ${String(r.app)} serving ${String(r.live)}`, `connector ${id} azure-containerapps live for ${b}`];
+		const g = need(gm, "GM");
+		const at = w.now();
+		const plan = String((await w.q("select id from provisioning_plan where business = $1 order by id limit 1", [b]))[0]?.id ?? "") as ProvisioningPlanId;
+		if (!plan) throw new Error(`no launch plan of ${b}`);
+		const stepOf = async (id: string) => (await w.q("select s.owner_role, (select x from jsonb_array_elements(p.body -> 'steps') x where x ->> 'id' = s.step) as def from provisioning_step s join provisioning_plan p on p.id = s.plan where s.plan = $1 and s.step = $2", [plan, id]))[0]!;
+		await one(plans.configured({ plan, step: "repo", by: (await stepOf("repo")).owner_role as RoleId, at }), "the Platform lead's report of the repository step");
+		const def = (await stepOf("app")).def as { monthly_cents: number; setup_cents: number; min_term_months: number };
+		const template = need(deploy.template ?? null, "the app's infra template");
+		const expires_at = new Date(Date.parse(at) + 7 * DAY).toISOString() as Instant;
+		const body = parsePlan({
+			entity: w.entity,
+			business: b,
+			provider: "azure",
+			region: "eastus2",
+			resources: [{ id: String(await w.executor("appResource", { app: P.app })), change: "create", size: "consumption", template: { ...template, variables: { appName: P.app, image: P.base, business: b } } }],
+			cost: { terms: { period: "month", unit_cents: def.monthly_cents, min_term_months: def.min_term_months, fees_cents: def.setup_cents, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the launch plan's app step (spec 02's hosting cost)", priced_on: "2026-11-29" },
+			lifetime: { removal_condition: "the venture winds down" },
+			data: ["business_internal"],
+			network: { public_endpoint: true, egress: [] },
+			rollback: "remove the app through a removal plan",
+			test: "the app serves its base revision",
+			incident: null,
+			expires_at,
+		});
+		if (!body.ok) throw new Error(`the app step's change plan does not parse: ${body.errors.join("; ")}`);
+		// Treasury reserves only on a bank feed synced within its policy's hours. At launch the owner uploads the bank's CSV
+		// export, which the ledger imports (spec 05's bank feed); no night process uploads one after the day 0.25 funding,
+		// so the owner uploads the day's export here, which holds no line the funding did not already post.
+		const exported = (await w.q("select now() as now", []))[0]!.now as Date;
+		const bank = await w.control.connect();
+		try {
+			await importStatement(bank, await ctx(w.roles.owner!), [], exported.toISOString() as Instant, { owner: w.roles.controller!, deadline: new Date(exported.getTime() + 7 * DAY).toISOString() as Instant });
+		} finally {
+			bank.release();
+		}
+		// The spend draws on the tranche the CEO's funding set (G-12), which the GM names, as any spend request does.
+		const tranche = (await w.q("select id from ceiling where business = $1 and kind = 'tranche'", [b])).map((r) => String(r.id) as CeilingId);
+		const started = await one(plans.startChange({ plan, step: "app", by: (await stepOf("app")).owner_role as RoleId, body: body.value, task: need(deploy.plan ?? null, "gm.launch_plan task"), category: "pilot", ceilings: tranche, at }), "the GM's app step");
+		const change = started.change_plan;
+		deploy.change = change;
+		for (const seat of ["controller", "independent_reviewer"]) {
+			await delegated(w.roles[seat]!, "infra", `the ${seat}'s infra delegation`);
+			await one(changes.vote({ plan: change, by: w.roles[seat]!, ballot: { vote: "approve" }, at }), `the ${seat}'s vote`);
+		}
+		const title = started.approvers[0];
+		const approver = title === "gm" ? g : w.roles[title ?? ""];
+		if (!approver) throw new Error(`the app step's spend routes to ${started.approvers.join(", ") || "nobody"}, and the night holds no such role`);
+		await delegated(approver, "spend", `the ${title}'s spend delegation`);
+		await one(changes.decideSpend({ plan: change, approver, outcome: { outcome: "approved", expires_at }, at }), `the ${title}'s spend approval`);
+		const reserved = await changes.reserve({ plan: change, at });
+		if (!reserved.ok) throw new Error(`treasury's reservation of the app step was refused: ${reserved.reason}${"treasury" in reserved ? ` (${String(reserved.treasury)})` : ""}`);
+		const developer = String((await w.q("select role from worker where business = $1 and skill = 'developer'", [b]))[0]?.role ?? "") as RoleId;
+		await one(changes.delegate({ plan: change, by: g, worker: need(developer || null, "the venture's developer"), expires_at: new Date(Date.parse(at) + DAY).toISOString() as Instant, at }), "the GM's grant of the app step");
+		return [`spend approved by the ${title}`, ...(await log("change.approved", change, PROJECT_DAY * DAY, "the board approved no app step")), ...(await log("change.delegated", change, PROJECT_DAY * DAY, "the GM delegated no app step"))];
+	});
+	// control's minute tick applies the delegated plan through the executor's /infra/apply, whose one PUT deploys the
+	// template the plan pins at the fake Azure, which makes the tagged app; then the connectors pass makes the step done,
+	// which writes the venture's azure-containerapps connector approved (L45, L48, L52). No row here is written by the night.
+	step(APP_DAY, "pilot: control's minute tick applies the app step through the executor's /infra/apply, the fake Azure makes the tagged app from its deployment, and the step's completion writes the venture's azure-containerapps connector", async () => {
+		const b = need(pilot, "pilot venture");
+		const change = need(deploy.change ?? null, "the app step's change plan");
+		const applied = await log("change.applied", change, PROJECT_DAY * DAY, "control's tick applied no app step");
+		const plan = String((await w.q("select plan from provisioning_step where change_plan = $1", [change]))[0]?.plan ?? "");
+		const done = await log("provisioning.step_done", [`"plan": "${plan}"`, '"step": "app"'], PROJECT_DAY * DAY, "the connectors pass made the app step done");
+		const evidence = done[0]!.split(" ").pop()!;
+		const approved = await log("connector.transitioned", ['"provider": "azure-containerapps"', `"evidence": "${evidence}"`], PROJECT_DAY * DAY, "the app step's completion wrote no azure-containerapps connector");
+		const r = (await w.executor("app", { business: b, app: P.app })) as { app: string; live: string; tags: Record<string, string> } | null;
+		const missing = !r ? [`no app ${P.app} at the fake Container Apps`] : [...(r.tags["office-business"] === b ? [] : [`${P.app} is tagged ${JSON.stringify(r.tags)}, not for ${b}`]), ...(r.live === `${P.app}--base` ? [] : [`${P.app} serves ${r.live}, not ${P.app}--base`])];
+		if (missing.length) throw new Error(missing.join("; "));
+		return [...applied, ...done, ...approved, `app ${r!.app} serving ${r!.live}, tagged office-business ${b}`];
 	});
 	step(CHANGE_DAY, "pilot: a developer's change and its green CI on the venture's runner", async () => {
 		deploy.since = w.now();
@@ -448,7 +592,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = need(pilot, "pilot venture");
 		const r = await v.move({ entity: w.entity, business: b as never, event: "launched", by: need(gm, "GM"), verifiedBy: w.roles.ceo!, at: w.now() });
 		if (r.ok) return log("venture.transitioned", b, 0, "the launch recorded no transition");
-		if (r.reason === "no_paid_order") throw new Error(`the launch was refused no_paid_order: a paid order is a charge at the pilot's own Stripe connector, and nothing writes one before launch (owner question deploy-path/connector-rows: ${questionText("deploy-path/connector-rows")})`);
+		if (r.reason === "no_paid_order") throw new Error("the launch was refused no_paid_order: a paid order is a charge at the pilot's own Stripe connector, and the night scripts no test-mode customer's order there before launch (L32: rows 2 and 2.25 wait on it)");
 		throw new Error(r.reason === "record_missing" ? LAUNCH_RECORD : `the launch was refused ${r.reason}`);
 	});
 

@@ -70,6 +70,9 @@ const graphHost: Transport = {
 };
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
+// One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
+// apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).
+azure.onDeployed = (body) => void apps.deploy(body);
 // GitLab keeps its data when the executor restarts, as at the day-10 restore drill (L40): this main saves the fake in
 // the night's work folder, beside the vault, when it stops, and the next start loads it.
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
@@ -199,13 +202,17 @@ try {
 			}
 			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
 		},
-		// The venture's app as its launch plan's applied app step would leave it (the night's owner question
-		// deploy-path/connector-rows: no change plan applies in the night): on Container Apps in multiple revision mode,
-		// serving a base revision, tagged with its business (A10). The project and its runner come from the executed
-		// gitlab.create_project, whose runner token the keeper above holds.
+		// The Resource Manager id the venture's app has in VENTURE_APPS's group, which a launch plan's app step creates.
+		appResource: async (a) => {
+			const [subscription, group] = String(e.VENTURE_APPS).split("/");
+			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.App/containerApps/${String(a.app)}`;
+		},
+		// The venture's app at the fake Container Apps, as the applied app step's deployment left it: the revision it serves
+		// and its tags (A10), or null before it exists. The runner's token is the keeper's, from the executed
+		// gitlab.create_project.
 		app: async (a) => {
-			apps.addApp(String(a.app), String(a.image), "base", { "office-business": String(a.business) });
-			return { app: String(a.app), live: apps.live(String(a.app)), runner: runnerTokens.has(runnerJob(String(a.business) as BusinessId)) };
+			const app = apps.apps.get(String(a.app));
+			return app ? { app: String(a.app), live: apps.live(String(a.app)), tags: { ...app.tags }, runner: runnerTokens.has(runnerJob(String(a.business) as BusinessId)) } : null;
 		},
 		// The venture's project at the fake GitLab, its project runners and the CI template on main, once they exist.
 		project: async (a) => {

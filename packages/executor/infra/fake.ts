@@ -62,10 +62,12 @@ export class FakeAzure implements Transport {
 	}
 
 	// A template deployment: a PUT is accepted at once and runs for deployMs, then ends as failDeployments says. A GET
-	// reads its provisioningState.
-	readonly deployments = new Map<string, { body: unknown; until: number; puts: number }>();
+	// reads its provisioningState. A deployment that succeeded has made its template's resources: `onDeployed` gets its
+	// body once, when a GET first finds it succeeded.
+	readonly deployments = new Map<string, { body: unknown; until: number; puts: number; made?: boolean }>();
 	deployMs = 180_000;
 	failDeployments = false;
+	onDeployed: (body: unknown) => void = () => {};
 	private deployment(id: string, r: Request): unknown {
 		const now = this.clock.now();
 		const d = this.deployments.get(id);
@@ -74,7 +76,12 @@ export class FakeAzure implements Transport {
 			return { id, properties: { provisioningState: "Accepted" } };
 		}
 		if (r.method !== "GET" || !d) throw new ArmError(404, "DeploymentNotFound");
-		return { id, properties: { provisioningState: now < d.until ? "Running" : this.failDeployments ? "Failed" : "Succeeded" } };
+		const state = now < d.until ? "Running" : this.failDeployments ? "Failed" : "Succeeded";
+		if (state === "Succeeded" && !d.made) {
+			d.made = true;
+			this.onDeployed(d.body);
+		}
+		return { id, properties: { provisioningState: state } };
 	}
 
 	private compute(name: string, rest: string, r: Request): unknown {

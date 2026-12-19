@@ -80,6 +80,9 @@ const TEMPLATE_HASH = "L48: the executor deploys only a template that hashes to 
 const INFRA_PORT = "packages/executor/infra/apply.ts";
 const PORT_STOP = "L45: the executor's /infra/apply deploys one change with no call before its PUT, and refuses it under an owner stop with no call";
 const PORT_LOOKUP = "L45: the executor's /infra/reconcile finds a change whose answer was lost by its deployment's name, and one that never landed is withdrawn past the bound";
+const AZURE_FAKE = "packages/executor/infra/fake.ts";
+const APPS_FAKE = "packages/executor/deploy/fake.ts";
+const FAKE_APP = "L52: a succeeded app deployment through /infra/apply makes the tagged container app at the fake, once, and a failed one makes none";
 const ENTRY = "packages/executor/entry.ts";
 const HOST = "packages/executor/host.ts";
 const STRIPE_HOOK = "PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector";
@@ -309,6 +312,13 @@ const all: Mutation[] = [
 	m("L45: the executor's /infra/apply deploys under an owner stop", INFRA_PORT, 'return hold ? { reason: "blocked", blockers: [{ blocker: "owner_stop", hold }] } : null;', "return null;", "infraport", PORT_STOP),
 	m("L45: the executor's /infra/apply takes a call that names no Azure resource", INFRA_PORT, "if (!resource.ok) throw new Error(`the change's ${resource.errors.join(\"; \")}`);", "", "infraport", PORT_STOP),
 	m("L45: the executor's /infra/reconcile withdraws a change still inside the landing bound", INFRA_PORT, "pending: async () => attempts, record: async () => {}, now: cfg.now", "pending: async () => attempts, record: async () => {}, now: cfg.now, landingMs: 0", "infraport", PORT_LOOKUP),
+	// L52: the fake Resource Manager's succeeded deployment makes its template's container app, as the night's apply needs.
+	m("L52: the fake's succeeded deployment makes no app", AZURE_FAKE, "this.onDeployed(d.body);", "", "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes its app on every read", AZURE_FAKE, 'if (state === "Succeeded" && !d.made) {', 'if (state === "Succeeded") {', "infraport", FAKE_APP),
+	m("L52: the fake's failed deployment makes its app", AZURE_FAKE, 'if (state === "Succeeded" && !d.made) {', 'if (state !== "Running" && !d.made) {', "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes its app untagged", APPS_FAKE, "this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix), tags);", "this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix));", "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes every resource an app", APPS_FAKE, 'if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;', "if (this.apps.has(name)) continue;", "infraport", FAKE_APP),
+	m("L52: the fake's deployment replaces an app that exists", APPS_FAKE, 'if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;', 'if (r.type !== "Microsoft.App/containerApps") continue;', "infraport", FAKE_APP),
 	// L47 (G-25): a mail.send stores no address. It binds one row and its address's SHA-256, and the executor reads the
 	// row at send time and hands the address to the adapter only when it hashes to the approval's.
 	m("L47: authority stores a new message's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(to?.address)),", "return { ...d, recipients: [String(to?.address)], recipient_sha256: recipientSha256(String(to?.address)),", "sendgriddb", L47_BOUND),

@@ -1,11 +1,13 @@
 // The executor's end of control's apply driver (L45, L48) on a fake Resource Manager: no test calls Azure. /infra/apply
 // runs one resource's change with nothing called before its PUT and refuses under an owner stop, and /infra/reconcile
-// finds a change whose answer was lost by its deployment's name.
+// finds a change whose answer was lost by its deployment's name. The fake's succeeded deployment makes its template's
+// container app, which the nightly rehearsal's app step needs (L52).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ApplyCall } from "../../core/infra/grant.ts";
 import { type HoldId, newId } from "../../core/ids.ts";
 import { type ResourceId, templateSha } from "../../core/infra/plan.ts";
+import { FakeContainerApps } from "../deploy/fake.ts";
 import { virtualClock } from "../fake.ts";
 import { azureApplier, deploymentName } from "./applier.ts";
 import { infraPort } from "./apply.ts";
@@ -71,4 +73,40 @@ test("L45: the executor's /infra/reconcile finds a change whose answer was lost 
 		],
 	);
 	assert.equal(w.azure.received.filter((r) => r.method === "PUT").length, 1, "a lookup changes nothing");
+});
+
+test("L52: a succeeded app deployment through /infra/apply makes the tagged container app at the fake, once, and a failed one makes none", async () => {
+	const app = {
+		$schema: template.$schema,
+		parameters: { appName: { type: "string" }, image: { type: "string" }, business: { type: "string" } },
+		resources: [
+			{ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", tags: { "office-business": "[parameters('business')]" }, properties: { template: { revisionSuffix: "base", containers: [{ name: "web", image: "[parameters('image')]" }] } } },
+			{ type: "Microsoft.Storage/storageAccounts", name: "stpilot" },
+		],
+	};
+	const variables = { appName: "app-pilot", image: "registry.example/pilot:base", business: "biz_pilot" };
+	const appCall: ApplyCall = { ...call, template: { ...call.template!, sha256: templateSha(app), variables, body: app } };
+	const w = world();
+	const apps = new FakeContainerApps(TOKEN, () => w.clock.now());
+	let deployed = 0;
+	w.azure.onDeployed = (body) => {
+		deployed++;
+		apps.deploy(body);
+	};
+	assert.equal((await w.port.apply(sent(appCall))).outcome, "succeeded");
+	assert.deepEqual([...apps.apps.keys()], ["app-pilot"], "only the template's container app is made");
+	assert.deepEqual(apps.apps.get("app-pilot")!.tags, { "office-business": "biz_pilot" });
+	assert.equal(apps.live("app-pilot"), "app-pilot--base");
+	assert.equal(apps.apps.get("app-pilot")!.revisions[0]!.image, "registry.example/pilot:base");
+	// Another read of the succeeded deployment makes nothing more, and a deployment of an app that exists leaves it as it is.
+	await w.port.reconcile([{ call: sent({ ...appCall, template: null }), started_at: w.clock.now() }]);
+	assert.equal(deployed, 1, "the deployment made its resources once");
+	assert.equal(apps.apps.get("app-pilot")!.revisions.length, 1);
+	assert.deepEqual(apps.deploy(w.azure.received[0]!.body), []);
+	const failed = world();
+	const none = new FakeContainerApps(TOKEN, () => failed.clock.now());
+	failed.azure.onDeployed = (body) => void none.deploy(body);
+	failed.azure.failDeployments = true;
+	assert.equal((await failed.port.apply(sent(appCall))).outcome, "failed");
+	assert.equal(none.apps.size, 0);
 });
