@@ -12,7 +12,9 @@ import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
 import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
 import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
@@ -89,6 +91,66 @@ test("agents: the Research lead's session gets its script after the briefing, ra
 	]);
 	const other = { task: "tsk_b", task_type: "ceo.review_manager", prompt };
 	assert.equal(scripted(other, monday), other, "a task type with no script runs as control asked");
+});
+
+// The GM's mail.inbound session run through the runner's fake CLI against a stand-in for control's tools: query answers
+// the task's business, read_message the message with SUBJECT and the customer's one sale, and request_action a request id.
+const MAIL_SERVER = `
+let k = 0;
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+	const m = JSON.parse(l);
+	const out = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+	if (m.method === "initialize") return out({});
+	if (m.method === "tools/list") return out({ tools: ["query", "read_message", "request_action", "report"].map((name) => ({ name })) });
+	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, report: { report: 1 } }[m.params.name];
+	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
+});`;
+function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}): { name: string; input: Record<string, unknown> }[] {
+	const dir = mkdtempSync(join(tmpdir(), "mail-inbound-"));
+	try {
+		const config = join(dir, "mcp.json");
+		writeFileSync(config, JSON.stringify({ mcpServers: { office: { command: process.execPath, args: ["-e", MAIL_SERVER], env: { SUBJECT: subject } } } }));
+		const r = scripted({ task: "task_a", task_type, prompt: `playbook\n\n## Task task_a\n\n${JSON.stringify(input)}` }, Date.parse("2027-01-01T08:30:00Z"), "ent_a");
+		const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CLAUDE_CONFIG_DIR" && k !== "NODE_TEST_CONTEXT"));
+		const out = spawnSync(process.execPath, [join(ROOT, "packages/runner/fake-cli.ts"), "-p", r.prompt, "--mcp-config", config], { encoding: "utf8", env, cwd: dir, timeout: 30_000 });
+		assert.equal(out.status, 0, out.stderr);
+		const events = out.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { type: string; message?: { content: { type: string; name: string; input: Record<string, unknown> }[] } });
+		return events.filter((e) => e.type === "assistant").flatMap((e) => e.message!.content.filter((b) => b.type === "tool_use").map((b) => ({ name: b.name.replace("mcp__office__", ""), input: b.input })));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("L34: the GM's mail.inbound session replies to the lead read_message names, refunds the listed charge only when the message asks, and reports each request id in the task type's output", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("mail.inbound")!.output;
+	const requestId = /^req_[0-9A-HJKMNP-TV-Z]{26}$/;
+	const expires_at = "2027-01-08T08:30:00.000Z";
+	const refund = mailSession("Refund, please");
+	assert.deepEqual(refund.map((c) => c.name), ["query", "read_message", "request_action", "request_action", "report"]);
+	assert.deepEqual((refund[2]!.input as { draft: unknown }).draft, { kind: "mail.send", entity: "ent_a", business: "biz_a", to: { lead: "AAMk-a" }, data: ["business_internal"], expires_at }, "the reply goes on the message's own thread");
+	assert.deepEqual(refund[3]!.input, { draft: { kind: "refund", entity: "ent_a", business: "biz_a", charge: "ch_a", amount_cents: 2900, expires_at } }, "the refund names the original charge read_message lists");
+	const report = refund[4]!.input as { kind: string; body: { lead: string; requests: string[]; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual([report.body.lead, report.body.requests], ["AAMk-a", ["req_00000000000000000000000001", "req_00000000000000000000000002"]]);
+	assert.ok(report.body.requests.every((r) => requestId.test(r)), "each request id matches the output schema");
+	const question = mailSession("Where is my download?");
+	assert.deepEqual(question.map((c) => c.name), ["query", "read_message", "request_action", "report"], "a question is answered with no refund");
+	assert.deepEqual((question[3]!.input as { body: { requests: string[] } }).body.requests, ["req_00000000000000000000000001"]);
+});
+
+test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.wind_down_notice")!.output;
+	const calls = mailSession("", "gm.wind_down_notice", { business: "biz_a", customers: ["cust_a", "cust_b"], orders: [{ customer: "cust_a", order: "ord-a" }] });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "request_action", "report"]);
+	const drafts = calls.slice(1, 3).map((c) => c.input as { draft: { to: unknown; purpose: unknown; business: unknown; data: unknown }; body: string });
+	assert.deepEqual(drafts.map((d) => [d.draft.business, d.draft.to, d.draft.purpose, d.draft.data]), [
+		["biz_a", { customer: "cust_a" }, { transactional: { order: "ord-a" } }, ["business_internal"]],
+		["biz_a", { customer: "cust_b" }, "campaign", ["business_internal"]],
+	]);
+	assert.ok(drafts.every((d) => /^[^\n]+\n\n/.test(d.body)), "a new message's body starts with its subject line, then a blank line");
+	const report = calls[3]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.requests, ["req_00000000000000000000000001", "req_00000000000000000000000002"]);
 });
 
 test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {

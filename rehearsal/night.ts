@@ -24,8 +24,6 @@ export const EVIDENCE_SQL = `select chain || ':' || seq || ' ' || id as ev from 
 // The owner's and lead's open questions a step waits on: the spec states no path that records the step, so the step
 // fails with the question until it is decided. Each is asked in the night's report as written here.
 export const QUESTIONS = {
-	"customer-mail":
-		"Who approves and sends a customer's answer and refund in the night? task-types/mail/inbound.json gives the GM read_message and request_action, and its output names the reply's mail.send and the refund's request, but the night acts out none of it: it has no mail.inbound script, so the runner refuses the task no_evaluation, and nothing approves and dispatches the mail.send and the refund, so no provider call answers or refunds the customer. Recommended: the night scripts mail.inbound, the owner accepts its run, and the approver the authority routes each request to decides it, so control's dispatch sends them as it sends a release.",
 	// A new venture's deploy path (stage B5's spec questions 1 to 5, and release-tasks from stage B6). Until each is
 	// decided the night creates the state it waits for in setup, and shows that state as a seeded row, never a pass. The
 	// preview and release-tasks keys went once their rows passed on the real path (batch 7's night r3a4-n2).
@@ -75,7 +73,7 @@ export const CONTACT_SQL = `select k.customer, k.state from customer_contact k j
 
 // What a customer does at a provider: the executor main's fakes, over its IPC channel.
 export type Fakes = {
-	pay(amount_cents: number, order: string): Promise<string>;
+	pay(amount_cents: number, order: string, customer: string | null): Promise<string>;
 	dispute(charge: string, amount_cents: number): Promise<unknown>;
 	mail(from: string, subject: string, body: string): Promise<string>;
 	signup(email: string): Promise<string>;
@@ -120,8 +118,11 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 				break;
 			case "pay": {
 				const amount = s.act.amount_cents;
+				// A signed-up customer's checkout names the customer control recorded for the address, as the venture's
+				// site does for a visitor it knows, so the sale names its customer (processor_event.customer).
 				act(`pays ${amount}`, async () => {
-					const charge = await fakes.pay(amount, `ord-${c.id}-${s.day}`);
+					const known = (await ctx.q(CONTACT_SQL, [ctx.entity, c.email]))[0];
+					const charge = await fakes.pay(amount, `ord-${c.id}-${s.day}`, known ? String(known.customer) : null);
 					charges.set(c.id, { charge, amount });
 					return `charge ${charge} at the fake Stripe`;
 				});
@@ -137,12 +138,14 @@ export function scriptSteps(ctx: Ctx, fakes: Fakes, iso: (at: number) => string,
 			case "ask":
 				act("asks a question", mail("ask", s.act.subject, s.act.body));
 				check("asks a question", opensTask("ask"));
-				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["question customer-mail"] }));
+				// The GM's mail.inbound run requests the reply, the owner accepts the run, its routed approver decides the
+				// request (venture.ts), and control's minute dispatch sends it through the executor (L34, L42).
+				check("is answered", async () => ({ type: "provider.called", ref: '"operation": "draft.send"', needs: ["cycle mail.subscriptions"] }));
 				break;
 			case "refund_request":
 				act("asks for a refund", mail("refund", "Refund, please", `Please refund my order of ${s.act.amount_cents} cents.`));
 				check("asks for a refund", opensTask("refund"));
-				check("is refunded", async () => ({ type: "provider.called", ref: '"operation": "refund",', needs: ["question customer-mail"] }));
+				check("is refunded", async () => ({ type: "provider.called", ref: '"operation": "refund",', needs: ["cycle mail.subscriptions"] }));
 				break;
 			case "dispute":
 				act("disputes the charge", async () => {

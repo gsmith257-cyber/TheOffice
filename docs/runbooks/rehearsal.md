@@ -66,7 +66,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 63 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 88 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -78,6 +78,7 @@ The night compresses 21 days into about four minutes. These settings differ from
 | `audit.segment` cadence, in `rehearsal/mains/control.ts` | every 360 minutes, deadline 390 minutes, the audit job's six-hour cron in `run.ts` | every 15 minutes, deadline 15 minutes | At spec cadence the night would take about 2,000 driver stops. |
 | Dispute window, in `rehearsal/policy.json` | `holdbacks.dispute_days` 7 | the launch policy's | A venture can then reach `financially_closed` inside one night. `node rehearsal/policy.ts --write` regenerates the file from the launch policy. |
 | The fake Stripe's manifest, in `rehearsal/mains/executor.ts` | a 7-day dispute window | the processor manifest's | G-14's start check refuses a connector whose dispute window is longer than the policy's holdback, so the fake Stripe matches the night's policy and the check still runs. |
+| The SendGrid manifest, in `rehearsal/mains/executor.ts` | `development`, its owner-recoverable check dated | `production`, checked by the owner | The executor refuses a production manifest in a development process, and one whose account the owner has not verified. A development manifest sends each message in SendGrid's sandbox mode, which the fake validates and does not deliver, as SendGrid does. |
 | Model registry, `NIGHT_REGISTRY` in `run.ts` | fake bindings carrying the data classes `public`, `business_internal`, `customer_personal` and `payment_reference` | the deploy-time registry | A binding carries every class but secrets, owner private data and transcripts, since the Controller's P0 task on an unexplained effect reads a payment reference. |
 | Plan usage, in `rehearsal/agents/scripts.ts` | each scripted session reports a seven-day week that resets on Tuesday at 00:00 UTC | the account's own report | The runner reads the reset from the session's first report, and a known week puts the Monday research review late in it, where spec 14 puts P3 work. |
 | The runner's third-party copies, in `rehearsal/mains/runner.ts` | a fake copy of each pin of `roles/third-party.json` at `<thirdPartyRoot>/<name>/<commit>/<path>`, a folder with a README that says it is the night's fake, made at the runner's start | the image build's `node packages/runner/third-party.ts --install`, which fetches each pin at its commit with git and checks it | The install needs the network, which the night lacks, and the night's CLI is a fake that never loads a plugin. |
@@ -113,7 +114,7 @@ Apart from those records at the fakes and the audit job's line, each step's evid
 
 ### Steps
 
-Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:30Z. Of its 51 steps, 28 passed, 6 were seeded and 17 failed. Nights 3 and 4 on the same commit had the same verdicts. The Night 5 column keeps those verdicts. The other columns follow the steps as they are now, changed after night 5: the rows for days 2.5, 9.5, 18 and 21 + 3 h cite the evidence their columns name, and a step that cites nothing fails. A customer's act is checked one day and ten hours later, after the daily cycles' deadlines. The project is checked two hours after its approval: `control` sends the request at its next minute tick, within the hour in the night, and the executor first starts the GitLab VM, within the two 15-minute start bounds in `packages/executor/infra/power.ts`. The preview and the release acts are each checked when the spec's P1 deadline for the last task they wait on has passed.
+Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:30Z. Of its 51 steps, 28 passed, 6 were seeded and 17 failed. Nights 3 and 4 on the same commit had the same verdicts. The Night 5 column keeps those verdicts. The other columns follow the steps as they are now, changed after night 5: the rows for days 2.5, 9.5, 18 and 21 + 3 h cite the evidence their columns name, and a step that cites nothing fails. A customer's act is checked one day and ten hours later, after the daily cycles' deadlines. The project is checked two hours after its approval: `control` sends the request at its next minute tick, within the hour in the night, and the executor first starts the GitLab VM, within the two 15-minute start bounds in `packages/executor/infra/power.ts`. The preview and the release acts are each checked when the spec's P1 deadline for the last task they wait on has passed. The night's setup writes one operating venture, the business the customers buy from, with live Stripe, Microsoft 365 and SendGrid connectors, its SendGrid key in the vault, its sender in `mail_identity` and the entity's postal address, so its new messages have the sender and footer the `mail_footer` view gives.
 
 | Day | Step | What it proves | Night 5 | Evidence | Question |
 |---|---|---|---|---|---|
@@ -135,24 +136,27 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 2.25 | synthetic checks | the hourly synthetic checks run on the released site | fail: quotes the day 2 failure, since the checks read only operating ventures | `synthetic.checked` | as day 2 |
 | 2.5 | memory claim | a claim is proposed through the brain's claim publisher and verified | pass | `claim.proposed`, and the claim's verify `claim.transitioned` | |
 | 3 | four signups, recorded | each customer's first address is recorded | fail, 4 rows | `task.created` naming the address | `first-contact` |
-| 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout | pass, 3 rows | the charge at the fake Stripe | |
+| 4 | three payments | cus-a, cus-b and cus-c each pay 2900 cents through the hosted checkout, which names the customer control recorded for the address, so the sale names its customer | pass, 3 rows | the charge at the fake Stripe | |
 | 4 | weekly ranking | the research team's weekly ranking lands through the runner | pass | `cycle.completed` | |
 | 4 and 9 | four payments, recorded | each stored sale opens its refund holdback | fail, 4 rows: each sale is stored as a processor event, and none is posted | `obligation.opened` naming `<connector>/<event>/holdback` | `offer-refund-window` |
 | 5 | a question | cus-b's mail reaches the fake Graph | pass | the mail and its notification | |
 | 5 | the question, recorded | the inbound mail opens its `mail.inbound` task | pass | `task.created` naming the message | |
-| 5 | the answer, recorded | the reply is sent | fail | `provider.called` with `draft.send` | `customer-mail` |
+| 5.5 | customer mail | the GM's `mail.inbound` run, scripted, reads the message with `read_message`, requests the reply's `mail.send` to its lead, and reports `mail.handled` with the request id; the owner accepts the run, and the approver the authority routed the request to decides it under the owner's delegation of its permission | not in night 5 | `task.judged` naming each answered task, `approval.decided` naming each request | |
+| 5 | the answer, recorded | `control`'s minute dispatch sends the approved reply through the executor's core (L42) | fail. The night now scripts the answer (L34): passed in batch 7's nights `r3b3-night2` and `r3b3-night3` | `provider.called` with `draft.send` | |
 | 6 | a refund request | cus-b's mail reaches the fake Graph | pass | the mail and its notification | |
 | 6 | the refund request, recorded | the inbound mail opens its task | pass | `task.created` naming the message | |
-| 6 | the refund, recorded | the refund is sent | fail | `provider.called` with `refund` | `customer-mail` |
+| 6.5 | customer mail | as day 5.5, and the run also requests a `refund` of the original charge `read_message` lists, since the message asks for one | not in night 5 | as day 5.5 | |
+| 6 | the refund, recorded | `control`'s minute dispatch sends the approved refund through the executor's core, from the sale's refund holdback | fail. Passed in batch 7's nights `r3b3-night2` and `r3b3-night3` | `provider.called` with `refund` | |
 | 7 | a dispute | cus-c disputes the charge at the fake Stripe | pass | the dispute at the fake Stripe | |
 | 7 | the dispute, recorded | a case opens on the dispute | fail | `case.opened` naming the charge | `dispute` |
-| 9 | a payment | cus-d pays 2900 cents | pass | the charge at the fake Stripe | |
+| 9 | a payment | cus-d pays 2900 cents, through a checkout that names the customer | pass | the charge at the fake Stripe | |
 | 9.5 | memory review | the claim expires, and the weekly re-verification and the nightly bundle run | pass | the claim's expire `claim.transitioned` since day 2.5, the `brain.reverify` `cycle.completed` at or after it, and day 9's `brain.bundle` `cycle.completed` | |
 | 10.25 | dashboard charge | a charge is made at the fake Stripe with no action behind it, for the unexplained-effect drill | pass | the charge at the fake Stripe | |
 | 10.5 | operational miss | the GM files cus-b's undelivered order as an S1 | pass | `ticket.transitioned` | |
 | 12 | turnaround | `control`'s daily evaluation moves the venture to watch (G-42), and its director authorizes recovery | pass | two `venture.transitioned` | |
 | 13 | wind-down | the CEO requests `venture.wind_down` after its independent challenge | fail: the CEO holds no task in the venture's business | `venture.transitioned` | `wind-down-task` |
-| 14 | commercial close | the venture closes commercially | fail: quotes the day 13 failure | `venture.transitioned` | `wind-down-task`, then the close records ([unkeyed](#questions-the-night-does-not-key)) |
+| 13.5 | wind-down notice | the move to winding_down opened the GM's `gm.wind_down_notice` task, whose run, scripted, requests one `mail.send` to each customer its input lists, transactional on the customer's order, and reports `wind_down.notified`; the approver the authority routed each notice to decides it, and `control`'s minute dispatch sends it through the executor's SendGrid connector (L35) | not in night 5. Passed in batch 7's nights `r3b3-night4` and `r3b3-night5`; in `r3b3-night4` the executor refused the SendGrid connector's production manifest, so no notice was sent | `approval.decided` naming each notice | |
+| 14 | commercial close | the venture closes commercially | fail: quotes the day 13 failure. Once day 13 passed, the close was refused `notice_missing`. In batch 7's night `r3b3-night5` every notice was sent and the close was still refused `notice_missing`: no process moves an executed request past `ready`, because `control`'s dispatch calls neither authority's `claimed` nor its `finish`, and the close counts only a `succeeded` notice | `venture.transitioned` | |
 | 15 | tamper act | an anchored event is edited as the table's owner | pass | the event's chain and seq | |
 | 17 | monthly close | the Controller's close package lands, and `closeArchive` archives the closed month | fail: the package landed and no period is closed. Control's judging pass now parks the close on an independent reviewer's task, and the review's accepted verdict closes the month: day 17 passed in batch 7's night `b7-l33` | the archive | |
 | 17.1 | tamper recovery | once the tamper drill restored the edited payload, the owner releases the entity's audit hold through authority's `releaseHold`, the console's release route's function, and only after an `audit.verified` of the chain recorded after the restore | not in night 5 | the segment the payload came back from, the `audit.verified` and the `hold.released` | |
@@ -177,6 +181,8 @@ Of night 5's six drills, five passed and the canary drill failed.
 The restore runs before the dashboard charge is made. A reconciliation after a restore that finds an unexplained effect keeps the mains stopped, which is the rule, and would stop the night.
 
 The watchdog also opens the Controller's `controller.unexplained_effect` task on the dashboard charge. No row judges that task, and in night 5 it was still open when the night ended.
+
+Since the night answers customer mail (L34), the GM also answers the canary drill's mail, and the canary drill fails again, in batch 7's night `r3b3-night2`: the email canary is in `action_request.action`. The authority stores a `mail.send`'s resolved recipients in its action, because [spec 04](../spec/04-authority.md#approval-binds-the-whole-action) says the digest covers the resolved recipient addresses, and G-25 allows a customer's address only in `mail_message.from_address` and `customer_contact.address`. The two rules conflict, and the lead decides which one changes.
 
 The audit job runs as its cron would: segments every 6 hours, verify daily, and reconcile daily, two hours after the executor's daily effects read. Its lines are in `logs/audit.log`, and every request a fake received is in `logs/requests.jsonl`.
 
@@ -250,7 +256,6 @@ A step that waits on one of these fails, or is seeded, with the question's text 
 
 | Key | Question | Bounded by | Recommended answer | Steps that wait |
 |---|---|---|---|---|
-| `customer-mail` | Who approves and sends a customer's answer and refund in the night? | [spec 14's task types](../spec/14-operating-loop.md#task-types); [spec 04's data-flow table](../spec/04-authority.md#data-flow-table) | the night scripts mail.inbound, the owner accepts its run, and the approver the authority routes each request to decides it, so control's dispatch sends them as it sends a release. | day 5's answer and day 6's refund, recorded |
 | `deploy-path/connector-rows` | Which process applies a launch plan's app step? | [spec 03's connector lifecycle](../spec/03-domain-model.md#connector-lifecycle); [spec 18's runners](../spec/18-venture-infrastructure.md#runners), where hosting and runners come by change plan | the night's script acts out the review board's and the owner's decisions on the launch plan's change plans, so the apply runs on its own path. | day 1.5's app and connector, seeded; day 2's launch and day 2.25's synthetic checks |
 
 ### Questions the night does not key

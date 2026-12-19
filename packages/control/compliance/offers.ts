@@ -12,9 +12,10 @@ import type { Offer } from "./venture.ts";
 export const DEFAULT_REFUND_WINDOW_DAYS = 14;
 
 // Register a passed offer in the gate run's transaction: the row and offer.registered, once per business and digest. A
-// later pass of the same digest registers nothing.
+// later pass of the same digest registers nothing. The terms keep the renewal and each document's template and
+// variables, so the row holds the whole offer and the launch source can ask the gate about it again (L41).
 export async function registerOffer(c: Db, ctx: Ctx, o: Offer, x: { digest: string; case: string; at: Instant }): Promise<boolean> {
-	const terms = { renewal: o.renewal, documents: Object.fromEntries(Object.entries(o.documents).map(([k, d]) => [k, d.template])) };
+	const terms = { renewal: o.renewal, documents: o.documents };
 	const r = await c.query(
 		`insert into offer (business, digest, kind, name, price_cents, refund_window_days, delivery_days, terms, registered_at)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (business, digest) do nothing`,

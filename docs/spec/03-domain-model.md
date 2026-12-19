@@ -111,7 +111,7 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | `approved` | treasury reserves the money, or the action has no spend | `ready` |
 | `approved` | the approval's expiry passes before the reservation | `expired` |
 | `approved` | the reservation is rejected | `rejected` |
-| `ready` | `control` issues a capability and the executor claims it | `executing` |
+| `ready` | `control` issues a capability and the executor claims it. `control`'s minute dispatch moves every approved request of an external kind on: treasury reserves the money, then `control` issues the capability and sends it to the executor's `/execute` ([dispatch](#dispatch-of-approved-actions)) | `executing` |
 | `ready` | the capability's expiry passes before the executor claims it | `expired`. The reservation is released. |
 | `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). |
 | `executing` | the provider confirms the effect | `succeeded` |
@@ -121,6 +121,20 @@ staffing request 1 ── 0..1 action request, when it goes beyond the manager's
 | `ambiguous` | a lookup finds no effect, and the request can no longer land | `failed` |
 
 A `returned` request is resubmitted as a new request with a new digest. A changed field, such as a payee, amount, recipient or scope, produces a new digest. The old approval does not cover the new digest.
+
+### Dispatch of approved actions
+
+Every minute, `control` takes each request of an external kind that is `approved`, or `ready` with no claimed capability, in id order. It reserves an approved one, then issues its capability and sends it to the executor's `/execute`. A resend of an unclaimed capability is harmless, because the executor's claim takes it once. The executor runs a `deploy.release` through its deployer and a `gitlab.create_project` through its project maker. It runs every other kind through its core, which claims the capability, checks the digest against the stored request, picks the connector and records `provider.called` before each call.
+
+Treasury reserves money only for a kind that draws on free cash: a `purchase`, and an `infra.change` with a cost. A `refund` reserves nothing. The sale's refund holdback already earmarks its money ([treasury](05-treasury.md#receipts-and-holdbacks)), and the refund shrinks that holdback. A kind with no spend is ready at once.
+
+| Kind | Effect | Dispatched by |
+|---|---|---|
+| `purchase`, `refund`, `mail.send`, `connector.grant_scope`, `connector.set_data_classes`, `card.create`, `card.raise_limit`, `card.unfreeze`, `billing.pause`, `ads.pause`, `mail.cancel_scheduled`, `billing.resume` | external | `control`'s minute dispatch, to the executor's core |
+| `deploy.release`, `gitlab.create_project` | external | `control`'s minute dispatch, to the executor's deployer and project maker |
+| `infra.change` | external | none. It runs under its plan's infra grant, and its plan frees its cost ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)). |
+| `library.publish` | external | the executor's `/library/publish`. `control`'s side is a follow-up ([company library](19-company-library.md)). |
+| `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
 
 ## Venture lifecycle
 
@@ -146,7 +160,7 @@ Every state keeps an owner and an authorized support and refund path.
 The `operating` row's launch tests and the close rows' records are counts that `control` reads in the move's own transaction ([G-43](15-gates.md#ventures-and-research)), in `packages/control/ventures/sources.ts`:
 
 - Launch tests: the areas of checkout, fulfillment, support and refund that have no `launch_test` row. `control` writes one per area, with `launch.tested`, when the GM's `launch.tests` record names an event that shows it.
-- Campaigns: acquisition that may still reach someone new. The company acquires only by mail, and no ads connector exists, so a campaign is an approved `mail.send` of a new message that has not been sent and has not expired, other than a wind-down notice, or a live standing authorization for `mail.send` in the business.
+- Campaigns: acquisition that may still reach someone new. The company acquires only by mail, and no ads connector exists, so a campaign is an approved `mail.send` of a new message that has not been sent and has not expired, other than a wind-down notice or a transactional message, which names the sale it is about ([purpose](11-legal-compliance.md#how-the-gate-runs)), or a live standing authorization for `mail.send` in the business.
 - Notice receipts: the customers with a confirmed contact that no succeeded `mail.send` from a `gm.wind_down_notice` task of the business reached. The move to `winding_down` opens that task in its own transaction.
 - Unrelated paying customers ([G-18](10-research-and-ventures.md#additional-owner-capital)): the distinct payers of the business's sales that are neither refunded in full nor disputed. A payer is the keyed hash of the billing email in `processor_event.payer`, so one person counts once, and a sale stored with no payer counts nobody.
 

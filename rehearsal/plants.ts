@@ -76,7 +76,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: no daily evaluation runs between the S1 and the turnaround", "venture.ts", 'step(10.5, "operational miss', 'step(11.5, "operational miss', "venture.test.ts"],
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
 	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
-	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request)])", "JSON.stringify(script(x as Request))", "venture.test.ts"],
+	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])", "JSON.stringify(script(x as Request, { now, entity }))", "venture.test.ts"],
 	["agents: the seven-day report names a reset already past", "agents/scripts.ts", "Math.ceil((now + 1 - RESET_ANCHOR) / WEEK_MS)", "Math.floor((now + 1 - RESET_ANCHOR) / WEEK_MS)", "venture.test.ts"],
 	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
 	["cycles: a run missed under a hold names no hold", "night.ts", 'if (r.held === "stop" || r.held === "audit")', "if (false)", "night.test.ts"],
@@ -104,6 +104,14 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["driver: the night starts on the first Saturday, wherever the month's close falls", "run.ts", "if (first && Math.round((first.planned - start) / DAY) <= 8) return start;", "return start;", "venture.test.ts"],
 	["driver: the month's close may fall on day 9", "run.ts", "Math.round((first.planned - start) / DAY) <= 8)", "Math.round((first.planned - start) / DAY) <= 9)", "venture.test.ts"],
 	["drill: a drill with failures passes", "drills/drill.ts", 'verdict: failures.length ? "fail" : "pass"', 'verdict: "pass"', "drills/drills.test.ts"],
+	// Batch 7 (L44 E3): a known customer's checkout names the customer, so the sale names them.
+	["night: a known customer's checkout names no customer", "night.ts", "`ord-${c.id}-${s.day}`, known ? String(known.customer) : null);", "`ord-${c.id}-${s.day}`, null);", "night.test.ts"],
+	// Batch 7 (L34): the GM's mail.inbound session answers on the message's thread and refunds only when asked.
+	["agents: the GM refunds a customer who only asked a question", "agents/scripts.ts", "expires_at } }, when: asks },", "expires_at } } },", "venture.test.ts"],
+	["agents: the GM's reply opens a new thread", "agents/scripts.ts", "to: { lead }, data:", "to: { customer: lead }, data:", "venture.test.ts"],
+	// Batch 7 (L35): the GM's wind-down notice is transactional on the customer's order, and its report keeps the order.
+	["agents: a customer's wind-down notice with an order is a campaign", "agents/scripts.ts", 'const purpose = order === undefined ? "campaign" : { transactional: { order } };', 'const purpose = "campaign";', "venture.test.ts"],
+	["agents: the wind-down report names its requests out of order", "agents/scripts.ts", "({ $answer: n + 1, path:", "({ $answer: customers.length - n, path:", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

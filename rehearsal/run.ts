@@ -288,8 +288,13 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const business = newId("business");
 		await admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Rehearsal venture', 'operating')", [business, entity]);
 		await admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), business]);
-		const connector = { stripe: newId("connector"), mail: newId("connector") };
+		const connector = { stripe: newId("connector"), mail: newId("connector"), sendgrid: newId("connector") };
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'stripe', 'live'), ($2, $3, 'm365-mail', 'live')", [connector.stripe, connector.mail, business]);
+		// The operating venture sends new messages, such as its wind-down notices, through SendGrid on its own domain: its
+		// live connector, its sender and the entity's postal address that the mail_footer view reads (lead decision L44 E4).
+		await admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [connector.sendgrid, business]);
+		await admin.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'hello@venture.rehearsal.example.com', 'Rehearsal venture', 'This message was written and sent by an AI agent for Rehearsal venture.', now(), $2)", [business, role.platform_lead]);
+		await admin.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, '100 Rehearsal Way, Suite 1, Salt Lake City, UT 84101', now(), $2)", [entity, role.owner]);
 		await openTreasury(asControl, entity);
 
 		const key = (name: string, text: string) => (writeFileSync(join(work, "keys", name), text, { mode: 0o600 }), join(work, "keys", name));
@@ -314,6 +319,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
 				entry(connector.mail, "m365-mail/client-secret", secret()),
+				// The key mains/executor.ts's FakeSendGrid takes.
+				entry(connector.sendgrid, "sendgrid/api-key", "sendgrid-key-rehearsal"),
 				entry("executor", "m365/scan-client-secret", secret()),
 				// The internal GitLab's automation token, which the executor's GitLab path reads (packages/executor/main.ts
 				// GITLAB_AUTOMATION); the fake GitLab in mains/executor.ts answers this one.
@@ -448,7 +455,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
+			...scriptSteps(ctx, { pay: async (amount, order, customer) => String(await ask("pay", { amount_cents: amount, order, customer })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,

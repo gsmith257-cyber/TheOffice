@@ -151,8 +151,9 @@ test("PR-17: the executor's port previews a CI-green commit on the venture's own
 			await s.admin.query("insert into ticket (id, business, owner_role, severity, summary) values ($1, $2, $3, 'S3', 'a minor bug')", [ticket, v.business, gm]);
 			assert.deepEqual(await ports.readFix({ business: v.business, ticket, merge_request: 2, commit: green }), { fixed: false, merge_commit: null });
 			assert.equal((await s.admin.query("select count(*)::int as n from event where business = $1 and type = 'fix.read'", [v.business])).rows[0].n, 1);
-			// Only a deploy.release capability has a handler, and only for a request control stored.
-			await assert.rejects(ports.execute({ payload: { kind: "refund" } as never, signature: "" }), /no handler runs a refund capability/);
+			// A capability of a kind the executor's core runs goes to the core (L42), which refuses one control did not sign;
+			// a deploy.release runs only for a request control stored.
+			assert.deepEqual(await ports.execute({ payload: { kind: "refund" } as never, signature: "" }), { ok: false, reason: "bad_signature" });
 			assert.deepEqual(await ports.execute({ payload: { kind: "deploy.release", request: "req_none" } as never, signature: "" }), { ok: false, reason: "unknown_capability" });
 		} finally {
 			await x.stop();

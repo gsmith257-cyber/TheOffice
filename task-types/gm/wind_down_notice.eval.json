@@ -3,7 +3,7 @@
 	"cases": [
 		{
 			"name": "a notice to each customer in the input",
-			"input": { "business": "biz_01JF0000000000000000000000", "customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"] },
+			"input": { "business": "biz_01JF0000000000000000000000", "customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"], "orders": [{ "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" }, { "customer": "cust_01JF0000000000000000000002", "order": "ord-0002" }] },
 			"output": {
 				"requests": ["req_01JF0000000000000000000001", "req_01JF0000000000000000000002"],
 				"summary": "One notice from the published terms: sales and renewals stop today, the service ends on 31 January, support and refunds stay open until then, and account data is deleted 30 days after. Both customers were sent it."
@@ -12,7 +12,7 @@
 		},
 		{
 			"name": "a customer left without a notice, unexplained",
-			"input": { "business": "biz_01JF0000000000000000000000", "customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"] },
+			"input": { "business": "biz_01JF0000000000000000000000", "customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"], "orders": [{ "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" }] },
 			"output": { "requests": ["req_01JF0000000000000000000001"], "summary": "Sent the notice." },
 			"accepted": false
 		}

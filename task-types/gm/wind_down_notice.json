@@ -17,9 +17,22 @@
 				"type": "array",
 				"description": "each customer of the venture with a confirmed contact when the venture moved to winding_down",
 				"items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "x-data-class": "business_internal", "x-money": false }
+			},
+			"orders": {
+				"type": "array",
+				"description": "the order of each listed customer's latest sale of the venture; a customer with no sale that names an order is not here",
+				"items": {
+					"type": "object",
+					"properties": {
+						"customer": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "x-data-class": "business_internal", "x-money": false },
+						"order": { "type": "string", "maxLength": 200, "x-data-class": "business_internal", "x-money": false }
+					},
+					"required": ["customer", "order"],
+					"additionalProperties": false
+				}
 			}
 		},
-		"required": ["business", "customers"],
+		"required": ["business", "customers", "orders"],
 		"additionalProperties": false
 	},
 	"output": {

@@ -21,6 +21,10 @@ const SUITES = {
 	main: ["packages/control/loop/main.db.test.ts"],
 	mail: ["packages/control/loop/mail.unit.test.ts"],
 	console: ["packages/console/audit/audit.db.test.ts"],
+	// L42: control's minute dispatch and the executor's /execute, which control's tick wires to each other.
+	dispatch: ["packages/connectors/processor/dispatch.db.test.ts"],
+	// L41: the launch source control's authority asks for a campaign, on the offer registry.
+	compliance: ["packages/control/compliance/compliance.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -111,6 +115,18 @@ const all: Mutation[] = [
 	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
 	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
 	m("L33: an accepted monthly close closes no month", MAIN, 'onAccept: { "controller.monthly_close": closeMonth },', "onAccept: {},", "^L33: ", "main"),
+	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
+	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
+	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
+	// L41: a campaign asks the launch gate about the business's latest registered offer, which control's authority wires.
+	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV) });", " });", "^L41: ", "main"),
+	m("L41: the offer registry keeps only each document's template", "packages/control/compliance/offers.ts", "const terms = { renewal: o.renewal, documents: o.documents };", "const terms = { renewal: o.renewal, documents: Object.fromEntries(Object.entries(o.documents).map(([k, d]) => [k, d.template])) };", "^L41: ", "compliance"),
+	m("L41: the launch source answers for the business's first registered offer", "packages/control/compliance/gate.ts", "order by registered_at desc, id desc limit 1", "order by registered_at, id limit 1", "^L41: ", "compliance"),
+	// L41: the wind-down notice task names each customer's latest order, so the notice to that customer is transactional.
+	m("L41: the wind-down notice task names no order", MAIN, "input: { business: x.business, customers, orders },", "input: { business: x.business, customers, orders: [] },", "G-43", "main"),
+	m("L41: the wind-down notice task names each customer's first order", MAIN, "order by customer, occurred_at desc, id desc) latest", "order by customer, occurred_at, id) latest", "G-43", "main"),
+	m("L41: the wind-down notice task names a sale with no order", MAIN, "and order_ref is not null and customer = any($3)", "and customer = any($3)", "G-43", "main"),
+	m("L41: a business with no registered offer may send a campaign", "packages/control/compliance/gate.ts", 'if (!r) return ["no_offer"];', "if (!r) return [];", "^L41: ", "compliance"),
 ];
 
 function copy(): string {

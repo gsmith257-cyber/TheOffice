@@ -36,7 +36,7 @@ node packages/core/tasks/mutations.ts                                         # 
 ## Not yet
 
 - No code moves a task through `claimed` to `done` yet. PR-12b's scheduler decides which task runs where (`packages/runner/scheduler`); claiming and the runner's queue read are not built. The trigger already refuses `done` without an acceptance.
-- The `submit` agent tool still answers `not_built`, so an agent cannot open a task itself yet.
+- The `submit` agent tool takes only the record kinds that `SUBMIT_KINDS` lists in `packages/control/tools/tools.ts`, and answers `not_built` for any other. None of them opens a task, so an agent cannot open a task itself yet.
 - G-36's CI check, that a change to `task-types/` carries its replay result, is not built.
 - The database accepts a `via 'person'` row for any task type: only `acceptByPerson` checks that the type's file names a person.
 - A role over no business, such as the CEO, has no entity of record, so `open` cannot refuse one of another entity as a task's owner or creator. A `role.entity` column would close this. It changes the domain model in 03, so it is an owner question, and it is needed before a second entity exists.

@@ -8,6 +8,7 @@
 // none, since the site's journeys failed with it.
 import type pg from "pg";
 import type { SignedCapability } from "../../core/authority/capability.ts";
+import { ACTION_KINDS, type ActionKind } from "../../core/authority/kinds.ts";
 import { type ActionRequestId, newId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Authority } from "../authority/authority.ts";
@@ -289,29 +290,37 @@ export type Releases = ReturnType<typeof releases>;
 // run that stopped anywhere is finished by the next. An expired capability moves its request to expired in `issue`.
 // An approved gitlab.create_project, which has no spend either, goes the same way: the executor's /execute runs both
 // kinds, and nothing else sends a venture's project request (A14, docs/spec/18-venture-infrastructure.md).
-export type Dispatched = { request: string; outcome: unknown };
+// L42: so does every external kind the executor runs through its core (executor.ts's execute: the claim, the digest
+// check, the connector, provider.called first), such as an approved mail.send or refund. `reserve` reserves treasury
+// money for a kind with spend that draws on it, and makes the rest ready at once. Two external kinds keep their own
+// path: an infra.change runs under its plan's infra grant (packages/control/infra), and a library.publish through the
+// executor's /library/publish (B3). Internal kinds get no capability.
+export const OWN_PATH: readonly ActionKind[] = ["infra.change", "library.publish"];
+export const CORE_KINDS: readonly ActionKind[] = (Object.keys(ACTION_KINDS) as ActionKind[]).filter((k) => ACTION_KINDS[k].effect === "external" && !OWN_PATH.includes(k) && k !== "deploy.release" && k !== "gitlab.create_project");
+export type Dispatched = { request: string; kind: string; outcome: unknown };
 export function releaseDispatch(cfg: { pool: pg.Pool; entity: string; authority: Pick<Authority, "reserve" | "issue">; execute: (capability: SignedCapability) => Promise<unknown> }) {
 	return async (at: Instant): Promise<Dispatched[]> => {
 		const due = (
 			await cfg.pool.query(
-				`select q.id, q.state from action_request q where q.action ->> 'entity' = $1 and q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')
+				`select q.id, q.state, q.action ->> 'kind' as kind from action_request q where q.action ->> 'entity' = $1 and (q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')
+				or q.action ->> 'kind' = any($2))
 				and (q.state = 'approved' or (q.state = 'ready' and not exists (select from capability k where k.action_request = q.id and k.claimed_at is not null)))
 				order by q.id`,
-				[cfg.entity],
+				[cfg.entity, CORE_KINDS],
 			)
-		).rows as { id: string; state: string }[];
+		).rows as { id: string; state: string; kind: string }[];
 		const out: Dispatched[] = [];
 		for (const q of due) {
 			const request = q.id as ActionRequestId;
 			if (q.state === "approved") {
 				const r = await cfg.authority.reserve({ request, at });
 				if (!r.ok) {
-					out.push({ request: q.id, outcome: { ok: false, reason: r.reason } });
+					out.push({ request: q.id, kind: q.kind, outcome: { ok: false, reason: r.reason } });
 					continue;
 				}
 			}
 			const issued = await cfg.authority.issue({ request, at });
-			out.push({ request: q.id, outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) : { ok: false, reason: issued.reason } });
+			out.push({ request: q.id, kind: q.kind, outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) : { ok: false, reason: issued.reason } });
 		}
 		return out;
 	};

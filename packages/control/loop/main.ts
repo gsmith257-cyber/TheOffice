@@ -38,6 +38,7 @@ import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
+import { launchOf } from "../compliance/gate.ts";
 import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
@@ -128,15 +129,25 @@ export function bundleDir(dir: string, now: () => Date): BundleStore {
 }
 
 // G-43's notice receipts (10's intervention and shutdown): the move to winding_down opens the venture GM's
-// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact, due a day after
-// the move. A venture with no GM, or a task the registry refuses, refuses the move. Every process that builds ventures()
-// passes this, so a move opens the task wherever it is made.
+// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact and the order
+// of each one's latest sale, due a day after the move. A venture with no GM, or a task the registry refuses, refuses
+// the move. Every process that builds ventures() passes this, so a move opens the task wherever it is made.
 export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): NonNullable<Parameters<typeof ventures>[0]["onWindingDown"]> {
 	return async (c, x) => {
 		const gm = (await c.query("select min(id) as id from role where business = $1 and name = 'gm'", [x.business])).rows[0]?.id;
 		if (!gm) throw new Error(`venture ${x.business} has no GM to send its wind-down notices`);
 		const customers = (await c.query(`select distinct customer collate "C" as customer from customer_contact where business = $1 and state = 'confirmed' order by 1`, [x.business])).rows.map((r) => String(r.customer));
-		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
+		// L41: the order of each such customer's latest sale of the venture, so its notice is transactional and names that
+		// order. A customer with no sale that names an order gets a campaign, which asks the launch gate.
+		const orders = (
+			await c.query(
+				`select customer, order_ref from (select distinct on (customer) customer, order_ref from processor_event
+				where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref is not null and customer = any($3)
+				order by customer, occurred_at desc, id desc) latest order by customer collate "C"`,
+				[x.entity, x.business, customers],
+			)
+		).rows.map((r) => ({ customer: String(r.customer), order: String(r.order_ref) }));
+		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers, orders }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
 		if (!r.ok) throw new Error(`venture ${x.business}'s wind-down notice task was refused: ${r.reason}: ${r.message}`);
 	};
 }
@@ -215,7 +226,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	});
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
-		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map() });
+		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
 		if (refusals.length) throw new StartRefused(refusals);
@@ -543,11 +555,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let opening: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
 		let applying: Promise<unknown> | null = null;
-		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
-		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
+		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
+		// reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row, and L42).
+		// A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
 		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
-		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: deploy.release ${d.request}: ${JSON.stringify(d.outcome)}`));
+		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: ${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));
 		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.

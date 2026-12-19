@@ -30,6 +30,7 @@ import { treasury } from "../packages/control/treasury/treasury.ts";
 import { officeFeed } from "../packages/console/office/read.ts";
 import type { Office } from "../packages/console/office/project.ts";
 import type { executorPorts } from "../packages/executor/main.ts";
+import { ACTION_KINDS } from "../packages/core/authority/kinds.ts";
 import { revisionOf } from "../packages/core/authority/release.ts";
 import { PILOT_APP, PILOT_PITCH } from "./agents/launch.ts";
 import { PILOT_IMAGES } from "./agents/scripts.ts";
@@ -542,6 +543,61 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...watched.map((x) => `venture.transitioned ${String(x.ev)}`), ...(await log("venture.transitioned", '"to": "turnaround"', 0, "the recovery recorded no move"))];
 	});
 
+	// The owner's delegation of a permission kind to a role, signed once: a role that already holds one keeps it.
+	const delegated = async (role: RoleId, kind: string, what: string): Promise<void> => {
+		const held = (await w.q("select version, revoked from delegation where role = $1 and kind = $2 order by version desc limit 1", [role, kind]))[0];
+		if (held && held.revoked === false) return;
+		const version = held ? Number(held.version) + 1 : 1;
+		await one(w.auth.delegate(w.ownerSign({ role, kind, scope: { entity: w.entity }, limits: {}, version, revoked: false })) as never, what);
+	};
+
+	// Customer mail (lead decision L34): the GM's mail.inbound runs answer each customer's mail through control's /tool.
+	// Then the owner accepts each answered task, since mail.inbound's acceptance is a person's, and the approver the
+	// authority routed each of its requests to decides it, under the owner's delegation of the kind's permission. Control's
+	// minute dispatch then sends the reply and the refund through the executor's core (L42), and the customers' rows find
+	// the provider calls.
+	const ANSWERED_SQL = `select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'mail.inbound'
+		and exists (select from task_report r where r.task = t.id and r.kind = 'mail.handled') and not exists (select from task_acceptance a where a.task = t.id) order by t.id`;
+	const PENDING_SQL = `select q.id, q.action ->> 'kind' as kind, h.approvers from action_request q
+		cross join lateral (select approvers from approval_hop x where x.action_request = q.id order by hop desc limit 1) h
+		where q.task = $1 and q.state = 'pending_approval' order by q.id`;
+	const titled = async (title: string, business: string): Promise<RoleId> => {
+		const r = (await w.q("select id from role where name = $1 and (business = $2 or business is null) order by business nulls last, id limit 1", [title, business]))[0];
+		if (!r) throw new Error(`no ${title} role in ${business}'s entity decides its request`);
+		return r.id as RoleId;
+	};
+	// Each pending request of a task, approved by every title its latest hop routes it to: the request ids decided.
+	const decidePending = async (task: string, business: string, day: number): Promise<string[]> => {
+		const decided: string[] = [];
+		for (const r of await w.q(PENDING_SQL, [task])) {
+			const kind = String(r.kind) as keyof typeof ACTION_KINDS;
+			const permission = ACTION_KINDS[kind].permission;
+			for (const title of r.approvers as string[]) {
+				const approver = await titled(title, business);
+				if (title !== "owner") await delegated(approver, permission, `the ${title}'s ${permission} delegation`);
+				const d = await w.auth.decide({ request: r.id as never, approver, outcome: { outcome: "approved", expires_at: w.iso((day + 7) * DAY) as Instant }, at: w.now() });
+				if (!d.ok) throw new Error(`the ${title}'s approval of ${String(r.kind)} ${String(r.id)} was refused: ${JSON.stringify(d)}`);
+			}
+			decided.push(String(r.id));
+		}
+		return decided;
+	};
+	for (const day of [5.5, 6.5])
+		step(day, "customer mail: the owner accepts the GM's answer, and each request's routed approver decides it", async () => {
+			const b = w.operating;
+			const tasks = (await w.q(ANSWERED_SQL, [b])).map((t) => String(t.id));
+			if (!tasks.length) throw new Error(`no mail.inbound task of ${b} reported mail.handled for the owner to accept: the GM's answer never ran`);
+			const decided: string[] = [];
+			for (const task of tasks) {
+				const a = await night.acceptByPerson({ task, by: w.roles.owner!, accepted: true, reason: null });
+				if (!a.ok) throw new Error(`the owner's acceptance of ${task} was refused: ${JSON.stringify(a)}`);
+				decided.push(...(await decidePending(task, b, day)));
+			}
+			const judged = (await Promise.all(tasks.map((t) => log("task.judged", t, day * DAY, "the owner's acceptance recorded nothing")))).flat();
+			const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, day * DAY, "the approval recorded nothing")))).flat();
+			return [...judged, ...approved];
+		});
+
 	// Wind-down (lead decision L21): the venture's GM requests venture.wind_down from a task of its venture, the
 	// independent reviewer challenges it, the CEO decides, and the CEO's move to winding_down cites the approved request.
 	step(13, WIND_DOWN, async () => {
@@ -558,7 +614,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const ch = await w.auth.recordChallenge({ request, challenge: { challenger: t.reviewer, evidence_at: w.iso(12.9 * DAY) as Instant, conclusion_at: at, challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false } });
 		if (!ch.ok) throw new Error(`the challenge was refused: ${JSON.stringify(ch)}`);
 		// venture.wind_down's permission is spend (actions.ts), so the CEO decides it under the owner's spend delegation.
-		await one(w.auth.delegate(w.ownerSign({ role: w.roles.ceo!, kind: "spend", scope: { entity: w.entity }, limits: {}, version: 1, revoked: false })) as never, "the CEO's spend delegation");
+		await delegated(w.roles.ceo!, "spend", "the CEO's spend delegation");
 		const d = await w.auth.decide({ request, approver: w.roles.ceo!, outcome: { outcome: "approved", expires_at: w.iso(20 * DAY) as Instant }, challenger: t.reviewer, at });
 		if (!d.ok) throw new Error(`the CEO's approval was refused: ${JSON.stringify(d)}`);
 		const state = String((await w.q("select state from business where id = $1", [b]))[0]!.state);
@@ -566,6 +622,19 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const m = await v.move({ entity: w.entity, business: b as never, event: event as never, by: w.roles.ceo!, request, at: w.now() });
 		if (!m.ok) throw new Error(`the move to winding_down was refused: ${m.reason}`);
 		return [...(await log("challenge.recorded", request, 0, "no challenge was recorded")), ...(await log("venture.transitioned", '"to": "winding_down"', 0, "no move to winding_down"))];
+	});
+
+	// The wind-down notice (lead decision L35): the move to winding_down opened the GM's gm.wind_down_notice task, whose
+	// run requests one notice per confirmed customer through control's /tool, and an independent reviewer's run accepts
+	// it (L33). The approver the authority routed each notice to decides it, so control's minute dispatch sends it
+	// through the executor's SendGrid connector and the close finds every confirmed customer notified (G-43).
+	step(13.5, "wind-down notice: the routed approver decides each customer's notice", async () => {
+		const b = w.operating;
+		const task = (await w.q("select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'gm.wind_down_notice' order by t.id desc limit 1", [b]))[0]?.id;
+		if (!task) throw new Error(`control opened no gm.wind_down_notice task for ${b}, since the day-13 wind-down failed: ${after(WIND_DOWN)}`);
+		const decided = await decidePending(String(task), b, 13.5);
+		if (!decided.length) throw new Error(`the GM's notice task ${String(task)} has no request waiting on an approver: its run requested no mail.send`);
+		return (await Promise.all(decided.map((r) => log("approval.decided", r, 13.5 * DAY, "the approval recorded nothing")))).flat();
 	});
 
 	// Close: the GM's commercial close, verified by the director, then the Controller's monthly close and its archive.
