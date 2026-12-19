@@ -102,8 +102,9 @@ export type Config = {
 	// The approved body by its hash, from `mail_body` (store.ts). The digest covers the hash, so a different body is
 	// refused.
 	body: (sha256: string) => Promise<string | null> | string | null;
-	// The business's disclosure and postal address, or null when it has none on file.
-	footer: (business: BusinessId) => Omit<Footer, "unsubscribe_url"> | null;
+	// The business's disclosure and postal address, or null when it has none on file. The executor reads both from the
+	// mail_footer view (store.ts mailIdentity), so it may answer through a Promise.
+	footer: (business: BusinessId) => Promise<Omit<Footer, "unsubscribe_url"> | null> | Omit<Footer, "unsubscribe_url"> | null;
 	// The https base the unsubscribe endpoint is served at, and the key its links are signed with (unsubscribe.ts).
 	unsubscribe: { base: string; key: Buffer };
 	// Tests and the development executor override manifest fields such as `environment`.
@@ -153,7 +154,7 @@ export function m365Mail(cfg: Config): Adapter & { readonly parsed: Manifest } {
 		if (flow) throw new Disallowed(`${PROVIDER}: ${flow}`);
 		const body = await cfg.body(a.body_sha256);
 		if (body === null || sha256(body) !== a.body_sha256) throw new Disallowed(`${PROVIDER}: no body with the approved hash`);
-		const parts = cfg.footer(a.business);
+		const parts = await cfg.footer(a.business);
 		if (!parts) throw new Disallowed(`${PROVIDER}: the business has no footer on file`);
 		const f = { ...parts, unsubscribe_url: unsubscribeLink(cfg.unsubscribe.base, cfg.unsubscribe.key, { business: a.business, address: a.recipients[0] ?? "" }) };
 		const rendered = render(body, f);

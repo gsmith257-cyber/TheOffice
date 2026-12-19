@@ -53,8 +53,9 @@ export interface Adapter {
 	// The provider's own rule for a request the executor built, with the action it runs for, or null for a call no
 	// capability covers. The executor runs it on every request before its provider.called row, so a request it throws
 	// Disallowed for never leaves, however the adapter built it: SendGrid's refuses a suppression bypass flag and a body
-	// without its footer (G-50).
-	check?(r: Request, action: Action | null): void;
+	// without its footer (G-50). It may answer through a Promise, as SendGrid's does when it reads the business's sender
+	// and footer from the database; the executor awaits it before the row.
+	check?(r: Request, action: Action | null): void | Promise<void>;
 	// The window read of the manifest's effects feed, for an adapter whose feed can list a time window (G-71): the first
 	// call for [since, until), on the feed's operation, and what each answer lists with the call after it, or null.
 	readonly effects?: { window(since: string, until: string): Call; read(call: Call, answer: unknown): { effects: FeedEffect[]; next: Call | null } };

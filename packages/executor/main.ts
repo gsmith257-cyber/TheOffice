@@ -23,7 +23,7 @@ import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loo
 import { gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
-import { approvedBody } from "../connectors/m365-mail/store.ts";
+import { approvedBody, mailIdentity } from "../connectors/m365-mail/store.ts";
 import { graphTransport } from "../connectors/m365-mail/transport.ts";
 import { type Receiver, receive } from "../connectors/processor/receive.ts";
 import { Stripe } from "../connectors/processor/stripe.ts";
@@ -250,14 +250,16 @@ export async function effectsRound(connectors: readonly ConnectorId[], read: (c:
 }
 
 // The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
-// passes its own. No footer or sender is on file yet, so a mail send is refused until control supplies them.
+// passes its own. The mail adapters read each business's footer and sender from the mail_footer view (B2), and refuse a
+// send for a business with neither on file.
 function launchAdapters(base: Parameters<NonNullable<ExecutorDeps["adapters"]>>[0], now: () => number): ReadonlyMap<string, Adapter> {
 	const body = approvedBody(base.pool);
+	const { footer, sender } = mailIdentity(base.pool);
 	return new Map<string, Adapter>([
 		["stripe", new Stripe()],
 		// The configured mailbox (M365_MAILBOX): m365Mail lists its effects feed only with one.
-		["m365-mail", withInboundWrites(m365Mail({ body, footer: () => null, unsubscribe: base.unsubscribe, ...(base.mailbox === null ? {} : { mailbox: base.mailbox }) }))],
-		["sendgrid", sendgrid({ body, footer: () => null, sender: () => null, unsubscribe: base.unsubscribe, confirm: base.confirm })],
+		["m365-mail", withInboundWrites(m365Mail({ body, footer, unsubscribe: base.unsubscribe, ...(base.mailbox === null ? {} : { mailbox: base.mailbox }) }))],
+		["sendgrid", sendgrid({ body, footer, sender, unsubscribe: base.unsubscribe, confirm: base.confirm })],
 		["gitlab", gitlab({ now })],
 	]);
 }

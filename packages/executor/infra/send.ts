@@ -21,7 +21,7 @@ export type Direct = {
 	credential: () => Secret | Promise<Secret>;
 	// Whether an owner stop over the company's own tools is in force now.
 	stopped: () => boolean | Promise<boolean>;
-	check?: ((r: Request, action: Action | null, ref?: string | null) => void) | undefined;
+	check?: ((r: Request, action: Action | null, ref?: string | null) => void | Promise<void>) | undefined;
 	// Commits the call's provider.called row (record.ts toolCalled). The deployed executor always passes it; tests that
 	// check only a request's shape leave it out.
 	record?: ((r: Request, c: Call) => Promise<void>) | undefined;
@@ -33,7 +33,7 @@ export function direct(m: Manifest, transport: Transport, o: Direct): Send {
 		const cred = await o.credential();
 		const { secret, ref } = typeof cred === "string" ? { secret: cred, ref: null } : cred;
 		const r = requestFor(m, c, secret);
-		o.check?.(r, null, ref);
+		await o.check?.(r, null, ref);
 		await o.record?.(r, c);
 		return transport.send(r);
 	};

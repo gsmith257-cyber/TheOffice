@@ -15,7 +15,7 @@ import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { reconcile, storedFeed } from "../audit/reconcile.ts";
-import { type Clock, type Request, requestDigest, type Transport } from "./connector.ts";
+import { type Clock, Disallowed, type Request, requestDigest, type Transport } from "./connector.ts";
 import { type Config, type Executor, executor } from "./executor.ts";
 import { type Chaos, FakeVendor, LANDING_SECONDS, reliable, vendorManifest, virtualClock } from "./fake.ts";
 
@@ -197,6 +197,20 @@ test("Unit: a tampered request fails the digest check, and nothing reaches the p
 	assert.equal(reason(await ex.execute(cap)), "payload_mismatch", "a stored capability rewritten to the tampered digest is not the one control signed");
 	const forged = { ...cap, payload: { ...cap.payload, digest: "0".repeat(64) } } as SignedCapability;
 	assert.equal(reason(await ex.execute(forged)), "bad_signature");
+	assert.equal(fake.received.length, 0);
+	assert.equal((await w.events(request)).includes("provider.called"), false);
+});
+
+test("B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider", async () => {
+	const w = await world();
+	const { request, cap } = await w.ready();
+	const { ex, fake } = await w.start();
+	Object.assign(fake, {
+		check: async () => {
+			throw new Disallowed("example-hosting: refused once the database answered");
+		},
+	});
+	assert.equal(reason(await ex.execute(cap)), "disallowed");
 	assert.equal(fake.received.length, 0);
 	assert.equal((await w.events(request)).includes("provider.called"), false);
 });

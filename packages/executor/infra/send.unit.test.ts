@@ -2,7 +2,7 @@
 // nothing whose record failed, and under an owner stop neither records nor sends.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestDigest } from "../connector.ts";
+import { Disallowed, requestDigest } from "../connector.ts";
 import { COMPUTE, direct, OwnerStopped } from "./send.ts";
 
 const PARAMS = { subscription: "00000000-0000-4000-8000-00000000000a", group: "rg-office-tools", vm: "vm-gitlab" };
@@ -42,6 +42,20 @@ test("a call whose record fails is not sent", async () => {
 	const s = seam({ recordFails: true });
 	await assert.rejects(s.send(start), /unreachable/);
 	assert.deepEqual(s.log, []);
+});
+
+test("B2: a check that refuses through a Promise leaves the call unrecorded and unsent", async () => {
+	const log: string[] = [];
+	const send = direct(COMPUTE, { send: async () => (log.push("sent"), {}) }, {
+		credential: () => "arm-token-a",
+		stopped: () => false,
+		check: async () => {
+			throw new Disallowed("refused once the database answered");
+		},
+		record: async () => void log.push("recorded"),
+	});
+	await assert.rejects(send(start), Disallowed);
+	assert.deepEqual(log, []);
 });
 
 test("under an owner stop a call is neither recorded nor sent", async () => {

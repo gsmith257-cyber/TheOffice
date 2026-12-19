@@ -74,6 +74,12 @@ const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
 const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
 const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page; no other path reaches it";
+const MAIL_FOOTER = "B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call";
+const SENDGRID_FOOTER = "B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built";
+const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider";
+const DIRECT_CHECK_AWAITED = "B2: a check that refuses through a Promise leaves the call unrecorded and unsent";
+const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
+const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -191,6 +197,13 @@ const all: Mutation[] = [
 	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", MAIL_FOOTER),
+	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
+	m("B2: a reply takes the footer's Promise for the footer", "packages/connectors/m365-mail/mail.ts", "const parts = await cfg.footer(a.business);", "const parts = cfg.footer(a.business);", "maildb", MAIL_FOOTER),
+	m("B2: a SendGrid send takes the sender's Promise for the sender", SENDGRID, "const from = await cfg.sender(a.business);", "const from = cfg.sender(a.business);", "maildb", SENDGRID_FOOTER),
+	m("B2: the SendGrid check passes whatever the view answers", SENDGRID, "Promise.all([from, f]).then(([x, y]) => judge(x, y))", "Promise.all([from, f]).then(() => undefined)", "maildb", SENDGRID_FOOTER),
+	m("B2: the executor sends without waiting for an adapter's check", "packages/executor/executor.ts", "await conn.adapter.check?.(req, action);", "conn.adapter.check?.(req, action);", "executordb", CHECK_AWAITED),
+	m("B2: the direct seam records and sends without waiting for its check", "packages/executor/infra/send.ts", "await o.check?.(r, null, ref);", "o.check?.(r, null, ref);", "send", DIRECT_CHECK_AWAITED),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
