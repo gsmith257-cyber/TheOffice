@@ -47,25 +47,29 @@ export function projectMaker(cfg: {
 	const iso = () => new Date(cfg.now()).toISOString() as Instant;
 	const run = capabilityCalls(cfg);
 
-	// Whether an earlier request of the business has a projects.create call row: only then can a project at its path be
-	// one the office made (L49). The executor's role reads no provider.called row, so this reads the claims: a run's first
-	// call claims its capability, and a business's first claimed run starts with projects.create, so an earlier claimed
-	// gitlab.create_project of the business is exactly an earlier projects.create row.
-	const askedBefore = async (business: BusinessId, request: string): Promise<boolean> =>
+	// The projects at the business's path that the office made, by what earlier gitlab.create_project runs of the business
+	// recorded (L49, L56): each receipt's `project`, or `left.project` for a run cut off after its claim. An earlier claimed
+	// run with no receipt, such as one a crash cut off, may have made one, so then any project at the path counts. A
+	// project made outside the office is never one of them.
+	const madeBefore = async (business: BusinessId, request: string): Promise<{ projects: string[]; unrecorded: boolean }> =>
 		(
 			await cfg.pool.query(
-				`select exists (select from capability k join action_request q on q.id = k.action_request
-				where k.claimed_at is not null and q.id <> $2 and q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1) as asked`,
+				`with asked as (select q.id from action_request q where q.id <> $2 and q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1)
+				select array_remove(array(select coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project') from receipt r join asked on asked.id = r.action_request), null) as projects,
+				exists (select from capability k join asked on asked.id = k.action_request
+					where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded`,
 				[business, request],
 			)
-		).rows[0].asked === true;
+		).rows[0];
 
 	// The run's writes, converging on what an earlier run of the business left (L49): it reads the project at the
-	// business's path before it makes one when an earlier request asked for it, makes a runner only when the keeper holds
-	// no token, and installs the CI template and its variables over whatever is there.
+	// business's path before it makes one when an earlier run may have made it, reuses it only when it is the office's,
+	// makes a runner only when the keeper holds no token, and installs the CI template and its variables over whatever is
+	// there. A project at the path that is not the office's is asked for again, and GitLab refuses it as taken.
 	async function converge(send: Send, a: CreateProject, request: string, keep: (business: BusinessId, token: string) => Promise<void>, left: { project: number | null; runner: number | null }) {
-		const asked = await askedBefore(a.business, request);
-		const found = asked ? ((await send(calls.project(a.business)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))) as { id: number } | null) : null;
+		const before = await madeBefore(a.business, request);
+		const atPath = before.unrecorded || before.projects.length > 0 ? ((await send(calls.project(a.business)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))) as { id: number } | null) : null;
+		const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;
 		const project = found ?? ((await send(calls.createProject(a.business, cfg.namespace))) as { id: number });
 		left.project = project.id;
 		if (!(await cfg.held?.(a.business))) {

@@ -230,6 +230,9 @@ test("L49: a project at the business's path that no earlier request asked GitLab
 	const other = await world();
 	const oa = other.action();
 	assert.ok((await other.create((await other.approved(oa)).signed, oa)).ok);
+	// And another venture's run claimed its capability and was cut off by a crash before its receipt.
+	const crashed = await other.approved(oa);
+	await s.admin.query("update capability set claimed_at = now() where id = $1", [crashed.capability]);
 	const w = await world();
 	const a = w.action();
 	// Someone made the path outside the office: no request of the business has a projects.create row.
@@ -241,4 +244,53 @@ test("L49: a project at the business's path that no earlier request asked GitLab
 	assert.deepEqual(operations(await w.rows(request)), ["projects.create"]);
 	assert.deepEqual((await receipts(request)).map((r) => [r.trigger, r.status, r.left]), [["no_effect_confirmed", 400, { project: null, runner: null }]]);
 	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
+});
+
+test("L56: a create that GitLab refused as taken by a project made outside the office leaves no claim on it: a second approval asks for the project again, is refused, and never reuses the outside project", async () => {
+	const w = await world();
+	const a = w.action();
+	const path = w.business.toLowerCase();
+	await w.fake.api(TOKEN, "POST", "/api/v4/projects", {}, { name: path, path, namespace_id: w.fake.group.id, visibility: "private" });
+	const first = await w.approved(a);
+	assert.deepEqual([(await w.create(first.signed, a)).ok, await w.claimed(first.capability)], [false, true]);
+	// The first request claimed its capability and its receipt names no project, so nothing the office made is at the path.
+	const second = await w.approved(a);
+	const out = await w.create(second.signed, a);
+	assert.deepEqual([out.ok, !out.ok && out.reason], [false, "failed"]);
+	assert.deepEqual(operations(await w.rows(second.request)), ["projects.create"]);
+	assert.deepEqual((await receipts(second.request)).map((r) => [r.trigger, r.status, r.left]), [["no_effect_confirmed", 400, { project: null, runner: null }]]);
+	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
+});
+
+test("L56: a project at the path that is not the one an earlier receipt names, made outside the office after the office's was deleted, is never reused", async () => {
+	const w = await world();
+	const a = w.action();
+	const first = await w.approved(a);
+	w.outage.set("POST /api/v4/user/runners", 1);
+	assert.equal((await w.create(first.signed, a)).ok, false);
+	const [made] = [...w.fake.projects.values()];
+	assert.deepEqual((await receipts(first.request)).map((r) => (r.left as { project: number }).project), [made?.id]);
+	w.fake.projects.delete(made?.id ?? 0);
+	const path = w.business.toLowerCase();
+	await w.fake.api(TOKEN, "POST", "/api/v4/projects", {}, { name: path, path, namespace_id: w.fake.group.id, visibility: "private" });
+	const second = await w.approved(a);
+	const out = await w.create(second.signed, a);
+	assert.deepEqual([out.ok, !out.ok && out.reason], [false, "failed"]);
+	assert.deepEqual(operations(await w.rows(second.request)), ["projects.get", "projects.create"]);
+	assert.deepEqual([w.fake.projects.size, w.fake.runners.length, w.kept.length], [1, 0, 0]);
+});
+
+test("L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval", async () => {
+	const w = await world();
+	const a = w.action();
+	// A run that claimed its capability and made the project, then stopped before any receipt, as a crashed executor does.
+	const first = await w.approved(a);
+	await s.admin.query("update capability set claimed_at = now() where id = $1", [first.capability]);
+	const path = w.business.toLowerCase();
+	await w.fake.api(TOKEN, "POST", "/api/v4/projects", {}, { name: path, path, namespace_id: w.fake.group.id, visibility: "private" });
+	const [project] = [...w.fake.projects.values()];
+	const second = await w.approved(a);
+	assert.deepEqual(await w.create(second.signed, a), { ok: true, project: project?.id, runner: w.fake.runners[0]?.id });
+	assert.deepEqual(operations(await w.rows(second.request)).slice(0, 2), ["projects.get", "runners.create"]);
+	assert.equal(w.fake.projects.size, 1);
 });

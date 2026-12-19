@@ -135,6 +135,9 @@ const PROJECT_REFUSED = "A14: a create_project for another project, with excepti
 const PROJECT_CUT = "L49: a create cut off by GitLab's 503 on its runner after its project was made ends failed with its receipt, and a second approved request converges on that project with one runner";
 const PROJECT_KEPT = "L49: a create cut off after its runner's token was kept makes no second runner under a new approval, and updates the CI it had installed";
 const PROJECT_OUTSIDE = "L49: a project at the business's path that no earlier request asked GitLab for is never reused: the create is refused, and the request ends failed";
+const PROJECT_TAKEN = "L56: a create that GitLab refused as taken by a project made outside the office leaves no claim on it: a second approval asks for the project again, is refused, and never reuses the outside project";
+const PROJECT_SWAPPED = "L56: a project at the path that is not the one an earlier receipt names, made outside the office after the office's was deleted, is never reused";
+const PROJECT_UNRECORDED = "L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -269,9 +272,13 @@ const all: Mutation[] = [
 	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") return', 'if (kind !== "deploy.release") return', "maindb", PROJECT_EXECUTED),
 	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
 	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
-	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const found = asked ? (", "const found = false ? (", "projectdb", PROJECT_CUT),
-	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = asked ? (", "const found = true ? (", "projectdb", PROJECT_OUTSIDE),
-	m("L49: a project counts as asked for by a claim of another business", PROJECT, "q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1) as asked`", "q.action ->> 'kind' = 'gitlab.create_project' and $1::text is not null) as asked`", "projectdb", PROJECT_OUTSIDE),
+	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? (", "const atPath = false ? (", "projectdb", PROJECT_CUT),
+	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;", "const found = (await send(calls.project(a.business)).catch(() => null)) as { id: number } | null;", "projectdb", PROJECT_OUTSIDE),
+	m("L49: a project counts as asked for by a claim of another business", PROJECT, "q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1)", "q.action ->> 'kind' = 'gitlab.create_project' and $1::text is not null)", "projectdb", PROJECT_OUTSIDE),
+	m("L56: an earlier claimed run with a receipt counts as one that may have made the project", PROJECT, "where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded", "where k.claimed_at is not null) as unrecorded", "projectdb", PROJECT_TAKEN),
+	m("L56: a project at the path is reused once any earlier receipt names a project", PROJECT, "before.projects.includes(String(atPath.id))", "before.projects.length > 0", "projectdb", PROJECT_SWAPPED),
+	m("L56: a cut-off run's receipt does not count the project it left", PROJECT, "coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project')", "r.result ->> 'project'", "projectdb", PROJECT_CUT),
+	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
 	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),
 	m("L49: the executor hands its project maker no keeper read", MAIN, "held: deps.runnerTokenHeld,", "held: undefined,", "maindb", PROJECT_EXECUTED),
