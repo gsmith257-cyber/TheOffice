@@ -34,7 +34,7 @@ import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./dr
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
 import { auditJob } from "./job.ts";
-import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
+import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, type Questions, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
 import { onLog, ventureSteps } from "./venture.ts";
@@ -107,7 +107,8 @@ export type Cron = { name: string; every: number; first?: number; run: () => Pro
 // `parked`: the earliest sleep a main has parked on the clock, or null while none waits or Postgres runs a statement or
 // holds a transaction. `parkMs`: how long in wall time that answer must hold, with `idle` still unanswered, before the
 // work in flight counts as only waiting on the clock.
-export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[]; parked?: () => Promise<number | null>; parkMs?: number };
+// `questions`: the open questions a seeded step names, QUESTIONS unless given.
+export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[]; parked?: () => Promise<number | null>; parkMs?: number; questions?: Questions };
 
 const iso = (t: number) => new Date(t).toISOString() as Instant;
 
@@ -178,7 +179,7 @@ export async function runSteps(d: Driver, steps: readonly StepDef[]): Promise<St
 			// A seed is never a pass: its row names the owner question the state it created waits for. Nor is a step that
 			// cites nothing.
 			const passed: Step = evidence.length ? { name: s.name, verdict: "pass", virtual_at, wall_ms: 0, evidence, failures: [] } : { name: s.name, verdict: "fail", virtual_at, wall_ms: 0, evidence, failures: ["the step cites no evidence"] };
-			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded)}`] } : passed);
+			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded, d.questions)}`] } : passed);
 		} catch (e) {
 			out.push({ name: s.name, verdict: "fail", virtual_at, wall_ms: Date.now() - wall, evidence: [], failures: [(e as Error).message] });
 		}

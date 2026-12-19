@@ -24,7 +24,7 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
 | `checks/` | PR-12e's hourly synthetic checks and the fixture site the night serves, with [their own README](checks/README.md) |
 | `test/stub-main.ts` | a stand-in process for the driver's tests |
-| `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them |
+| `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them, and runs the same check on a table and runbook of its own, since `QUESTIONS` holds none |
 
 The night serves each venture's site from `checks/site/` under `SITES_DOMAIN` (`sites.rehearsal.example.com` unless set), and runs the internal GitLab's VM on the fake Azure. With `BRAIN_PYTHON`, a Python 3.13 venv with `packages/brain/requirements.txt`, `control`'s main starts the brain worker on loopback with `--no-auth` and runs the brain cycles. Without it the brain cycles do not run. [The runbook](../docs/runbooks/rehearsal.md#locally) has the whole command, and [what the night changes from production](../docs/runbooks/rehearsal.md#what-the-night-changes-from-production), such as its two cadence overrides.
 
@@ -54,14 +54,9 @@ DONT_FAKE_MONOTONIC=1
 
 Some state the night needs has no producer in the spec yet. The night creates that state itself and shows it in the report as a row with the verdict `seeded`. The row names the owner question the state waits for, from `QUESTIONS` in `night.ts`. A seeded row is never a pass, so a night with one fails.
 
-The pilot's deploy path has one seeded row, at venture day 1.58. It waits on the `deploy-path` group's one question:
+The pilot's deploy path has no seeded row since lane R3a6's night n5, and `QUESTIONS` holds no key since lane R3a7 (L57). A seeded step that names a key `QUESTIONS` does not hold fails. The deploy path runs through production paths:
 
-| Seeded row | What the night does | Owner question |
-|---|---|---|
-| the venture's app and its live azure-containerapps connector | the executor main's `app` command tags the app at the fake Azure, and the night inserts the connector row as admin | `deploy-path/connector-rows` |
-
-Everything else on the deploy path runs through production paths:
-
+- The owner records the company's Azure account, the Platform lead's infra library item is approved, and the GM's app step goes through the board, the spend approval, treasury's reservation and the GM's grant; `control`'s apply tick applies it through the executor's `/infra/apply`, and the connectors pass writes its `azure-containerapps` connector.
 - `control`'s tick opens the GM's `gm.launch_plan`, and the runner's session on it submits the launch plan.
 - `control`'s minute tick sends the approved `gitlab.create_project`, and the executor starts the GitLab VM and makes the project, its runner and its CI template.
 - The developer's change runs its CI on the venture's runner, and the executor's dispatch minute reads the merged commit's CI, which opens `developer.release`, whose session asks for the preview.

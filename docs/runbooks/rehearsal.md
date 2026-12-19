@@ -66,7 +66,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 88 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 92 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -257,9 +257,10 @@ The restore drill and a real restore follow one order. The spec's rule is in [se
 
 A step that waits on one of these fails, or is seeded, with the question's text from `QUESTIONS` in [night.ts](../../rehearsal/night.ts). Each text ends with a recommended answer. A recommendation is not a rule: the spec states it only once the owner answers, in the pull request that builds it. `rehearsal/questions.test.ts` fails when this table's keys, questions or recommended answers differ from `QUESTIONS`.
 
+No question is open, so the table is empty. Its last key, `deploy-path/connector-rows`, went in batch 7 (L57): day 1.67's app and connector passed on the real path in lane R3a6's night n5. The seeded verdict stays for the next question. A seeded step that names a key `QUESTIONS` does not hold fails.
+
 | Key | Question | Bounded by | Recommended answer | Steps that wait |
 |---|---|---|---|---|
-| `deploy-path/connector-rows` | Which process applies a launch plan's app step? | [spec 03's connector lifecycle](../spec/03-domain-model.md#connector-lifecycle); [spec 18's runners](../spec/18-venture-infrastructure.md#runners), where hosting and runners come by change plan | the night's script acts out the review board's and the owner's decisions on the launch plan's change plans, so the apply runs on its own path. | none: the night acts it out, and day 1.67's app and connector passed on that path in lane R3a6's night n5. The key stays only as the example the seeded verdict's tests use |
 
 ### Questions the night does not key
 

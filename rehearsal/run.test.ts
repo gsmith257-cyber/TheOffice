@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { offsetClock } from "./clock.ts";
-import { questionText } from "./night.ts";
+import { QUESTIONS, questionText } from "./night.ts";
 import { verdictOf } from "./report.ts";
 import { type Driver, portHeld, runSteps, startMain } from "./run.ts";
 
@@ -41,19 +41,36 @@ test("steps run at their virtual times, after the main has caught up, with cron 
 	}
 });
 
+// The test's own open questions: QUESTIONS holds none since lane R3a7 deleted its last key (L57).
+const ASKED = { "deploy-path": { preview: "Which process previews a commit? Recommended: the executor's preview port." }, signups: "Who records a first address? Recommended: control's /signup." };
+
 test("a seeded step is never a pass: its row names the owner question its state waits for, and the night fails; nor is a step that cites nothing", async () => {
 	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "driver-")), "offset"));
-	const d: Driver = { clock, procs: [], maxJump: 6 * HOUR, idle: async () => true, cron: [] };
+	const d: Driver = { clock, procs: [], maxJump: 6 * HOUR, idle: async () => true, cron: [], questions: ASKED };
 	const steps = await runSteps(d, [
-		{ name: "Preview", at: HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path/connector-rows" },
+		{ name: "Preview", at: HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path/preview" },
 		{ name: "Release", at: 2 * HOUR, act: async () => ["release.deployed general:9"] },
 		{ name: "Rollback", at: 3 * HOUR, act: async () => [] },
+		{ name: "Signup", at: 4 * HOUR, act: async () => ["contact.recorded general:4"], seeded: "signups" },
 	]);
-	assert.deepEqual(steps.map((s) => [s.name, s.verdict, s.evidence]), [["Preview", "seeded", ["revision pilot-web--0123456789ab"]], ["Release", "pass", ["release.deployed general:9"]], ["Rollback", "fail", []]]);
-	assert.deepEqual(steps[0]!.failures, [`seeded until owner question deploy-path/connector-rows: ${questionText("deploy-path/connector-rows")}`]);
+	assert.deepEqual(steps.map((s) => [s.name, s.verdict, s.evidence]), [["Preview", "seeded", ["revision pilot-web--0123456789ab"]], ["Release", "pass", ["release.deployed general:9"]], ["Rollback", "fail", []], ["Signup", "seeded", ["contact.recorded general:4"]]]);
+	assert.deepEqual(steps[0]!.failures, [`seeded until owner question deploy-path/preview: ${questionText("deploy-path/preview", ASKED)}`]);
+	assert.match(steps[0]!.failures[0]!, /: Which process previews a commit\? Recommended: the executor's preview port\.$/);
+	assert.deepEqual(steps[3]!.failures, [`seeded until owner question signups: ${ASKED.signups}`]);
 	assert.deepEqual(steps[2]!.failures, ["the step cites no evidence"], "a step that cites nothing is no pass");
-	assert.match(steps[0]!.failures[0]!, /Which process applies a launch plan's app step\?/);
 	assert.equal(verdictOf({ commit: "c", started_at: clock.now(), steps, drills: [], wall_ms: 0 }), "fail");
+});
+
+test("a seeded step that names no open question fails, and QUESTIONS holds none", async () => {
+	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "driver-")), "offset"));
+	const d: Driver = { clock, procs: [], maxJump: 6 * HOUR, idle: async () => true, cron: [], questions: ASKED };
+	const steps = await runSteps(d, [
+		{ name: "Answered", at: HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path/connector-rows" },
+		{ name: "Group", at: 2 * HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path" },
+	]);
+	assert.deepEqual(steps.map((s) => [s.name, s.verdict, s.failures]), [["Answered", "fail", ["no owner question deploy-path/connector-rows is open"]], ["Group", "fail", ["no owner question deploy-path is open"]]]);
+	assert.deepEqual(QUESTIONS, {});
+	assert.throws(() => questionText("deploy-path/connector-rows"), /no owner question deploy-path\/connector-rows is open/);
 });
 
 test("the clock lands on each stop, and a cron runs first at its own offset", async () => {

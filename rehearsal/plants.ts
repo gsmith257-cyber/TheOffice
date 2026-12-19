@@ -20,7 +20,13 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["fetch: every loopback port reaches the network", "fetch.ts", ".origin === origin ? fetch(input, init)", '.hostname === "127.0.0.1" ? fetch(input, init)', "fetch.test.ts"],
 	["seeded: a seeded step passes", "run.ts", "out.push(s.seeded ? {", "out.push(false ? {", "run.test.ts"],
 	["driver: a step that cites nothing passes", "run.ts", 'evidence.length ? { name: s.name, verdict: "pass"', 'true ? { name: s.name, verdict: "pass"', "run.test.ts"],
-	["seeded: a grouped question reads as nothing", "night.ts", 'return typeof q === "string" ? q : q[name ?? ""]!;', 'return typeof q === "string" ? q : "";', "run.test.ts"],
+	["seeded: a grouped question reads as nothing", "night.ts", 'const text = typeof q === "string" ? q : q?.[name ?? ""];', 'const text = typeof q === "string" ? q : "";', "run.test.ts"],
+	// Batch 7 (L57): QUESTIONS holds no answered key, a seeded step reads its driver's table, and one naming no open
+	// question fails.
+	["seeded: a question that is not open reads as nothing", "night.ts", "if (text === undefined) throw new Error(", "if (false) throw new Error(", "run.test.ts"],
+	["seeded: the answered connector-rows key stays", "night.ts", "export const QUESTIONS: Questions = {};", 'export const QUESTIONS: Questions = { "deploy-path": { "connector-rows": "Which process applies a launch plan\'s app step? Recommended: the night acts it out." } };', "run.test.ts"],
+	["seeded: the driver's question table is ignored", "run.ts", "questionText(s.seeded, d.questions)", "questionText(s.seeded)", "run.test.ts"],
+	["seeded: blame ignores its question table", "night.ts", 'questionText(n.slice("question ".length), questions)', 'questionText(n.slice("question ".length))', "night.test.ts"],
 	["fetch: a field named for a secret keeps its value", "fetch.ts", "SECRET_NAME.test(k) ? HIDDEN : encodeURIComponent", "false ? HIDDEN : encodeURIComponent", "fetch.test.ts"],
 	["stop: any call after the stop passes", "drills/stop.ts", "calls.filter((c) => !STOP_RUNBOOK.has(c.kind))", "calls.filter(() => false)", "drills/drills.test.ts"],
 	["stop: a request with no row passes", "drills/stop.ts", "if (requests.length > runbook.length)", "if (false)", "drills/drills.test.ts"],

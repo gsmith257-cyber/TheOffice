@@ -9,10 +9,12 @@ import { test } from "node:test";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { offsetClock, parkedSleep } from "./clock.ts";
 import type { RestoreRecord } from "./drills/restore.ts";
-import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, QUESTIONS, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
+import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
 import { advance, type Driver } from "./run.ts";
 
 const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
+// The test's own open questions: QUESTIONS holds none since lane R3a7 deleted its last key (L57).
+const ASKED = { "deploy-path": { preview: "Which process previews a commit? Recommended: the executor's preview port." }, signups: "Who records a first address? Recommended: control's /signup." };
 
 test("a step passes on its event-log row and fails without one, whatever the mains' logs say", async () => {
 	const rows: Record<string, unknown>[] = [];
@@ -34,7 +36,9 @@ test("a step's bound on the log is the whole second its instant falls in, since 
 
 test("a failure names control's finding, the owner question the step waits on with its text, or a defect", () => {
 	assert.equal(blame(["cycle reconcile.daily"], FINDINGS), "control lacks cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet");
-	assert.equal(blame(["question deploy-path/connector-rows"], FINDINGS), `owner question: ${QUESTIONS["deploy-path"]["connector-rows"]}`);
+	assert.equal(blame(["question deploy-path/preview"], FINDINGS, ASKED), `owner question: ${ASKED["deploy-path"].preview}`);
+	assert.equal(blame(["question signups", "port signup"], FINDINGS, ASKED), `owner question: ${ASKED.signups}`);
+	assert.throws(() => blame(["question deploy-path/connector-rows"], FINDINGS), /no owner question deploy-path\/connector-rows is open/, "QUESTIONS holds no answered question");
 	assert.equal(blame(["cycle processor.backfill"], FINDINGS), "a defect: control lacks none of cycle processor.backfill");
 });
 

@@ -21,32 +21,32 @@ export type Ctx = { q: Query; entity: string; findings: () => readonly string[];
 export const EVIDENCE_SQL = `select chain || ':' || seq || ' ' || id as ev from event
 	where entity = $1 and type = $2 and at >= $3::timestamptz and strpos(payload::text, $4) > 0 order by chain, seq`;
 
+// A table of open questions: a question's text by its key, or a group of them by name. Each text asks its question and
+// ends with "Recommended: " and the recommended answer.
+export type Questions = Readonly<Record<string, string | Readonly<Record<string, string>>>>;
+
 // The owner's and lead's open questions a step waits on: the spec states no path that records the step, so the step
-// fails with the question until it is decided. Each is asked in the night's report as written here.
-export const QUESTIONS = {
-	// A new venture's deploy path (stage B5's spec questions 1 to 5, and release-tasks from stage B6). Until each is
-	// decided the night creates the state it waits for in setup, and shows that state as a seeded row, never a pass. The
-	// preview and release-tasks keys went once their rows passed on the real path (batch 7's night r3a4-n2).
-	"deploy-path": {
-		"connector-rows":
-			"Which process applies a launch plan's app step? The apply of a hosting step writes the connector row and the connectors pass moves it (spec 03, spec 18), and the GitLab project comes by gitlab.create_project, but the app step's change plan waits for the review board and the owner's batch, which no night role acts out, so the pilot has no Container Apps app and no live azure-containerapps connector. Recommended: the night's script acts out the review board's and the owner's decisions on the launch plan's change plans, so the apply runs on its own path.",
-	},
-} as const;
+// fails with the question, or is seeded with it, until it is decided. Each is asked in the night's report as written
+// here. None is open: the last, deploy-path/connector-rows, went once day 1.67's app and connector passed on the real
+// path in lane R3a6's night n5 (L57). The seeded verdict stays for the next question, and its tests pass their own table.
+export const QUESTIONS: Questions = {};
 
 // A question's key: the name of a top-level question, or `<group>/<name>` for one in a group.
-type Questions = typeof QUESTIONS;
-export type QuestionKey = { [K in keyof Questions]: Questions[K] extends string ? K : `${K}/${keyof Questions[K] & string}` }[keyof Questions];
-export function questionText(key: QuestionKey): string {
-	const [group, name] = key.split("/") as [keyof Questions, string | undefined];
-	const q: string | Readonly<Record<string, string>> = QUESTIONS[group];
-	return typeof q === "string" ? q : q[name ?? ""]!;
+export type QuestionKey = string;
+// A key's text in `questions`. A key the table does not hold throws, so a step that names one fails.
+export function questionText(key: QuestionKey, questions: Questions = QUESTIONS): string {
+	const [group = "", name] = key.split("/");
+	const q = questions[group];
+	const text = typeof q === "string" ? q : q?.[name ?? ""];
+	if (text === undefined) throw new Error(`no owner question ${key} is open`);
+	return text;
 }
 
 // What the missing record lacks: a cycle or port control names as a finding, or an open question with its text. A step
 // whose needs control all has, and which waits on no question, is a defect.
-export function blame(needs: readonly Need[], findings: readonly string[]): string {
+export function blame(needs: readonly Need[], findings: readonly string[], questions: Questions = QUESTIONS): string {
 	const lacking = needs.flatMap((n) => {
-		if (n.startsWith("question ")) return [`owner question: ${questionText(n.slice("question ".length) as QuestionKey)}`];
+		if (n.startsWith("question ")) return [`owner question: ${questionText(n.slice("question ".length), questions)}`];
 		const f = findings.find((x) => x.startsWith(`${n}:`));
 		return f ? [`control lacks ${f}`] : [];
 	});
