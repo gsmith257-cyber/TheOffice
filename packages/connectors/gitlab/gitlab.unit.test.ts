@@ -98,6 +98,23 @@ test("a sandbox token for one project cannot read another project", async () => 
 	assert.throws(() => gl.clone(minted.token, projectPath(other)), { status: 404 });
 });
 
+test("L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const project = ((await send(calls.createProject(b, gl.group.id))) as { id: number }).id;
+	const runner = (await send(calls.projectRunner(project, "runner-b"))) as { id: number };
+	const minted = (await send(calls.sandboxToken(b, "sandbox-b", day(1)))) as { token: string };
+	gl.push(minted.token, projectPath(b), "change-b", { "index.html": "<p>b</p>" });
+	// The executor restarts: a new process makes a new fake from the saved text, as GitLab itself keeps its data.
+	const again = new FakeGitLab({ automationToken: AUTOMATION }).load(gl.save());
+	assert.equal(((await again.api(AUTOMATION, "GET", `/api/v4/projects/${encodeURIComponent(projectPath(b))}`)) as { id: number }).id, project);
+	assert.deepEqual(again.clone(minted.token, projectPath(b)).get("change-b"), { "index.html": "<p>b</p>" });
+	assert.deepEqual(again.runners.map((r) => r.id), [runner.id]);
+	// A new object takes an id no saved one has.
+	const other = ((await again.send(requestFor(m, calls.createProject(newId("business"), again.group.id), AUTOMATION))) as { id: number }).id;
+	assert.ok(other > Math.max(project, runner.id), `${other} reuses a saved id`);
+});
+
 test("the executor mints only a project token within the sandbox's scope, role and expiry", async () => {
 	const { gl, send } = world();
 	const b = newId("business");

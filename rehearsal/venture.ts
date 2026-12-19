@@ -380,8 +380,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes it,
 	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's
 	// and the developer's tasks are sandboxed: the runner asks control's /runner/mint, and the executor mints the token
-	// on the venture's project at the fake GitLab (L30).
-	step(1.5 + 4 / 24, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
+	// on the venture's project at the fake GitLab (L30). Each act is a hop: control opens its task on a minute tick and the
+	// runner's round takes it at the clock's next jump, an hour later in the night, so the three acts and the dispatch take
+	// about six virtual hours after the preview, and the steps judge them then (night n2 of lane R3a2).
+	step(1.5 + 8 / 24, "pilot: QA passes the preview, the developer requests deploy.release and the GM approves it, each in a session the runner started on control's release tasks", async () => {
 		const b = need(pilot, "pilot venture");
 		const [commit, revision] = [need(deploy.commit ?? null, "green commit"), need(deploy.revision ?? null, "preview")];
 		if (revision !== revisionOf(P.app, commit)) throw new Error(`the preview ${revision} is not the commit's revision`);
@@ -392,7 +394,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	});
 	// The release itself: control's next minute tick reserves the approved request, issues its capability and sends it to
 	// the executor, which rechecks through control, reads CI again and switches traffic.
-	step(1.5 + 5 / 24, "pilot: control's minute tick dispatches the release, and the executor deploys it", async () => {
+	step(1.5 + 9 / 24, "pilot: control's minute tick dispatches the release, and the executor deploys it", async () => {
 		const b = need(pilot, "pilot venture");
 		const request = need(deploy.request ?? null, "deploy.release request");
 		const revision = need(deploy.revision ?? null, "preview");

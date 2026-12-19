@@ -37,7 +37,10 @@ const SUITES = {
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
 	thirdparty: ["packages/runner/third-party.unit.test.ts"],
+	gitlab: ["packages/connectors/gitlab/gitlab.unit.test.ts"],
 };
+const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
+const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
 const THIRD_PARTY = "packages/runner/third-party.ts";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
@@ -249,6 +252,10 @@ const all: Mutation[] = [
 	m("L29: the install places a checkout that is not the pinned commit", THIRD_PARTY, "if (head !== p.commit) throw", "if (head === null) throw", "thirdparty", THIRD_PARTY_TEST),
 	// L30: a sandboxed task's project token.
 	m("L30: the executor mints on a business of another entity", "packages/executor/infra/project.ts", "select from business where id = $1 and entity = $2", "select from business where entity = $2 or id = $1", "maindb", SANDBOX_TOKEN),
+	// L40: the night's fake GitLab keeps its data across an executor restart.
+	m("L40: a loaded fake drops the saved projects", GITLAB_FAKE, "for (const [k, v] of theirs) mine.set(k, v);", "void theirs;", "gitlab", GITLAB_SAVED),
+	m("L40: a loaded fake drops the saved tokens and runners", GITLAB_FAKE, "mine.splice(0, mine.length, ...theirs);", "void theirs;", "gitlab", GITLAB_SAVED),
+	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
 	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
 ];
 

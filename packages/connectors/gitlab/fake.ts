@@ -27,6 +27,10 @@ const RESERVED = new Set(["stages", "variables", "default", "workflow", "include
 // The top-level job names of a .gitlab-ci.yml; a file with none is one job.
 const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
 type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string; merged_at?: string };
+// A Map in the saved text, under a key no project file or branch is named.
+const MAP = "$fake-gitlab-map";
+const saveMaps = (_k: string, v: unknown): unknown => (v instanceof Map ? { [MAP]: [...v] } : v);
+const loadMaps = (_k: string, v: unknown): unknown => (v !== null && typeof v === "object" && MAP in v ? new Map((v as Record<string, [unknown, unknown][]>)[MAP]) : v);
 
 export class FakeGitLab implements Transport {
 	readonly version: string;
@@ -52,6 +56,32 @@ export class FakeGitLab implements Transport {
 		if (o.libraryToken) this.tokens.push({ id: this.next++, name: "library", value: o.libraryToken, group: this.library.id, project: null, scopes: ["api"], access_level: 40, expires_at: null, revoked: false });
 	}
 	private groupPath = (namespace: number) => (namespace === this.library.id ? this.library.path : this.group.path);
+
+	// A real GitLab keeps its projects, tokens, runners, merge requests, pipelines and jobs when the executor that calls it
+	// restarts (L40), so a process that holds this fake saves it before it stops and loads it when it starts again.
+	save(): string {
+		return JSON.stringify({ next: this.next, projects: this.projects, repos: this.repos, tokens: this.tokens, runners: this.runners, jobs: this.jobs, pipelines: this.pipelines, mergeRequests: this.mergeRequests }, saveMaps);
+	}
+	load(saved: string): this {
+		const s = JSON.parse(saved, loadMaps) as Pick<FakeGitLab, "projects" | "repos" | "tokens" | "runners" | "jobs" | "pipelines" | "mergeRequests"> & { next: number };
+		this.next = s.next;
+		for (const [mine, theirs] of [
+			[this.projects, s.projects],
+			[this.repos, s.repos],
+		] as [Map<number, unknown>, Map<number, unknown>][]) {
+			mine.clear();
+			for (const [k, v] of theirs) mine.set(k, v);
+		}
+		for (const [mine, theirs] of [
+			[this.tokens, s.tokens],
+			[this.runners, s.runners],
+			[this.jobs, s.jobs],
+			[this.pipelines, s.pipelines],
+			[this.mergeRequests, s.mergeRequests],
+		] as [unknown[], unknown[]][])
+			mine.splice(0, mine.length, ...theirs);
+		return this;
+	}
 
 	// The executor's transport: its automation token is the request's credential.
 	async send(r: Request): Promise<unknown> {

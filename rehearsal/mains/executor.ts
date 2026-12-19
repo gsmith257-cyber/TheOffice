@@ -10,7 +10,8 @@
 // dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
 // stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
 // app's live revision.
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../packages/core/ids.ts";
 import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
@@ -69,7 +70,11 @@ const graphHost: Transport = {
 };
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
+// GitLab keeps its data when the executor restarts, as at the day-10 restore drill (L40): this main saves the fake in
+// the night's work folder, beside the vault, when it stops, and the next start loads it.
+const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
 const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal" });
+if (existsSync(GITLAB_SAVED)) gl.load(readFileSync(GITLAB_SAVED, "utf8"));
 // The pilot's stack, which no process creates yet (the night's owner questions deploy-path/gitlab-project and
 // deploy-path/connector-rows): the driver's `venture` command sends GitLab's own calls with the automation token, as an
 // applied plan's step would, and each venture's runner job runs its CI jobs on ciImage with its runner's token.
@@ -215,7 +220,7 @@ try {
 		},
 		live: async (a) => apps.live(String(a.app)),
 	});
-	const quit = () => void x.stop().then(() => process.exit(0));
+	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), process.exit(0)));
 	process.once("SIGTERM", quit);
 	process.once("SIGINT", quit);
 } catch (err) {
