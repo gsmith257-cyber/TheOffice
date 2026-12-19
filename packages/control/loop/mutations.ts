@@ -138,6 +138,8 @@ const all: Mutation[] = [
 	m("L63: a second acceptance opens a second task", MAIN, "if (opened.rowCount) return;", "", "^L63: ", "main"),
 	m("L63: the contact change task goes to the owner", MAIN, `select min(id) as id from role where business is null and name = 'compliance'`, `select min(id) as id from role where business is null and name = 'owner'`, "^L63: ", "main"),
 	m("L63: the contact change task is due at once", MAIN, "input: { customer, lead: m.graph_id }, deadline: iso(now() + 86_400_000) }", "input: { customer, lead: m.graph_id }, deadline: iso(now()) }", "^L63: ", "main"),
+	// L65: control's authority applies the GM's approval of a contact change.
+	m("L65: control registers no contact-change apply", MAIN, "contactChange({ pool, authority: a, linkKey: keys.unsubscribe });", "", "^L65: ", "main"),
 	// L46: control's tick moves each request past ready from the executor's claim and outcome events.
 	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
 	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),

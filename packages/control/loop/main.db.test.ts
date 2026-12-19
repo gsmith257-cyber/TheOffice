@@ -725,6 +725,61 @@ test("L63: the owner's acceptance of a mail.inbound task whose report names a co
 	assert.deepEqual(await changes(), opened, "an unknown order, another business's order, or no change opens none");
 });
 
+// A run of `role` on its own task of `business`, whose tool calls reach control's port with `key`.
+async function runOf(entity: LegalEntityId, business: string, role: string) {
+	const [task, run, key, tty] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex"), newId("task_type")];
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,request_action,decide,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
+	return { run, key };
+}
+
+// A business whose customer has a confirmed contact and wrote from a new address, with Compliance's and the GM's runs.
+async function contactWorld() {
+	const entity = await world();
+	const business = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture C')", [business, entity]);
+	const inbox = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live'), ($3, $2, 'sendgrid', 'live')", [inbox, business, newId("connector")]);
+	const customer = newId("customer");
+	const [OLD, NEW] = ["lin@customer.example.com", "lin.new@customer.example.org"];
+	await recordContact(s.control, { business, customer, address: OLD, at: at(Date.now() - 60_000) });
+	const lead = `msg-${randomBytes(6).toString("hex")}`;
+	const body = "Please send my receipts to this address from now on.";
+	await s.admin.query(
+		`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+		values ($1, $2, 'support@fixture.example.com', 'inbox', $3, $4, $5, '{}', 'A new address', $6, $7, now())`,
+		[inbox, business, lead, `<${lead}@mail.example.org>`, NEW, body, createHash("sha256").update(body).digest("hex")],
+	);
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	const compliance = (await s.admin.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0].id as RoleId;
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+	for (const role of [gm, compliance]) assert.equal((await a.delegate(signDocument({ role, kind: "data", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const runs = { compliance: await runOf(entity, business, compliance), gm: await runOf(entity, business, gm) };
+	const contacts = async () => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
+	return { entity, business, customer, lead, OLD, NEW, gm, compliance, runs, contacts };
+}
+type ToolAnswer = { ok: boolean; refused?: string; result?: Record<string, unknown> };
+const toolCall = async (url: string, r: { run: string; key: string }, tool: string, input: unknown) =>
+	(await (await fetch(`${url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...r, tool, input }) })).json()) as ToolAnswer;
+
+test("L65: the GM's approval of a customer.change_contact through control's port records the new address pending, not apply_missing", async () => {
+	const x = await contactWorld();
+	const c = await startControl(env(x.entity, "development"), { clock: { now: () => at(Date.now()), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
+	try {
+		await c.settled();
+		const expires_at = at(Date.now() + 7 * 86_400_000);
+		const asked = await toolCall(c.url, x.runs.compliance, "request_action", { draft: { kind: "customer.change_contact", entity: x.entity, business: x.business, customer: x.customer, lead: x.lead, expires_at } });
+		assert.equal(asked.ok, true, JSON.stringify(asked));
+		const decided = await toolCall(c.url, x.runs.gm, "decide", { request: asked.result!.request, decision: { outcome: "approved", expires_at } });
+		assert.equal(decided.ok, true, JSON.stringify(decided));
+		assert.deepEqual(await x.contacts(), [`${x.OLD} confirmed`, `${x.NEW} pending`]);
+	} finally {
+		await c.stop();
+	}
+});
+
 test("L33: control's tick judges each finished run: a monthly close waits on an independent reviewer's task, once, and the review's accepted verdict closes its month on the next tick", async () => {
 	const entity = await world();
 	const tasks = taskControl({ pool: s.control, registry: loadTaskTypes(), policy: OPERATING.loop.ladder, briefingCap: OPERATING.loop.briefing_max_tokens, tz: TZ, caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER }, now: () => Date.now() });
