@@ -135,16 +135,22 @@ test("L70: the runner redoes a task whose newest run failed or was rejected, und
 	const verdict = (run: string, task: string, accepted: boolean) =>
 		s.admin.query("insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, level, usage_bps) values ($1, $2, $3, $4, 'check', $5, $6, 'L1', 0)", [run, task, w.type, w.gm, accepted, accepted ? null : "The check refused it."]);
 	const failing = await openTask();
-	const scripted = (steps: unknown[]) => asControl(setup(steps, { request: async (t) => (asked.push(t), setup(t === failing ? [{ fail: true }] : steps).request(t)) }));
+	// Every request control receives is counted, those it answers not_due included, so the runner's own cap shows.
+	const scripted = (steps: unknown[]) => {
+		const control = asControl(setup(steps, { request: async (t) => setup(t === failing ? [{ fail: true }] : steps).request(t) }));
+		return { ...control, request: async (t: string) => (asked.push(t), control.request(t)) };
+	};
 	const runner = await startRunner(env, { clock: wall, cli, setup: scripted([{ print: "reviewed" }]), log: (l) => lines.push(l) });
+	const askedFor = (task: string) => asked.filter((t) => t === task).length;
 	try {
 		for (let i = 1; i <= 3; i++) {
 			await runner.round();
 			assert.equal((await runOf(failing)).length, i, `run ${i} of a task whose runs fail`);
+			assert.equal(askedFor(failing), i, `control received one request for run ${i}`);
 		}
-		asked.length = 0;
 		await runner.round();
-		assert.ok(!asked.includes(failing), "a task at loop.max_runs_per_task runs is never asked for");
+		await runner.round();
+		assert.equal(askedFor(failing), 3, "after the third run, control receives no request for a task at loop.max_runs_per_task runs");
 		assert.equal((await runOf(failing)).length, 3);
 		// A run that succeeded waits for its verdict, passed over with no log line; its rejection is redone, and an
 		// accepted run never is.
