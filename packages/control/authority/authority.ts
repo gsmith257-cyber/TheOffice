@@ -107,6 +107,8 @@ export type Refusal =
 	| "controller_input_missing"
 	| ReleaseRefusal
 	| "apply_missing"
+	// A contact change's apply could not open Compliance's confirmation task (packages/control/tools/contact.ts, L68).
+	| "confirmation_refused"
 	| ApplyRefusal
 	| StandingRefusal;
 

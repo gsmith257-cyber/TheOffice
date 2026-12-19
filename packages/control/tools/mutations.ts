@@ -109,7 +109,7 @@ const all: Mutation[] = [
 	{ name: "L65c1: the approval opens no confirmation task", file: CONTACT, from: "const opened = await cfg.open(", to: "const opened = { ok: true } || await cfg.open(" },
 	{ name: "L65c2: the confirmation task opens outside the decision's transaction", file: CONTACT, from: "+ DAY_MS).toISOString() }, c);", to: "+ DAY_MS).toISOString() });" },
 	{ name: "L65c3: the confirmation task goes to the CEO", file: CONTACT, from: `name = 'compliance'")).rows[0]?.id;`, to: `name = 'ceo'")).rows[0]?.id;` },
-	{ name: "L65c4: a refused confirmation task lands the approval", file: CONTACT, from: "if (!opened.ok) throw new Error(", to: "if (!opened.ok && false) throw new Error(" },
+	{ name: "L65c4: a refused confirmation task lands the approval", file: CONTACT, from: 'if (!opened.ok) return { ok: false, reason: "confirmation_refused" };', to: 'if (!opened.ok && false) return { ok: false, reason: "confirmation_refused" };' },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

@@ -275,16 +275,22 @@ test("G-23: a contact change's approval does not land without its apply, and a r
 	assert.deepEqual(await contacts("cus_d"), [`${OLD} confirmed`]);
 });
 
-test("L65: a confirmation task the registry refuses undoes the GM's approval, and records no pending contact", async () => {
+test("L68: a confirmation task the registry refuses refuses the GM's approval as confirmation_refused, and writes nothing: no decision, no pending contact, no task", async () => {
 	await recordContact(s.control, { business, customer: "cus_g", address: OLD, at: now() });
 	const asked = ok(await call("compliance", "request_action", { draft: change("cus_g", await leadFrom(NEW)) }));
+	const tasks = opened.length;
 	refuseOpen = true;
+	let r: unknown;
 	try {
-		const r = await approve(asked.request).catch((e: Error) => ({ ok: false, thrown: e.message }));
-		assert.equal(r.ok, false, JSON.stringify(r));
+		r = await approve(asked.request).catch((e: Error) => ({ ok: false, thrown: e.message }));
 	} finally {
 		refuseOpen = false;
 	}
+	const { ok: answered, refused } = r as { ok: boolean; refused?: string };
+	assert.deepEqual({ ok: answered, refused }, { ok: false, refused: "confirmation_refused" }, `a typed refusal, not a throw: ${JSON.stringify(r)}`);
 	assert.deepEqual(await contacts("cus_g"), [`${OLD} confirmed`]);
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [asked.request])).rows[0].state, "pending_approval");
+	assert.equal((await s.admin.query("select count(*)::int as n from decision where action_request = $1", [asked.request])).rows[0].n, 0, "no decision");
+	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'approval.decided' and payload ->> 'action_request' = $1", [asked.request])).rows[0].n, 0, "no approval.decided");
+	assert.equal(opened.length, tasks, "no confirmation task");
 });

@@ -40,12 +40,12 @@ export function contactChange(cfg: { pool: pg.Pool; authority: Pick<Authority, "
 		// A change recorded at an instant before the customer's latest contact stays history, so the approval does not land.
 		if (contact.address !== address) return { ok: false, reason: "no_change" };
 		// L65: Compliance's confirmation task, P1 and due a day later, in this transaction, so it opens with the approval or
-		// not at all. A task the registry refuses throws, which rolls the decision back, as an acceptance that opens a
-		// refused task does (loop/main.ts).
+		// not at all. A task the registry refuses refuses the approval as `confirmation_refused` (L68), and authority undoes
+		// the decision with the pending contact.
 		const compliance = (await c.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0]?.id;
 		if (!compliance) throw new Error("the company has no compliance role to send a contact change's confirmation");
 		const opened = await cfg.open({ type: CONFIRMATION_TASK, entity: a.entity, business: a.business, owner: String(compliance), creator: null, input: { customer: a.customer }, deadline: new Date(Date.parse(d.at) + DAY_MS).toISOString() }, c);
-		if (!opened.ok) throw new Error(`the confirmation task of request ${d.request} was refused: ${opened.reason}: ${opened.message}`);
+		if (!opened.ok) return { ok: false, reason: "confirmation_refused" };
 		// The answer reaches the approver's run, so it names the pending contact's state and body hash, never its address.
 		return { ok: true, value: { contact: { state: contact.state, confirmation_sha256: contact.confirmation_sha256 } } };
 	});
