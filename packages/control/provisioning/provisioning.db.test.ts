@@ -235,7 +235,8 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	const w = await world(minTerm);
 	mut(w.plan);
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	for (const step of ["repo", "checkout"]) ok(await w.p.configured({ plan, step, by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	ok(await w.p.configured({ plan, step: "checkout", by: w.role.gm, at: T1 }));
 	const changes: Record<string, ChangePlanId> = {};
 	for (const step of ["runner", "app", "db", "domain"]) {
 		const c = ok(await w.p.startChange({ plan, step, by: await w.ownerOf(plan, step), body: w.body(step), task: w.task, category: "pilot", at: T1 }));
@@ -321,10 +322,10 @@ test("Unit: a step starts only on its own path once its needs are done, and a fa
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	const by = (step: string) => w.ownerOf(plan, step);
 	assert.equal(reason(await w.p.startChange({ plan, step: "dns", by: await by("dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
-	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: w.role.gm, body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
+	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
 	assert.equal(reason(await w.p.startChange({ plan, step: "db", by: await by("db"), body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
 	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
-	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	const app = ok(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
 	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
 	ok(await w.x.vote({ plan: app.change_plan, by: w.role.controller, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
@@ -784,7 +785,7 @@ test("G-70: the GM's plan through the tool server's submit lands in the call's t
 test("Unit: a step starts only by its accountable role, and only a subscription's accountable role reports its use or cancels it", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	// The app is the GM's and the runner the Platform lead's: nobody else starts either.
 	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.qa, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
 	assert.equal(reason(await w.p.startChange({ plan, step: "runner", by: w.role.gm, body: w.body("runner"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
@@ -928,7 +929,7 @@ test("Teardown: owner exceptions that were not ready when the venture wound down
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	assert.equal(await countOf(EXCEPTIONS, w.entity), 0);
 	// The repository is configured, which readies both, but the venture winds down before the plan advances.
-	ok(await w.p.configured({ plan, step: "repo", by: w.role.gm, at: T1 }));
+	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	await windDown(w);
 	ok(await w.p.teardown({ plan, by: w.role.gm, task: w.task, category: "pilot", disputeWindowEnds: T1, removal: (st) => w.body(st, "remove"), at: hoursAfter(T1, 1) }));
 	ok(await w.p.advance({ plan, at: hoursAfter(T1, 2) }));
