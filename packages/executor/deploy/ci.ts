@@ -83,17 +83,3 @@ export async function ciStatus(send: Send, business: BusinessId, sha: string): P
 	const green = template && last.status === "success" && JOBS.every((n) => jobs.some((j) => j.name === n && j.status === "success"));
 	return { commit: sha, pipeline: last.id, status: last.status, jobs, template, green };
 }
-
-// The dependencies a decided compliance case allows for a business: case.opened with reason license_exception names
-// the dependency as name@version, and the case's latest decision or reopening is a decision to allow.
-export function exceptionsOf(events: readonly { type: string; business: string | null; payload: Record<string, unknown> }[], business: string): string[] {
-	const opened = new Map<string, string>();
-	const state = new Map<string, boolean>();
-	for (const e of events) {
-		const id = String(e.payload.case ?? "");
-		if (e.type === "case.opened" && e.payload.reason === "license_exception" && e.business === business && typeof e.payload.dependency === "string") opened.set(id, e.payload.dependency);
-		if (e.type === "case.decided") state.set(id, e.payload.outcome === "allow" || e.payload.outcome === "allow_with_conditions");
-		if (e.type === "case.reopened") state.set(id, false);
-	}
-	return [...opened].filter(([id]) => state.get(id) === true).map(([, dep]) => dep).sort();
-}

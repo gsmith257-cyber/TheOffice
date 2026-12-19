@@ -101,6 +101,8 @@ The pitch is a record. The Research lead files it for an idea in Pitch, with the
 
   The sale is the checkout the same record names, or else the one on file. If any named event does not show its area, `control` refuses the record as `unproven`, naming each such area, and writes nothing. Otherwise it writes each new area's row with `launch.tested`, and an area already on file keeps its first event. Only the venture's GM records them, and anyone else is refused `not_gm`. The evidence stays on the log instead of in an agent's word.
 
+  The GM records them from a `gm.launch_tests` task, as the owner answered. `control` opens one for the GM of a venture in `incubating` once the venture has a posted sale and an area not on file has evidence on the log, the events of each area's kind above. The task names the newest such event, and the next opens only for a newer one, and only once no `gm.launch_tests` task of the venture is open, so all four areas on file open none. Its run reads the `launch_tests` view with `query`, which only the venture's GM may read: the areas on file, the checkout the others pair with (the one on file, else the posting of the venture's earliest sale), and for each area not on file the events `control` accepts against that checkout, so a record of that checkout and one listed event of each other area passes ([`launch.ts`](../../packages/control/tools/launch.ts) holds both, and the opener reads its evidence queries).
+
 ## Registering an experiment
 
 `control` rejects an experiment that lacks any of these fields:
@@ -222,8 +224,9 @@ The launch defaults, in `ventures.owner_capital` of the operating policy, are $5
 
 ## Intervention and shutdown
 
-The venture lifecycle, with every trigger and decider, is in the [domain model](03-domain-model.md). Three rules apply across it.
+The venture lifecycle, with every trigger and decider, is in the [domain model](03-domain-model.md). Four rules apply across it.
 
+- The venture's GM requests `venture.wind_down` with `request_action` from a task of its own venture, and the CEO decides it after the independent challenge. The approval is the CEO's alone, and a fixed approver never requests what it decides, so the requester and the decider stay two roles ([separation of duties](04-authority.md#separation-of-duties)).
 - The move to `winding_down` opens the GM's `gm.wind_down_notice` task in the move's own transaction. Its input lists each customer of the venture with a confirmed contact, and the GM sends each one notice, a `mail.send` to that customer. `commercially_closed` waits until such a notice has reached every customer with a confirmed contact ([venture lifecycle](03-domain-model.md#venture-lifecycle)).
 - A shutdown has two completion points. `commercially_closed` stops sales and acquisition. `financially_closed` follows final payouts, dispute windows, open claims, taxes and retention duties. Formal dissolution of an incorporated entity is a separate owner action.
 - Every material result records the original prediction, the actual outcome, the likely cause, competing explanations and where the lesson might transfer. A second reviewer checks it before it becomes a published lesson in [brain](09-memory.md).

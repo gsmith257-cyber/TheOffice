@@ -60,12 +60,12 @@ const all: Mutation[] = [
 	{ name: "t2: propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
 	{ name: "t3: propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
-	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind owner_capital.limit", to: "Built so far: kind owner_capital.limit" },
+	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Built so far: kind provisioning.configured" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
 	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: '"release.preview", "launch.tests"] as const;', to: '"release.preview", "launch.tests", "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
-	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = $3 and c.business = $3`;", to: "and p.business = $3`;" },
-	{ name: "l2: refund takes a refund of any charge", file: LAUNCH, from: '(await executed(db, evidence, x, "refund"))?.action.charge === sale.charge ? null', to: '(await executed(db, evidence, x, "refund")) ? null' },
+	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = ${business} and c.business = ${business}`,", to: "and p.business = ${business}`," },
+	{ name: "l2: refund takes a refund of any charge", file: LAUNCH, from: "return row?.action?.charge === sale.charge ? null", to: "return row ? null" },
 	{ name: "l3: fulfillment takes a mail sent before the charge", file: LAUNCH, from: " && sent.at.getTime() > sale.occurred_at.getTime()", to: "" },
 	{ name: "l4: fulfillment takes a mail to anyone", file: LAUNCH, from: "to?.customer === sale.customer && ", to: "" },
 	{ name: "l5: support takes a rejected mail.inbound task", file: LAUNCH, from: "and (e.payload ->> 'accepted')::boolean ", to: "" },
@@ -73,6 +73,12 @@ const all: Mutation[] = [
 	{ name: "l7: a venture's worker records launch tests", file: SERVER, from: "where id = $1 and name = 'gm' and business is not null", to: "where id = $1 and business is not null" },
 	{ name: "l8: a launch test is recorded without launch.tested", file: LAUNCH, from: "if (r.rowCount)\n", to: "if (false)\n" },
 	{ name: "l9: an area named again fails the call", file: LAUNCH, from: " on conflict (business, area) do nothing", to: "" },
+	// L24: the GM's launch_tests view lists exactly what launch.tests accepts, only to the venture's GM.
+	{ name: "lv1: anyone reads a venture's launch_tests view", file: SERVER, from: 'if (!business) return refuse("not_gm", "a venture\'s GM reads its launch tests");', to: "" },
+	{ name: "lv2: the view lists candidates for an area on file", file: LAUNCH, from: "on.has(area) ? [] :", to: "false ? [] :" },
+	{ name: "lv3: the view lists events that do not pair with the sale", file: LAUNCH, from: ".filter((r) => CHECKS[area](r, sale) === null)", to: "" },
+	{ name: "lv4: the view pairs with the latest sale", file: LAUNCH, from: 'order by p.occurred_at, e.id collate "C" limit 1', to: 'order by p.occurred_at desc, e.id collate "C" limit 1' },
+	{ name: "pc1: a configure step's report reaches configured without its sender", file: SERVER, from: "...(sender ? { sender: { email: sender.email as string, name: sender.name as string } } : {})", to: "...{}" },
 	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
 	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
 ];

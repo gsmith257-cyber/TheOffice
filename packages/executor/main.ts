@@ -42,6 +42,7 @@ import { type CiStatus, installCi } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
+import { SERVES } from "./executor.ts";
 import { type HostRequest, mailHost, type Page, serve } from "./host.ts";
 import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
@@ -115,6 +116,10 @@ export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
 export const GITLAB_CA = "platform/gitlab-ca";
 export const M365_SCAN_SECRET = "m365/scan-client-secret";
 export const M365_CLIENT_SECRET = "m365-mail/client-secret";
+// The entity's key for a sale's payer (docs/spec/10-research-and-ventures.md#capital-review): `payer` is the
+// HMAC-SHA256 of the billing address under it, so G-18 counts distinct payers and no address is stored. It is read once
+// at the start, kept in this process's memory and never logged. Without it in the vault, every payer is null.
+export const PAYER_KEY = "executor/payer-key";
 const GRAPH = "https://graph.microsoft.com";
 
 export const NOTIFY_PATH = "/graph/notify";
@@ -260,6 +265,20 @@ export async function effectsRound(connectors: readonly ConnectorId[], read: (c:
 	return out;
 }
 
+// The venture's Container Apps connector, a business of this entity's, which a preview's rows name
+// (docs/spec/03-domain-model.md#connector-lifecycle). Its launch plan's app step writes it approved, and its first
+// preview that lands makes it tested, so a preview takes it approved, tested or live.
+export const previewConnector =
+	(pool: pg.Pool, entity: LegalEntityId) =>
+	async (business: BusinessId): Promise<ConnectorId | null> =>
+		(
+			await pool.query("select c.id from connector c join business b on b.id = c.business where c.business = $1 and b.entity = $2 and c.provider = $3 and c.state in ('approved', 'tested', 'live') order by c.id limit 1", [
+				business,
+				entity,
+				CONTAINER_APPS.provider,
+			])
+		).rows[0]?.id ?? null;
+
 // The launch adapters by provider. Until signed bundles (PR-18), each carries its repository manifest; the rehearsal
 // passes its own. The mail adapters read each business's footer and sender from the mail_footer view (B2), and refuse a
 // send for a business with neither on file.
@@ -291,6 +310,13 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const internalKey = await own(INTERNAL_KEY).catch(refused);
 	const controlKey = createPublicKey(await own(CONTROL_KEY).catch(refused));
 	const unsubscribe = { base: `${env.PUBLIC_BASE}/unsubscribe`, key: Buffer.from(await own(UNSUBSCRIBE_KEY).catch(refused), "utf8") };
+	const payerKey = await own(PAYER_KEY).then(
+		(k) => ({ payerKey: Buffer.from(k, "utf8") }),
+		(e: unknown) => {
+			if (e instanceof VaultRefused) return {};
+			throw e;
+		},
+	);
 
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 8 });
 	const timers: (() => void)[] = [];
@@ -345,16 +371,18 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The processor.backfill cycle's port, through each processor connector's executor `call`.
 		// A processor connector's receiver, whose `call` is the executor's, so every read and checkout is recorded first (G-70).
-		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000) });
+		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000), ...payerKey });
 		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver });
-		// Stripe's signed webhooks (08): each live Stripe connector's endpoint is STRIPE_PATH/<connector>, verified with that
-		// connector's stripe-webhook-secret from the vault and stored by receive.ts, which keys on Stripe's event id, so a
-		// replayed delivery stores nothing twice and one past the signature's tolerance is refused as stale.
+		// Stripe's signed webhooks (08): the endpoint of each Stripe connector the executor serves (SERVES: a live one, or an
+		// incubating venture's for its launch tests) is STRIPE_PATH/<connector>, verified with that connector's
+		// stripe-webhook-secret from the vault and stored by receive.ts, which keys on Stripe's event id, so a replayed
+		// delivery stores nothing twice and one past the signature's tolerance is refused as stale.
 		const stripeWebhook = async (req: HostRequest): Promise<Page> => {
 			const json = (status: number, body: unknown): Page => ({ status, contentType: "application/json", body: JSON.stringify(body) });
 			if (req.method !== "POST") return json(405, { reason: "method" });
 			const connector = new URL(req.url, "https://host.invalid").pathname.slice(STRIPE_PATH.length + 1) as ConnectorId;
-			if (!(await live()).some((c) => c.id === connector && c.provider === "stripe")) return json(404, { reason: "no_connector" });
+			const served = await pool.query(`select from connector c join business b on b.id = c.business where c.id = $1 and b.entity = $2 and c.provider = 'stripe' and ${SERVES}`, [connector, env.ENTITY]);
+			if (!served.rowCount) return json(404, { reason: "no_connector" });
 			const r = await receive({ ...receiver(connector), webhookSecret: (await vault(connector, "stripe-webhook-secret")).secret }, req.signature ?? "", req.body);
 			return json(r.status, r);
 		};
@@ -379,9 +407,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						gitlab: ventureGitlab,
 						// Every venture's apps live in VENTURE_APPS's resource group; each call names its app.
 						app: () => ({ subscription: appsSubscription, group: appsGroup, app: "" }),
-						// The venture's live Container Apps connector, a business of this entity's.
-						connector: async (business) =>
-							(await pool.query("select c.id from connector c join business b on b.id = c.business where c.business = $1 and b.entity = $2 and c.provider = $3 and c.state = 'live' order by c.id limit 1", [business, env.ENTITY, CONTAINER_APPS.provider])).rows[0]?.id ?? null,
+						connector: previewConnector(pool, env.ENTITY),
 						controlKey,
 						now,
 						recheck: controlPort(env.CONTROL_URL, internalKey, fetchFn).recheck,
@@ -484,7 +510,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
 				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
 				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
-				// policy, and the exceptions control's decided license_exception cases allow (exceptionsOf).
+				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).
 				"/deploy/install": async (b) => {
 					const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];
 					await installCi(ventureGitlab, String(b.business) as BusinessId, OPEN_SOURCE_ALLOWED, exceptions);

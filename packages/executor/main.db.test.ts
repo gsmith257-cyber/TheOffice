@@ -5,7 +5,7 @@
 // lists (G-70, migration 0047).
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,10 +26,10 @@ import { run as auditRun } from "../audit/job.ts";
 import { runnerJob } from "./infra/runners.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
-import { type ExecutorEnv, executorPorts, type MainClock, StartRefused, startExecutor } from "./main.ts";
+import { type ExecutorEnv, executorPorts, type MainClock, previewConnector, StartRefused, startExecutor } from "./main.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
-import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
+import { CONTROL_KEY, GITLAB_AUTOMATION, INTERNAL_KEY, PAYER_KEY, UNSUBSCRIBE_KEY } from "./main.ts";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { toolCalled, toolsStopped } from "./infra/record.ts";
@@ -169,6 +169,84 @@ test("PR-17: the executor's public host takes a live Stripe connector's signed w
 	} finally {
 		await x.stop();
 	}
+});
+
+// A13 (docs/spec/03-domain-model.md#connector-lifecycle): before it is live, a venture's Stripe connector serves only its
+// launch tests, so the executor takes its webhook while the venture incubates. A preview names the venture's Container
+// Apps connector from the moment its app step writes it approved.
+test("A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector", async () => {
+	const ent = await entity();
+	const [incubating, operating] = [newId("business"), newId("business")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture C')", [incubating, ent]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture D', 'operating')", [operating, ent]);
+	const [testing, done] = [newId("connector"), newId("connector")];
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'approved'), ($3, $4, 'stripe', 'tested')", [testing, incubating, done, operating]);
+	const secret = "webhook-signing-fixture-c";
+	const path = vaultFile();
+	const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	for (const c of [testing, done]) entries.push({ connector: c, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-c" }, { connector: c, ref: "stripe-webhook-secret", environment: "development", secret });
+	writeFileSync(path, JSON.stringify(entries));
+	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+	const post = (order: string, to: string) => {
+		const d = new FakeStripe(secret, () => T0).pay(2900, "US", order);
+		return fetch(`${x.url}/stripe/${to}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body }).then((r) => r.status);
+	};
+	const pool = new pg.Pool({ connectionString: execUrl, max: 1 });
+	try {
+		assert.equal(await post("ord_f", testing), 200, "an incubating venture's approved connector takes its launch test's sale");
+		await s.admin.query("update connector set state = 'tested' where id = $1", [testing]);
+		assert.equal(await post("ord_g", testing), 200, "and so does its tested one");
+		assert.equal(await post("ord_h", done), 404, "an operating venture's connector that is not live serves nothing");
+		await s.admin.query("update connector set state = 'proposed' where id = $1", [testing]);
+		assert.equal(await post("ord_i", testing), 404, "nor does a proposed one");
+		assert.equal(Number((await s.admin.query("select count(*) as n from processor_event where connector = any($1)", [[testing, done]])).rows[0].n), 2);
+		const apps = previewConnector(pool, ent);
+		const named: Record<string, string | null> = {};
+		for (const state of ["proposed", "approved", "tested", "live", "revoked"]) {
+			const [b, c] = [newId("business") as BusinessId, newId("connector")];
+			await s.admin.query("insert into business (id, entity, name) values ($1, $2, $3)", [b, ent, `Apps ${state}`]);
+			await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', $3)", [c, b, state]);
+			named[state] = (await apps(b)) === c ? c : null;
+		}
+		assert.deepEqual(Object.keys(named).filter((k) => named[k] !== null), ["approved", "tested", "live"]);
+	} finally {
+		await pool.end();
+		await x.stop();
+	}
+});
+
+// B1 (docs/spec/10-research-and-ventures.md#capital-review): a sale's payer is the HMAC of its billing address under the
+// entity's payer key, which the executor reads from its own vault scope. Without the key, the payer stays null.
+test("B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none", async () => {
+	const ent = await entity();
+	const [business, connector] = [newId("business"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture E')", [business, ent]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
+	const secret = "webhook-signing-fixture-e";
+	const key = "payer-key-fixture-a";
+	const vaultWith = (payer: boolean) => {
+		const path = vaultFile();
+		const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+		entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-e" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
+		if (payer) entries.push({ connector: PROCESS_SCOPE, ref: PAYER_KEY, environment: "development", secret: key });
+		writeFileSync(path, JSON.stringify(entries));
+		return path;
+	};
+	const verified = Object.assign(Object.create(new Stripe()) as Stripe, { manifest: { ...STRIPE, account: { ...(STRIPE.account as object), owner_recoverable_verified_at: "2026-12-01T00:00:00.000Z" } } });
+	const payerOf = async (payer: boolean, order: string) => {
+		const x = await startExecutor(envOf(ent, vaultWith(payer)), { clock: clock(), adapters: () => new Map([["stripe", verified]]) });
+		try {
+			const d = new FakeStripe(secret, () => T0).pay(2900, "US", order, { email: " Buyer@Example.com " });
+			const r = await fetch(`${x.url}/stripe/${connector}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
+			assert.equal(r.status, 200);
+		} finally {
+			await x.stop();
+		}
+		return (await s.admin.query("select payer from processor_event where connector = $1 and type = 'charge.succeeded' order by received_at desc limit 1", [connector])).rows[0]?.payer;
+	};
+	assert.equal(await payerOf(true, "ord_j"), createHmac("sha256", Buffer.from(key, "utf8")).update("buyer@example.com", "utf8").digest("hex"));
+	assert.equal(await payerOf(false, "ord_k"), null, "an executor without the key stores no payer");
 });
 
 // The tool's provider.called row of the request that is leaving, read as the owner, or null when none committed.

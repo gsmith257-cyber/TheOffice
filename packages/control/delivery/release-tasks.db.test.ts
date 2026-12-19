@@ -115,3 +115,61 @@ test("A15: a green commit previewed outside any task opens no developer.release"
 		"the commit already has its preview",
 	);
 });
+
+// A sale of business b at its connector, posted by control with journal.posted, as the ledger's postOne posts it.
+async function posted(b: BusinessId, connector: string, charge: string) {
+	const id = `evt_${charge.replace(/_/g, "")}`;
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, customer) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, now() - interval '1 hour', $6)", [connector, id, entity, b, charge, newId("customer")]);
+	const event = newId("event");
+	await s.control.query("select append_event($1, 'journal.posted', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [event, entity, { entry: newId("journal_entry"), memo: `stripe sale: ${charge}`, processor_event: `${connector}/${id}` }]);
+	return event;
+}
+// An executed refund of a charge of the business, by its action.executed event.
+async function refunded(charge: string) {
+	const [request, event] = [newId("action_request"), newId("event")];
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) select $1, t.id, $2, $3, $4, 'succeeded' from task t where t.business = $5 order by t.id limit 1", [
+		request,
+		role.gm,
+		"0".repeat(64),
+		{ kind: "refund", entity, business, charge, amount_cents: 2900, expires_at: at() },
+		business,
+	]);
+	await executor.query("select append_event($1, 'action.executed', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [event, entity, business, { action_request: request, capability: "cap_fixture", receipt: newId("receipt"), trigger: "effect" }]);
+	return event;
+}
+
+test("L24: gm.launch_tests opens for an incubating venture's GM once it has a posted sale, names the newest evidence of an area not on file, and opens again only for newer evidence, never beside an open one", async () => {
+	const opened = async () => (await tasks("gm.launch_tests")).map(([, input]) => input.evidence).sort();
+	const end = () => s.admin.query("update task set state = 'cancelled' where task_type = (select id from task_type where name = 'gm.launch_tests') and business = $1 and state = 'open'", [business]);
+	const file = (area: string, evidence: string) => s.admin.query("insert into launch_test (business, area, evidence, recorded_at, recorded_by) values ($1, $2, $3, now(), $4)", [business, area, evidence, role.gm]);
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'approved')", [connector, business]);
+	// An operating venture's sale opens nothing: the launch tests are an incubating venture's.
+	const operating = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Operating', 'operating')", [operating, entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), operating]);
+	const theirs = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [theirs, operating]);
+	await posted(operating, theirs, "ch_Operating1");
+	// A refund before any sale opens nothing: the task waits for a posted sale.
+	const early = await refunded("ch_Early1");
+	assert.equal(await open(), 0);
+	const sale = await posted(business, connector, "ch_Launch1");
+	assert.equal(await open(), 1);
+	assert.deepEqual(await opened(), [sale], "the sale is the newest evidence");
+	const refund = await refunded("ch_Launch1");
+	assert.equal(await open(), 0, "one task at a time");
+	// The GM records the checkout and its task ends: the refund opens the next one.
+	await file("checkout", sale);
+	await end();
+	assert.equal(await open(), 1);
+	assert.deepEqual(await opened(), [sale, refund].sort());
+	assert.ok(!(await opened()).includes(early), "the newest evidence, not the oldest");
+	// A task that ends with nothing recorded opens no other until newer evidence comes.
+	await end();
+	assert.equal(await open(), 0);
+	// A second sale is evidence of checkout only, which is on file.
+	await posted(business, connector, "ch_Launch2");
+	assert.equal(await open(), 0);
+	assert.deepEqual((await s.admin.query("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1", [operating])).rows, [], "the operating venture's GM has none");
+});

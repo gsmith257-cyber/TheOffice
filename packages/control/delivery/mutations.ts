@@ -135,6 +135,13 @@ const all: Mutation[] = [
 	m("a15 a release task opens again", REL, "where d.owner is not null and not exists (", "where d.owner is not null and true or not exists (", "release"),
 	m("a15 a commit previewed outside a task opens developer.release", REL, "\n\t\t\tand not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)", "", "release"),
 	m("a15 gm.release_approval opens for a hop that names the CEO", REL, "(select 'gm' = any(h.approvers)", "(select 'ceo' = any(h.approvers)", "release"),
+	// L24: gm.launch_tests opens for an incubating venture with a posted sale, for the newest evidence of an area not on
+	// file, one at a time.
+	m("lt1 gm.launch_tests opens before any posted sale", REL, 'where b.state = \'incubating\' and exists (${EVIDENCE.checkout("b.entity", "b.id")})', "where b.state = 'incubating'", "release"),
+	m("lt2 gm.launch_tests opens beside an open one", REL, "\n\t\t\tand not exists (select from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = b.id and t.state in ('open', 'claimed', 'waiting'))", "", "release"),
+	m("lt3 gm.launch_tests opens for an operating venture", REL, "where b.state = 'incubating' and exists (", "where true and exists (", "release"),
+	m("lt4 gm.launch_tests opens for evidence of an area on file", REL, " where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')", "", "release"),
+	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
