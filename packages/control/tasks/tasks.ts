@@ -47,13 +47,15 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 export const MAX_RUNS: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.max_runs_per_task;
 
 // 14's redo rule over a task `t`, with $2 the cap. A task is due a run while it is open, none of its runs is going, none
-// was accepted, and it has no run yet or, under the cap, a newest run that finished failed or whose result a check, a
+// was accepted, and it has no run yet or, under the cap, a newest run that finished failed, that finished with no result
+// of its type's result kind (L72: any report but a library search for a type with none), or whose result a check, a
 // reviewer or a person rejected. A person's verdict names no run, so it covers the newest run once recorded after that
 // run finished. The same task at the cap is spent, and control's judging pass fails it.
 const RUNS = "(select count(*) from agent_run r where r.task = t.id)";
 const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and not exists (select from task_acceptance x where x.task = t.id and x.accepted)";
 const REDO = `exists (select from (select r.id, r.finished_at from agent_run r where r.task = t.id order by r.started_at desc, r.id desc limit 1) n
 	where exists (select from event e where e.correlation = t.id and e.type = 'agent_run.finished' and e.payload ->> 'run' = n.id and e.payload ->> 'outcome' = 'failed')
+	or not exists (select from task_report p where p.run = n.id and p.kind <> 'library.search' and p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))
 	or exists (select from task_acceptance x where x.run = n.id and not x.accepted)
 	or exists (select from task_acceptance x where x.task = t.id and x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))`;
 const DUE = `${IDLE} and (${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))`;

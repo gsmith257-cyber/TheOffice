@@ -1951,6 +1951,8 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const going = newId("agent_run");
 	await runnerPool.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [going, failed, w.worker, w.entity]);
 	assert.equal(await ask(failed), "not_due", "a run is going");
+	// It reported its result before it failed, so only its outcome makes it due.
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'note.result', $3, $4)", [going, failed, JSON.stringify({ summary: 0 }), sha256(JSON.stringify({ summary: 0 }))]);
 	await runnerPool.query("update agent_run set finished_at = now() where id = $1", [going]);
 	await runnerPool.query("select append_event($1, 'agent_run.finished', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $6)", [newId("event"), w.entity, w.a, { run: going, outcome: "failed", reason: "timeout" }, w.worker, failed]);
 	assert.equal(await ask(failed), "due", "a failed run is redone");
@@ -1986,4 +1988,32 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const again = await tc.judgeFinished(w.entity);
 	assert.ok(!again.failed.includes(rejected));
 	assert.equal((await events("task.failed")).filter((e) => e.task === rejected).length, 1, "a rerun of the pass changes nothing");
+});
+
+// L72: a run that finished `succeeded` with no result of its type's result kind is redone as a failed run is, under the cap.
+test("L72: a run that succeeded with no result of its type's kind is due again, a library search or a report of another kind is no result, and at loop.max_runs_per_task such runs fail the task", async () => {
+	const ask = async (task: string) => {
+		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
+		return "ok" in r ? r.reason : "due";
+	};
+	const succeeded = async (task: string, kind: string | null) => {
+		const run = await ran(task, w.worker, kind ?? "note.result", kind ? { summary: kind } : undefined);
+		await runnerPool.query("select append_event($1, 'agent_run.finished', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $6)", [newId("event"), w.entity, w.a, { run, outcome: "succeeded", reason: null }, w.worker, task]);
+		return run;
+	};
+	const empty = await noteTask(w.a);
+	await succeeded(empty, null);
+	assert.equal(await ask(empty), "due", "a run that succeeded with no report is redone");
+	await succeeded(empty, "library.search");
+	assert.equal(await ask(empty), "due", "a library search is no result");
+	// A run that succeeded with its result waits for its verdict.
+	const full = await noteTask(w.a);
+	await succeeded(full, "note.result");
+	assert.equal(await ask(full), "not_due", "a result waits for its verdict");
+	// The third run's report is of another kind: the cap holds, and the judging pass fails the task.
+	await succeeded(empty, "note.other");
+	assert.equal(await ask(empty), "not_due", "three runs of three: no fourth");
+	const pass = await tc.judgeFinished(w.entity);
+	assert.ok(pass.failed.includes(empty) && !pass.failed.includes(full), JSON.stringify(pass.failed));
+	assert.deepEqual([await stateOf(empty), (await events("task.failed")).filter((e) => e.task === empty)], ["failed", [{ task: empty, task_type: "support.note", runs: 3 }]]);
 });

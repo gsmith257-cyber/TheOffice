@@ -106,6 +106,8 @@ const cli = join(here, "fake-cli.ts");
 // control's request: not_due unless 14's redo rule makes the task due, then the scripted request.
 const asControl = (base: RunnerSetup): RunnerSetup => ({ ...base, request: async (t) => ((await isDue(s.control, t)) ? base.request(t) : { ok: false, reason: "not_due", message: `${t} is due no run` }) });
 const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256 from agent_run where task = $1", [task])).rows;
+// The run's result, as the session's report tool records it. Without one, a run that succeeded is due again (L72).
+const reported = (run: string, task: string) => s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'gm.review', '{}', $3)", [run, task, "0".repeat(64)]);
 const sessionsWith = (marker: string) => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker) && !l.includes("ps -eo"));
 
 test("the runner main claims an open task and runs its scripted FAKE: session end to end, once", async () => {
@@ -118,6 +120,7 @@ test("the runner main claims an open task and runs its scripted FAKE: session en
 		const rows = await runOf(task);
 		assert.equal(rows.length, 1);
 		assert.ok(rows[0].finished_at && /^[0-9a-f]{64}$/.test(rows[0].transcript_sha256), "the run finished with its transcript stored");
+		await reported(rows[0].id, task);
 		assert.deepEqual((await runner.round()).filter((r) => r.task === task), [], "a task whose run waits for its verdict is not claimed again");
 	} finally {
 		await runner.stop();
@@ -148,6 +151,7 @@ test("L70: the runner redoes a task whose newest run failed or was rejected, und
 		const judgedTask = await openTask();
 		await runner.round();
 		const [first] = await runOf(judgedTask);
+		await reported(first.id, judgedTask);
 		await runner.round();
 		assert.equal((await runOf(judgedTask)).length, 1, "a run waiting for its verdict is not redone");
 		assert.deepEqual(lines.filter((l) => l.includes(judgedTask) && l.includes("refused")), [], "control's not_due is passed over quietly");

@@ -39,6 +39,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L70 a spent task fails without its failed state", file: TASKS, from: "await c.query(\"update task set state = 'failed' where id = $1\", [task]);", to: "" },
 	{ name: "L72 a spent task ends cancelled", file: TASKS, from: "update task set state = 'failed' where id = $1", to: "update task set state = 'cancelled' where id = $1" },
 	{ name: "L72 task.failed commits apart from the failed state", file: TASKS, from: 'await event(c, "task.failed",', to: 'await event(pool, "task.failed",' },
+	{ name: "L72 a run that succeeded with no result is not redone", file: TASKS, from: "or not exists (select from task_report p where p.run = n.id", to: "or false and not exists (select from task_report p where p.run = n.id" },
+	{ name: "L72 a report of any kind is the run's result", file: TASKS, from: "p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))", to: "true)" },
 	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
 ];
 
