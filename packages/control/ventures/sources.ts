@@ -3,6 +3,7 @@
 // the records. Each answers a count, never null: null would refuse the move as `record_missing`.
 import type pg from "pg";
 import type { BusinessId } from "../../core/ids.ts";
+import { LAUNCH_AREAS } from "../tools/launch.ts";
 import type { VentureSources } from "./ventures.ts";
 
 // A hosted checkout can take a payment until Stripe expires its session: at most 24 hours after Stripe creates it, the
@@ -13,8 +14,6 @@ export const CHECKOUT_LIVE_SECONDS = 24 * 3600 + 120;
 
 const count = async (c: pg.ClientBase, sql: string, params: unknown[]) => Number((await c.query(sql, params)).rows[0].n);
 
-// The four launch-test areas (spec 03's launched row), each recorded once in launch_test.
-export const LAUNCH_AREAS = 4;
 // The task type whose mail.send is a wind-down notice (G-43's notice receipt).
 export const NOTICE_TASK = "gm.wind_down_notice";
 // A mail.send that may still leave: approved and not yet sent.
@@ -24,9 +23,9 @@ const SENDABLE = "('approved', 'ready', 'executing')";
 // guard's transaction instead.
 export function closeSources(_db: pg.Pool): VentureSources {
 	return {
-		// The areas with no launch_test row. control writes one per area when the GM's launch.tests record names an event
-		// that shows it (spec 03).
-		launchUntested: async (c, business: BusinessId) => LAUNCH_AREAS - (await count(c, "select count(*) as n from launch_test where business = $1", [business])),
+		// The areas with no launch_test row, of the four spec 03's launched row names (tools/launch.ts). control writes one
+		// per area when the GM's launch.tests record names an event that shows it.
+		launchUntested: async (c, business: BusinessId) => LAUNCH_AREAS.length - (await count(c, "select count(*) as n from launch_test where business = $1", [business])),
 		// Hosted checkout sessions of the business that may still take a payment: each call's provider.called row flagged
 		// as a checkout, younger than a session can live.
 		liveCheckouts: (c, business: BusinessId) =>

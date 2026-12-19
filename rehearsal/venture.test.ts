@@ -19,7 +19,7 @@ import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
 import { SCRIPT } from "./customers.ts";
-import { DAY, HOUR, QUESTIONS } from "./night.ts";
+import { DAY, HOUR } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
 
