@@ -616,8 +616,10 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const approved = await log("connector.transitioned", ['"provider": "stripe"', `"evidence": "${done[0]!.split(" ").pop()!}"`], SALE_DAY * DAY, "the Stripe step's completion wrote no stripe connector");
 		const connector = String((await w.q("select id from connector where business = $1 and provider = 'stripe' and state = 'approved'", [b]))[0]?.id ?? "");
 		if (!connector) throw new Error(`no approved stripe connector of ${b}`);
+		// The same transaction asks the operator for the two secrets by name (L61 C).
+		const asked = await log("owner.exception_opened", [`"connector": "${connector}"`, '"secrets": ["stripe-restricted-key", "stripe-webhook-secret"]'], SALE_DAY * DAY, "the Stripe step opened no owner exception for the connector's vault secrets");
 		deploy.stripe = String(await w.executor("stripeAccount", { connector }));
-		return [...done, ...approved, `the operator's restricted key and webhook secret for ${connector} in the vault`];
+		return [...done, ...approved, ...asked, `the operator's restricted key and webhook secret for ${connector} in the vault`];
 	});
 	// The paid order (L32): a test-mode customer signs up at the venture's form, then posts its checkout form to the
 	// executor's public host at /checkout/<business> (L61 B). Control runs the gate's openCheckout on the offer the day-1

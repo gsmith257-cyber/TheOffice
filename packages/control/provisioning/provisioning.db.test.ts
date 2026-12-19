@@ -1475,6 +1475,45 @@ test("A13: a connector's first call that landed makes it tested, then live, and 
 	await assert.rejects(s.control.query("update connector set provider = 'other' where id = $1", [stripe]), { code: "42501" });
 });
 
+// L61 C (docs/spec/03-domain-model.md#connector-lifecycle): the executor loads a step-made partner connector only once
+// the vault holds every secret its manifest names, which only the owner can put there. So the step's transaction that
+// writes the connector approved opens one owner exception that asks for them by name. Control never holds a value.
+const vaultAsks = async (business: BusinessId) =>
+	(
+		await s.admin.query(
+			`select x.id, x.business, x.act, x.deadline, x.packet, x.action_request, x.cleared_at, e.payload, x.xmin::text as tx
+			from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id
+			where x.business = $1 and e.payload ? 'secrets' order by x.opened_at, x.id`,
+			[business],
+		)
+	).rows;
+
+test("L61 C: a configure step that writes a Stripe connector approved opens one owner exception for its vault secrets by name, in the step's transaction, due in a week; a rerun opens no second, and a provider with no secrets opens none", async () => {
+	const l = await launched(CONNECTED);
+	const stripe = await connectorOf(l.business, "stripe");
+	const names = ["stripe-restricted-key", "stripe-webhook-secret"];
+	const asks = await vaultAsks(l.business);
+	assert.equal(asks.length, 1, "one owner exception for the Stripe connector's secrets");
+	const [ask] = asks;
+	const done = (await s.admin.query("select at from event where id = $1", [await doneOf(l, "checkout")])).rows[0].at as Date;
+	const step = (await s.admin.query("select xmin::text as tx from provisioning_step where plan = $1 and step = 'checkout'", [l.id])).rows[0].tx;
+	// The row and the event name the connector, the business and the secrets, and hold nothing else: no value.
+	assert.deepEqual(
+		{ ...ask, deadline: ask.deadline.getTime() },
+		{ id: ask.id, business: l.business, act: `stripe connector ${stripe}: put its secrets in the vault under the connector's scope: ${names.join(", ")}.`, deadline: done.getTime() + 7 * 86_400_000, packet: null, action_request: null, cleared_at: null, payload: { owner_exception: ask.id, act: ask.act, connector: stripe, secrets: names }, tx: step },
+	);
+	// A rerun: the done step refuses a second report, and advancing or the connectors pass again opens nothing.
+	assert.equal(reason(await l.p.configured({ plan: l.id, step: "checkout", by: l.role.gm, at: T1 })), "wrong_state");
+	ok(await l.p.advance({ plan: l.id, at: hoursAfter(T1, 2) }));
+	await l.p.connectors({ at: hoursAfter(T1, 2) });
+	// The app's and the runner's providers name no secrets, so their applied steps write their connectors and ask nothing.
+	await applyIt(l, l.changes.app!, T1);
+	await s.admin.query("update change_plan set state = 'applied' where id = $1", [l.changes.runner]);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	assert.deepEqual(await connectorsOf(l.business), [["azure-containerapps", "approved"], ["gitlab-runner", "live"], ["stripe", "approved"]]);
+	assert.deepEqual((await vaultAsks(l.business)).map((x) => x.id), [ask.id]);
+});
+
 test("G-12: a change plan step's request names the ceilings its spend draws on, so a funded venture's step that names its tranche reserves, and one that names none is refused missing_ceiling", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));

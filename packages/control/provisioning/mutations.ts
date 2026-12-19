@@ -174,6 +174,14 @@ const all: Mutation[] = [
 	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap ? null : "live";', to: 'return "live";' },
 	{ name: "connector-rows: a call with no effect tests its connector", file: CONTROL, from: "x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found')", to: "x.payload ->> 'trigger' is not null" },
 	{ name: "connector-rows: a preview never recorded tests its connector", file: CONTROL, from: "and v.payload ->> 'revision' = p.payload ->> 'preview'", to: "and v.payload ? 'revision'" },
+	// L61 C: a step that writes a connector approved whose manifest names vault secrets opens one owner exception for them.
+	{ name: "L61 C: a newly approved connector asks for no secrets", file: CONTROL, from: "const secrets = secretsOf(provider);", to: "const secrets: readonly string[] = [];" },
+	{ name: "L61 C: a provider whose manifest names no secrets asks anyway", file: CONTROL, from: "if (!secrets.length) return;", to: "" },
+	{ name: "L61 C: the ask does not name its connector", file: CONTROL, from: "`${provider} connector ${id}: put its secrets", to: "`${provider} connector: put its secrets" },
+	{ name: "L61 C: the event does not name the secrets", file: CONTROL, from: "{ owner_exception: ox, act, connector: id, secrets }", to: "{ owner_exception: ox, act, connector: id }" },
+	{ name: "L61 C: the ask is due in a month", file: CONTROL, from: "at + interval '7 days', $3 from event", to: "at + interval '30 days', $3 from event" },
+	{ name: "L61 C: the ask is written outside the step's transaction", file: CONTROL, from: "await c.query(\"insert into owner_exception (id, business, deadline, act) select", to: "await pool.query(\"insert into owner_exception (id, business, deadline, act) select" },
+	{ name: "L61 C: the ask names the registry's first provider's secrets", file: CONTROL, from: "return vaultSecrets.get(provider) ?? [];", to: "return [...vaultSecrets.values()][0] ?? [];" },
 	// B2: the sending step's sender is on the business's own domain, and control renders the disclosure.
 	{ name: "mail identity: a sender on another domain is recorded", file: CONTROL, from: 'if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");', to: "" },
 	{ name: "mail identity: a domain matches any name it ends with", file: CONTROL, from: "domain === d || domain.endsWith(`.${d}`)", to: "domain.endsWith(d)" },

@@ -6,12 +6,13 @@
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 // A call into another module that opens its own transaction (infra.submit, treasury's release) runs outside ours.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { above } from "../../core/accountability/followups.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
-import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
+import { NEW_MESSAGE_PROVIDER, parseManifest } from "../../core/connector/manifest.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { planDigest } from "../../core/infra/plan.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
@@ -33,6 +34,23 @@ const UNDECIDED = (sub: string) => `coalesce((select d.payload ->> 'by' is null 
 const WEEK_MS = 7 * 86_400_000;
 // A sender address as mail_identity stores it (migration 0049): lower case, on a domain with a real top level.
 const SENDER = /^[a-z0-9._%+-]+@([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)$/;
+// The vault secrets each provider's manifest in the connector registry names (`auth.secrets`), read once. A provider
+// with no manifest, such as azure-containerapps, names none.
+const REGISTRY = new URL("../../connectors/", import.meta.url);
+let vaultSecrets: ReadonlyMap<string, readonly string[]> | undefined;
+function secretsOf(provider: string): readonly string[] {
+	vaultSecrets ??= new Map(
+		readdirSync(REGISTRY)
+			.map((d) => new URL(`${d}/manifest.json`, REGISTRY))
+			.filter((f) => existsSync(f))
+			.map((f) => {
+				const m = parseManifest(JSON.parse(readFileSync(f, "utf8")));
+				if (!m.ok) throw new Error(`${f.pathname}: ${m.errors.join("; ")}`);
+				return [m.value.provider, m.value.auth.secrets] as const;
+			}),
+	);
+	return vaultSecrets.get(provider) ?? [];
+}
 
 export type Config = {
 	pool: pg.Pool;
@@ -247,6 +265,14 @@ export function provisioning(cfg: Config) {
 		else await c.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'approved')", [id, business, provider]);
 		await append(c, "connector.transitioned", business, { connector: id, provider, from: "proposed", to: "approved", evidence });
 		await move(c, { id, business, provider, state: "approved" }, false, evidence);
+		// The executor loads the connector only once the vault holds every secret its manifest names, and only the owner
+		// puts them there, so one owner exception asks for them by name, due a week after the step (L61 C).
+		const secrets = secretsOf(provider);
+		if (!secrets.length) return;
+		const ox = newId("owner_exception") as OwnerExceptionId;
+		const act = `${provider} connector ${id}: put its secrets in the vault under the connector's scope: ${secrets.join(", ")}.`;
+		await c.query("insert into owner_exception (id, business, deadline, act) select $1, $2, at + interval '7 days', $3 from event where id = $4", [ox, business, act, evidence]);
+		await append(c, "owner.exception_opened", business, { owner_exception: ox, act, connector: id, secrets });
 	}
 
 	// Each move the lifecycle allows from `landed`, one event each, naming the same evidence.
