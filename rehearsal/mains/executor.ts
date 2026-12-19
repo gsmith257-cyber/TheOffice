@@ -135,6 +135,7 @@ try {
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
 		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),
+		runnerTokenHeld: async (business) => runnerTokens.has(runnerJob(business)),
 		// The GitLab VM's idle minutes, longer than the night's hourly runners.dispatch (rehearsal/mains/control.ts), as
 		// production's 30 are longer than its minute, so a dispatch run falls inside each idle window and reads CI (L39).
 		idleMinutes: NIGHT_IDLE_MINUTES,
