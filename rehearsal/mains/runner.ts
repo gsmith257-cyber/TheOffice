@@ -2,7 +2,7 @@
 // starts the runner on the offset clock with packages/runner/fake-cli.ts as its CLI: the night never runs a real agent
 // CLI, so a RUNNER_CLI naming anything else stops it. Its one ready line is the entry's runner.started line.
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
@@ -11,6 +11,7 @@ import type { LegalEntityId } from "../../packages/core/ids.ts";
 import type { AccountConfig } from "../../packages/runner/ledger.ts";
 import { controlRequest, startRunner } from "../../packages/runner/main.ts";
 import { parseRegistry } from "../../packages/runner/registry.ts";
+import { PINS, pinDir } from "../../packages/runner/third-party.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
 import { DAY_MS, scripted } from "../agents/scripts.ts";
 import { loopClock, offsetClock } from "../clock.ts";
@@ -24,6 +25,14 @@ if (process.env.RUNNER_CLI && process.env.RUNNER_CLI !== CLI) {
 }
 const control = need("OFFICE_CONTROL_URL");
 const file = JSON.parse(readFileSync(need("RUNNER_SETUP"), "utf8")) as { thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number };
+// The image's pinned third-party copies (L29). Production's image build fetches each pin at its commit with
+// packages/runner/third-party.ts --install, which needs the network the night lacks, so the night makes a fake copy of
+// each at start, in the same <root>/<name>/<commit>/<path> folder. Its CLI is a fake and never loads a plugin.
+for (const p of PINS) {
+	const dir = join(pinDir(file.thirdPartyRoot, p), p.path);
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, "README.md"), `# The night's fake copy of ${p.name}\n\nThe rehearsal made this folder at start in place of ${p.source} at ${p.commit}. The night's CLIs are fakes and never load it.\n`);
+}
 // control's run request, checked against its key, with the night's script for the task type appended
 // (rehearsal/agents). Each request's answer is logged, so the night's runner.log shows every task the runner asked for
 // and how control answered.

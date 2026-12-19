@@ -36,7 +36,10 @@ const SUITES = {
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
+	thirdparty: ["packages/runner/third-party.unit.test.ts"],
 };
+const THIRD_PARTY = "packages/runner/third-party.ts";
+const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
 const LAUNCH_TESTS_MAIN =
@@ -240,6 +243,9 @@ const all: Mutation[] = [
 	m("A13: the Stripe webhook takes a connector in any state", MAIN, "and c.provider = 'stripe' and ${SERVES}", "and c.provider = 'stripe' and c.state is not null", "maindb", LAUNCH_TESTS_MAIN),
 	m("B1: the executor's receiver carries no payer key", MAIN, "now: () => Math.floor(now() / 1000), ...payerKey });", "now: () => Math.floor(now() / 1000) });", "maindb", "B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none"),
 	m("A13: a preview names only a live Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state in ('live') order by c.id limit 1", "maindb", LAUNCH_TESTS_MAIN),
+	// L29: the runner image's pinned third-party copies.
+	m("L29: the image check takes a copy at any commit", THIRD_PARTY, "return head === p.commit ? [] :", "return head !== null ? [] :", "thirdparty", THIRD_PARTY_TEST),
+	m("L29: the install places a checkout that is not the pinned commit", THIRD_PARTY, "if (head !== p.commit) throw", "if (head === null) throw", "thirdparty", THIRD_PARTY_TEST),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
