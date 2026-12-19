@@ -209,6 +209,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a policy version with shares that do not sum to 10,000 is refused. Each preview number matches `derive` for the same state.
 - [ ] Live: drive the console with Playwright through approve, stop and policy change, with screenshots in the PR.
 - [ ] Perf: the approvals inbox loads in under 1 second with 500 open requests.
+- Note (L70): unbuilt, for batch 8: there is no production console main. `ConsoleConfig` is built only in `packages/console/harness.ts`, so PR-18's runbook cannot start the owner's console; batch 8 serves the console from `control`'s process on its own public listener, reading through an `office_console` pool.
 
 ## PR-09b: Infrastructure change plans
 
