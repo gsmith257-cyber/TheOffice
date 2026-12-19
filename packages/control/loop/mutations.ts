@@ -99,6 +99,12 @@ const all: Mutation[] = [
 	m("A1: control forwards a signup without its form's body", MAIN, "{ method: body.method, url: body.url, body: body.body }", '{ method: body.method, url: body.url, body: "" }', "A1:", "main"),
 	m("G-43: the wind-down notice lists an unconfirmed contact too", MAIN, "and state = 'confirmed' order by 1", "order by 1", "G-43", "main"),
 	m("G-43: the wind-down notice opens outside the move's transaction", MAIN, "deadline: iso(Date.parse(x.at) + 86_400_000) }, c);", "deadline: iso(Date.parse(x.at) + 86_400_000) });", "G-43", "main"),
+	// Item 4: 17's platform.deployed at control's start.
+	m("17: control's start records no deploy", MAIN, "if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);", "", "^17: ", "main"),
+	m("17: each start records its deploy again", MAIN, "if (!seen.rowCount) await c.query(\"select append_event($1, 'platform.deployed'", "await c.query(\"select append_event($1, 'platform.deployed'", "^17: ", "main"),
+	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env));", "", "^17: ", "main"),
+	m("17: a half-given deploy is not refused outside production", MAIN, 'const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;', 'const needed = env.OFFICE_ENV === "production";', "^17: ", "main"),
+	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 ];

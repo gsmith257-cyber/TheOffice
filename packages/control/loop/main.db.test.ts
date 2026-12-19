@@ -71,7 +71,9 @@ async function world(without?: string) {
 	return w.entity;
 }
 
-const env = (entity: LegalEntityId, OFFICE_ENV: ControlEnv["OFFICE_ENV"]): ControlEnv => ({ OFFICE_ENV, DATABASE_URL: controlUrl, ENTITY: entity, ENTITY_TZ: TZ, PORT: 0, EXECUTOR_INTERNAL: "http://127.0.0.1:9", SITES_DOMAIN: "sites.test" });
+// The deploy a production start records (17's code and deploys).
+const DEPLOY = { COMMIT: "c".repeat(40), IMAGE_DIGEST: `sha256:${"d".repeat(64)}` };
+const env = (entity: LegalEntityId, OFFICE_ENV: ControlEnv["OFFICE_ENV"]): ControlEnv => ({ OFFICE_ENV, DATABASE_URL: controlUrl, ENTITY: entity, ENTITY_TZ: TZ, PORT: 0, EXECUTOR_INTERNAL: "http://127.0.0.1:9", SITES_DOMAIN: "sites.test", ...(OFFICE_ENV === "production" ? DEPLOY : {}) });
 const fakePorts: ControlDeps["ports"] = {
 	backfill: async () => [],
 	versions: async () => [],
@@ -584,6 +586,48 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: ["cus_a", "cus_b"] }, at(Date.parse(move) + 86_400_000)]]);
 	const orphan = await venture(false);
 	await assert.rejects(inMove(orphan.business, true), /has no GM/);
+});
+
+test("17: control's start records platform.deployed with its commit and image digest once per pair, and a development start without them records none and lists a finding", async () => {
+	const entity = await world();
+	const t = Date.parse("2026-12-09T15:00:00.000Z");
+	const start = async (deploy: Partial<ControlEnv>) => {
+		const c = await startControl({ ...env(entity, "development"), ...deploy }, { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
+		await c.settled();
+		await c.stop();
+		return c.findings;
+	};
+	const deployed = async () => (await s.admin.query("select payload from event where entity = $1 and type = 'platform.deployed' order by seq", [entity])).rows.map((r) => r.payload);
+	const bare = await start({});
+	assert.deepEqual(await deployed(), []);
+	assert.ok(bare.includes("deploy record: COMMIT and IMAGE_DIGEST are unset, so this start records no platform.deployed"), bare.join("\n"));
+	const found = await start(DEPLOY);
+	assert.deepEqual(found.filter((f) => f.startsWith("deploy record")), [], "a start that records its deploy lists no finding");
+	await start(DEPLOY);
+	const next = { ...DEPLOY, IMAGE_DIGEST: `sha256:${"e".repeat(64)}` };
+	await start(next);
+	assert.deepEqual(await deployed(), [
+		{ commit: DEPLOY.COMMIT, image_digest: DEPLOY.IMAGE_DIGEST },
+		{ commit: DEPLOY.COMMIT, image_digest: next.IMAGE_DIGEST },
+	], "a restart of one deploy records nothing more, and a new image records its own");
+});
+
+test("17: a production start without its commit and image digest, or a start with a malformed or half-given one, is refused and records nothing", async () => {
+	const entity = await world();
+	const t = Date.parse("2026-12-09T15:00:00.000Z");
+	// The start's refusals, or null when it started.
+	const refused = (e: ControlEnv) =>
+		startControl(e, { clock: { now: () => at(t), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined }).then(
+			async (c) => (await c.stop(), null),
+			(err: unknown) => (err as { refusals?: readonly string[] }).refusals ?? [String(err)],
+		);
+	const { COMMIT: _c, IMAGE_DIGEST: _i, ...bare } = env(entity, "production");
+	assert.deepEqual(await refused(bare), ["commit_missing", "image_digest_missing"]);
+	assert.deepEqual(await refused({ ...env(entity, "production"), COMMIT: "main" }), ["commit_invalid"]);
+	assert.deepEqual(await refused({ ...env(entity, "development"), IMAGE_DIGEST: "d".repeat(64) }), ["commit_missing", "image_digest_invalid"]);
+	assert.deepEqual(await refused({ ...env(entity, "development"), COMMIT: DEPLOY.COMMIT }), ["image_digest_missing"]);
+	assert.equal((await s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'platform.deployed'", [entity])).rows[0].n, 0);
+	assert.equal((await s.admin.query("select count(*)::int as n from cycle_run where entity = $1", [entity])).rows[0].n, 0, "no cycle ran");
 });
 
 test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {

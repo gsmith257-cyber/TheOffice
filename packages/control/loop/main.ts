@@ -6,7 +6,8 @@
 // never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
-//   UNSUBSCRIBE_KEY=<file> [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
+//   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> \
+//   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -16,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
-import type { ConnectorId, LegalEntityId, MemoryClaimId, PolicyVersionId, RoleId } from "../../core/ids.ts";
+import { type ConnectorId, type LegalEntityId, type MemoryClaimId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { DEPARTMENTS, LEADS, parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
@@ -69,7 +70,38 @@ export type ControlEnv = {
 	EXECUTOR_INTERNAL: string;
 	// The ventures' live sites are https://<app>.<SITES_DOMAIN>. Without it the hourly synthetic checks have no producer.
 	SITES_DOMAIN?: string;
+	// The commit this control image was built from, 40 lowercase hex digits, and the image's digest, sha256:<64 hex>,
+	// which the start records as platform.deployed (17's code and deploys). A production start needs both.
+	COMMIT?: string;
+	IMAGE_DIGEST?: string;
 };
+
+// Why the deploy's commit and image digest cannot be recorded: production needs both, a start that gives one needs the
+// other, and each must be well formed.
+function deployRefusals(env: ControlEnv): string[] {
+	const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;
+	const check = (v: string | undefined, shape: RegExp, name: string) => (v === undefined ? (needed ? [`${name}_missing`] : []) : shape.test(v) ? [] : [`${name}_invalid`]);
+	return [...check(env.COMMIT, /^[0-9a-f]{40}$/, "commit"), ...check(env.IMAGE_DIGEST, /^sha256:[0-9a-f]{64}$/, "image_digest")];
+}
+
+// 17's code and deploys: a deploy's first start records platform.deployed with its commit and image digest, once per
+// pair, under the chain heads, so two replicas starting together record it once and a restart records nothing.
+async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string, image_digest: string): Promise<void> {
+	const c = await pool.connect();
+	try {
+		await c.query("begin");
+		await c.query("select lock_chain_heads()");
+		const seen = await c.query("select from event where entity = $1 and type = 'platform.deployed' and payload ->> 'commit' = $2 and payload ->> 'image_digest' = $3", [entity, commit, image_digest]);
+		if (!seen.rowCount) await c.query("select append_event($1, 'platform.deployed', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3::jsonb)", [newId("event"), entity, JSON.stringify({ commit, image_digest })]);
+		await c.query("commit");
+	} catch (e) {
+		await c.query("rollback");
+		throw e;
+	} finally {
+		c.release();
+	}
+}
+
 // owner: the owner's public key. signing: control's capability signing key. internal: the key the executor's internal
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
 // executor/unsubscribe-key.
@@ -196,7 +228,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const staffingPolicy = parseStaffing(OPERATING);
 		const board = parseBoardPolicy(OPERATING.review_board);
 		if (!staffingPolicy.ok || !board.ok) lacking.push("operating_policy_invalid");
+		lacking.push(...deployRefusals(env));
 		if (lacking.length || !treasuryPolicy?.ok || !staffingPolicy.ok || !board.ok) throw new StartRefused(lacking);
+		if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);
 		const r = role as Record<(typeof NEEDED)[number], RoleId> & { research_lead?: RoleId };
 		const company: CompanyRoles = { ceo: r.ceo, owner: r.owner, leads: Object.fromEntries(DEPARTMENTS.flatMap((d) => (role[LEADS[d] as (typeof ROLES)[number]] ? [[d, role[LEADS[d] as (typeof ROLES)[number]]]] : []))) };
 
@@ -429,6 +463,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			else findings.push(`cycle ${c.name}: ${MISSING[c.name] ?? "no producer"}`);
 		}
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
+		if (!env.COMMIT) findings.push("deploy record: COMMIT and IMAGE_DIGEST are unset, so this start records no platform.deployed");
 		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
 
 		// Each cycle run here is live from its first recorded run, or from now.
@@ -607,6 +642,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		PORT: Number(need("PORT")),
 		EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
 		...(e.SITES_DOMAIN ? { SITES_DOMAIN: e.SITES_DOMAIN } : {}),
+		...(e.COMMIT ? { COMMIT: e.COMMIT } : {}),
+		...(e.IMAGE_DIGEST ? { IMAGE_DIGEST: e.IMAGE_DIGEST } : {}),
 	};
 	const keys: ControlKeys = {
 		owner: createPublicKey(readFileSync(need("OWNER_PUBLIC_KEY"), "utf8")),
