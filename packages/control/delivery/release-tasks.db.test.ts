@@ -103,3 +103,15 @@ test("A15: a green commit without a preview opens developer.release, release.pre
 	// The requested commit opens no further developer.release.
 	assert.equal((await tasks("developer.release")).length, 2);
 });
+
+test("A15: a green commit previewed outside any task opens no developer.release", async () => {
+	const commit = "fedcba9876543210fedcba9876543210fedcba98";
+	await s.admin.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, 8, 'success', true, '[]', now())", [business, commit]);
+	await executor.query("select append_event($1, 'release.previewed', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4)", [newId("event"), entity, business, { app: "pilot-web", commit, image: "img", revision: `pilot-web--${commit.slice(0, 12)}`, run: "r2", at: at() }]);
+	await open();
+	assert.deepEqual(
+		(await tasks("developer.release")).filter(([, input]) => input.commit === commit),
+		[],
+		"the commit already has its preview",
+	);
+});
