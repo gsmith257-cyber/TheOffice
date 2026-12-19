@@ -101,8 +101,20 @@ async function taskOf(business: BusinessId, type: string, owner: RoleId): Promis
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, (select id from task_type where name = $3), $4, now() + interval '1 day')", [id, business, type, owner]);
 	return id;
 }
-async function mailSend(task: string, requester: RoleId, x: { business: BusinessId; customer: string; state: string; thread?: boolean; expiresIn?: string }): Promise<void> {
-	const action = { kind: "mail.send", entity: w.entity, business: x.business, to: { customer: x.customer }, body_sha256: "0".repeat(64), data: ["customer_personal"], expires_at: new Date(Date.now() + 86_400_000 * (x.expiresIn === "past" ? -1 : 1)).toISOString(), recipients: [], in_pattern: false, thread: x.thread ? { connector: "con_x", mailbox: "m", message: "x" } : null };
+async function mailSend(task: string, requester: RoleId, x: { business: BusinessId; customer: string; state: string; thread?: boolean; expiresIn?: string; sale?: string }): Promise<void> {
+	const action = {
+		kind: "mail.send",
+		entity: w.entity,
+		business: x.business,
+		to: { customer: x.customer },
+		body_sha256: "0".repeat(64),
+		data: ["customer_personal"],
+		expires_at: new Date(Date.now() + 86_400_000 * (x.expiresIn === "past" ? -1 : 1)).toISOString(),
+		recipients: [],
+		in_pattern: false,
+		thread: x.thread ? { connector: "con_x", mailbox: "m", message: "x" } : null,
+		...(x.sale ? { purpose: { transactional: { charge: x.sale } }, sale: x.sale } : {}),
+	};
 	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, $6)", [newId("action_request"), task, requester, createHash("sha256").update(newId("event")).digest("hex"), action, x.state]);
 }
 async function contact(business: BusinessId, customer: string, state: "confirmed" | "pending"): Promise<void> {
@@ -136,10 +148,11 @@ test("G-43 and G-18: each source answers a count from its own business's records
 	// Launch tests: one row per area the GM's launch.tests record showed.
 	for (const area of ["checkout", "refund"]) await s.admin.query("insert into launch_test (business, area, evidence, recorded_at, recorded_by) values ($1, $2, $3, now(), $4)", [a.business, area, newId("event"), a.close.by]);
 	// Campaigns: an approved new message, and a live standing authorization for mail.send. A reply, a sent one, an expired
-	// one and a wind-down notice are none.
+	// one, a wind-down notice and a transactional message about a sale (L41) are none.
 	const work = await taskOf(a.business, "gm.daily_review", a.close.by);
 	const notice = await taskOf(a.business, "gm.wind_down_notice", a.close.by);
 	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved" });
+	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved", sale: "ch_s1" });
 	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved", thread: true });
 	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "succeeded" });
 	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved", expiresIn: "past" });

@@ -33,10 +33,15 @@ export type LedgerDraftLeg = { account: LedgerAccount; business: BusinessId | nu
 // Only that step registers its subscription; a purchase without one is bought outside a plan.
 export type ProvisioningRef = { plan: ProvisioningPlanId; step: string };
 
+// L41: why a new message to a customer is sent. A transactional message names an order or charge of that customer,
+// which authority resolves to the sale's charge, and never asks the launch gate. A campaign asks it, and so does a
+// message that names no purpose. A reply to a lead answers that lead's message and names none.
+export type MailPurpose = "campaign" | { transactional: { order: string } | { charge: string } };
+
 export type Drafts = {
 	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; provisioning?: ProvisioningRef };
 	refund: InBusiness<"refund"> & { charge: string; amount_cents: Cents };
-	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[] };
+	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[]; purpose?: MailPurpose };
 	"connector.grant_scope": InBusiness<"connector.grant_scope"> & { connector: ConnectorId; scopes: readonly string[] };
 	"connector.set_data_classes": InBusiness<"connector.set_data_classes"> & { connector: ConnectorId; data: readonly DataClass[] };
 	"vendor.update_payment_details": EntityWide<"vendor.update_payment_details"> & { vendor: VendorKey; checkout_domain: string; payment_ref: string; confirmed_via: string };
@@ -84,8 +89,9 @@ export type Resolved = {
 	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
 	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
 	refund: { original_charge: string; currency: "USD" };
-	// A reply names the inbound message it answers and the connector it came in through. Null for a new message.
-	"mail.send": { recipients: readonly string[]; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null };
+	// A reply names the inbound message it answers and the connector it came in through. Null for a new message. A
+	// transactional message carries the charge of the sale it is about.
+	"mail.send": { recipients: readonly string[]; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null; sale?: string };
 	"connector.grant_scope": { provider: string; in_pattern: boolean };
 	"connector.set_data_classes": { provider: string; in_pattern: boolean };
 	"vendor.update_payment_details": { merchant: string; usable_after_hours: 72 };
@@ -133,7 +139,7 @@ export const PAYMENT_DETAILS_DELAY_HOURS = 72;
 export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity" | "business">[] } = {
 	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
 	refund: ["charge", "amount_cents", "expires_at"],
-	"mail.send": ["to", "body_sha256", "data", "expires_at"],
+	"mail.send": ["to", "body_sha256", "data", "purpose", "expires_at"],
 	"connector.grant_scope": ["connector", "scopes", "expires_at"],
 	"connector.set_data_classes": ["connector", "data", "expires_at"],
 	"vendor.update_payment_details": ["vendor", "checkout_domain", "payment_ref", "confirmed_via", "expires_at"],
@@ -204,7 +210,13 @@ const entityWide = { business: (raw: unknown, path: string) => (raw === null ? o
 const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
 	refund: { ...business, charge: text, amount_cents: cents },
-	"mail.send": { ...business, to: either(object({ customer: text }), object({ lead: text })), body_sha256: sha256, data: dataClasses },
+	"mail.send": {
+		...business,
+		to: either(object({ customer: text }), object({ lead: text })),
+		body_sha256: sha256,
+		data: dataClasses,
+		purpose: optional(either(oneOf(["campaign"]), object({ transactional: either(object({ order: text }), object({ charge: text })) }))),
+	},
 	"connector.grant_scope": { ...business, connector: id("connector"), scopes: listOf(text) },
 	"connector.set_data_classes": { ...business, connector: id("connector"), data: dataClasses },
 	"vendor.update_payment_details": { ...entityWide, vendor: text, checkout_domain: domain, payment_ref: text, confirmed_via: text },

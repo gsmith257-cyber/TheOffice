@@ -20,6 +20,7 @@ const all: Mutation[] = [
 	{ name: "s1: the launch tests count another business's", file: SOURCES, from: "from launch_test where business = $1", to: "from launch_test where $1::text is not null" },
 	{ name: "s2: a reply counts as a campaign", file: SOURCES, from: "and q.action -> 'thread' = 'null'::jsonb ", to: "" },
 	{ name: "s3: a wind-down notice counts as a campaign", file: SOURCES, from: "and tt.name <> $2`", to: "and $2::text is not null`" },
+	{ name: "s16: a transactional message counts as a campaign (L41)", file: SOURCES, from: "and not (q.action ? 'sale') ", to: "" },
 	{ name: "s9: a standing authorization for mail.send is no campaign", file: SOURCES, from: ")) + (await count(c, \"select count(*) as n from standing_authorization", to: ")) + 0 * (await count(c, \"select count(*) as n from standing_authorization" },
 	{ name: "s10: a pending contact waits for a notice", file: SOURCES, from: "and x.state = 'confirmed'", to: "" },
 	{ name: "s11: any sent message counts as a notice", file: SOURCES, from: "tt.name = $2 and q.state = 'succeeded'", to: "$2::text is not null and q.state = 'succeeded'" },

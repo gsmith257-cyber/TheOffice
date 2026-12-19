@@ -121,3 +121,40 @@ test("A3: a mail.inbound run answers with a mail.send to its message's lead and 
 	assert.deepEqual((await action("mail.send")).thread, { connector, mailbox: "support@venture.example.com", message: t.graph });
 	assert.equal((await action("refund")).original_charge, charge);
 });
+
+test("L41: a transactional message names an order or charge of its own customer and never asks the launch gate; a campaign, or one with no purpose, asks it; a reply names no purpose", async () => {
+	// A business of its own, with a live sender, a buyer with one sale and a customer with none, behind a closed gate.
+	const shop = newId("business") as BusinessId;
+	const gmShop = newId("role") as RoleId;
+	const [buyer, other, task, stripe] = [newId("customer"), newId("customer"), newId("task"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Shop')", [shop, entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gmShop, shop]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, shop, mailType, gmShop]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live'), ($3, $2, 'stripe', 'live')", [newId("connector"), shop, stripe]);
+	await recordContact(s.control, { business: shop, customer: buyer, address: "ada@customer.example.com", at: now() });
+	await recordContact(s.control, { business: shop, customer: other, address: "bo@customer.example.com", at: now() });
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_L41sale1', $2, $3, 'charge.succeeded', 'ch_L41sale1', 2900, 'ord-L41-1', '2026-12-01T10:00:00Z', $4)", [
+		stripe,
+		entity,
+		shop,
+		buyer,
+	]);
+	const asked: BusinessId[] = [];
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map(), launch: async (b) => (asked.push(b), ["no_pass:refund_policy"]) });
+	assert.equal((await a.delegate(signDocument({ role: gmShop, kind: "data", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const send = async (over: Record<string, unknown>) => {
+		const r = await a.submit({ requester: gmShop, task, draft: { kind: "mail.send", entity, business: shop, to: { customer: buyer }, body_sha256: sha256("Your order"), data: ["customer_personal"], expires_at: LATER, ...over }, at: now() });
+		return r.ok ? r.value.request : r.reason;
+	};
+	const byCharge = await send({ purpose: { transactional: { charge: "ch_L41sale1" } } });
+	const byOrder = await send({ purpose: { transactional: { order: "ord-L41-1" } } });
+	assert.deepEqual(asked, [], "a transactional message never asks the gate");
+	for (const request of [byCharge, byOrder]) assert.equal((await s.admin.query("select action ->> 'sale' as sale from action_request where id = $1", [request])).rows[0]?.sale, "ch_L41sale1", "the digest covers the sale it names");
+	assert.equal(await send({ to: { customer: other }, purpose: { transactional: { charge: "ch_L41sale1" } } }), "unknown_sale", "another customer's sale is none of this one's");
+	assert.equal(await send({ purpose: { transactional: { order: "ord-L41-2" } } }), "unknown_sale");
+	assert.equal(await send({ purpose: "campaign" }), "launch_gate");
+	assert.equal(await send({}), "launch_gate", "a message that names no purpose is a campaign");
+	assert.deepEqual(asked, [shop, shop]);
+	assert.equal(await send({ purpose: "transactional" }), "invalid_draft", "a transactional message names its order or charge");
+	assert.equal(await send({ to: { lead: "AAMk-none" }, purpose: "campaign" }), "purpose_on_reply");
+});

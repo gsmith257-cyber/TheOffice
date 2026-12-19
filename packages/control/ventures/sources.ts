@@ -32,13 +32,14 @@ export function closeSources(_db: pg.Pool): VentureSources {
 		liveCheckouts: (c, business: BusinessId) =>
 			count(c, "select count(*) as n from event where type = 'provider.called' and business = $1 and payload -> 'checkout' = 'true'::jsonb and at > now() - make_interval(secs => $2)", [business, CHECKOUT_LIVE_SECONDS]),
 		// Acquisition that may still reach someone new. The company acquires only by mail today (no ads connector exists):
-		// a new message (a mail.send that answers no thread) approved and unsent, other than a wind-down notice, and each
-		// standing authorization still live that lets mail.send reach someone without asking.
+		// a new message (a mail.send that answers no thread) approved and unsent, other than a wind-down notice or a
+		// transactional message, which names the sale it is about (L41), and each standing authorization still live that
+		// lets mail.send reach someone without asking.
 		liveCampaigns: async (c, business: BusinessId) =>
 			(await count(
 				c,
 				`select count(*) as n from action_request q join task k on k.id = q.task join task_type tt on tt.id = k.task_type where k.business = $1 and q.action ->> 'kind' = 'mail.send'
-				and q.state in ${SENDABLE} and q.action -> 'thread' = 'null'::jsonb and (q.action ->> 'expires_at')::timestamptz > now() and tt.name <> $2`,
+				and q.state in ${SENDABLE} and q.action -> 'thread' = 'null'::jsonb and not (q.action ? 'sale') and (q.action ->> 'expires_at')::timestamptz > now() and tt.name <> $2`,
 				[business, NOTICE_TASK],
 			)) + (await count(c, "select count(*) as n from standing_authorization where business = $1 and kind = 'mail.send' and expires_at > now()", [business])),
 		// The business's subscriptions that still renew, `active` or `renewal_due`, in PR-12g's register. A cancelled one

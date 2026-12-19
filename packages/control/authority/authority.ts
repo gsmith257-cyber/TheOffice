@@ -46,6 +46,8 @@ export type Refusal =
 	| "refund_above_charge"
 	| "unknown_connector"
 	| "unknown_lead"
+	| "purpose_on_reply"
+	| "unknown_sale"
 	| "unknown_customer"
 	| "data_flow"
 	| "contact_pending"
@@ -450,11 +452,14 @@ export function authority(cfg: Config) {
 	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
 	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation link,
 	// the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23). A new
-	// message needs the business's live SendGrid connector (no_sender), and every one but the confirmation link needs the
-	// launch gate's pass for the business's offer (launch_gate), since a mail.send cannot say it is no campaign.
+	// message needs the business's live SendGrid connector (no_sender). L41: a transactional one names an order or
+	// charge of that customer, resolved as a refund's original charge is, to the sale's charge (unknown_sale), and only a
+	// campaign, or a message that names no purpose, asks the launch gate's pass for the business's offer (launch_gate).
+	// A reply answers its lead's own message, so it names no purpose (purpose_on_reply).
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
 		const open: readonly DataClass[] = ["public", "business_internal"];
 		if ("lead" in d.to) {
+			if (d.purpose !== undefined) return refuse("purpose_on_reply");
 			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.to.lead]);
 			if (!m) return refuse("unknown_lead");
 			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
@@ -471,8 +476,17 @@ export function authority(cfg: Config) {
 		const to = confirmation ? await one(pool, `${latest} and state = 'confirmed' ${first} limit 1`, [d.business, d.to.customer]) : c;
 		if (confirmation && (d.body_sha256 !== c.confirmation_sha256 || !to)) return refuse("contact_pending");
 		if (!(await one(pool, "select from connector where business = $1 and provider = $2 and state = 'live'", [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
-		if (!confirmation && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");
-		return { ...d, recipients: [String(to?.address)], in_pattern: true, thread: null };
+		const about = typeof d.purpose === "object" ? d.purpose.transactional : null;
+		const sale = about
+			? await one(
+					pool,
+					`select charge from processor_event where entity = $1 and business = $2 and customer = $3 and type = 'charge.succeeded' and ${"order" in about ? "order_ref" : "charge"} = $4 order by occurred_at, id limit 1`,
+					[entity, d.business, d.to.customer, "order" in about ? about.order : about.charge],
+				)
+			: null;
+		if (about && !sale) return refuse("unknown_sale");
+		if (!confirmation && !sale && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");
+		return { ...d, recipients: [String(to?.address)], in_pattern: true, thread: null, ...(sale ? { sale: String(sale.charge) } : {}) };
 	}
 
 	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which

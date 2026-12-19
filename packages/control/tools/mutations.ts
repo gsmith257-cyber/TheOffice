@@ -81,6 +81,11 @@ const all: Mutation[] = [
 	{ name: "pc1: a configure step's report reaches configured without its sender", file: SERVER, from: "...(sender ? { sender: { email: sender.email as string, name: sender.name as string } } : {})", to: "...{}" },
 	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
 	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
+	// L41: a mail.send's purpose, under the digest. Only a campaign asks the launch gate.
+	{ name: "L41p1: a mail.send draft has no purpose", file: ACTION, from: '		purpose: optional(either(oneOf(["campaign"]), object({ transactional: either(object({ order: text }), object({ charge: text })) }))),\n', to: "" },
+	{ name: "L41p2: a transactional message asks the launch gate too", file: AUTHORITY, from: "if (!confirmation && !sale && (!cfg.launch", to: "if (!confirmation && (!cfg.launch" },
+	{ name: "L41p3: a transactional message may name another customer's sale", file: AUTHORITY, from: "and customer = $3 and type = 'charge.succeeded'", to: "and $3::text is not null and type = 'charge.succeeded'" },
+	{ name: "L41p4: a reply may name a purpose", file: AUTHORITY, from: 'if (d.purpose !== undefined) return refuse("purpose_on_reply");', to: "" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
