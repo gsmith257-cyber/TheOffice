@@ -53,7 +53,8 @@ export type Called = { business: BusinessId; app: string; operation: string; cal
 	| { request: string; claim: { capability: string; nonce: string } | null; check?: string }
 	| { preview: string; connector: string; run: string }
 );
-// `no_connector`: the venture has no live Container Apps connector for a preview's rows to name, so nothing is sent.
+// `no_connector`: the venture has no Container Apps connector approved, tested or live for a preview's rows to name, so
+// nothing is sent.
 // `not_venture_app`: the app's VENTURE_TAG is missing or names another business, so nothing is sent.
 export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green" | "refused_by_control" | "no_release" | "no_preview" | "no_rollback_revision" | "revision_image_conflict" | "no_connector" | "not_venture_app" | ClaimRefusal;
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
@@ -65,8 +66,8 @@ const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringi
 export function deployer(cfg: {
 	arm: Send;
 	gitlab: Send;
-	// Where each venture's app lives, and the venture's live Container Apps connector, which a preview's rows name, or
-	// null when it has none.
+	// Where each venture's app lives, and the venture's Container Apps connector, approved, tested or live, which a
+	// preview's rows name, or null when it has none (docs/spec/03-domain-model.md#connector-lifecycle).
 	app: (business: BusinessId) => AppRef;
 	connector: (business: BusinessId) => string | null | Promise<string | null>;
 	controlKey: KeyObject;

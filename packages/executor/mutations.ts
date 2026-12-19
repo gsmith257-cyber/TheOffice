@@ -38,6 +38,9 @@ const SUITES = {
 	restoredb: ["packages/audit/restore.db.test.ts"],
 };
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
+const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
+const LAUNCH_TESTS_MAIN =
+	"A13: an incubating venture's approved or tested Stripe connector takes its signed webhook and an operating venture's does not, and a preview names an approved, tested or live Container Apps connector";
 const PILOT_PATH = "PR-17: a venture goes from preview through QA's check and an approved deploy.release to release.deployed, with control and the executor as processes";
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
@@ -139,14 +142,14 @@ const all: Mutation[] = [
 	m("PR-17: the public host mounts no Stripe webhook route", MAIN, "stripe: { path: STRIPE_PATH, handle: stripeWebhook },", "", "maindb", STRIPE_HOOK),
 	m("PR-17: the public host drops Stripe's signature header", HOST, 'signature: [req.headers["stripe-signature"]].flat()[0] ?? ""', 'signature: ""', "maindb", STRIPE_HOOK),
 	m("PR-17: a Stripe webhook is checked with the first Stripe connector's secret", MAIN, 'webhookSecret: (await vault(connector, "stripe-webhook-secret")).secret', 'webhookSecret: (await vault((await live()).find((c) => c.provider === "stripe")!.id, "stripe-webhook-secret")).secret', "maindb", STRIPE_HOOK),
-	m("PR-17: the Stripe webhook route takes any live connector", MAIN, 'if (!(await live()).some((c) => c.id === connector && c.provider === "stripe"))', "if (!(await live()).some((c) => c.id === connector))", "maindb", STRIPE_HOOK),
+	m("PR-17: the Stripe webhook route takes any live connector", MAIN, "where c.id = $1 and b.entity = $2 and c.provider = 'stripe'", "where c.id = $1 and b.entity = $2 and c.provider is not null", "maindb", STRIPE_HOOK),
 	m("PR-17: the executor watches every entity's mail connectors", ENTRY, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
-	m("the load takes a runner connector for a provider to load", EXECUTOR, "and c.state = 'live' and c.provider <> all($2) order by c.id", "and c.state = 'live' and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
+	m("the load takes a runner connector for a provider to load", EXECUTOR, "and ${SERVES} and c.provider <> all($2) order by c.id", "and ${SERVES} and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
 	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", MAIL_STORED),
 	m("G-25: an inbound mail's Reply-To is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", 'const reply_to = m.reply_to.map((a) => redact(a, "store"));', "const reply_to = m.reply_to;", "maildb", MAIL_STORED),
 	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
 	// PR-17 B5: the new venture's deploy path in the running executor.
-	m("a preview names a Container Apps connector that is not live", MAIN, "and c.provider = $3 and c.state = 'live' order by c.id limit 1", "and c.provider = $3 and c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
+	m("a preview names a revoked Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
 	m("the install route drops control's license exceptions", MAIN, "const exceptions = Array.isArray(b.exceptions) ? b.exceptions.map(String) : [];", "const exceptions: string[] = [];", "pilotdb", PILOT_ROUTES),
 	m("the preview route previews nothing", MAIN, '"/deploy/preview": (b) => deployed().preview(', '"/deploy/preview": async (b) => ({ ok: true, revision: String(b.app) }) ?? deployed().preview(', "pilotdb", PILOT_ROUTES),
 	m("a preview goes out with no connector", "packages/executor/deploy/deploy.ts", 'if (connector === null) return { ok: false, reason: "no_connector", detail: `${x.business} has no live Container Apps connector` };', "", "pilotdb", PILOT_ROUTES),
@@ -230,6 +233,13 @@ const all: Mutation[] = [
 	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
 	m("A10: an untagged app passes as the business's", DEPLOY, "return tag === business ? null :", "return tag === business || tag === undefined ? null :", "deploy", VENTURE_APP),
 	m("A10: an app tagged for any business passes", DEPLOY, "return tag === business ? null :", "return tag !== undefined ? null :", "deploy", VENTURE_APP),
+	// A13: a launch plan's partner connector serves its venture's launch tests before it is live, and nothing else.
+	m("A13: a partner connector under test serves an operating venture", EXECUTOR, "b.state = 'incubating' and c.provider in (", "b.state is not null and c.provider in (", "executordb", LAUNCH_TESTS),
+	m("A13: a call finds no connector control wrote after the start", EXECUTOR, "const conn = find() ?? (await load(), find());", "const conn = find();", "executordb", LAUNCH_TESTS),
+	m("A13: a loaded connector under test serves a call after it left the test", EXECUTOR, 'return now?.serves === true ? conn : refuse("no_connector");', "return conn;", "executordb", LAUNCH_TESTS),
+	m("A13: the Stripe webhook takes a connector in any state", MAIN, "and c.provider = 'stripe' and ${SERVES}", "and c.provider = 'stripe' and c.state is not null", "maindb", LAUNCH_TESTS_MAIN),
+	m("B1: the executor's receiver carries no payer key", MAIN, "now: () => Math.floor(now() / 1000), ...payerKey });", "now: () => Math.floor(now() / 1000) });", "maindb", "B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none"),
+	m("A13: a preview names only a live Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state in ('live') order by c.id limit 1", "maindb", LAUNCH_TESTS_MAIN),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
