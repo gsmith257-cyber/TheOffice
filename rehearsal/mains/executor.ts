@@ -147,6 +147,9 @@ const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mai
 const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
 // SendGrid's too (L44 E4): a development manifest sends each new message in SendGrid's sandbox mode, as the fake checks.
 const sendgridManifest = { environment: "development", account: { ...(SENDGRID.account as object), owner_recoverable_verified_at: VERIFIED } };
+// The fake SendGrid account, whose sent messages hold a contact change's confirmation link for the customer to post.
+const sendgridHost = new FakeSendGrid("sendgrid-key-rehearsal");
+const CONFIRM_LINK = /\/confirm\/([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/g;
 // The GitLab VM's idle minutes in the night: runners.dispatch's night deadline (CADENCE in mains/control.ts), 30 minutes
 // past its hourly interval, so the VM outlasts one dispatch interval after its last work.
 const NIGHT_IDLE_MINUTES = 90;
@@ -159,7 +162,7 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": new FakeSendGrid("sendgrid-key-rehearsal"), [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
+		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": sendgridHost, [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
@@ -238,6 +241,15 @@ try {
 		signup: async (a) => {
 			const r = await fetch(`${x.url}${SIGNUP_PATH}/${String(a.business)}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ email: String(a.email) }).toString() });
 			return `${r.status} ${await r.text()}`;
+		},
+		// A customer opens the confirmation link SendGrid delivered to the old address, a development send kept in sandbox
+		// mode, and posts its form to the executor's public host, which forwards it to control (G-23), as a browser would.
+		confirm: async () => {
+			const links = [...sendgridHost.delivered, ...sendgridHost.validated].flatMap((m) => [...m.content.matchAll(CONFIRM_LINK)].map((x) => x[1]!));
+			const link = links.at(-1);
+			if (!link) return { links: 0, status: null };
+			const r = await fetch(`${x.url}/confirm/${link}`, { method: "POST" });
+			return { links: links.length, status: r.status };
 		},
 		customer: async (a) => (await signed(stripe.delivery("customer.created", { object: "customer", email: String(a.email), phone: String(a.phone), description: String(a.description) }))).body,
 		// A customer's mail lands in the mailbox, and Graph notifies each subscription on it at the executor's public

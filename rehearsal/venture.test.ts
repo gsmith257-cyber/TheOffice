@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
-import { SCRIPT } from "./customers.ts";
+import { CONTACT_CHANGE, SCRIPT } from "./customers.ts";
 import { DAY, HOUR } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
@@ -163,6 +163,35 @@ test("L32: the GM's launch tests session records the checkout test's sale its la
 	assert.ok(report.body.summary.length > 0 && report.body.summary.length <= 2000);
 });
 
+test("L63: the GM's mail.inbound session hands a contact change to Compliance with the order the customer names and requests nothing, and Compliance's session requests the change naming its input's customer and the lead", () => {
+	const inbound = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("mail.inbound")!.output;
+	const handed = mailSession(CONTACT_CHANGE.subject);
+	assert.deepEqual(handed.map((c) => c.name), ["query", "read_message", "report"], "a contact change gets no reply and no refund");
+	const report = handed[2]!.input as { kind: string; body: Record<string, unknown> };
+	assert.equal(report.kind, inbound.kind);
+	assert.deepEqual(report.body, { lead: "AAMk-a", requests: [], summary: report.body.summary, contact_change: { order: CONTACT_CHANGE.order } });
+	assert.equal(CONTACT_CHANGE.order, "ord-cus-a-4", "the order of cus-a's sale, as night.ts names it");
+	const change = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("compliance.contact_change")!.output;
+	const calls = mailSession(CONTACT_CHANGE.subject, "compliance.contact_change", { customer: "cust_a", lead: "AAMk-a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "read_message", "request_action", "report"]);
+	assert.deepEqual(calls[2]!.input, { draft: { kind: "customer.change_contact", entity: "ent_a", business: "biz_a", customer: "cust_a", lead: "AAMk-a", expires_at: "2027-01-08T08:30:00.000Z" } }, "the draft names the customer and the lead, never an address");
+	const requested = calls[3]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(requested.kind, change.kind);
+	assert.deepEqual(requested.body.requests, ["req_00000000000000000000000001"]);
+	// The night's other messages keep their branches: no subject of theirs carries the contact change's marker.
+	for (const s of SCRIPT) if (s.act.kind === "ask") assert.ok(!s.act.subject.includes(CONTACT_CHANGE.marker));
+});
+
+test("L65: Compliance's confirmation session requests a mail.send with no body to its input's customer, and reports the request", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("compliance.contact_confirmation")!.output;
+	const calls = mailSession("", "compliance.contact_confirmation", { customer: "cust_a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "report"]);
+	assert.deepEqual(calls[1]!.input, { draft: { kind: "mail.send", entity: "ent_a", business: "biz_a", to: { customer: "cust_a" }, data: ["customer_personal"], expires_at: "2027-01-08T08:30:00.000Z" } }, "no body, so control names the pending contact's confirmation");
+	const report = calls[2]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.requests, ["req_00000000000000000000000001"]);
+});
+
 test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {
 	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.wind_down_notice")!.output;
 	const calls = mailSession("", "gm.wind_down_notice", { business: "biz_a", customers: ["cust_a", "cust_b"], orders: [{ customer: "cust_a", order: "ord-a" }] });
@@ -231,7 +260,7 @@ test("venture: the release's dispatch order reads the business's events from the
 });
 
 test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
-	const world = { q: async () => [], control: null, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const world = { q: async () => [], control: null, auth: { onDecision: () => undefined }, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
 	const at = (name: string) => steps.find((s) => s.name.includes(name))?.at ?? assert.fail(`no step ${name}`);
 	const lastSale = Math.max(...SCRIPT.filter((s) => s.act.kind === "pay").map((s) => s.day)) * DAY;
@@ -256,7 +285,7 @@ test("venture: the GM's launch plan answers to the pitch's stack budget, carries
 
 test("venture: a step that cannot act without an earlier one fails quoting that step's failure, so its row names the same owner question", async () => {
 	const q = async (sql: string) => (sql.startsWith("select state from business") ? [{ state: "turnaround" }] : []);
-	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, auth: { onDecision: () => undefined }, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
 	const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
 	const question = "the GM of biz_a holds no task in its venture to request the wind-down from";

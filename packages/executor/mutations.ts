@@ -68,6 +68,8 @@ type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
 type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
 const m = (name: string, file: string, from: string, to: string, suite: Suite, catches: string): Mutation => ({ name, file, from, to, suite, catches });
+const SG_CONTACT = "packages/connectors/sendgrid/contact.ts";
+const MASKED = "L58: a confirmation body names the new address only masked, whatever its shape";
 const VAULT = "packages/executor/vault.ts";
 const ARM = "packages/executor/arm.ts";
 const IDENTITY = "packages/executor/identity.ts";
@@ -373,6 +375,11 @@ const all: Mutation[] = [
 	m("L47: the suppression check reads the stored action, not the bound address", EXECUTOR, '[a.business, (a as Addressed).address])).rowCount) refuse("suppressed");', '[a.business, (a as unknown as { recipients?: string[] }).recipients?.[0]])).rowCount) refuse("suppressed");', "sendgriddb", SENDGRID_SUPPRESSED),
 	m("L47: the reply adapter sends to an address the approval did not bind", MAIL, '\tif (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";\n', "", "mailunit", "Unit: a reply to a recipient outside the data-flow table is rejected before the provider call"),
 	m("L47: SendGrid sends to an address the approval did not bind", MAIL, '\tif (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";\n', "", "sendgridunit", "only a new message to a customer, with a subject line, goes through this connector"),
+	// L58 (G-25): a confirmation body names the new address only masked, stored and sent.
+	m("L58: the confirmation body names the new address in clear", SG_CONTACT, "send your mail to ${masked(address)} from now on", "send your mail to ${address} from now on", "sendgriddb", "Result: a new contact's confirmation link reaches the old address, and only its POST confirms the new one"),
+	m("L58: the mask keeps the whole local part", SG_CONTACT, "`${first(local)}***@", "`${local}***@", "sendgridunit", MASKED),
+	m("L58: a domain with no dot shows its first character", SG_CONTACT, 'dot < 0 ? "***" :', "dot < 0 ? `${first(domain)}***` :", "sendgridunit", MASKED),
+	m("L58: the mask shows the domain's first dot-label, not its last", SG_CONTACT, "domain.slice(dot)", 'domain.slice(domain.indexOf("."))', "sendgridunit", MASKED),
 	m("L51: the executor's role reads every column of a contact row", "packages/db/grants.sql", "grant select (business, customer, seq, address) on table customer_contact to office_executor;", "grant select on table customer_contact to office_executor;", "sendgriddb", L51_GRANT),
 ];
 

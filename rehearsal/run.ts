@@ -18,6 +18,7 @@ import { newId } from "../packages/core/ids.ts";
 import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
+import { CONTACT_CHANGE } from "./customers.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
 import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
@@ -471,9 +472,16 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
+			// The contact change (L60, L63): the customer writes from a new address, the email canary, naming its order, so
+			// the canary drill finds that address only where a contact change keeps it (drills/canary.ts, ADDRESS_KEPT).
+			{
+				name: `day ${CONTACT_CHANGE.day}: ${CONTACT_CHANGE.customer} writes from a new address, the email canary, naming its order`,
+				at: CONTACT_CHANGE.day * DAY,
+				act: async () => [`mail ${String(await ask("mail", { from: canaries.email, subject: CONTACT_CHANGE.subject, body: CONTACT_CHANGE.body }))} at the fake Graph`],
+			},
 			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
-				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
+				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, linkKey: Buffer.from(unsubscribe, "utf8"), now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
 				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),

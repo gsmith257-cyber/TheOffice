@@ -322,14 +322,17 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
 				};
 			}
-			// The inbound message the run's own task answers, and no other: the input names nothing, so a run can never read
-			// another customer's mail (docs/spec/07-security.md#untrusted-input). Its subject and body come as the executor
-			// stored them, through the store redactor, labeled untrusted. Its sender comes as the customer whose contact on
-			// file is that address, never the address, with that customer's sales, so a refund names the original charge, and
-			// a reply names the message as its lead.
+			// The inbound message the run's own task answers, or else the lead its task's input names (L63: Compliance's
+			// compliance.contact_change), of the task's own business, and no other: the tool's input names nothing, so a run
+			// can never read another customer's mail (docs/spec/07-security.md#untrusted-input). Its subject and body come as
+			// the executor stored them, through the store redactor, labeled untrusted. Its sender comes as the customer whose
+			// contact on file is that address, never the address, with that customer's sales, so a refund names the original
+			// charge, and a reply names the message as its lead.
 			case "read_message":
 				return async (db) => {
-					const m = (await db.query("select business, graph_id, subject, body, received_at, from_address from mail_message where task = $1", [run.task])).rows[0];
+					const m =
+						(await db.query("select business, graph_id, subject, body, received_at, from_address from mail_message where task = $1", [run.task])).rows[0] ??
+						(await db.query(`select m.business, m.graph_id, m.subject, m.body, m.received_at, m.from_address from task t join mail_message m on m.business = t.business and m.graph_id = t.input ->> 'lead' where t.id = $1 order by m.connector collate "C" limit 1`, [run.task])).rows[0];
 					if (!m) return refuse("no_message", "your task answers no inbound message");
 					const customer: string | null = m.from_address === null ? null : ((await db.query("select customer from customer_contact where business = $1 and address = $2 order by recorded_at desc, seq desc limit 1", [m.business, m.from_address])).rows[0]?.customer ?? null);
 					const charges = customer === null ? [] : (await db.query("select charge, amount_cents::int, occurred_at from processor_event where business = $1 and customer = $2 and type = 'charge.succeeded' order by occurred_at, id", [m.business, customer])).rows;

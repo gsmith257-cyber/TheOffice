@@ -22,7 +22,16 @@
 					"description": "each action request the answer made: the reply's mail.send, and a refund of the original charge when the customer asked for one",
 					"items": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
 				},
-				"summary": { "type": "string", "maxLength": 2000, "description": "what the customer asked and what the answer did, with any request routed to another role", "x-data-class": "customer_personal", "x-money": false }
+				"summary": { "type": "string", "maxLength": 2000, "description": "what the customer asked and what the answer did, with any request routed to another role", "x-data-class": "customer_personal", "x-money": false },
+				"contact_change": {
+					"type": "object",
+					"description": "present only when the customer, writing from the new address, asks to change their contact: the order the message names, which control resolves to the customer for Compliance's compliance.contact_change task",
+					"properties": {
+						"order": { "type": "string", "maxLength": 200, "x-data-class": "business_internal", "x-money": false }
+					},
+					"required": ["order"],
+					"additionalProperties": false
+				}
 			},
 			"required": ["lead", "requests", "summary"],
 			"additionalProperties": false

@@ -1,6 +1,7 @@
 // The night's agents: what packages/runner/fake-cli.ts acts out for a task type the night's steps need. The night's
 // runner appends a task's script to the briefing control built, after the `FAKE:` marker the fake CLI reads, so the
 // session calls control's tools as a role's agent would. A task type with no script runs a session that does nothing.
+import { CONTACT_CHANGE } from "../customers.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts";
 
 // A tool step's input may name what an earlier tool step answered, and `when` runs a step only on a matching answer
@@ -58,13 +59,16 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	},
 	// The GM's answer to a customer's mail (mail.inbound, L34), as its playbook says: it reads its task for the business
 	// and the message its task answers, replies on the message's thread, refunds the original charge read_message lists
-	// only when the message asks for a refund, and reports the lead and each request id it made.
+	// only when the message asks for a refund, and reports the lead and each request id it made. A message that asks to
+	// change the customer's address (L63) gets no reply and no refund, even when it mentions refunds: it goes to
+	// Compliance, with the order the message names, in a report with no request.
 	"mail.inbound": (_r, s) => {
 		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
 		const [task, message, reply, refund] = [0, 1, 2, 3];
 		const business = answer(task, "task", "business");
 		const lead = answer(message, "message", "lead");
-		const asks = { ...answer(message, "message", "subject"), includes: "Refund" };
+		const subject = answer(message, "message", "subject");
+		const asks = { ...subject, includes: "Refund", excludes: CONTACT_CHANGE.marker };
 		const expires_at = new Date(s.now + 7 * DAY_MS).toISOString();
 		const handled = (requests: Ref[], summary: string): Record<string, unknown> => ({ kind: "mail.handled", body: { lead, requests, summary } });
 		return [
@@ -76,10 +80,40 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 					draft: { kind: "mail.send", entity: s.entity, business, to: { lead }, data: ["business_internal"], expires_at },
 					body: "Thank you for writing. This answer comes from the venture's AI agent: we have your message, and here is what we did about it.",
 				},
+				when: { ...subject, excludes: CONTACT_CHANGE.marker },
 			},
 			{ tool: "request_action", input: { draft: { kind: "refund", entity: s.entity, business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
 			{ tool: "report", input: handled([answer(reply, "request"), answer(refund, "request")], "The customer asked for a refund: the reply and a refund of the original charge are requested."), when: asks },
-			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...answer(message, "message", "subject"), excludes: "Refund" } },
+			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...subject, excludes: "Refund" } },
+			// The night's contact change names its order in the message, which a fake session cannot parse, so the order is
+			// the one the night's customer names (customers.ts).
+			{ tool: "report", input: { kind: "mail.handled", body: { lead, requests: [], summary: "The customer asks, from a new address, to change their contact: handed to Compliance.", contact_change: { order: CONTACT_CHANGE.order } } }, when: { ...subject, includes: CONTACT_CHANGE.marker } },
+		];
+	},
+	// Compliance's contact change (compliance.contact_change, L63), as its playbook says: it reads its task for the
+	// business and the lead its input names, requests customer.change_contact naming the input's customer and that lead,
+	// never an address, and reports the request.
+	"compliance.contact_change": (r, s) => {
+		const i = taskInput(r.prompt);
+		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
+		const draft = { kind: "customer.change_contact", entity: s.entity, business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "read_message", input: {} },
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "contact_change.requested", body: { requests: [answer(2, "request")], summary: "The customer asks to change their contact: the change is requested, naming the customer and the lead." } } },
+		];
+	},
+	// Compliance's confirmation (compliance.contact_confirmation, L65), as its playbook says: it reads its task for the
+	// business, requests a mail.send with no body to the input's customer, which control sends as the pending contact's
+	// confirmation to the old address, and reports the request.
+	"compliance.contact_confirmation": (r, s) => {
+		const i = taskInput(r.prompt);
+		const draft = { kind: "mail.send", entity: s.entity, business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "contact_confirmation.requested", body: { requests: [{ $answer: 1, path: ["result", "request"] }], summary: "The GM approved the customer's contact change: its confirmation is requested as a mail.send with no body." } } },
 		];
 	},
 	// The GM's wind-down notice (gm.wind_down_notice, L35), as its playbook says: one notice to each customer its input

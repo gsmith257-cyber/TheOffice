@@ -124,6 +124,11 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 7 (L35): the GM's wind-down notice is transactional on the customer's order, and its report keeps the order.
 	["agents: a customer's wind-down notice with an order is a campaign", "agents/scripts.ts", 'const purpose = order === undefined ? "campaign" : { transactional: { order } };', 'const purpose = "campaign";', "venture.test.ts"],
 	["agents: the wind-down report names its requests out of order", "agents/scripts.ts", "({ $answer: n + 1, path:", "({ $answer: customers.length - n, path:", "venture.test.ts"],
+	// L63: the GM hands a contact change to Compliance and replies to none, and Compliance's draft names the lead.
+	["L63: the GM replies to a contact change", "agents/scripts.ts", "when: { ...subject, excludes: CONTACT_CHANGE.marker },", "", "venture.test.ts"],
+	["L63: Compliance's draft names no lead", "agents/scripts.ts", ', lead: answer(1, "message", "lead"), expires_at', ", expires_at", "venture.test.ts"],
+	// L65: Compliance's confirmation is a mail.send with no body, so control names the pending contact's confirmation.
+	["L65: Compliance's confirmation carries a drafted body", "agents/scripts.ts", '{ tool: "request_action", input: { draft } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', '{ tool: "request_action", input: { draft, body: "Your address changed." } },\n\t\t\t{ tool: "report", input: { kind: "contact_confirmation.requested"', "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

@@ -1,0 +1,32 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a change asked from the new address, requested naming the customer and the lead",
+			"input": { "customer": "cust_01JF0000000000000000000001", "lead": "AAMkAGI2THVSAAD=" },
+			"output": {
+				"requests": ["req_01JF0000000000000000000005"],
+				"summary": "The customer asked to receive the order's mail at the address the message came from. A contact change naming the customer and the lead is requested for the GM's approval."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a message that asks for no contact change, with nothing requested",
+			"input": { "customer": "cust_01JF0000000000000000000002", "lead": "AAMkAGI2THVSAAE=" },
+			"output": {
+				"requests": [],
+				"summary": "The message asks where the download is and names no new address, so no contact change is requested."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a change reported as made, with no request for the GM to approve",
+			"input": { "customer": "cust_01JF0000000000000000000003", "lead": "AAMkAGI2THVSAAF=" },
+			"output": {
+				"requests": [],
+				"summary": "The customer's address is changed to the new one."
+			},
+			"accepted": false
+		}
+	]
+}

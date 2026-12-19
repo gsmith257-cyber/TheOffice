@@ -1,0 +1,40 @@
+{
+	"name": "compliance.contact_confirmation",
+	"role": "compliance",
+	"skill": "compliance",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 20, "tokens": 40000, "usage_bps": 10 },
+	"tools": ["query", "request_action", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"customer": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "the customer whose contact change the GM approved, whose latest contact is now pending", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["customer"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "contact_confirmation.requested",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"requests": {
+					"type": "array",
+					"maxItems": 1,
+					"description": "the mail.send with no body to the input's customer, which carries the change's confirmation link to the old address, or none when control refused it",
+					"items": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+				},
+				"summary": { "type": "string", "maxLength": 2000, "description": "what was requested, or why nothing was, naming no address", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["requests", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "compliance/contact_confirmation.eval.json",
+	"playbook": "compliance/contact_confirmation.md"
+}

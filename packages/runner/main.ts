@@ -116,8 +116,10 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 
 	let stopping = false;
 	let inFlight: Promise<Ran[]> = Promise.resolve([]);
+	// A round that fails, such as a deadlock's victim, ends only itself: the next round starts after it all the same.
+	const next = () => (stopping ? [] : roundIn());
 	const round = (): Promise<Ran[]> => {
-		inFlight = inFlight.then(() => (stopping ? [] : roundIn()));
+		inFlight = inFlight.then(next, next);
 		return inFlight;
 	};
 	// A jump of the rehearsal's clock fires one tick for each interval it skips, all at one instant, so a tick within one

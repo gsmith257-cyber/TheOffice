@@ -118,7 +118,7 @@ const all: Mutation[] = [
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
 	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
-	m("L33: an accepted monthly close closes no month", MAIN, 'onAccept: { "controller.monthly_close": closeMonth },', "onAccept: {},", "^L33: ", "main"),
+	m("L33: an accepted monthly close closes no month", MAIN, 'return { "controller.monthly_close": closeMonth, ', "return { ", "^L33: ", "main"),
 	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
 	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
 	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
@@ -141,6 +141,20 @@ const all: Mutation[] = [
 	m("L61 B: the return pages are not on the public host", CHECKOUT, "const back = `${url.origin}/checkout/${business}`;", "const back = `/checkout/${business}`;", "^L61 B: ", "compliance"),
 	m("L61 B: control's /checkout answers without its endpoint", MAIN, "answer = await checkout({ method: body.method, url: body.url, body: body.body });", 'answer = { status: 404, contentType: "text/plain; charset=utf-8", body: "nothing is for sale here" };', "^L61 B: ", "main"),
 	m("L61 B: control's port has no /checkout", MAIN, ' && path !== "/checkout" && ', " && ", "^L61 B: ", "main"),
+	// L63: the owner's acceptance of a mail.inbound task that hands a contact change to Compliance opens Compliance's task
+	// for the customer whose sale of the business names the order, once.
+	m("L63: an accepted mail.inbound opens no contact change task", MAIN, ', "mail.inbound": contactChangeTask(open, now) }', " }", "^L63: ", "main"),
+	m("L63: any order names the business's first sale", MAIN, "and type = 'charge.succeeded' and order_ref = $3 and customer is not null", "and type = 'charge.succeeded' and $3::text is not null and customer is not null", "^L63: ", "main"),
+	m("L63: an order names another business's sale", MAIN, "where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref = $3", "where entity = $1 and $2::text is not null and type = 'charge.succeeded' and order_ref = $3", "^L63: ", "main"),
+	m("L63: a second acceptance opens a second task", MAIN, "if (opened.rowCount) return;", "", "^L63: ", "main"),
+	m("L63: the contact change task goes to the owner", MAIN, `select min(id) as id from role where business is null and name = 'compliance'`, `select min(id) as id from role where business is null and name = 'owner'`, "^L63: ", "main"),
+	m("L63: the contact change task is due at once", MAIN, "input: { customer, lead: m.graph_id }, deadline: iso(now() + 86_400_000) }", "input: { customer, lead: m.graph_id }, deadline: iso(now()) }", "^L63: ", "main"),
+	// L65: control's authority applies the GM's approval of a contact change.
+	m("L65: control registers no contact-change apply", MAIN, "contactChange({ pool, authority: a, linkKey: keys.unsubscribe, open: tasks.open });", "", "^L65: ", "main"),
+	// L65: the approval opens Compliance's confirmation task in its own transaction, and its run's mail reaches dispatch.
+	m("L65: the approval opens no confirmation task", "packages/control/tools/contact.ts", "const opened = await cfg.open(", "const opened = { ok: true } || await cfg.open(", "^L65: ", "main"),
+	m("L65: the confirmation task is due at once", "packages/control/tools/contact.ts", "deadline: new Date(Date.parse(d.at) + DAY_MS).toISOString() }, c);", "deadline: new Date(Date.parse(d.at)).toISOString() }, c);", "^L65: ", "main"),
+	m("L65: the confirmation task goes to the CEO", "packages/control/tools/contact.ts", `name = 'compliance'")).rows[0]?.id;`, `name = 'ceo'")).rows[0]?.id;`, "^L65: ", "main"),
 	// L46: control's tick moves each request past ready from the executor's claim and outcome events.
 	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
 	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),

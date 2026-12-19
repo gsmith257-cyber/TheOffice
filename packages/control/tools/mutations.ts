@@ -22,17 +22,32 @@ const SERVER = "control/tools/server.ts";
 const TOOLS = "control/tools/tools.ts";
 const LAUNCH = "control/tools/launch.ts";
 const all: Mutation[] = [
-	// The digest covers the new address.
-	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
-	{ name: "c2: the resolved action drops the new address", file: AUTHORITY, from: "return { ...d, previous: String(confirmed.address), in_pattern: true };", to: 'return { ...d, address: "", previous: String(confirmed.address), in_pattern: true };' },
-	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "previous: String(confirmed.address)", to: "previous: String(now.address)" },
+	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
+	// sender from an inbound message of the business, which the action binds as a reply binds its lead.
+	{ name: "c1: a draft may name the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, lead: text },', to: '"customer.change_contact": { ...business, customer: text, lead: text, address: optional(text) },' },
+	{ name: "c19: a contact change takes another business's lead", file: AUTHORITY, from: 'where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.lead]', to: 'where $1::text is not null and graph_id = $2 and from_address is not null", [d.business, d.lead]' },
+	{ name: "c20: the action does not bind its lead's message", file: AUTHORITY, from: "return { ...d, thread, requested:", to: "return { ...d, requested:" },
+	// L53: the action holds no address. It binds the contact_request row control wrote, which only a resolved draft writes.
+	{ name: "c2: the resolved action holds the new address", file: AUTHORITY, from: "return { ...d, thread, requested:", to: "return { ...d, address, thread, requested:" },
+	{ name: "c11: a refused draft writes its contact_request row", file: AUTHORITY, from: 'if (now.address === address) return refuse("no_change");', to: 'await one(pool, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4)", [d.business, d.customer, address, at]);\n\t\tif (now.address === address) return refuse("no_change");' },
+	// L58: the row is written in the transaction that records its request, which checks the draft again, and nowhere else.
+	{ name: "c16: the contact_request row is written outside its request's transaction", file: AUTHORITY, from: 'into ? await one(into, "insert into contact_request', to: 'into ? await one(pool, "insert into contact_request' },
+	{ name: "c17: resolving a draft for routing writes its contact_request row", file: AUTHORITY, from: "return resolveContactChange(d, at, null);", to: "return resolveContactChange(d, at, pool as never);" },
+	{ name: "c18: the transaction that records a contact change does not resolve it again", file: AUTHORITY, from: ': d.kind === "customer.change_contact" ? resolveContactChange(d, r.at, c) : action', to: ": action" },
+	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "sha256: recipientSha256(String(confirmed.address))", to: "sha256: recipientSha256(String(now.address))" },
 	// Only the role the spec names starts it.
 	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
 	{ name: "c5: authority asks nobody's title before a request", file: AUTHORITY, from: 'if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };', to: "" },
-	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === d.address) return refuse("no_change");', to: "" },
+	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === address) return refuse("no_change");', to: "" },
 	// The approval reaches recordContact, and lands only with it.
 	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];', to: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];' },
-	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address: a.address, at: d.at });", to: "const contact = { address: a.address, state: \"pending\", confirmation_sha256: \"\" };" },
+	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address, at: d.at });", to: "const contact = { address, state: \"pending\", confirmation_sha256: \"\" };" },
+	// L53: the apply records the address of the row the action binds, only while it hashes to the approved one, and its
+	// answer to the approver's run names no address.
+	{ name: "c12: the apply records the customer's latest request, not the bound row", file: CONTACT, from: "where business = $1 and customer = $2 and seq = $3\", [a.business, a.customer, a.requested.seq]", to: "where business = $1 and customer = $2 order by seq desc limit 1\", [a.business, a.customer]" },
+	{ name: "c13: the apply skips the hash check", file: CONTACT, from: 'if (recipientSha256(address) !== a.requested.sha256) return { ok: false, reason: "digest_mismatch" };', to: "" },
+	{ name: "c14: the apply lands with its row gone", file: CONTACT, from: 'if (!asked) return { ok: false, reason: "not_filed" };\n\t\tconst address = String(asked.address);', to: 'const address = String(asked?.address ?? a.customer);\n\t\tif (!asked) return { ok: true, value: {} };' },
+	{ name: "c15: the approval's answer names the address", file: CONTACT, from: "value: { contact: { state: contact.state, confirmation_sha256: contact.confirmation_sha256 } }", to: "value: { contact }" },
 	// The confirmation mail is the pending contact's own body.
 	{ name: "c9: a mail with no body goes to a customer with no pending contact", file: "control/tools/server.ts", from: 'if (latest?.state !== "pending") return refuse("bad_input", "a mail.send carries its drafted body");', to: "" },
 	// Only confirmEndpoint confirms.
@@ -86,6 +101,15 @@ const all: Mutation[] = [
 	{ name: "L41p2: a transactional message asks the launch gate too", file: AUTHORITY, from: "if (!confirmation && !sale && (!cfg.launch", to: "if (!confirmation && (!cfg.launch" },
 	{ name: "L41p3: a transactional message may name another customer's sale", file: AUTHORITY, from: "and customer = $3 and type = 'charge.succeeded'", to: "and $3::text is not null and type = 'charge.succeeded'" },
 	{ name: "L41p4: a reply may name a purpose", file: AUTHORITY, from: 'if (d.purpose !== undefined) return refuse("purpose_on_reply");', to: "" },
+	// L63: Compliance's contact change task answers no message of its own, so read_message reads the lead its input
+	// names, of the task's own business only.
+	{ name: "L63r1: read_message reads no lead a task's input names", file: SERVER, from: " ??\n\t\t\t\t\t\t(await db.query(`select m.business, m.graph_id", to: ";\n\t\t\t\t\t\tvoid (await db.query(`select m.business, m.graph_id" },
+	{ name: "L63r2: read_message reads an input's lead of another business", file: SERVER, from: "join mail_message m on m.business = t.business and m.graph_id = t.input ->> 'lead'", to: "join mail_message m on m.graph_id = t.input ->> 'lead'" },
+	// L65: the approval opens Compliance's confirmation task for the customer, in the decision's transaction, or lands not.
+	{ name: "L65c1: the approval opens no confirmation task", file: CONTACT, from: "const opened = await cfg.open(", to: "const opened = { ok: true } || await cfg.open(" },
+	{ name: "L65c2: the confirmation task opens outside the decision's transaction", file: CONTACT, from: "+ DAY_MS).toISOString() }, c);", to: "+ DAY_MS).toISOString() });" },
+	{ name: "L65c3: the confirmation task goes to the CEO", file: CONTACT, from: `name = 'compliance'")).rows[0]?.id;`, to: `name = 'ceo'")).rows[0]?.id;` },
+	{ name: "L65c4: a refused confirmation task lands the approval", file: CONTACT, from: "if (!opened.ok) throw new Error(", to: "if (!opened.ok && false) throw new Error(" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

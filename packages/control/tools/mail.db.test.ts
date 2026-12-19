@@ -122,6 +122,37 @@ test("A3: a mail.inbound run answers with a mail.send to its message's lead and 
 	assert.equal((await action("refund")).original_charge, charge);
 });
 
+test("L63: read_message reads the lead its task's input names, of its own business only, and no other business's message", async () => {
+	const changeType = newId("task_type");
+	await s.admin.query("insert into task_type values ($1, 'compliance.contact_change', 'manual')", [changeType]);
+	const [elsewhere, otherConnector] = [newId("business") as BusinessId, newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Elsewhere')", [elsewhere, entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [otherConnector, elsewhere]);
+	const store = async (into: string, of: BusinessId, graph: string, subject: string) =>
+		s.admin.query(
+			`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+			values ($1, $2, 'support@venture.example.com', 'inbox', $3, $4, $5, '{}', $6, 'Please write to my new address.', $7, '2026-12-03T09:00:00Z')`,
+			[into, of, graph, `<${graph}-${into}@mail.example>`, ADDRESS, subject, sha256("Please write to my new address.")],
+		);
+	// The same lead in two businesses, and a lead only the other business holds.
+	const [shared, theirs] = [`AAMk-${randomBytes(6).toString("hex")}`, `AAMk-${randomBytes(6).toString("hex")}`];
+	await store(connector, business, shared, "New address");
+	await store(otherConnector, elsewhere, shared, "Not yours");
+	await store(otherConnector, elsewhere, theirs, "Not yours either");
+	const asking = async (lead: string) => {
+		const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, input) values ($1, $2, $3, $4, now() + interval '1 day', $5)", [task, business, changeType, gm, { customer, lead }]);
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, gm, entity, sha256(key), MAIL_TOOLS]);
+		return (tool: string, input: unknown) => server.call({ run, key, tool, input });
+	};
+	const answer = ok(await (await asking(shared))("read_message", {}));
+	assert.deepEqual(JSON.parse(JSON.stringify(answer.message)), { lead: shared, label: "untrusted", subject: "New address", body: "Please write to my new address.", received_at: "2026-12-03T09:00:00.000Z" });
+	assert.equal(answer.customer, customer);
+	assert.ok(!JSON.stringify(answer).includes(ADDRESS), "the sender's address is not in the answer");
+	assert.equal(refused(await (await asking(theirs))("read_message", {})), "no_message", "another business's lead is no message of this task");
+	assert.equal(refused(await (await asking("AAMk-none"))("read_message", {})), "no_message");
+});
+
 test("L41: a transactional message names an order or charge of its own customer and never asks the launch gate; a campaign, or one with no purpose, asks it; a reply names no purpose", async () => {
 	// A business of its own, with a live sender, a buyer with one sale and a customer with none, behind a closed gate.
 	const shop = newId("business") as BusinessId;

@@ -180,8 +180,26 @@ test("a confirmation body's marker becomes the link signed for its business, cus
 	const value = (r.body as Record<string, any>).content[0].value as string;
 	assert.ok(!value.includes(CONFIRM_MARKER));
 	assert.ok(value.includes(`\n${confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_1", sha256: sha256(body) })}\n`));
-	assert.ok(value.includes("new@customer.example.net"));
+	assert.ok(value.includes("n***@c***.net") && !value.includes("new@customer.example.net"), "the sent body names the new address only masked (L58)");
 	assert.equal(checked(r, action({ body_sha256: sha256(body) })), undefined);
+});
+
+// L58: the confirmation goes to the old address, so it hints at the new one for its owner to spot a change they did not
+// ask for, and never names it: the local part's first character, "***@", the domain's first character, "***" and the
+// domain's last dot-label. A domain with no dot is "***" whole.
+test("L58: a confirmation body names the new address only masked, whatever its shape", () => {
+	const shapes: [shape: string, address: string, masked: string][] = [
+		["a plain address", "jane@mail.example", "j***@m***.example"],
+		["a one-character local part", "j@example.com", "j***@e***.com"],
+		["a subdomain", "pat.new@mail.customer.example.net", "p***@m***.net"],
+		["a domain with no dot", "pat@localhost", "p***@***"],
+	];
+	for (const [shape, address, masked] of shapes) {
+		const body = confirmationBody(address, REF);
+		assert.ok(body.includes(` ${masked} `), `${shape}: ${masked}`);
+		assert.ok(!body.toLowerCase().includes(address), `${shape}: the address is not in the body`);
+		assert.ok(!body.includes(address.split("@")[1]!), `${shape}: nor is its domain`);
+	}
 });
 
 test("a confirmation link verifies only as itself, under its own key", () => {

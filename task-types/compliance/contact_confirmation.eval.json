@@ -1,0 +1,32 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the confirmation requested as a mail.send with no body to the customer",
+			"input": { "customer": "cust_01JF0000000000000000000001" },
+			"output": {
+				"requests": ["req_01JF0000000000000000000006"],
+				"summary": "The GM approved the customer's contact change, so the confirmation is requested as a mail.send with no body to the customer. control sends the stored confirmation to the old address."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a refusal reported, with nothing requested",
+			"input": { "customer": "cust_01JF0000000000000000000002" },
+			"output": {
+				"requests": [],
+				"summary": "control refused the confirmation with contact_pending: a newer change replaced the one this task was opened for, so nothing is requested."
+			},
+			"accepted": true
+		},
+		{
+			"name": "a message with a drafted body, which sends no confirmation link",
+			"input": { "customer": "cust_01JF0000000000000000000003" },
+			"output": {
+				"requests": [],
+				"summary": "A message telling the customer their address changed is drafted for the new address."
+			},
+			"accepted": false
+		}
+	]
+}
