@@ -175,7 +175,65 @@ test("L24: gm.launch_tests opens for an incubating venture's GM once it has a po
 	assert.deepEqual((await s.admin.query("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1", [operating])).rows, [], "the operating venture's GM has none");
 });
 
-test("L30: control asks the executor for a sandbox token only for an open sandboxed task of its own entity with no run yet", async () => {
+// L76: a sandboxed task redone under 14's redo rule gets its token by control's due rule, and each run's token is minted once.
+const sandboxed = async (revision: string) => {
+	const minted: { business: BusinessId; task: string }[] = [];
+	const down = { now: false };
+	const mint = sandboxTokens({
+		pool: s.control,
+		entity,
+		mint: async (x) => {
+			minted.push(x);
+			if (down.now) throw new Error("the executor is down");
+			return { project: `ventures/${x.business.toLowerCase()}`, value: `glpat-sandbox-${minted.length}`, expires_at: "2026-12-31" };
+		},
+	});
+	const r = await tc.open({ type: "qa.release_check", entity, business, owner: role.qa, creator: null, input: { business, commit: COMMIT, revision }, deadline: new Date(Date.now() + 86_400_000).toISOString() });
+	assert.ok(r.ok, JSON.stringify(r));
+	const task = r.task as string;
+	// A run of the task, going until it finishes. It reports nothing, so it finished with no result of its type's kind.
+	const run = async () => {
+		const id = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [id, task, role.qa, entity]);
+		return { finish: () => s.admin.query("update agent_run set finished_at = now() where id = $1", [id]) };
+	};
+	const token = (n: number) => ({ project: `ventures/${business.toLowerCase()}`, value: `glpat-sandbox-${n}`, expires_at: "2026-12-31" });
+	return { minted, down, mint: () => mint(task), task, run, token };
+};
+
+test("L76: a sandboxed task gets a token for its next run while control's due rule says it is due: after a run that finished with no result, never while a run goes, and never at the cap", async () => {
+	const x = await sandboxed("sandbox-web--0123456789ad");
+	assert.deepEqual(await x.mint(), x.token(1), "the first run");
+	const first = await x.run();
+	assert.equal(((await x.mint()) as { reason: string }).reason, "not_due", "a run is going");
+	await first.finish();
+	assert.deepEqual(await x.mint(), x.token(2), "the second run, after a first that finished with no result");
+	await (await x.run()).finish();
+	assert.deepEqual(await x.mint(), x.token(3), "the third run");
+	await (await x.run()).finish();
+	assert.equal(((await x.mint()) as { reason: string }).reason, "not_due", "the task has used loop.max_runs_per_task runs");
+	assert.equal(x.minted.length, 3);
+});
+
+test("L76: two asks for one run reach the executor once and get the same token; the next run mints again", async () => {
+	const x = await sandboxed("sandbox-web--0123456789ae");
+	assert.deepEqual(await Promise.all([x.mint(), x.mint()]), [x.token(1), x.token(1)]);
+	assert.deepEqual(await x.mint(), x.token(1), "a retry of the same run, whose sandbox did not open");
+	assert.deepEqual(x.minted, [{ business, task: x.task }]);
+	await (await x.run()).finish();
+	assert.deepEqual(await x.mint(), x.token(2));
+	assert.deepEqual(await x.mint(), x.token(2));
+	assert.equal(x.minted.length, 2);
+	// A mint the executor failed made no token, so the run's next ask reaches the executor again.
+	await (await x.run()).finish();
+	x.down.now = true;
+	await assert.rejects(x.mint(), /the executor is down/);
+	x.down.now = false;
+	assert.deepEqual(await x.mint(), x.token(4));
+	assert.equal(x.minted.length, 4);
+});
+
+test("L30: control asks the executor for a sandbox token only for an open sandboxed task of its own entity that is due its next run", async () => {
 	const minted: { business: BusinessId; task: string }[] = [];
 	const mint = sandboxTokens({ pool: s.control, entity, mint: async (x) => (minted.push(x), { project: `ventures/${x.business.toLowerCase()}`, value: "glpat-sandbox-a", expires_at: "2026-12-31" }) });
 	const opened = async (type: string, owner: RoleId, input: object) => {
@@ -192,7 +250,7 @@ test("L30: control asks the executor for a sandbox token only for an open sandbo
 	// A task another entity's runner names, and a task that is not open, get nothing.
 	assert.equal(((await sandboxTokens({ pool: s.control, entity: newId("legal_entity") as LegalEntityId, mint: async () => assert.fail("minted") })(qa)) as { reason: string }).reason, "unknown_task");
 	await s.admin.query("update task set state = 'cancelled' where id = $1", [qa]);
-	assert.equal(((await mint(qa)) as { reason: string }).reason, "not_open");
+	assert.equal(((await mint(qa)) as { reason: string }).reason, "not_due");
 	assert.equal(((await sandboxTokens({ pool: s.control, entity, mint: undefined })(await opened("qa.release_check", role.qa, { business, commit: COMMIT, revision: "sandbox-web--0123456789ac" }))) as { reason: string }).reason, "no_mint");
 	assert.equal(minted.length, 1);
 });

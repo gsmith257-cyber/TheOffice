@@ -12,6 +12,7 @@ import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
 import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, DOMAIN_TEMPLATE, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_SENDER } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
+import { type Schema, validate } from "../packages/core/tasks/schema.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -105,8 +106,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 	const m = JSON.parse(l);
 	const out = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
 	if (m.method === "initialize") return out({});
-	if (m.method === "tools/list") return out({ tools: ["query", "read_message", "request_action", "report"].map((name) => ({ name })) });
-	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT, body: process.env.BODY }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, report: { report: 1 } }[m.params.name];
+	if (m.method === "tools/list") return out({ tools: ["query", "read_message", "request_action", "submit", "decide", "report"].map((name) => ({ name })) });
+	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT, body: process.env.BODY }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, submit: { plan: "prv_" + "0".repeat(26), revision: "pilot-web--0123456789ab" }, decide: { preview_check: "17", tickets: [] }, report: { report: 1 } }[m.params.name];
 	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
 });`;
 // The GM's launch tests: control's launch_tests view with the checkout test's sale and no other candidate, and the areas
@@ -171,6 +172,27 @@ test("L32: the GM's launch tests session records the checkout test's sale its la
 	const areas = (output.schema as unknown as { properties: { tested: { items: { enum: string[] } } } }).properties.tested.items.enum;
 	assert.ok(report.body.tested.every((a) => areas.includes(a)), "each reported area is one the schema allows");
 	assert.ok(report.body.summary.length > 0 && report.body.summary.length <= 2000);
+});
+
+test("L76: the GM's launch plan session and each release session act once, then report their type's output kind with a body its schema accepts, naming what control answered the act", () => {
+	const types = loadTaskTypes(undefined, join(ROOT, "roles")).types;
+	const [commit, revision, request] = ["0123456789abcdef0123456789abcdef01234567", "pilot-web--0123456789ab", `req_${"0".repeat(26)}`];
+	const sessions: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
+		["gm.launch_plan", { business: "biz_a" }, "submit", { plan: `prv_${"0".repeat(26)}` }],
+		["qa.release_check", { business: "biz_a", commit, revision }, "decide", { revision, decision: "pass", preview_check: "17", tickets: [] }],
+		["developer.release", { business: "biz_a", commit }, "submit", { commit, step: "previewed", ref: revision }],
+		["developer.release", { business: "biz_a", commit, preview_check: "17" }, "request_action", { commit, step: "requested", ref: `req_${"0".repeat(25)}1` }],
+		["gm.release_approval", { request }, "decide", { request, outcome: "approved" }],
+	];
+	for (const [type, input, act, named] of sessions) {
+		const output = types.get(type)!.output;
+		const calls = mailSession("", type, input);
+		assert.deepEqual(calls.map((c) => c.name), [act, "report"], type);
+		const report = calls[1]!.input as { kind: string; body: Record<string, unknown> };
+		assert.equal(report.kind, output.kind, type);
+		assert.deepEqual(validate(output.schema as Schema, report.body), [], `${type}'s report body`);
+		assert.deepEqual(Object.fromEntries(Object.keys(named).map((k) => [k, report.body[k]])), named, `${type}'s report names what control answered`);
+	}
 });
 
 test("L63: the GM's mail.inbound session hands a contact change to Compliance with the order the customer names and requests nothing, and Compliance's session requests the change naming its input's customer and the lead", () => {

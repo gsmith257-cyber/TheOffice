@@ -39,8 +39,13 @@ export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" 
 };
 export type Ran = { task: string; outcome: RunOutcome | Refusal };
 
-const QUEUE = `select t.id, t.priority, t.deadline from task t
-	where t.state = 'open' and t.priority is not null and not exists (select from agent_run r where r.task = t.id)
+// The queue (14's redo rule): the entity's open tasks with a priority class, none of whose runs is going, with fewer
+// runs than loop.max_runs_per_task. The runner reads no verdicts, so control's request decides the rest and refuses
+// `not_due` a task whose newest run waits for its verdict or was accepted; the runner passes over it quietly.
+const RUNS = "(select count(*) from agent_run r where r.task = t.id)::int";
+const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null)";
+const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS} as runs from task t
+	where ${IDLE} and t.priority is not null and ${RUNS} < $2
 	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
 const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
 
@@ -67,12 +72,14 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		: null;
 	if (!d) log(`runner ${env.OFFICE_ENV}: no run setup, so no task is claimed`);
 
-	async function claimAndRun(req: RunRequest, run: Deps): Promise<RunOutcome | Refusal | null> {
+	// `runs`: the task's runs when the queue read it. Under the lock, a task another runner ran since, or that closed, or
+	// whose run is going, is not run again.
+	async function claimAndRun(req: RunRequest, run: Deps, runs: number): Promise<RunOutcome | Refusal | null> {
 		const lock = await pool.connect();
 		try {
 			if (!(await lock.query(`select pg_try_advisory_lock(${LOCK}) as got`, [req.task])).rows[0].got) return null;
 			try {
-				if ((await lock.query("select from agent_run where task = $1", [req.task])).rowCount) return null;
+				if (!(await lock.query(`select from task t where t.id = $1 and ${IDLE} and ${RUNS} = $2`, [req.task, runs])).rowCount) return null;
 				if (req.sandbox) {
 					const kind = SANDBOX_KINDS.find((k) => k === req.skill) as SandboxKind | undefined;
 					const mint = setup?.mint;
@@ -95,19 +102,19 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	// One round: the queue, each task's request, the scheduler's order, then each run it decides, one at a time.
 	async function roundIn(): Promise<Ran[]> {
 		if (!d || !setup) return [];
-		const queue = (await pool.query(QUEUE, [env.ENTITY])).rows;
+		const queue = (await pool.query(QUEUE, [env.ENTITY, OPERATING.loop.max_runs_per_task])).rows;
 		const requests = new Map<string, RunRequest>();
 		const ran: Ran[] = [];
 		for (const t of queue) {
 			const r = await setup.request(t.id);
-			if ("ok" in r) ran.push({ task: t.id, outcome: r });
-			else requests.set(t.id, r);
+			if (!("ok" in r)) requests.set(t.id, r);
+			else if (r.reason !== "not_due") ran.push({ task: t.id, outcome: r });
 		}
 		const items = queue.filter((t) => requests.has(t.id)).map((t) => ({ task: t.id as string, priority: t.priority, deadline: t.deadline.getTime(), estimate_bps: requests.get(t.id)!.estimate_bps, tools: ["claude-code", "codex"] as const }));
 		for (const decision of schedule(items, await d.ledger.accounts(now()), policy, now())) {
 			if (stopping) break;
 			if (decision.kind !== "run") continue;
-			const outcome = await claimAndRun(requests.get(decision.task)!, d);
+			const outcome = await claimAndRun(requests.get(decision.task)!, d, queue.find((t) => t.id === decision.task)!.runs);
 			if (outcome) ran.push({ task: decision.task, outcome });
 		}
 		for (const r of ran) log(`runner: ${r.task} ${"kind" in r.outcome ? r.outcome.kind : "refused"} ${"reason" in r.outcome ? (r.outcome.reason ?? "") : ""}`);

@@ -19,4 +19,5 @@ The tokens are CSS custom properties at the top of `static/console.css`: `--pape
 - Control's refusal comes back as a red banner naming the reason. A completed command shows a green one.
 - Every list has an empty state that says what lands there.
 - Changed figures in the policy preview are bold in the accent colour.
+- On the Results page a field of a class the console may not show the owner is named with its class in muted text, never shown. Reject opens a reason box under the result; Accept needs no second step.
 - Below 760 px the rail becomes a top bar and the inbox rows stack.

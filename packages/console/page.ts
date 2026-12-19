@@ -50,6 +50,7 @@ const NAV = [
 	["/", "Cash"],
 	["/office", "Office"],
 	["/approvals", "Approvals"],
+	["/results", "Results"],
 	["/batch", "Weekly batch"],
 	["/loop", "Operating loop"],
 	["/task-types", "Task types"],

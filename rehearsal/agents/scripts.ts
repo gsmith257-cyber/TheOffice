@@ -23,34 +23,57 @@ export function taskInput(prompt: string): Record<string, unknown> {
 }
 
 const ideas = (prompt: string) => [...new Set(prompt.match(/\bidea_[0-9A-HJKMNP-TV-Z]{26}\b/g) ?? [])].slice(0, 50);
+// The value at `path` in what control answered the n-th tool step, and a `when` that runs a step only after control took
+// the first step's call.
+const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
+const TAKEN = { $answer: 0, path: ["ok"], includes: "true" };
 
 export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]>> = {
+	// Each of these sessions acts once, then reports its type's output kind (G-34, spec 14: a run's result is that report),
+	// naming what control answered the act, and only when control took it.
 	// The GM's Incubate run (gm.launch_plan, A15): the launch plan built from the pitch's bill of materials, submitted.
-	// The session cannot name the plan id control answers, so it files no report, and its step checks the log instead.
-	"gm.launch_plan": (r) => LAUNCH_PLAN_ACT(launchPlan({ business: String(taskInput(r.prompt).business), app: PILOT_APP, pitch: { ...PILOT_PITCH, packets: {} } })),
+	"gm.launch_plan": (r) => [
+		...LAUNCH_PLAN_ACT(launchPlan({ business: String(taskInput(r.prompt).business), app: PILOT_APP, pitch: { ...PILOT_PITCH, packets: {} } })),
+		{ tool: "report", input: { kind: "launch_plan.filed", body: { plan: answer(0, "plan"), summary: "The pilot's launch plan, built from the pitch's bill of materials and within its stack budget." } }, when: TAKEN },
+	],
 	// QA's release check of a preview revision (qa.release_check): it passes the revision control previewed.
 	"qa.release_check": (r) => {
 		const i = taskInput(r.prompt);
-		return [{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } }];
+		return [
+			{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } },
+			{ tool: "report", input: { kind: "release_check.signed", body: { revision: i.revision, decision: "pass", preview_check: answer(0, "preview_check"), tickets: answer(0, "tickets") } }, when: TAKEN },
+		];
 	},
 	// The developer's release (developer.release): a green commit with no preview gets one of the launch image (spec 16,
 	// L39), and once QA passed the commit's preview, it requests deploy.release of the launch image, rolling back to the
 	// base revision.
 	"developer.release": (r, s) => {
 		const i = taskInput(r.prompt);
-		if (typeof i.preview_check !== "string") return [{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch } } }];
+		if (typeof i.preview_check !== "string")
+			return [
+				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch } } },
+				{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "previewed", ref: answer(0, "revision") } }, when: TAKEN },
+			];
 		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
-		return [{ tool: "request_action", input: { draft } }];
+		return [
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "requested", ref: answer(0, "request") } }, when: TAKEN },
+		];
 	},
 	// The GM's approval of a release that waits on it (gm.release_approval): approved within the venture (spec 16).
-	"gm.release_approval": (r, s) => [{ tool: "decide", input: { request: taskInput(r.prompt).request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } }],
+	"gm.release_approval": (r, s) => {
+		const request = taskInput(r.prompt).request;
+		return [
+			{ tool: "decide", input: { request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } },
+			{ tool: "report", input: { kind: "release.decided", body: { request, outcome: "approved", reason: "The release's preview passed QA's check and its commit's pipeline is green." } }, when: TAKEN },
+		];
+	},
 	// The GM's launch tests (gm.launch_tests, L24, L64), as its playbook says: it reads its venture's launch_tests view,
 	// records the checkout test's sale the view pairs the other areas with and the newest candidate of each other area
 	// the view lists (an area with none is left out of the record), and reports every area control answers on file by
 	// its name, as the output's schema takes it (control answers each with its event). The report is the one for the
 	// number of areas on file, since a script cannot map control's answer.
 	"gm.launch_tests": () => {
-		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
 		const [view, record] = [0, 1];
 		const areas = ["refund", "fulfillment", "support"] as const;
 		const report = (n: number): Step => ({
@@ -76,7 +99,6 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// change the customer's address (L63) gets no reply and no refund, even when it mentions refunds: it goes to
 	// Compliance, with the order the message names, in a report with no request.
 	"mail.inbound": (_r, s) => {
-		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
 		const [task, message, reply, refund] = [0, 1, 2, 3];
 		const business = answer(task, "task", "business");
 		const lead = answer(message, "message", "lead");
@@ -108,7 +130,6 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// never an address, and reports the request.
 	"compliance.contact_change": (r, s) => {
 		const i = taskInput(r.prompt);
-		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
 		const draft = { kind: "customer.change_contact", entity: s.entity, business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },

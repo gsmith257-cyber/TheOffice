@@ -126,6 +126,28 @@ form.inline { display: inline; }
 .batch li.overdue { border-color: oklch(80% 0.08 70); background: oklch(97% 0.025 80); }
 .batch .n { font-weight: 700; font-size: 1.05rem; }
 
+/* Results the owner accepts: each result as a ruled entry, its fields as a key and value list, what accepting runs,
+   then the two answers. Reject opens in place, so the reason sits beside the result it answers. */
+.results { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.75rem; }
+.results > li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 1rem 1.25rem; box-shadow: 0 1px 2px oklch(30% 0.02 160 / 0.06); }
+.results .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.15rem 0.75rem; margin: 0 0 0.75rem; }
+.results .head .sub { font-size: 0.85rem; color: var(--ink-2); }
+.results dl.item { display: grid; gap: 0.35rem; margin: 0 0 0.75rem; font-size: 0.9rem; }
+.results dl.item div { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 0.75rem; }
+.results dl.item dt { color: var(--ink-2); font-weight: 600; }
+.results dl.item dd { margin: 0; overflow-wrap: anywhere; }
+.results .withheld { font-size: 0.85rem; color: var(--ink-2); margin: 0 0 0.5rem; max-width: 72ch; text-wrap: pretty; }
+.results .next { margin: 0 0 0.9rem; max-width: 72ch; text-wrap: pretty; }
+.results .decide { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 0.75rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
+.results .reject > summary { list-style: none; font-size: 0.9rem; font-weight: 600; color: var(--stop); border: 1px solid oklch(80% 0.07 28); border-radius: var(--radius); padding: 0.4rem 0.85rem; cursor: pointer; transition: background 160ms ease-out, border-color 160ms ease-out; }
+.results .reject > summary::-webkit-details-marker { display: none; }
+.results .reject > summary:hover { background: var(--stop-tint); border-color: var(--stop); }
+.results .reject[open] { flex-basis: 100%; }
+.results .reject[open] > summary { display: inline-block; }
+.results .reason { display: grid; gap: 0.6rem; max-width: 40rem; margin-top: 0.75rem; }
+.results .reason textarea { font-family: inherit; font-size: 0.93rem; line-height: 1.5; }
+.results .reason button { justify-self: start; }
+
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.9rem 1.25rem; align-items: end; }
 .grid .wide { grid-column: 1 / -1; }
 .grid > p { margin: 0; }
@@ -179,6 +201,8 @@ table.requests td.asks strong { font-weight: 600; }
 table.requests td.when { white-space: nowrap; }
 
 @media (max-width: 760px) {
+	.results > li { padding: 0.85rem 1rem; }
+	.results dl.item div { grid-template-columns: 1fr; gap: 0; }
 	.shell { grid-template-columns: minmax(0, 1fr); background: var(--paper); }
 	.rail { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 0.75rem; }
 	.rail ul { display: flex; flex-wrap: wrap; }

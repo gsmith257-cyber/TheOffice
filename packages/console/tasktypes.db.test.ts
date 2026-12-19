@@ -19,8 +19,9 @@ after(() => w.close());
 test("the Task types route states the ladder of the console's operating policy, never a policy version's, and a task type with no runs yet says so", async () => {
 	const c = client(w.base);
 	assert.equal((await c.signIn()).status, 200);
-	await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'gm.daily_review', 'per_business')", [newId("task_type")]);
-	await w.s.admin.query("insert into task_type_state (task_type, entity, business, level) select id, $2, $3, 'L1' from task_type where name = $1", ["gm.daily_review", w.entity, w.businesses[0]]);
+	// The harness's task control already synced the registry's types; a harness without it still gets the row.
+	await w.s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'gm.daily_review', 'per_business') on conflict (name) do nothing", [newId("task_type")]);
+	await w.s.admin.query("insert into task_type_state (task_type, entity, business, level) select id, $2, $3, 'L1' from task_type where name = $1 on conflict do nothing", ["gm.daily_review", w.entity, w.businesses[0]]);
 	// The policy in force holds treasury keys only, as publishPolicy keeps it; the ladder comes from the operating policy
 	// file the console was started with.
 	const { l2_min_runs, l2_min_accepted_bps } = operating.loop.ladder;
