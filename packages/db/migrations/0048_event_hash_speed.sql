@@ -32,4 +32,80 @@ begin
 		|| '}', 'UTF8')), 'hex');
 end $$;
 
+-- 0036's append_events, with one change: it asks event_chain() once per type for the events that name no action
+-- request, other than provider.called, and gives the answer to the rest of the list's events of that type. event_chain()
+-- took about 15 microseconds an event. For such an event it reads only the type's row: whether the type needs an action
+-- request, and whether it is an accounting type. A provider.called row's chain depends on its payload, and an action
+-- request's on the request, so each of those is still asked about alone. A change to event_chain() that reads more of
+-- such an event changes this function with it.
+create or replace function append_events(p_entity text, p_policy_version text, p_ids text[], p_types text[], p_businesses text[], p_payloads jsonb[])
+returns setof event language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+	inserters jsonb;
+	chains jsonb := '{}';
+	e public.event;
+	es public.event[];
+	frozen boolean;
+	n int := coalesce(cardinality(p_ids), 0);
+	acc public.chain_head;
+	gen public.chain_head;
+begin
+	if n <> coalesce(cardinality(p_types), 0) or n <> coalesce(cardinality(p_businesses), 0) or n <> coalesce(cardinality(p_payloads), 0) then
+		raise exception 'append_events: the arrays differ in length' using errcode = '22023';
+	end if;
+	select w.frozen into frozen from public.write_freeze w for share;
+	if frozen then
+		raise exception 'append_events: writes are frozen' using errcode = '55000';
+	end if;
+	perform from public.chain_head order by chain collate "C" for update;
+	select * into acc from public.chain_head where chain = 'accounting';
+	select * into gen from public.chain_head where chain = 'general';
+	select jsonb_object_agg(t.type, t.inserter) into inserters from public.event_type t where t.type = any(p_types);
+	for i in 1 .. n loop
+		if not coalesce(inserters ? p_types[i], false) then
+			raise exception 'append_events: unknown event type %', p_types[i] using errcode = '22023';
+		end if;
+		if inserters ->> p_types[i] <> session_user then
+			raise exception 'append_events: % may not insert %', session_user, p_types[i] using errcode = '42501';
+		end if;
+		if p_types[i] <> 'provider.called' and p_payloads[i] ->> 'action_request' is null then
+			e.chain := chains ->> p_types[i];
+			if e.chain is null then
+				e.chain := public.event_chain(p_types[i], p_entity, p_businesses[i], p_payloads[i]);
+				chains := chains || jsonb_build_object(p_types[i], e.chain);
+			end if;
+		else
+			e.chain := public.event_chain(p_types[i], p_entity, p_businesses[i], p_payloads[i]);
+		end if;
+		if e.chain = 'accounting' then
+			e.seq := acc.seq + 1;
+			e.prev_hash := acc.hash;
+		else
+			e.seq := gen.seq + 1;
+			e.prev_hash := gen.hash;
+		end if;
+		e.id := p_ids[i];
+		e.type := p_types[i];
+		e.at := date_trunc('second', clock_timestamp());
+		e.entity := p_entity;
+		e.business := p_businesses[i];
+		e.actor := session_user;
+		e.policy_version := p_policy_version;
+		e.payload := p_payloads[i];
+		e.hash := event_hash(e);
+		es[i] := e;
+		if e.chain = 'accounting' then
+			acc.seq := e.seq;
+			acc.hash := e.hash;
+		else
+			gen.seq := e.seq;
+			gen.hash := e.hash;
+		end if;
+	end loop;
+	insert into public.event select * from unnest(es);
+	update public.chain_head h set seq = x.seq, hash = x.hash from (values (acc.chain, acc.seq, acc.hash), (gen.chain, gen.seq, gen.hash)) x(chain, seq, hash)
+	where h.chain = x.chain and h.seq <> x.seq;
+	return query select * from unnest(es);
+end $$;
+
 reset role;

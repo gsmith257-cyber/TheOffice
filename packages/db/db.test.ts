@@ -804,6 +804,20 @@ test("append_events writes the events and chain heads append_event writes one at
 	assert.equal(json<number>(sql("select count(*) from event;")), stored, "every append rolled back or was refused");
 });
 
+// 0048's append_events asks event_chain once per type for the events that name no action request. An event that names
+// one is still asked about alone, so one type's events land on both chains, and an event of a type that needs a
+// request is refused without one, wherever it comes in the list.
+test("append_events picks each event's chain from its own action request, so one type's events land on both chains", () => {
+	seed();
+	const batch = (list: readonly [string, string][]) =>
+		`select string_agg(x.chain, ' ' order by x.o) from append_events('${E}', '${P}', array[${list.map(() => `'${evt()}'`).join(", ")}]::text[], array[${list.map(([t]) => `'${t}'`).join(", ")}]::text[], array[${list.map(() => `'${B}'`).join(", ")}]::text[], array[${list.map(([, p]) => `'${p}'`).join(", ")}]::jsonb[]) with ordinality x(id, chain, seq, type, at, entity, business, actor, correlation, causation, policy_version, external_ref, payload, prev_hash, hash, o);`;
+	const named = (req: string) => `{"action_request": "${req}"}`;
+	const r = sql(`begin; ${batch([["task.created", "{}"], ["task.created", named(REQ)], ["task.created", '{"n": 2}'], ["action.requested", named(id("req", 2))], ["action.requested", named(REQ)]])} rollback;`, as("office_control"));
+	ok(r);
+	assert.equal(r.stdout.trim(), "general accounting general general accounting", "a refund's request puts its event on the accounting chain, and a mail's on the general one");
+	refused(sql(batch([["action.requested", named(id("req", 2))], ["action.requested", "{}"]]), as("office_control")), "22023", /action\.requested needs an action_request in its payload/);
+});
+
 test("the rail-dependent types are the ones chainFor can move, and each needs an action_request that names a request of the same business, as does a provider.called that uses a capability", () => {
 	seed();
 	const needs = json<string[]>(sql("select json_agg(type order by type) filter (where needs_action_request) from event_type;"));
