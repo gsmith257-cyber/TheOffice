@@ -3,8 +3,8 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/main.db.test.ts
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -23,7 +23,9 @@ import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treas
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
-import { brainWorker, type ControlDeps, type ControlEnv, startControl } from "./main.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { taskControl } from "../tasks/tasks.ts";
+import { brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
@@ -35,6 +37,7 @@ const signing = generateKeyPairSync("ed25519");
 const INTERNAL = randomBytes(32).toString("base64url");
 const keys = { owner: owner.publicKey, signing: signing.privateKey, internal: INTERNAL, unsubscribe: randomBytes(32) };
 const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
+const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 // The cycles whose output lands from elsewhere, an agent's report or the audit job's events: control starts each run
 // and records it once that output lands.
 const ELSEWHERE = ["venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge"];
@@ -75,6 +78,7 @@ const fakePorts: ControlDeps["ports"] = {
 	dispatch: async () => ({ started: [], running: false }),
 	effects: async () => [],
 	rollback: async () => ({ revision: "rev-a" }),
+	preview: async () => ({ ok: false, reason: "ci_not_green" }),
 	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
 	execute: async () => ({ ok: false, reason: "unknown_capability" }),
@@ -385,6 +389,201 @@ test("A2: reconcile.daily holds the policy's dispute_days to the window control 
 	assert.ok(refused.some((l) => l.includes("dispute")), refused.join("\n"));
 	await once({ disputeDays: 7 });
 	assert.deepEqual(await x.posted(), ["evt_r1"], "under the fake's 7 days the sale posts");
+});
+
+// A control process on a clock that moves only when the test ticks it.
+async function stepped(entity: LegalEntityId, t0: number, deps: Partial<ControlDeps> = {}) {
+	let t = t0;
+	const ticks: (() => void)[] = [];
+	const log: string[] = [];
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) }, keys, ports: fakePorts, log: (l) => void log.push(l), ...deps });
+	await c.settled();
+	return {
+		c,
+		log,
+		tick: async (by: number) => {
+			t += by;
+			ticks[0]?.();
+			await c.settled();
+		},
+	};
+}
+
+// An event the executor records, as office_executor.
+async function executorEvent(entity: LegalEntityId, business: string, type: string, payload: object): Promise<string> {
+	const id = newId("event");
+	const executor = new pg.Pool({ connectionString: executorUrl, max: 1 });
+	try {
+		await executor.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [id, type, entity, business, payload]);
+	} finally {
+		await executor.end();
+	}
+	return id;
+}
+
+test("A15: control's tick opens an incubating venture's gm.launch_plan task for its GM, once", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture L', 'incubating')", [business, entity]);
+	const gm = newId("role");
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	const x = await stepped(entity, zoned("2026-12-14", "10:00", TZ) + 30_000);
+	const tasks = async () => (await s.admin.query("select t.owner_role, t.input from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_plan' and t.business = $1", [business])).rows.map((r) => [r.owner_role, r.input]);
+	try {
+		assert.deepEqual(await tasks(), [[gm, { business }]], x.log.join("\n"));
+		await x.tick(60_000);
+		assert.deepEqual(await tasks(), [[gm, { business }]], "the next tick opens no second task");
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("A13: control's tick moves a Stripe connector a provisioning step made from approved to live once a call through it landed", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture P')", [business, entity]);
+	const connector = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'approved')", [connector, business]);
+	const state = async () => (await s.admin.query("select state from connector where id = $1", [connector])).rows[0].state;
+	const x = await stepped(entity, zoned("2026-12-14", "10:00", TZ) + 30_000);
+	try {
+		assert.equal(await state(), "approved", "no call through it has landed");
+		// A preview call whose revision the executor recorded previewed has landed.
+		const revision = "pilot-web--0123456789ab";
+		const call = await executorEvent(entity, business, "provider.called", { connector, app: "pilot-web", preview: revision, run: "run-a", operation: "preview", call_sha256: "0".repeat(64) });
+		await executorEvent(entity, business, "release.previewed", { app: "pilot-web", commit: "0123456789abcdef0123456789abcdef01234567", image: "registry.example/pilot-web@sha256:" + "1".repeat(64), revision, run: "run-a", at: at(Date.now()) });
+		await x.tick(60_000);
+		assert.equal(await state(), "live", x.log.join("\n"));
+		const moves = (await s.admin.query("select payload from event where entity = $1 and type = 'connector.transitioned' and payload ->> 'connector' = $2 order by seq", [entity, connector])).rows.map((r) => [r.payload.from, r.payload.to, r.payload.evidence]);
+		assert.deepEqual(moves, [["approved", "tested", call], ["tested", "live", call]]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+// A live run of the venture's developer, a worker hired with the developer skill, and its tool key.
+async function developerRun(entity: LegalEntityId, business: string) {
+	const [role, gm, stf, route, task, run, key, tty] = [newId("role"), newId("role"), newId("staffing_request"), `route-${randomBytes(4).toString("hex")}`, newId("task"), newId("agent_run"), randomBytes(16).toString("hex"), newId("task_type")];
+	await s.admin.query("insert into role values ($1, $2, 'worker'), ($3, $2, 'gm')", [role, business, gm]);
+	await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'claude-code', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+	await s.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [stf, business, gm]);
+	await s.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 100, $4, now())", [entity, route, business, gm]);
+	await s.admin.query(
+		"insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{developer.release}', 'strong', $4, 50, 'active', $5, $6, now())",
+		[role, entity, business, route, gm, stf],
+	);
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, true, '{query,submit,request_action,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
+	return { run, key };
+}
+
+test("A11: control's port takes a developer's release.preview to the executor's preview port, and an executor that fails is a refusal the call records", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture V')", [business, entity]);
+	const { run, key } = await developerRun(entity, business);
+	const GREEN = "0123456789abcdef0123456789abcdef01234567";
+	const asked: unknown[] = [];
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), {
+		ports: {
+			...fakePorts,
+			preview: async (r) => {
+				asked.push(r);
+				if (r.commit !== GREEN) throw new Error("the executor answered /deploy/preview with 500");
+				return { ok: true, revision: `${r.app}--${r.commit.slice(0, 12)}` };
+			},
+		},
+	});
+	const image = `registry.example/pilot-web@sha256:${"a".repeat(64)}`;
+	const submit = async (commit: string) =>
+		(await fetch(`${x.c.url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run, key, tool: "submit", input: { record: { kind: "release.preview", app: "pilot-web", commit, image } } }) })).json();
+	try {
+		assert.deepEqual(await submit(GREEN), { ok: true, result: { revision: `pilot-web--${GREEN.slice(0, 12)}` } });
+		assert.deepEqual(asked, [{ business, app: "pilot-web", commit: GREEN, image }]);
+		const failed = (await submit("f".repeat(40))) as { ok: boolean; refused?: string };
+		assert.deepEqual([failed.ok, failed.refused], [false, "executor_unavailable"]);
+		const called = (await s.admin.query("select payload ->> 'allowed' as allowed from event where type = 'agent.tool_called' and payload ->> 'run' = $1 order by seq", [run])).rows.map((r) => r.allowed);
+		assert.deepEqual(called, ["true", "true"], "both calls are recorded");
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("A1: control's /signup refuses a request without the internal key, and with it records the signup and signs the answer", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture S')", [business, entity]);
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
+	const form = { method: "POST", url: `/signup/${business}`, body: "email=Ada%40Customers.example.com" };
+	const post = (auth: string | null, body: unknown = form) => fetch(`${x.c.url}/signup`, { method: "POST", headers: { "content-type": "application/json", ...(auth === null ? {} : { authorization: auth }) }, body: JSON.stringify(body) });
+	const contacts = async () => (await s.admin.query("select address, state from customer_contact where business = $1", [business])).rows.map((r) => [r.address, r.state]);
+	try {
+		assert.equal((await post(null)).status, 401, "without the key");
+		assert.equal((await post(`Bearer ${INTERNAL}x`)).status, 401, "with another key");
+		assert.deepEqual(await contacts(), [], "a refused forward records nothing");
+		assert.equal((await post(`Bearer ${INTERNAL}`, { method: "POST", url: `/signup/${business}` })).status, 400, "a forward without the form's body");
+		const r = await post(`Bearer ${INTERNAL}`);
+		const text = await r.text();
+		assert.equal(r.status, 200);
+		assert.equal(r.headers.get(MAC_HEADER), macOf(INTERNAL, "/signup", text), "the answer is signed with the key");
+		assert.equal(JSON.parse(text).status, 200);
+		assert.deepEqual(await contacts(), [["ada@customers.example.com", "confirmed"]]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on the move's connection with each confirmed customer, and refuses a venture with no GM", async () => {
+	const entity = await world();
+	const tasks = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: OPERATING.loop.ladder,
+		briefingCap: OPERATING.loop.briefing_max_tokens,
+		review: async () => assert.fail("no review here"),
+		tz: TZ,
+		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
+		now: () => Date.now(),
+	});
+	await tasks.sync();
+	const hook = windDownNotice(tasks.open);
+	const venture = async (gm: boolean) => {
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture W')", [business, entity]);
+		const role = newId("role");
+		if (gm) await s.admin.query("insert into role values ($1, $2, 'gm')", [role, business]);
+		return { business, gm: role };
+	};
+	const w = await venture(true);
+	const contact = (customer: string, address: string, confirmed: boolean) =>
+		s.admin.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, $4, now(), $5)", [w.business, customer, address, confirmed ? "confirmed" : "pending", confirmed ? new Date() : null]);
+	await contact("cus_b", "b@customers.example.com", true);
+	await contact("cus_a", "a@customers.example.com", true);
+	await contact("cus_a", "a2@customers.example.com", true);
+	await contact("cus_c", "c@customers.example.com", false);
+	const move = "2026-12-14T17:00:00.000Z";
+	// The hook runs in the move's transaction: a rollback takes its task with it.
+	const inMove = async (business: string, commit: boolean) => {
+		const c = await s.control.connect();
+		try {
+			await c.query("begin");
+			await hook(c, { entity, business: business as never, at: move });
+			await c.query(commit ? "commit" : "rollback");
+		} catch (e) {
+			await c.query("rollback");
+			throw e;
+		} finally {
+			c.release();
+		}
+	};
+	const notices = async () => (await s.admin.query("select t.owner_role, t.input, t.deadline from task t join task_type y on y.id = t.task_type where y.name = 'gm.wind_down_notice' and t.business = $1", [w.business])).rows.map((r) => [r.owner_role, r.input, at((r.deadline as Date).getTime())]);
+	await inMove(w.business, false);
+	assert.deepEqual(await notices(), [], "a move that rolls back opens no task");
+	await inMove(w.business, true);
+	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: ["cus_a", "cus_b"] }, at(Date.parse(move) + 86_400_000)]]);
+	const orphan = await venture(false);
+	await assert.rejects(inMove(orphan.business, true), /has no GM/);
 });
 
 test("PR-17: control's port answers the executor host's confirm and unsubscribe forwards only with the internal key, and signs each answer", async () => {

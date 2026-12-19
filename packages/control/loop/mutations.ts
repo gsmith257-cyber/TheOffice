@@ -89,6 +89,16 @@ const all: Mutation[] = [
 	m("A2: reconcile.daily releases no holdback due", ELSEWHERE, "await releaseHoldbacks(c, ctx, x.at, x.offerOf, x.disputeDays);", "", "A2", "main"),
 	m("A2: control ignores the dispute window it is given", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = PARSED.disputes!.window_days;", "A2", "main"),
 	m("A2: control holds the policy to the fake's window, not the manifest's", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = deps.disputeDays ?? 7;", "A2", "main"),
+	// Batch 6, the main.ts wiring: the tick's release tasks and connector moves, the developer's preview, the signup
+	// forward, and the wind-down notice.
+	m("A15: control's tick opens no release task", MAIN, "opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));", "", "A15", "main"),
+	m("A13: control's tick moves no connector", MAIN, "moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));", "", "A13", "main"),
+	m("A11: control's tool server serves no preview", MAIN, "delivery: { checkPreview: rel.checkPreview, preview }", "delivery: { checkPreview: rel.checkPreview }", "A11", "main"),
+	m("A11: an executor that fails a preview fails the call unrecorded", MAIN, '.catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }))', "", "A11", "main"),
+	m("A1: control's port serves no /signup", MAIN, 'path !== "/signup" && ', "", "A1:", "main"),
+	m("A1: control forwards a signup without its form's body", MAIN, "{ method: body.method, url: body.url, body: body.body }", '{ method: body.method, url: body.url, body: "" }', "A1:", "main"),
+	m("G-43: the wind-down notice lists an unconfirmed contact too", MAIN, "and state = 'confirmed' order by 1", "order by 1", "G-43", "main"),
+	m("G-43: the wind-down notice opens outside the move's transaction", MAIN, "deadline: iso(Date.parse(x.at) + 86_400_000) }, c);", "deadline: iso(Date.parse(x.at) + 86_400_000) });", "G-43", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 ];

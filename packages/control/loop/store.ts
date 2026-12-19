@@ -10,6 +10,7 @@ import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
+import type { Preview } from "../tools/server.ts";
 import { type Outcome, treasury } from "../treasury/treasury.ts";
 import { cardBackstop, recordCardLimit } from "./card.ts";
 import { addDays, CYCLES, type Cycle, cycleNamed, type Owner, dayOf, deadlineOf, outputProblems, plan, zoned } from "./cycles.ts";
@@ -85,6 +86,8 @@ export type ExecutorPorts = {
 	// The executor's deployer's rollback (delivery's Rollback), the mail.subscriptions cycle's renewals, and the
 	// mail.isolation_test cycle's report of the configured mailbox's app.
 	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
+	// The deployer's preview of a CI-green commit, which a venture's developer asks for through the agent tools (A11).
+	preview: Preview;
 	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
