@@ -140,6 +140,15 @@ export class FakeGitLab implements Transport {
 			this.runners.push(r);
 			return { id: r.id, token: r.token };
 		}
+		// Deleting a project runner needs the Maintainer role on each project it is assigned to.
+		const runner = /^\/api\/v4\/runners\/(\d+)$/.exec(path);
+		if (method === "DELETE" && runner) {
+			const i = this.runners.findIndex((x) => x.id === Number(runner[1]));
+			if (i < 0) throw new GitLabError(404, "404 Not Found");
+			for (const p of this.runners[i]!.projects) this.visible(t, String(p), "api", 40);
+			this.runners.splice(i, 1);
+			return {};
+		}
 		const groupTokens = /^\/api\/v4\/groups\/([^/]+)\/access_tokens$/.exec(path);
 		if (method === "POST" && groupTokens) {
 			if (t.group !== this.group.id || t.access_level < 50) throw new GitLabError(403, "forbidden");

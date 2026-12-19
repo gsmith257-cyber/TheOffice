@@ -43,7 +43,7 @@
 	"price": "self-hosted: the VM, disk, network and backup storage of spec/provisioning/company-gitlab.json, $31.66 a month on demand at East US list prices read 29 November 2026",
 	"rate_limits": "the instance's own settings; the executor is its only standing API client",
 	"retry": { "idempotency": true, "lookup": "projects.get", "max_landing_seconds": 300, "key_lifetime_seconds": 31536000 },
-	"approvals": ["projects.create", "projects.archive", "tokens.create", "runners.create", "repository.commit", "variables.create", "variables.update", "projects.update"],
+	"approvals": ["projects.create", "projects.archive", "tokens.create", "runners.create", "runners.delete", "repository.commit", "variables.create", "variables.update", "projects.update"],
 	"audit_fields": ["provider_ref"],
 	"usage_feed": { "none": "a self-hosted tool has no per-use subscription; the Platform lead's monthly hosting review reads the VM's billed hours" },
 	"effects_feed": { "operation": "merge_requests.list" },

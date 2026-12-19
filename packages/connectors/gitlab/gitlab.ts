@@ -97,6 +97,9 @@ export const calls = {
 		body: { runner_type: "project_type", project_id: projectId, description, locked: true, run_untagged: true },
 		key: description,
 	}),
+	// The runners a venture's project lists, and the removal of one by its id (L56).
+	projectRunners: (business: BusinessId): Call => ({ operation: "runners.list", params: { project: projectPath(business) }, query: {}, body: null, key: null }),
+	deleteRunner: (runner: number): Call => ({ operation: "runners.delete", params: { runner: String(runner) }, query: {}, body: null, key: null }),
 	jobs: (business: BusinessId, scope: "pending" | "running"): Call => ({ operation: "jobs.list", params: { project: projectPath(business) }, query: { scope }, body: null, key: null }),
 	version: (): Call => ({ operation: "version.get", params: {}, query: {}, body: null, key: null }),
 	pipelineVariables: (business: BusinessId): Call => ({ operation: "projects.update", params: { project: projectPath(business) }, query: {}, body: { ...NO_PIPELINE_VARIABLES }, key: `${projectPath(business)}:pipeline-variables` }),
@@ -143,6 +146,12 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 	if (r.method === "POST" && r.path === "/api/v4/user/runners") {
 		only(r.body, ["runner_type", "project_id", "description", "locked", "run_untagged", "tag_list"], "a runner");
 		if (b.runner_type !== "project_type" || !Number.isSafeInteger(b.project_id) || b.locked !== true) throw new Disallowed(`${PROVIDER}: a runner is a project runner locked to its one project`);
+	}
+	// L56: GitLab names a runner to delete by its id alone, so no path ties it to a business. Only a gitlab.create_project
+	// run deletes one: the office's runner from its own business's project's runner list, before it registers the runner
+	// the keeper lacks.
+	if (r.method === "DELETE" && r.path.startsWith("/api/v4/runners/")) {
+		if (action?.kind !== "gitlab.create_project" || !/^\/api\/v4\/runners\/\d+$/.test(r.path)) throw new Disallowed(`${PROVIDER}: a runner is deleted only by its business's gitlab.create_project, by its id`);
 	}
 	// PR-12e: the executor's only commit installs the CI template on the default branch, and its only variables are the
 	// license check's inputs, which a Developer token cannot read or change.

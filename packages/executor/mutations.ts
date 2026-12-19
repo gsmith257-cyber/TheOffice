@@ -140,6 +140,7 @@ const PROJECT_SWAPPED = "L56: a project at the path that is not the one an earli
 const PROJECT_UNRECORDED = "L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval";
 const CI_UPDATED = "L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing";
 const CI_VARIABLE_RULES = "L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted";
+const RUNNER_ORPHAN = "L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -284,6 +285,9 @@ const all: Mutation[] = [
 	m("L56: check lets the executor delete a CI variable", "packages/connectors/gitlab/gitlab.ts", 'if (r.method !== "POST" && r.method !== "PUT") throw new Disallowed(', "if (false) throw new Disallowed(", "gitlab", CI_VARIABLE_RULES),
 	m("L56: a CI variable update may set more than its value, protected and masked", "packages/connectors/gitlab/gitlab.ts", ': ["value", "protected", "masked"], "a CI variable");', ': ["value", "protected", "masked", "key", "environment_scope", "variable_type"], "a CI variable");', "gitlab", CI_VARIABLE_RULES),
 	m("L56: a CI variable update needs no action request", "packages/db/migrations/0057_ci_variable_update.sql", "insert into capability_operation values ('gitlab', 'variables.update');", "", "processordb", "17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability"),
+	m("L56: a reused project keeps the runner a crashed run left", PROJECT, "await send(calls.deleteRunner(r.id));", "void r;", "projectdb", RUNNER_ORPHAN),
+	m("L56: a reused project loses every project runner, the office's or not", PROJECT, 'r.runner_type === "project_type" && r.description === runnerJob(a.business)', 'r.runner_type === "project_type"', "projectdb", RUNNER_ORPHAN),
+	m("L56: check lets any run delete a runner", "packages/connectors/gitlab/gitlab.ts", 'if (action?.kind !== "gitlab.create_project" || ', "if (false || ", "gitlab", "L56: a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once"),
 	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
 	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),

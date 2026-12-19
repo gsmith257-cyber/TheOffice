@@ -16,7 +16,7 @@ import { GitLabError, gitlab } from "../../connectors/gitlab/gitlab.ts";
 import type { Request } from "../connector.ts";
 import { TEMPLATE } from "../deploy/ci.ts";
 import { projectMaker } from "./project.ts";
-import { headReads } from "./runners.ts";
+import { headReads, runnerJob } from "./runners.ts";
 import { direct } from "./send.ts";
 
 const signing = generateKeyPairSync("ed25519");
@@ -201,7 +201,7 @@ test("L49: a create cut off by GitLab's 503 on its runner after its project was 
 	assert.equal(project?.variables?.get("OFFICE_LICENSE_EXCEPTIONS"), JSON.stringify(["is-odd@3.0.1", "left-pad@1.3.0"]));
 	assert.equal(project?.variables?.get("OFFICE_LICENSES_ALLOWED"), ALLOWED.join(","));
 	const ev2 = await w.rows(second.request);
-	assert.deepEqual(operations(ev2).slice(0, 2), ["projects.get", "runners.create"]);
+	assert.deepEqual(operations(ev2).slice(0, 3), ["projects.get", "runners.list", "runners.create"]);
 	assert.ok(!operations(ev2).includes("projects.create"), "no second project is asked for");
 	assert.deepEqual([ev2[0]?.payload.capability, ev2.at(-1)?.type, ev2.at(-1)?.payload.trigger], [second.signed.payload.capability, "action.executed", "effect_confirmed"]);
 	assert.deepEqual((await receipts(second.request)).map((r) => [r.project, r.runner, r.reused]), [[project?.id, w.fake.runners[0]?.id, true]]);
@@ -306,6 +306,28 @@ test("L56: a project an earlier run of the business made, but whose receipt is m
 	const [project] = [...w.fake.projects.values()];
 	const second = await w.approved(a);
 	assert.deepEqual(await w.create(second.signed, a), { ok: true, project: project?.id, runner: w.fake.runners[0]?.id });
-	assert.deepEqual(operations(await w.rows(second.request)).slice(0, 2), ["projects.get", "runners.create"]);
+	assert.deepEqual(operations(await w.rows(second.request)).slice(0, 3), ["projects.get", "runners.list", "runners.create"]);
 	assert.equal(w.fake.projects.size, 1);
+});
+
+test("L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone", async () => {
+	const w = await world();
+	const a = w.action();
+	// A run that claimed its capability, made the project and registered its runner, then stopped before the keeper
+	// stored the token, as a crashed executor does.
+	const first = await w.approved(a);
+	await s.admin.query("update capability set claimed_at = now() where id = $1", [first.capability]);
+	const path = w.business.toLowerCase();
+	const project = (await w.fake.api(TOKEN, "POST", "/api/v4/projects", {}, { name: path, path, namespace_id: w.fake.group.id, visibility: "private" })) as { id: number };
+	const runner = async (description: string) => (await w.fake.api(TOKEN, "POST", "/api/v4/user/runners", {}, { runner_type: "project_type", project_id: project.id, description, locked: true, run_untagged: true })) as { id: number };
+	const orphan = await runner(runnerJob(w.business));
+	const outside = await runner("the owner's own runner");
+	const second = await w.approved(a);
+	const made = await w.create(second.signed, a);
+	const fresh = w.fake.runners.find((r) => r.id !== outside.id);
+	assert.deepEqual(made, { ok: true, project: project.id, runner: fresh?.id });
+	assert.notEqual(fresh?.id, orphan.id, "the orphan is gone, and the runner is a new one");
+	assert.deepEqual(new Set(w.fake.runners.map((r) => r.id)), new Set([outside.id, fresh?.id]));
+	assert.deepEqual(w.kept, [[w.business, fresh?.token]]);
+	assert.deepEqual(operations(await w.rows(second.request)).slice(0, 4), ["projects.get", "runners.list", "runners.delete", "runners.create"]);
 });

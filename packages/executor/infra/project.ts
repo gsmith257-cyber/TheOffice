@@ -73,6 +73,10 @@ export function projectMaker(cfg: {
 		const project = found ?? ((await send(calls.createProject(a.business, cfg.namespace))) as { id: number });
 		left.project = project.id;
 		if (!(await cfg.held?.(a.business))) {
+			// A reused project may hold the office's runner whose token no keeper holds, such as one a run cut off before
+			// its keep made (L56): it goes before the new one, so the project keeps one office runner. Only the runners the
+			// project lists under the business's runner job are the office's.
+			if (found) for (const r of (await send(calls.projectRunners(a.business))) as { id: number; description?: string; runner_type?: string }[]) if (r.runner_type === "project_type" && r.description === runnerJob(a.business)) await send(calls.deleteRunner(r.id));
 			const runner = (await send(calls.projectRunner(project.id, runnerJob(a.business)))) as { id: number; token: string };
 			left.runner = runner.id;
 			await keep(a.business, runner.token);

@@ -173,6 +173,20 @@ test("a runner is a project runner locked to its project, and no route moves it 
 	assert.equal(gl.runners.length, 1);
 });
 
+test("L56: a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once", async () => {
+	const { gl, send } = world();
+	const b = newId("business");
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	const made = (await send(calls.projectRunner(p.id, "runner-b"))) as { id: number };
+	assert.deepEqual(((await send(calls.projectRunners(b))) as { id: number; description: string; runner_type: string }[]).map((r) => [r.id, r.description, r.runner_type]), [[made.id, "runner-b", "project_type"]]);
+	for (const action of [null, { kind: "gitlab.sandbox_token", business: b } as unknown as Action]) await assert.rejects(send(calls.deleteRunner(made.id), action), /deleted only by its business's gitlab.create_project/);
+	assert.equal(gl.runners.length, 1);
+	const create = { kind: "gitlab.create_project", business: b } as unknown as Action;
+	await send(calls.deleteRunner(made.id), create);
+	assert.equal(gl.runners.length, 0);
+	await assert.rejects(send(calls.deleteRunner(made.id), create), /404/);
+});
+
 test("L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted", async () => {
 	const { gl, send } = world();
 	const b = newId("business");
