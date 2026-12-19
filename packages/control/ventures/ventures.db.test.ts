@@ -40,9 +40,9 @@ after(async () => {
 });
 
 let charge = 0;
-async function connector(business: BusinessId, state = "live"): Promise<string> {
+async function connector(business: BusinessId, state = "live", provider = "stripe"): Promise<string> {
 	const id = newId("connector");
-	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', $3)", [id, business, state]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, $4)", [id, business, provider, state]);
 	return id;
 }
 // A paid order at a time, and a refund of it when asked.
@@ -148,6 +148,37 @@ test("G-42: the database moves a venture to watch only on a watch evaluation of 
 	// control cannot stamp an evaluation's transaction itself.
 	await assert.rejects(s.control.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows, tx) values ($1, $2, 'none', null, '[]', txid_current())", [biz, ago(3)]), { code: "42501" });
 	assert.equal(await state(biz), "operating");
+});
+
+test("L74: launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
+	const biz = await venture("incubating");
+	const dir = await director(biz);
+	const by = await gm(biz);
+	const con = await connector(biz);
+	await sale(con, biz, ago(70.5));
+	const emit = async (b: BusinessId, type: string, payload: object) => {
+		const id = newId("event");
+		await s.control.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [id, type, w.entity, b, payload]);
+		return id;
+	};
+	const planned = async (b: BusinessId, provider: string, st: string) => {
+		const id = await connector(b, st, provider);
+		const done = await emit(b, "provisioning.step_done", { plan: "launch", step: provider });
+		await emit(b, "connector.transitioned", { connector: id, provider, from: "proposed", to: "approved", evidence: done });
+		return id;
+	};
+	// Two connectors the launch plan's steps made, each approved with its step's done event as the evidence. A tested
+	// connector no plan made, and another venture's planned connector, do not hold the launch.
+	const made = [await planned(biz, "m365-mail", "tested"), await planned(biz, "sendgrid", "approved")];
+	await connector(biz, "tested", "slack");
+	await planned(await venture("incubating"), "m365-mail", "tested");
+	const launch = () => v.move({ entity: w.entity, business: biz, event: "launched", by, verifiedBy: dir, at: ago(70) });
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [...made].sort() });
+	assert.equal(await state(biz), "incubating");
+	await s.admin.query("update connector set state = 'live' where id = $1", [made[0]]);
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [made[1]] });
+	await s.admin.query("update connector set state = 'live' where id = $1", [made[1]]);
+	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
 });
 
 test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and no transition", async () => {

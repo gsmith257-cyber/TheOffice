@@ -17,7 +17,15 @@ type Mutation = { name: string; file: string; from: string; to: string };
 
 const SOURCES = "control/ventures/sources.ts";
 const FULFILL = "control/ventures/fulfill.ts";
+const VENTURES = "control/ventures/ventures.ts";
 const all: Mutation[] = [
+	// L74: the launch waits for every connector its launch plan made to be live, and names those that are not.
+	{ name: "L74: the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
+	{ name: "L74: a tested planned connector counts as live", file: VENTURES, from: "where k.business = $1 and k.state <> 'live' order by k.id", to: "where k.business = $1 and k.state = 'proposed' order by k.id" },
+	{ name: "L74: a connector no plan made holds the launch", file: VENTURES, from: "\tjoin event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'\n\tjoin event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'\n", to: "" },
+	{ name: "L74: another venture's planned connector holds the launch", file: VENTURES, from: "where k.business = $1 and k.state", to: "where $1::text is not null and k.state" },
+	{ name: "L74: the refusal does not name its connectors", file: VENTURES, from: "throw new Refused(d.reason, (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rows.map((r) => String(r.id)));", to: "throw new Refused(d.reason);" },
+	{ name: "L74: the launched row drops the connectors guard", file: "core/ventures/lifecycle.ts", from: '"launch_tested", "connectors_live"]', to: '"launch_tested"]' },
 	// Each source counts what its own record holds: the launch tests, the campaigns, the notices and the payers.
 	{ name: "s1: the launch tests count another business's", file: SOURCES, from: "from launch_test where business = $1", to: "from launch_test where $1::text is not null" },
 	{ name: "s2: a reply counts as a campaign", file: SOURCES, from: "and q.action -> 'thread' = 'null'::jsonb ", to: "" },

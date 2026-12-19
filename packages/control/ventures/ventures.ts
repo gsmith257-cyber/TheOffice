@@ -19,14 +19,21 @@ import { closeSources } from "./sources.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 
-export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current" };
+export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current"; connectors?: string[] };
 class Refused extends Error {
 	readonly refusal: Refusal;
-	constructor(reason: Refusal["reason"]) {
+	constructor(reason: Refusal["reason"], connectors?: string[]) {
 		super(reason);
-		this.refusal = { ok: false, reason };
+		this.refusal = { ok: false, reason, ...(connectors ? { connectors } : {}) };
 	}
 }
+
+// L74: the connectors a launch plan's step made, each approved with its step's done event as the evidence, that are not
+// live yet. After the launch the executor serves only a live one, so the venture cannot launch while one waits.
+const PLAN_CONNECTORS_NOT_LIVE = `select distinct k.id from connector k
+	join event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'
+	join event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'
+	where k.business = $1 and k.state <> 'live' order by k.id`;
 
 // Each close record's source, one function each, which sources.ts reads from its record. Null means no record, which
 // refuses as `record_missing`.
@@ -207,6 +214,8 @@ export function ventures(cfg: {
 			// partner counts as verified once this business has a live connector for it (docs/spec/07-security.md).
 			case "partners_recoverable":
 				return (await c.query("select from recovery_inventory i where i.business = $1 and i.verified_at is null and not exists (select from connector k where k.business = i.business and k.provider = i.provider and k.state = 'live')", [x.business])).rowCount ? "partner_unrecoverable" : null;
+			case "connectors_live":
+				return (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rowCount ? "connector_not_live" : null;
 		}
 	}
 
@@ -216,6 +225,7 @@ export function ventures(cfg: {
 		const guards: Partial<Record<Guard, MoveRefusal | null>> = { ...x.given };
 		for (const g of row?.guards ?? []) if (!(g in guards)) guards[g] = await guard(c, g, x);
 		const d = decide(from, x.event, { ...x.actors, held: await held(c, x.entity, x.business), guards });
+		if (!d.ok && d.reason === "connector_not_live") throw new Refused(d.reason, (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rows.map((r) => String(r.id)));
 		if (!d.ok) throw new Refused(d.reason);
 		await record(c, { ...x, from, to: d.to });
 		// G-43's notice receipts: the move to winding_down opens the GM's gm.wind_down_notice task in the same transaction

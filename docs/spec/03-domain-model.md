@@ -149,7 +149,7 @@ So a reader of a request's state can rely on it within a minute. `ready` is a re
 | From | Trigger | To | Decided by |
 |---|---|---|---|
 | none | the CEO moves a funded pitch into Incubate | `incubating` | CEO |
-| `incubating` | every partner in the recovery inventory verified owner-recoverable ([funding and incubation](10-research-and-ventures.md#funding-and-incubation)), first verified paid order delivered, and checkout, fulfillment, support and refund each tested, as the `launch_test` rows that the GM's `launch.tests` record proves from the log ([launch tests](10-research-and-ventures.md#funding-and-incubation)) | `operating` | GM reports, director verifies |
+| `incubating` | every partner in the recovery inventory verified owner-recoverable ([funding and incubation](10-research-and-ventures.md#funding-and-incubation)), first verified paid order delivered, and checkout, fulfillment, support and refund each tested, as the `launch_test` rows that the GM's `launch.tests` record proves from the log ([launch tests](10-research-and-ventures.md#funding-and-incubation)), and every connector the launch plan made `live`, else `connector_not_live` naming them (L74) | `operating` | GM reports, director verifies |
 | `incubating` | the pilot tranche is spent or its deadline passes without that | `winding_down` | CEO, after an independent challenge |
 | `operating` | two consecutive sufficiently sampled windows below the contribution target, a refund rate above its threshold, or a material operational miss. A stale data feed does not count. [Research](10-research-and-ventures.md) defines a sufficiently sampled window. | `watch` | automatic |
 | `watch` | the next sufficiently sampled period is back inside the band | `operating` | director |

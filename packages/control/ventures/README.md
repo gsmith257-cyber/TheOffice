@@ -22,6 +22,7 @@
 | every partner recoverable, first on `launched` | `recovery_inventory` rows with no date, which research's `incubate` records for a partner at a new vendor, each needing a `live` `connector` of the venture at that provider. G-24 lets a connector go live only with the owner's date. No per-account directory table holds the date yet ([security](../../../docs/spec/07-security.md)), so the live connector stands in for it | `partner_unrecoverable` |
 | a paid order | `processor_event` `charge.succeeded`, through `venture.orders` | `no_paid_order` |
 | launch tested | `sources.launchUntested` | `launch_untested`, `record_missing` |
+| the launch plan's connectors live, last on `launched` (L74) | `connector` rows of the venture not `live` whose `connector.transitioned` to `approved` names a `provisioning.step_done` as its evidence. The refusal lists them in `connectors` | `connector_not_live` |
 | the CEO's wind-down | an `action_request` of kind `venture.wind_down` for the business, approved or later | `no_wind_down` |
 | back in band | the first sampled window since the move to `watch` | `out_of_band` |
 | exit thresholds | `venture_recovery`, and `venture.contribution` and `venture.refund_rate_bps` since it, by its deadline | `exit_not_met` |
@@ -54,6 +55,6 @@ The control process ([PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-r
 |---|---|
 | `pnpm --filter @theoffice/control-ventures test` | `tsc` |
 | `DATABASE_URL=... pnpm --filter @theoffice/control-ventures test:db` | `ventures.db.test.ts`: the Result, the stale-feed and 119-day Unit items, each close record, the wind-down and hold rules, recovery, G-18's conditions and the registry snapshot. `capital.db.test.ts`: G-18's limits, who may set them, the owner's signature, the order they resolve in, and each comparison with its record. `sources.db.test.ts`: each close source finds its business's live record and only that, and a source with no record answers null |
-| `DATABASE_URL=... node packages/control/ventures/mutations.ts` | plants 25 defects, one at a time in a copy: 16 in the close sources and their wiring, one in the move to `winding_down`'s hook, one in the lock a move takes on its venture, and seven in the fulfillment opener. It fails unless this package's database tests catch each, after the unmutated copy passes |
+| `DATABASE_URL=... node packages/control/ventures/mutations.ts` | plants 31 defects, one at a time in a copy: 16 in the close sources and their wiring, one in the move to `winding_down`'s hook, one in the lock a move takes on its venture, seven in the fulfillment opener, and six in the launch's check of its plan's connectors (L74). It fails unless this package's database tests catch each, after the unmutated copy passes |
 | `node spec/ventures/vectors.ts` | the `watch` trigger's golden vectors; `--write` regenerates `vectors.json` after an intended rule change. `packages/core`'s test runs the check, because the CI workflow, which the operator owns, does not list it |
 | `node packages/core/metrics/lint.ts` | G-44's lint over `packages/console`; `--self-test` plants eight reads and fails unless each is caught |
