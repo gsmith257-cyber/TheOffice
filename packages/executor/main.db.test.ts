@@ -652,7 +652,8 @@ test("B3: control's /library/publish port runs an approved library.publish once,
 		const port = executorPorts(x.internal, async () => "internal-key-a");
 		await assert.rejects(port.libraryPublish({ ...signed, payload: { ...signed.payload, kind: "deploy.release" } }), /no handler runs a deploy.release capability/);
 		const before = gl.received.length;
-		assert.deepEqual(await port.libraryPublish(forged.signed), { ok: false, reason: "not_this_action" });
+		// A run of the forged action would reach GitLab, whose refusal comes back as the port's error.
+		assert.deepEqual(await port.libraryPublish(forged.signed).catch((e: Error) => e.message), { ok: false, reason: "not_this_action" });
 		assert.equal(gl.received.length, before, "an action its capability did not sign sends nothing");
 		const out = await port.libraryPublish(signed);
 		assert.ok(out.ok, JSON.stringify(out));
