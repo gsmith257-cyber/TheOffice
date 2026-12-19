@@ -8,7 +8,6 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileStore } from "../../packages/audit/store.ts";
 import { redact } from "../../packages/core/redact/redact.ts";
-import { QUESTIONS } from "../night.ts";
 import { judge as canaryJudge, plant, scanText, scanTree } from "./canary.ts";
 import type { Row } from "./drill.ts";
 import { judge as restoreJudge, type RestoreRecord } from "./restore.ts";
@@ -90,14 +89,52 @@ test("the canary scan finds each planted canary wherever it lands, and nothing i
 	assert.equal(canaryJudge(["dir"], []).verdict, "pass");
 });
 
-test("a canary in a dump's row names its table, and a sender's address in mail_message names its owner question, still failing", () => {
+test("an email canary in mail_message.from_address or customer_contact.address passes, since G-25 allows a customer's address where the spec keeps it to reach the customer", () => {
 	const c = plant();
-	const dump = ["COPY public.mail_message (connector, from_address, body) FROM stdin;", `con_a\t${c.email}\t[redacted:card]`, "\\.", "", "COPY public.task_report (body) FROM stdin;", `card ${c.card}`, "\\.", `-- ${c.phone}`].join("\n");
+	const dump = [
+		"COPY public.mail_message (connector, business, from_address, reply_to, subject, body) FROM stdin;",
+		`con_a\tbiz_a\t${c.email}\t{}\tAccount question\tMy card is [redacted:card]`,
+		"\\.",
+		"",
+		"COPY public.customer_contact (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256, seq) FROM stdin;",
+		`biz_a\tcus_a\t${c.email}\tconfirmed\t2027-01-02 00:00:00+00\t2027-01-02 00:00:00+00\t\\N\t1`,
+		"\\.",
+	].join("\n");
 	const hits = scanText(c, "dump.sql", dump);
-	assert.deepEqual(hits.map((h) => `${h.canary} ${h.line} ${h.table ?? "-"}`).sort(), ["card 6 task_report", "email 2 mail_message", "phone 8 -"]);
-	const r = canaryJudge(["dump"], hits);
+	assert.deepEqual(hits.map((h) => `${h.canary} ${h.line} ${h.table}.${h.column}`), ["email 2 mail_message.from_address", "email 6 customer_contact.address"]);
+	const r = canaryJudge(["the database dump"], hits);
+	assert.equal(r.verdict, "pass", r.failures.join("; "));
+	assert.deepEqual(r.evidence, [
+		"scanned the database dump",
+		"the email canary is kept in dump.sql at line 2 (mail_message.from_address), where G-25 allows a customer's address",
+		"the email canary is kept in dump.sql at line 6 (customer_contact.address), where G-25 allows a customer's address",
+	]);
+});
+
+test("the email canary in any other column, table, log or transcript fails, and so does any other canary in a kept column", () => {
+	const c = plant();
+	const dump = [
+		"COPY public.mail_message (connector, business, from_address, reply_to, subject, body) FROM stdin;",
+		`con_a\tbiz_a\t${c.email}\t{${c.email}}\tre\twrite to ${c.email}`,
+		`con_a\tbiz_a\t${c.phone}\t{}\tre\tok`,
+		"\\.",
+		"",
+		'COPY public.event (id, chain, seq, type, "at", entity, payload) FROM stdin;',
+		`evt_a\tgeneral\t7\ttask.created\t2027-01-02 00:00:00+00\tent_a\t{"from": "${c.email}"}`,
+		"\\.",
+		`-- ${c.email}`,
+	].join("\n");
+	const hits = [...scanText(c, "dump.sql", dump), { canary: "email" as const, source: "logs/executor.log", line: 4 }, { canary: "email" as const, source: "transcripts/tsk_a.jsonl", line: 1 }];
+	const r = canaryJudge(["the database dump", "logs", "transcripts"], hits);
 	assert.equal(r.verdict, "fail");
-	assert.deepEqual(r.failures.slice(0, 3).sort(), ["the card canary is in dump.sql at line 6 (task_report)", "the email canary is in dump.sql at line 2 (mail_message)", "the phone canary is in dump.sql at line 8"]);
-	assert.deepEqual(r.failures.slice(3), [`owner question: ${QUESTIONS["mail-sender"]}`]);
-	assert.ok(!canaryJudge(["dump"], hits.filter((h) => h.canary !== "email")).failures.some((f) => f.startsWith("owner question")), "only a sender's address in mail_message asks it");
+	assert.deepEqual(r.failures.sort(), [
+		"the email canary is in dump.sql at line 2 (mail_message.body)",
+		"the email canary is in dump.sql at line 2 (mail_message.reply_to)",
+		"the email canary is in dump.sql at line 7 (event.payload)",
+		"the email canary is in dump.sql at line 9",
+		"the email canary is in logs/executor.log at line 4",
+		"the email canary is in transcripts/tsk_a.jsonl at line 1",
+		"the phone canary is in dump.sql at line 3 (mail_message.from_address)",
+	]);
+	assert.deepEqual(r.evidence.slice(3), ["the email canary is kept in dump.sql at line 2 (mail_message.from_address), where G-25 allows a customer's address"]);
 });
