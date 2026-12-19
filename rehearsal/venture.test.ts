@@ -116,6 +116,12 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 	const r = { query: { tested: [], sale: "evt_a", candidates: { checkout: [], refund: [], fulfillment: [], support: [] } }, submit: { tested: [{ area: "checkout", evidence: "evt_a" }] }, report: { report: 1 } }[m.params.name];
 	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
 });`;
+// The same view once the refund and support areas have candidates (L64), newest first, and the three areas control
+// answers on file once the record is in, in its order.
+const LAUNCH_SERVER_AREAS = LAUNCH_SERVER.replace('refund: [], fulfillment: [], support: []', 'refund: ["evt_r2", "evt_r1"], fulfillment: [], support: ["evt_s"]').replace(
+	'tested: [{ area: "checkout", evidence: "evt_a" }]',
+	'tested: [{ area: "checkout", evidence: "evt_a" }, { area: "refund", evidence: "evt_r2" }, { area: "support", evidence: "evt_s" }]',
+);
 function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}, server = MAIL_SERVER): { name: string; input: Record<string, unknown> }[] {
 	const dir = mkdtempSync(join(tmpdir(), "mail-inbound-"));
 	try {
@@ -161,6 +167,18 @@ test("L32: the GM's launch tests session records the checkout test's sale its la
 	const areas = (output.schema as unknown as { properties: { tested: { items: { enum: string[] } } } }).properties.tested.items.enum;
 	assert.ok(report.body.tested.every((a) => areas.includes(a)), "each reported area is one the schema allows");
 	assert.ok(report.body.summary.length > 0 && report.body.summary.length <= 2000);
+});
+
+test("L64: the GM's launch tests session names the newest candidate of each area its view lists, leaves out an area with none, and reports every area control answers on file", () => {
+	assert.notEqual(LAUNCH_SERVER_AREAS, LAUNCH_SERVER, "the server's view lists the refund and support candidates");
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.launch_tests")!.output;
+	const calls = mailSession("", "gm.launch_tests", { business: "biz_a", evidence: "evt_s" }, LAUNCH_SERVER_AREAS);
+	assert.deepEqual(calls.map((c) => c.name), ["query", "submit", "report"], "one report, the one for the number of areas on file");
+	assert.deepEqual(calls[1]!.input, { record: { kind: "launch.tests", checkout: "evt_a", refund: "evt_r2", support: "evt_s" } }, "fulfillment lists no candidate, so the record leaves it out");
+	const report = calls[2]!.input as { kind: string; body: { tested: string[]; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.tested, ["checkout", "refund", "support"]);
+	assert.ok(report.body.summary.startsWith("3 of 4 areas are on file") && report.body.summary.length <= 2000);
 });
 
 test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {

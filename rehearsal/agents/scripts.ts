@@ -43,17 +43,30 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	},
 	// The GM's approval of a release that waits on it (gm.release_approval): approved within the venture (spec 16).
 	"gm.release_approval": (r, s) => [{ tool: "decide", input: { request: taskInput(r.prompt).request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } }],
-	// The GM's launch tests (gm.launch_tests, L24), as its playbook says: it reads its venture's launch_tests view, records
-	// the checkout test's sale the view pairs the other areas with, and reports the area control answers on file by its
-	// name, as the output's schema takes it (control answers each with its event). The night acts out no refund,
-	// fulfillment or support at the pilot yet, so the record names the checkout alone.
+	// The GM's launch tests (gm.launch_tests, L24, L64), as its playbook says: it reads its venture's launch_tests view,
+	// records the checkout test's sale the view pairs the other areas with and the newest candidate of each other area
+	// the view lists (an area with none is left out of the record), and reports every area control answers on file by
+	// its name, as the output's schema takes it (control answers each with its event). The report is the one for the
+	// number of areas on file, since a script cannot map control's answer.
 	"gm.launch_tests": () => {
 		const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
 		const [view, record] = [0, 1];
+		const areas = ["refund", "fulfillment", "support"] as const;
+		const report = (n: number): Step => ({
+			tool: "report",
+			input: {
+				kind: "launch_tests.recorded",
+				body: {
+					tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),
+					summary: `${n} of 4 areas are on file, each by the event the launch_tests view listed for it. Each area not on file has no event on the log yet that its check accepts against the checkout test's sale.`,
+				},
+			},
+			when: { ...answer(record, "tested", "length"), includes: String(n) },
+		});
 		return [
 			{ tool: "query", input: { view: "launch_tests" } },
-			{ tool: "submit", input: { record: { kind: "launch.tests", checkout: answer(view, "sale") } } },
-			{ tool: "report", input: { kind: "launch_tests.recorded", body: { tested: [answer(record, "tested", 0, "area")], summary: "The checkout test's sale is on file. Refund, fulfillment and support have no event on the log for this venture yet." } } },
+			{ tool: "submit", input: { record: { kind: "launch.tests", checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)])) } } },
+			...[1, 2, 3, 4].map(report),
 		];
 	},
 	// The GM's answer to a customer's mail (mail.inbound, L34), as its playbook says: it reads its task for the business

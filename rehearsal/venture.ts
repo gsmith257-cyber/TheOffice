@@ -958,6 +958,64 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			return [...judged, ...approved];
 		});
 
+	// The pilot's refund and support launch tests (L64): the test customer who paid on day 1.75 writes to the venture's
+	// support mailbox for a refund. Graph notifies the executor's subscription on the mailbox, which control keeps for the
+	// venture's own m365-mail connector while it incubates, and control opens mail.inbound for the GM, whose session
+	// replies on the message's thread and requests the refund of the sale read_message lists (agents/scripts.ts). The
+	// owner accepts the answer, since mail.inbound's acceptance is a person's, which is the support area's evidence, and
+	// each request's routed approver decides it, so control's minute dispatch refunds the sale on the venture's own stripe
+	// connector, which is the refund area's evidence. All of it lands before reconcile.daily posts the sale, so the GM's
+	// gm.launch_tests session on that posting names every area the launch_tests view lists.
+	const REFUND_MAIL_DAY = SALE_DAY + 1 / 24;
+	const PILOT_ANSWER_DAY = SALE_DAY + 3 / 24;
+	const PILOT_REFUND_DAY = SALE_DAY + 4 / 24;
+	const pilotMail: { task?: string } = {};
+	step(REFUND_MAIL_DAY, "pilot: the test customer writes to the venture's support mailbox asking for a refund", async () => {
+		const b = need(pilot, "pilot venture");
+		const buyer = (await w.q("select address from customer_contact where business = $1 order by recorded_at, seq limit 1", [b]))[0]?.address;
+		if (!buyer) throw new Error(`no customer of ${b} is on file to write to its mailbox: ${after(SALE)}`);
+		const sent = String(await w.executor("mail", { to: PILOT_MAILBOX, from: String(buyer), subject: "Refund, please", body: "I bought the digest yesterday and it is not for me. Please refund my order." }));
+		if (sent.endsWith(" 0 notifications")) throw new Error(`Graph notified no subscription on the venture's mailbox (${sent}): control's mail.subscriptions keeps one on each mail connector the executor serves, the venture's approved m365-mail connector among them`);
+		return [`mail ${sent} at the fake Graph, in the venture's support mailbox`];
+	});
+	step(PILOT_ANSWER_DAY, "pilot: the owner accepts the GM's answer to the test customer's refund mail, and each request's routed approver decides it", async () => {
+		const b = need(pilot, "pilot venture");
+		const tasks = (await w.q(ANSWERED_SQL, [b])).map((t) => String(t.id));
+		if (!tasks.length) throw new Error(`no mail.inbound task of ${b} reported mail.handled for the owner to accept: the executor read nothing from the venture's mailbox, or the GM's answer never ran`);
+		const decided: string[] = [];
+		for (const task of tasks) {
+			const a = await night.acceptByPerson({ task, by: w.roles.owner!, accepted: true, reason: null });
+			if (!a.ok) throw new Error(`the owner's acceptance of ${task} was refused: ${JSON.stringify(a)}`);
+			decided.push(...(await decidePending(task, b, PILOT_ANSWER_DAY)));
+		}
+		pilotMail.task = tasks[0]!;
+		const judged = (await Promise.all(tasks.map((t) => log("task.judged", t, PILOT_ANSWER_DAY * DAY, "the owner's acceptance recorded nothing")))).flat();
+		const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, PILOT_ANSWER_DAY * DAY, "the approval recorded nothing")))).flat();
+		return [...judged, ...approved];
+	});
+	const PILOT_REFUND = "pilot: control's minute dispatch refunds the test sale on the venture's own stripe connector, so the refund and support areas have evidence before the sale posts";
+	step(PILOT_REFUND_DAY, PILOT_REFUND, async () => {
+		const b = need(pilot, "pilot venture");
+		const charge = need(deploy.sale ?? null, "the test-mode sale");
+		const task = need(pilotMail.task ?? null, "the owner's acceptance of the GM's answer");
+		const refund = await w.q(`${EVIDENCE.refund("$1", "$2")} and q.action ->> 'charge' = $3`, [w.entity, b, charge]);
+		if (!refund.length) throw new Error(`no executed refund of ${charge} for ${b}: the approved refund request was not dispatched`);
+		const support = await w.q(`${EVIDENCE.support("$1", "$2")} and t.id = $3`, [w.entity, b, task]);
+		if (!support.length) throw new Error(`no accepted task.judged of ${task} for ${b}`);
+		return [...refund.map((r) => `action.executed ${String(r.id)} refunds ${charge}`), ...support.map((r) => `task.judged ${String(r.id)} accepts ${task}`)];
+	});
+	// The GM's gm.launch_tests session on the posted sale names the refund and support areas with the checkout (L64). The
+	// fulfillment area waits on a decision: its evidence is a mail.send to the sale's customer, which no task type the
+	// night runs requests.
+	step(POSTED_DAY + P1_FOLLOW_UP_DAYS, "pilot: the GM's gm.launch_tests session records the refund and support areas", async () => {
+		const b = need(pilot, "pilot venture");
+		need(deploy.posted ?? null, "the sale's posting");
+		const out: string[] = [];
+		const tasks = (await w.q("select t.id from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1 order by t.id", [b])).map((t) => String(t.id));
+		for (const area of ["refund", "support"]) out.push(...(await log("launch.tested", `"area": "${area}"`, SALE_DAY * DAY, `the GM's gm.launch_tests sessions (${tasks.join(", ") || "none opened"}) recorded no ${area} test; the refund's row: ${after(PILOT_REFUND)}`)));
+		return out;
+	});
+
 	// Wind-down (lead decision L21): the venture's GM requests venture.wind_down from a task of its venture, the
 	// independent reviewer challenges it, the CEO decides, and the CEO's move to winding_down cites the approved request.
 	step(13, WIND_DOWN, async () => {

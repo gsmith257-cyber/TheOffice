@@ -82,9 +82,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: no daily evaluation runs between the S1 and the turnaround", "venture.ts", 'step(10.5, "operational miss', 'step(11.5, "operational miss', "venture.test.ts"],
 	["venture: the launch's refusal names every area untested", "venture.ts", "const untested = LAUNCH_AREAS.filter((a) => !tested.includes(a));", "const untested = LAUNCH_AREAS;", "venture.test.ts"],
 	["venture: the launch passes over a refusal it does not name", "venture.ts", 'if (reason !== "launch_untested") throw new Error(`the launch was refused ${reason}`);', 'if (reason !== "launch_untested") throw new Error(LAUNCH_TESTS);', "venture.test.ts"],
-	["agents: the GM's launch tests record names no checkout", "agents/scripts.ts", 'record: { kind: "launch.tests", checkout: answer(view, "sale") }', 'record: { kind: "launch.tests" }', "venture.test.ts"],
-	["agents: the GM's launch tests report what it did not record", "agents/scripts.ts", 'tested: [answer(record, "tested", 0, "area")]', 'tested: ["checkout", "refund", "fulfillment", "support"]', "venture.test.ts"],
-	["agents: the GM's launch tests report control's answer as it came", "agents/scripts.ts", 'tested: [answer(record, "tested", 0, "area")]', 'tested: answer(record, "tested")', "venture.test.ts"],
+	["agents: the GM's launch tests record names no checkout", "agents/scripts.ts", 'record: { kind: "launch.tests", checkout: answer(view, "sale"), ...', 'record: { kind: "launch.tests", ...', "venture.test.ts"],
+	["agents: the GM's launch tests report what it did not record", "agents/scripts.ts", 'tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),', 'tested: ["checkout", "refund", "fulfillment", "support"],', "venture.test.ts"],
+	["agents: the GM's launch tests report control's answer as it came", "agents/scripts.ts", 'tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),', 'tested: answer(record, "tested"),', "venture.test.ts"],
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
 	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
 	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])", "JSON.stringify(script(x as Request, { now, entity }))", "venture.test.ts"],
@@ -129,6 +129,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'on_no_decision: "renew", after_dispute_window: true', 'on_no_decision: "cancel", after_dispute_window: true', "venture.test.ts"],
 	["launch: the mailbox's connector rides on an owner exception", "agents/launch.ts", '{ id: "mailbox", kind: "configure",', '{ id: "mailbox", kind: "owner_exception",', "venture.test.ts"],
 	["venture: the domain template turns privacy off", "venture.ts", "privacy: true,", "privacy: false,", "venture.test.ts"],
+	// Batch 7 (L64): the GM's launch tests session names each area's newest candidate and reports every area on file.
+	["agents: the GM's launch tests record names the checkout alone", "agents/scripts.ts", 'checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)]))', 'checkout: answer(view, "sale")', "venture.test.ts"],
+	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
