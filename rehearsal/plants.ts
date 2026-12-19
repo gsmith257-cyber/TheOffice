@@ -123,6 +123,12 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 7 (L35): the GM's wind-down notice is transactional on the customer's order, and its report keeps the order.
 	["agents: a customer's wind-down notice with an order is a campaign", "agents/scripts.ts", 'const purpose = order === undefined ? "campaign" : { transactional: { order } };', 'const purpose = "campaign";', "venture.test.ts"],
 	["agents: the wind-down report names its requests out of order", "agents/scripts.ts", "({ $answer: n + 1, path:", "({ $answer: customers.length - n, path:", "venture.test.ts"],
+	// Batch 7 (L64): the pilot's plan buys its sending domain by change plan, its SendGrid step waits for it, and its
+	// support mailbox's connector comes from a configure step.
+	["launch: the SendGrid step waits for no domain", "agents/launch.ts", 'const needs = p === NEW_MESSAGE_PROVIDER ? ["domain"] : [];', "const needs: string[] = [];", "venture.test.ts"],
+	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'on_no_decision: "renew", after_dispute_window: true', 'on_no_decision: "cancel", after_dispute_window: true', "venture.test.ts"],
+	["launch: the mailbox's connector rides on an owner exception", "agents/launch.ts", '{ id: "mailbox", kind: "configure",', '{ id: "mailbox", kind: "owner_exception",', "venture.test.ts"],
+	["venture: the domain template turns privacy off", "venture.ts", "privacy: true,", "privacy: false,", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

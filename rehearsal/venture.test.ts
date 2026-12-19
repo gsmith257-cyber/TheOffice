@@ -9,8 +9,8 @@ import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
 import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
-import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
-import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
+import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, DOMAIN_TEMPLATE, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { LAUNCH_PLAN_ACT, launchPlan, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_SENDER } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -252,6 +252,27 @@ test("venture: the GM's launch plan answers to the pitch's stack budget, carries
 		for (const [p, s] of Object.entries(pitch.packets)) assert.deepEqual(plan.steps.find((x) => x.id === p), { ...s, id: p }, "control refuses pitch_packet_mismatch");
 		assert.deepEqual(LAUNCH_PLAN_ACT(plan), [{ tool: "submit", input: { record: { kind: "provisioning.plan", plan } } }]);
 	}
+});
+
+test("L64: the pilot's plan buys its sending domain by change plan on a pinned domain template, its SendGrid step waits for it, and its support mailbox's m365-mail connector comes from a configure step", () => {
+	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning };
+	const plan = launchPlan({ business: "biz_a", app: "pilot-web", pitch: { ...PILOT_PITCH, packets: {} } });
+	const step = (id: string) => plan.steps.find((s) => s.id === id) ?? assert.fail(`no ${id} step`);
+	const domain = step("domain");
+	assert.deepEqual([domain.kind, domain.creates?.kind, domain.monthly_cents, domain.min_term_months, domain.on_no_decision, domain.connector], ["change_plan", "domain", 109, 12, "renew", undefined]);
+	assert.deepEqual([step("mailbox").kind, step("mailbox").connector], ["configure", "m365-mail"]);
+	assert.deepEqual(step("sendgrid").needs, ["domain"], "the sender is named on the domain the domain step bought");
+	assert.equal(totals(plan, limits).committed_cents, 300 * 3 + 109 * 12);
+	// Spec 03 and STEP_CONNECTORS: an owner exception makes no connector, so the mailbox's connector cannot ride on one.
+	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
+	const exception = { ...example.steps.find((s) => s.id === "mailbox")!, connector: "m365-mail" };
+	assert.deepEqual(check({ ...plan, steps: plan.steps.map((s) => (s.id === "mailbox" ? exception : s)) }, limits).map((p) => [p.step, p.code]), [["mailbox", "connector_not_allowed"]]);
+	// The domain's infra template: one App Service domain, tagged for its business, privacy and auto-renew on, every value
+	// a string parameter the plan fills.
+	const r = DOMAIN_TEMPLATE.resources[0]!;
+	assert.deepEqual([r.type, r.tags["office-business"], r.properties.privacy, r.properties.autoRenew], ["Microsoft.DomainRegistration/domains", "[parameters('business')]", true, true]);
+	assert.ok(Object.values(DOMAIN_TEMPLATE.parameters).every((p) => p.type === "string"));
+	assert.ok(PILOT_SENDER.email.endsWith(`@${PILOT_DOMAIN}`) && PILOT_MAILBOX.endsWith(`@${PILOT_DOMAIN}`));
 });
 
 test("venture: a step that cannot act without an earlier one fails quoting that step's failure, so its row names the same owner question", async () => {

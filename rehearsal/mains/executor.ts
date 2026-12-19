@@ -10,7 +10,7 @@
 // dashboard, would: pay, dispute, mail, and a customer record at Stripe. For the pilot it also builds the venture's
 // stack as an applied launch plan would leave it, pushes a commit and runs its CI on the venture's runner, and reads an
 // app's live revision.
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
@@ -106,7 +106,24 @@ const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
 // apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).
-azure.onDeployed = (body) => void apps.deploy(body);
+// Azure's registrar (L64): a deployment's Microsoft.DomainRegistration/domains resource registers its domain, with the
+// tags, auto-renew and privacy the template gives, as an App Service domain purchase does.
+const domains = new Map<string, { tags: Record<string, string>; autoRenew: boolean; privacy: boolean }>();
+const register = (body: unknown): void => {
+	type Domain = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { autoRenew?: unknown; privacy?: unknown } };
+	const p = (body as { properties?: { template?: { resources?: Domain[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+	const value = (x: unknown): string => {
+		const m = typeof x === "string" ? /^\[parameters\('([^']+)'\)\]$/.exec(x) : null;
+		return String(m ? p.parameters?.[m[1]!]?.value : x);
+	};
+	for (const r of p.template?.resources ?? [])
+		if (r.type === "Microsoft.DomainRegistration/domains" && !domains.has(value(r.name)))
+			domains.set(value(r.name), { tags: Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)])), autoRenew: r.properties?.autoRenew === true, privacy: r.properties?.privacy === true });
+};
+azure.onDeployed = (body) => {
+	register(body);
+	void apps.deploy(body);
+};
 // GitLab keeps its data when the executor restarts, as at the day-10 restore drill (L40): this main saves the fake in
 // the night's work folder, beside the vault, when it stops, and the next start loads it.
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
@@ -267,6 +284,31 @@ try {
 		appResource: async (a) => {
 			const [subscription, group] = String(e.VENTURE_APPS).split("/");
 			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.App/containerApps/${String(a.app)}`;
+		},
+		// The Resource Manager id of a venture's App Service domain in VENTURE_APPS's group, which a domain step creates, and
+		// the registrar's record of the domain once its deployment succeeded, or null.
+		domainResource: async (a) => {
+			const [subscription, group] = String(e.VENTURE_APPS).split("/");
+			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.DomainRegistration/domains/${String(a.domain)}`;
+		},
+		domain: async (a) => {
+			const d = domains.get(String(a.domain));
+			return d ? { domain: String(a.domain), ...d } : null;
+		},
+		// The operator's setup of a venture's m365-mail connector once its launch plan's mailbox step wrote it (m365
+		// bootstrap step 1): the owner's tenant registers the venture's own Entra app, scoped to its shared mailbox, and the
+		// operator writes the app's id, a client secret and the mailbox into the vault under the connector's scope. The
+		// executor reads them at its next load of the connector's app. Answers the connector, never a secret.
+		mailboxApp: async (a) => {
+			const connector = String(a.connector);
+			const mailbox = String(a.mailbox).toLowerCase();
+			const entries = JSON.parse(readFileSync(env.VAULT, "utf8")) as FileEntry[];
+			if (entries.some((x) => x.connector === connector && x.ref === "m365-mail/client-id")) return connector;
+			const [clientId, secret] = [randomUUID(), randomBytes(24).toString("base64url")];
+			registerApp(clientId, secret, mailbox);
+			const entry = (ref: string, value: string): FileEntry => ({ connector, ref, environment: env.OFFICE_ENV, secret: value });
+			writeFileSync(env.VAULT, JSON.stringify([...entries, entry("m365-mail/client-id", clientId), entry("m365-mail/client-secret", secret), entry("m365-mail/mailbox", mailbox)]), { mode: 0o600 });
+			return connector;
 		},
 		// The venture's app at the fake Container Apps, as the applied app step's deployment left it: the revision it serves
 		// and its tags (A10), or null before it exists. The runner's token is the keeper's, from the executed

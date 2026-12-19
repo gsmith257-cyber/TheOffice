@@ -40,7 +40,7 @@ import { library } from "../packages/control/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import type { VendorKey } from "../packages/core/treasury/keys.ts";
-import { PILOT_APP, PILOT_PITCH } from "./agents/launch.ts";
+import { PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } from "./agents/launch.ts";
 import { PILOT_IMAGES } from "./agents/scripts.ts";
 import { DAY, HOUR, type Query, toSecond } from "./night.ts";
 import type { StepDef } from "./run.ts";
@@ -110,6 +110,45 @@ export const APP_TEMPLATE = {
 		},
 	],
 } as const;
+
+// The library's `infra` item for a venture's sending domain (L48, L64): an App Service domain, which Azure registers at
+// its registrar and bills yearly to the subscription, tagged with its business, with privacy on and auto-renew on, as
+// spec 18's domain section says. The registrant and the other three contacts are the company at its virtual mailbox
+// (O-11), and the consent names the registrar's legal agreement keys and when and from where they were accepted. The
+// resource's properties are Microsoft.DomainRegistration/domains 2024-11-01's ARM template reference (Microsoft Learn,
+// read 19 December 2026), each value a parameter of the plan.
+const CONTACT = {
+	email: "[parameters('contactEmail')]",
+	nameFirst: "Agentic First",
+	nameLast: "LLC",
+	organization: "Agentic First LLC",
+	phone: "[parameters('contactPhone')]",
+	addressMailing: { address1: "[parameters('address1')]", city: "[parameters('city')]", state: "[parameters('state')]", postalCode: "[parameters('postalCode')]", country: "US" },
+};
+export const DOMAIN_TEMPLATE = {
+	$schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	contentVersion: "1.0.0.0",
+	parameters: Object.fromEntries(["domainName", "business", "contactEmail", "contactPhone", "address1", "city", "state", "postalCode", "agreementKeys", "agreedAt", "agreedBy"].map((p) => [p, { type: "string" }])),
+	resources: [
+		{
+			type: "Microsoft.DomainRegistration/domains",
+			apiVersion: "2024-11-01",
+			name: "[parameters('domainName')]",
+			location: "global",
+			tags: { "office-business": "[parameters('business')]" },
+			properties: {
+				autoRenew: true,
+				privacy: true,
+				dnsType: "AzureDns",
+				consent: { agreementKeys: "[split(parameters('agreementKeys'), ',')]", agreedAt: "[parameters('agreedAt')]", agreedBy: "[parameters('agreedBy')]" },
+				contactAdmin: CONTACT,
+				contactBilling: CONTACT,
+				contactRegistrant: CONTACT,
+				contactTech: CONTACT,
+			},
+		},
+	],
+};
 
 // The day 2.5 claim's review_by: the day after its proposal, the earliest G-46 allows. brain.reverify, weekly on Sunday
 // at 04:00 in the night's zone, runs G-45's expire first, so its first run after that day ends expires the claim. A night
@@ -535,6 +574,105 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const missing = !r ? [`no app ${P.app} at the fake Container Apps`] : [...(r.tags["office-business"] === b ? [] : [`${P.app} is tagged ${JSON.stringify(r.tags)}, not for ${b}`]), ...(r.live === `${P.app}--base` ? [] : [`${P.app} serves ${r.live}, not ${P.app}--base`])];
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...applied, ...done, ...approved, `app ${r!.app} serving ${r!.live}, tagged office-business ${b}`];
+	});
+	// The sending domain and the support mailbox (L61 D, L64). The domain step takes the app step's path: the Platform
+	// lead's `infra` item for an App Service domain, approved by the Controller; the GM's change plan on it, on the
+	// project's day once the day's bank export is in; two board seats, the routed spend approver, treasury's reservation
+	// and the GM's grant; then control's minute tick applies it through the executor's /infra/apply, whose deployment
+	// registers the domain at the fake Azure, and the connectors pass makes the step done. The mailbox's configure step
+	// writes the venture's m365-mail connector, and the operator registers the venture's app and writes its id, secret
+	// and mailbox into the vault (m365 bootstrap step 1), which mains/executor.ts acts out at the fake tenant. The GM then
+	// reports the SendGrid step with its sender on the new domain, which control writes as the venture's mail identity.
+	const site: { template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; mailbox?: string } = {};
+	const DOMAIN_ACCEPTED_AT = "2026-12-19T00:00:00Z";
+	step(1.5, "pilot: the Platform lead submits the venture domain's infra template to the company library, and the Controller approves it", async () => {
+		const at = w.now();
+		const sha256 = templateSha(DOMAIN_TEMPLATE);
+		const lead = w.roles.platform_lead!;
+		const item = await one(
+			shelf.submit({ role: lead, kind: "infra", slug: "venture-domain-app-service", business: null, version: "1.0.0", title: "A venture's sending domain, an App Service domain", description: "One venture's domain at Azure's registrar, billed yearly to the subscription, with privacy and auto-renew on, registered to the company at its virtual mailbox and tagged with its business.", owner_role: lead, license: "company-owned", files: [{ path: "template.json", sha256 }], variables: Object.keys(DOMAIN_TEMPLATE.parameters), provenance: { task: null, from: [] }, template: DOMAIN_TEMPLATE, at }),
+			"the Platform lead's domain item",
+		);
+		await one(shelf.approve({ role: w.roles.controller!, item: item.item, version: item.version, at }), "the Controller's approval of the domain item");
+		site.template = { item: item.item, version: item.version, sha256 };
+		return [...(await log("library.submitted", item.item, 1.5 * DAY, "the library recorded no submission")), ...(await log("library.approved", item.item, 1.5 * DAY, "the library recorded no approval"))];
+	});
+	step(PROJECT_DAY, "pilot: the GM starts the domain step with a change plan on the approved domain template, two board seats approve it, its spend is approved and reserved, and the GM delegates it", async () => {
+		const b = need(pilot, "pilot venture");
+		const g = need(gm, "GM");
+		const at = w.now();
+		const s = (await w.q("select s.plan, s.owner_role, (select x from jsonb_array_elements(p.body -> 'steps') x where x ->> 'id' = s.step) as def from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'domain' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no domain step in a launch plan of ${b}`);
+		const def = s.def as { monthly_cents: number; setup_cents: number; min_term_months: number };
+		const template = need(site.template ?? null, "the domain's infra template");
+		const expires_at = new Date(Date.parse(at) + 7 * DAY).toISOString() as Instant;
+		const variables = { domainName: PILOT_DOMAIN, business: b, contactEmail: "domains@agenticfirst.example", contactPhone: "+1.8015550100", address1: "100 Virtual Mailbox Way", city: "Salt Lake City", state: "UT", postalCode: "84101", agreementKeys: "DNRA", agreedAt: DOMAIN_ACCEPTED_AT, agreedBy: "203.0.113.10" };
+		const body = parsePlan({
+			entity: w.entity,
+			business: b,
+			provider: "azure",
+			region: "global",
+			resources: [{ id: String(await w.executor("domainResource", { domain: PILOT_DOMAIN })), change: "create", size: "domain", template: { ...template, variables } }],
+			cost: { terms: { period: "month", unit_cents: def.monthly_cents, min_term_months: def.min_term_months, fees_cents: def.setup_cents, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the launch plan's domain step (spec 18's example plan, a fixture price)", priced_on: "2026-11-29" },
+			lifetime: { removal_condition: "the venture winds down and its dispute window ends" },
+			data: ["business_internal"],
+			network: { public_endpoint: false, egress: [] },
+			rollback: "turn off auto-renew; the registration lapses at its term's end",
+			test: "the registrar lists the domain, tagged for its business",
+			incident: null,
+			expires_at,
+		});
+		if (!body.ok) throw new Error(`the domain step's change plan does not parse: ${body.errors.join("; ")}`);
+		const tranche = (await w.q("select id from ceiling where business = $1 and kind = 'tranche'", [b])).map((r) => String(r.id) as CeilingId);
+		const started = await one(plans.startChange({ plan: s.plan as ProvisioningPlanId, step: "domain", by: s.owner_role as RoleId, body: body.value, task: need(deploy.plan ?? null, "gm.launch_plan task"), category: "pilot", ceilings: tranche, at }), "the GM's domain step");
+		const change = started.change_plan;
+		site.change = change;
+		for (const seat of ["controller", "independent_reviewer"]) await one(changes.vote({ plan: change, by: w.roles[seat]!, ballot: { vote: "approve" }, at }), `the ${seat}'s vote`);
+		const title = started.approvers[0];
+		const approver = title === "gm" ? g : w.roles[title ?? ""];
+		if (!approver) throw new Error(`the domain step's spend routes to ${started.approvers.join(", ") || "nobody"}, and the night holds no such role`);
+		await delegated(approver, "spend", `the ${title}'s spend delegation`);
+		await one(changes.decideSpend({ plan: change, approver, outcome: { outcome: "approved", expires_at }, at }), `the ${title}'s spend approval`);
+		const reserved = await changes.reserve({ plan: change, at });
+		if (!reserved.ok) throw new Error(`treasury's reservation of the domain step was refused: ${reserved.reason}${"treasury" in reserved ? ` (${String(reserved.treasury)})` : ""}`);
+		const developer = String((await w.q("select role from worker where business = $1 and skill = 'developer'", [b]))[0]?.role ?? "") as RoleId;
+		await one(changes.delegate({ plan: change, by: g, worker: need(developer || null, "the venture's developer"), expires_at: new Date(Date.parse(at) + DAY).toISOString() as Instant, at }), "the GM's grant of the domain step");
+		return [`spend approved by the ${title}`, ...(await log("change.approved", change, PROJECT_DAY * DAY, "the board approved no domain step")), ...(await log("change.delegated", change, PROJECT_DAY * DAY, "the GM delegated no domain step"))];
+	});
+	step(APP_DAY, "pilot: control's minute tick applies the domain step through the executor's /infra/apply, the fake Azure registers the domain from its deployment, and the connectors pass makes the step done", async () => {
+		const b = need(pilot, "pilot venture");
+		const change = need(site.change ?? null, "the domain step's change plan");
+		const applied = await log("change.applied", change, PROJECT_DAY * DAY, "control's tick applied no domain step");
+		const plan = String((await w.q("select plan from provisioning_step where change_plan = $1", [change]))[0]?.plan ?? "");
+		const done = await log("provisioning.step_done", [`"plan": "${plan}"`, '"step": "domain"'], PROJECT_DAY * DAY, "the connectors pass made the domain step done");
+		const d = (await w.executor("domain", { domain: PILOT_DOMAIN })) as { domain: string; tags: Record<string, string>; autoRenew: boolean; privacy: boolean } | null;
+		const missing = !d ? [`no domain ${PILOT_DOMAIN} at the fake registrar`] : [...(d.tags["office-business"] === b ? [] : [`${PILOT_DOMAIN} is tagged ${JSON.stringify(d.tags)}, not for ${b}`]), ...(d.autoRenew && d.privacy ? [] : [`${PILOT_DOMAIN} has auto-renew ${d.autoRenew} and privacy ${d.privacy}`])];
+		if (missing.length) throw new Error(missing.join("; "));
+		return [...applied, ...done, `domain ${d!.domain} registered, tagged office-business ${b}, auto-renew and privacy on`];
+	});
+	step(APP_DAY, "pilot: the GM reports the launch plan's mailbox step, which writes the venture's m365-mail connector approved, and the operator puts the venture's app and mailbox in the vault", async () => {
+		const b = need(pilot, "pilot venture");
+		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'mailbox' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no mailbox step in a launch plan of ${b}`);
+		await one(plans.configured({ plan: s.plan as ProvisioningPlanId, step: "mailbox", by: s.owner_role as RoleId, at: w.now() }), "the GM's report of the mailbox step");
+		const done = await log("provisioning.step_done", [`"plan": "${String(s.plan)}"`, '"step": "mailbox"'], APP_DAY * DAY, "the GM's report made no mailbox step done");
+		const approved = await log("connector.transitioned", ['"provider": "m365-mail"', `"evidence": "${done[0]!.split(" ").pop()!}"`], APP_DAY * DAY, "the mailbox step's completion wrote no m365-mail connector");
+		const connector = String((await w.q("select id from connector where business = $1 and provider = 'm365-mail' and state = 'approved'", [b]))[0]?.id ?? "");
+		if (!connector) throw new Error(`no approved m365-mail connector of ${b}`);
+		site.mailbox = PILOT_MAILBOX;
+		await w.executor("mailboxApp", { connector, mailbox: PILOT_MAILBOX });
+		return [...done, ...approved, `the operator's app id, secret and mailbox ${PILOT_MAILBOX} for ${connector} in the vault`];
+	});
+	step(APP_DAY, "pilot: the GM reports the launch plan's SendGrid step with its sender on the new domain, which control writes as the venture's mail identity and which writes its sendgrid connector approved", async () => {
+		const b = need(pilot, "pilot venture");
+		const s = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'sendgrid' order by s.plan limit 1", [b]))[0];
+		if (!s) throw new Error(`no SendGrid step in a launch plan of ${b}`);
+		await one(plans.configured({ plan: s.plan as ProvisioningPlanId, step: "sendgrid", by: s.owner_role as RoleId, at: w.now(), sender: { ...PILOT_SENDER } }), "the GM's report of the SendGrid step");
+		const done = await log("provisioning.step_done", [`"plan": "${String(s.plan)}"`, '"step": "sendgrid"'], APP_DAY * DAY, "the GM's report made no SendGrid step done");
+		const approved = await log("connector.transitioned", ['"provider": "sendgrid"', `"evidence": "${done[0]!.split(" ").pop()!}"`], APP_DAY * DAY, "the SendGrid step's completion wrote no sendgrid connector");
+		const sender = (await w.q("select sender_email from mail_identity where business = $1 order by set_at desc, id desc limit 1", [b]))[0]?.sender_email;
+		if (sender !== PILOT_SENDER.email) throw new Error(`the venture's mail identity is ${String(sender ?? "none")}, not ${PILOT_SENDER.email}`);
+		return [...done, ...approved, `mail_identity ${String(sender)}`];
 	});
 	step(CHANGE_DAY, "pilot: a developer's change and its green CI on the venture's runner", async () => {
 		deploy.since = w.now();

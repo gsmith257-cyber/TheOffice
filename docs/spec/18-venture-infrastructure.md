@@ -75,6 +75,8 @@ The example plan commits $110.58 at the horizon. Two owner exceptions take 25 mi
 
 Each item starts on the free or lowest tier that does the job. An upgrade is a purchase whose reason names the limit the venture hit.
 
+A venture's launch plan buys its sending domain with a `domain` change plan step on the company library's domain template. The step has a twelve-month minimum term, renews when nobody decides, and is torn down only after the dispute window. The email-sending step `needs` the domain step, and it names its sender on that domain: `control` completes a SendGrid step only for a sender on a domain of the venture's applied change plans, and it writes the venture's `mail_identity` in the step's transaction. The support mailbox's `m365-mail` connector comes from a `configure` step, because the [connector lifecycle](03-domain-model.md#connector-lifecycle) writes a connector only on a `change_plan` or `configure` step's completion, and the plan check refuses an owner exception that names one (`connector_not_allowed`). The operator makes the shared mailbox and its own Entra app and writes the connector's three vault entries, as [step 1 of the M365 bootstrap](../runbooks/m365-bootstrap.md#1-per-business-mailbox-app-and-scope) says. The executor serves the connector once all three are present, while the venture incubates as well as once it is live (lead decision L64).
+
 ### Runners
 
 CI runs on GitLab Runner, registered to the internal GitLab. Runners run code from a repository on company hosting, so they are held tightly:
