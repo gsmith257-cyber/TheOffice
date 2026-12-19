@@ -36,6 +36,7 @@ const SUITES = {
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
+	contactdb: ["packages/connectors/sendgrid/contact.db.test.ts"],
 };
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
@@ -210,6 +211,7 @@ const all: Mutation[] = [
 	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	m("A1: a signup path that does not decode throws", "packages/connectors/sendgrid/contact.ts", "const business = decoded(new URL(", "const business = decodeURIComponent(new URL(", "contactdb", "A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing"),
 	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
 	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
 	m("B2: a reply takes the footer's Promise for the footer", "packages/connectors/m365-mail/mail.ts", "const parts = await cfg.footer(a.business);", "const parts = cfg.footer(a.business);", "maildb", MAIL_FOOTER),

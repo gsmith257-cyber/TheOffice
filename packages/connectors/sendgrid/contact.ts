@@ -83,17 +83,27 @@ async function record(db: pg.ClientBase, c: { business: BusinessId; customer: st
 
 const SIGNED_UP = "Thanks. You're signed up.";
 
+// A path segment that does not decode names no business, so it answers as an unknown one, never as a server error.
+const decoded = (segment: string): string => {
+	try {
+		return decodeURIComponent(segment);
+	} catch {
+		return "";
+	}
+};
+
 // A customer's first contact, from a venture's signup form (spec 07's customer_contact row, A1): the executor's public
 // host forwards `POST /signup/<business>` with the form's body, `email=<address>`, to control, which answers here as
 // office_control. An address already on file for the business, in any customer's contacts, records nothing more. A new
 // one mints a customer id, records the address as that customer's confirmed first contact, and appends contact.recorded
 // naming the customer and never the address (G-25), all in one transaction under the chain heads, so two posts of one
 // address mint one customer. Both answers read the same, so the form never tells whether an address is on file. A
-// malformed address answers 400, an unknown business 404 and any other method 405, each writing nothing.
+// malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each
+// writing nothing.
 export async function signupEndpoint(pool: pg.Pool, req: { method: string; url: string; body: string }, at: Instant): Promise<{ status: number; contentType: string; body: string }> {
 	const text = (status: number, body: string) => ({ status, contentType: "text/plain; charset=utf-8", body });
 	if (req.method !== "POST") return text(405, "method not allowed");
-	const business = decodeURIComponent(new URL(req.url, "https://signup.invalid").pathname.split("/").at(-1) ?? "");
+	const business = decoded(new URL(req.url, "https://signup.invalid").pathname.split("/").at(-1) ?? "");
 	const address = new URLSearchParams(req.body).get("email")?.trim() ?? "";
 	if (!ADDRESS.test(address)) return text(400, "that is not one email address");
 	const known = await tx(pool, async (db) => {
