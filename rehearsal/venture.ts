@@ -800,10 +800,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		// The same transaction asks the operator for the two secrets by name (L61 C).
 		const asked = await log("owner.exception_opened", [`"connector": "${connector}"`, '"secrets": ["stripe-restricted-key", "stripe-webhook-secret"]'], SALE_DAY * DAY, "the Stripe step opened no owner exception for the connector's vault secrets");
 		deploy.stripe = String(await w.executor("stripeAccount", { connector }));
-		const exception = String((await w.q("select payload ->> 'owner_exception' as id from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'connector' = $2", [w.entity, connector]))[0]?.id ?? "");
-		await one(w.auth.clearException({ exception: exception as OwnerExceptionId, owner: w.roles.owner!, minutes: VAULT_STEP_MINUTES, at: w.now() }), "the operator's clear of the vault exception");
-		const open = (await w.q("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [exception]))[0]?.n;
-		if (open !== 0) throw new Error(`the vault exception ${exception} of ${connector} is still open after the operator cleared it`);
+		const exception = await clearVault({ q: w.q, auth: w.auth, entity: w.entity, owner: w.roles.owner!, connector, minutes: VAULT_STEP_MINUTES, at: w.now() });
 		const cleared = await log("owner.exception_cleared", [`"owner_exception": "${exception}"`, `"minutes": ${VAULT_STEP_MINUTES}`], SALE_DAY * DAY, "the operator's clear recorded no owner.exception_cleared");
 		return [...done, ...approved, ...asked, `the operator's restricted key and webhook secret for ${connector} in the vault`, ...cleared];
 	});
