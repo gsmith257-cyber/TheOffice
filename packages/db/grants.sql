@@ -510,6 +510,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
 	('reservation.settled', 'office_control', true, false),
+	('result.viewed', 'office_control', false, false),
 	('simulation.finished', 'office_runner', false, false),
 	('simulation.reported', 'office_control', false, false),
 	('simulation.submitted', 'office_control', false, false),

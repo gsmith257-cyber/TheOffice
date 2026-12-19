@@ -9,13 +9,13 @@ import type { AgentRunId, BusinessId, TaskId } from "../core/ids.ts";
 import type { Registry } from "../core/tasks/registry.ts";
 import type { Schema } from "../core/tasks/schema.ts";
 import type { Instant } from "../core/treasury/keys.ts";
-import { TASK_ENTITY } from "../control/briefings/load.ts";
+import { type Leaf, leavesOf, VIEWABLE, type Viewed, waiting } from "../control/tasks/waiting.ts";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { type Html, h, when } from "./page.ts";
 
-// The classes spec 04's data-flow table lets the owner read: public data, a business's internal data, whose supervisors
-// the owner heads, and the owner's own. Customer personal data and payment references name no owner there, and a field
-// with no declared class fails closed.
+// The classes spec 04's data-flow table lets the owner read on the page: public data, a business's internal data, whose
+// supervisors the owner heads, and the owner's own. Customer personal data and payment references reach the owner only
+// through control's recorded read (VIEWABLE, Show), and a field with no declared class fails closed.
 export const SHOWN: ReadonlySet<DataClass> = new Set(["public", "business_internal", "owner_private"]);
 
 // The console's port to the results: the registry control loaded, and control's acceptByPerson, which records the
@@ -74,40 +74,14 @@ export const NEXT: Readonly<Record<string, (result: Record<string, unknown>) => 
 };
 const NOTHING = "Accepting opens nothing else.";
 
-// Each leaf of the result against its schema, in the schema's order, then any key the schema does not name.
-export function fieldsOf(schema: Schema | null, value: unknown, path = ""): Field[] {
-	const at = (k: string | number) => (typeof k === "number" ? `${path} ${k + 1}` : path ? `${path}.${k}` : k);
-	// A part no schema covers is walked too, so each of its leaves is named and withheld.
-	if ((schema === null || schema.type === "object") && value && typeof value === "object" && !Array.isArray(value)) {
-		const o = value as Record<string, unknown>;
-		const props: Readonly<Record<string, Schema>> = schema?.properties ?? {};
-		const keys = [...Object.keys(props).filter((k) => k in o), ...Object.keys(o).filter((k) => !(k in props))];
-		return keys.flatMap((k) => fieldsOf(props[k] ?? null, o[k], at(k)));
-	}
-	if ((schema === null || schema.type === "array") && Array.isArray(value)) return value.flatMap((v, i) => fieldsOf(schema?.items ?? null, v, at(i)));
-	const dataClass = schema && "dataClass" in schema ? schema.dataClass : null;
-	const leaf = value !== null && typeof value === "object" ? JSON.stringify(value) : String(value);
-	return [{ path: path || "result", dataClass, value: dataClass && SHOWN.has(dataClass) ? leaf : null }];
+// Each leaf of the result against its schema, with its text only when its class is shown.
+export function fieldsOf(schema: Schema | null, value: unknown): Field[] {
+	return leavesOf(schema, value).map((f) => ({ path: f.path, dataClass: f.dataClass, value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null }));
 }
 
+// The results that wait on the owner, by control's one definition of waiting, which its recorded read checks too.
 export async function waitingResults(pool: pg.Pool, entity: string, registry: Registry): Promise<Waiting[]> {
-	const types = [...registry.types.values()];
-	const owners = types.filter((t) => t.acceptance.kind === "person" && t.acceptance.role === "owner").map((t) => t.name);
-	const r = await pool.query(
-		`select n.task, n.run, n.business, b2.name as business_name, n.type, p.body, p.recorded_at from (
-			select distinct on (t.id) t.id as task, t.business, tt.name as type, tt.result_kind, a.id as run, a.finished_at
-			from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business join agent_run a on a.task = t.id
-			where ${TASK_ENTITY} = $1 and t.state in ('open', 'claimed', 'waiting')
-			and (tt.name = any($2::text[]) or (tt.name <> all($3::text[]) and not exists (select from adhoc_work w where w.task = t.id)))
-			order by t.id, a.started_at desc, a.id desc
-		) n
-		left join business b2 on b2.id = n.business
-		cross join lateral (select body, recorded_at from task_report x where x.run = n.run and x.kind <> 'library.search' and x.kind = coalesce(n.result_kind, x.kind) order by recorded_at desc, x.n desc limit 1) p
-		where n.finished_at is not null and not exists (select from task_acceptance x where x.task = n.task and x.recorded_at >= p.recorded_at)
-		order by p.recorded_at, n.task collate "C"`,
-		[entity, owners, types.map((t) => t.name)],
-	);
-	return r.rows.map((x) => {
+	return (await waiting(pool, entity, registry)).map((x) => {
 		const t = registry.types.get(x.type);
 		return {
 			task: x.task,
@@ -117,7 +91,7 @@ export async function waitingResults(pool: pg.Pool, entity: string, registry: Re
 			taskType: x.type,
 			recordedAt: new Date(x.recorded_at).toISOString() as Instant,
 			fields: fieldsOf(t?.output.schema ?? null, x.body),
-			next: (NEXT[x.type] ?? (() => NOTHING))(x.body ?? {}),
+			next: (NEXT[x.type] ?? (() => NOTHING))((x.body ?? {}) as Record<string, unknown>),
 		};
 	});
 }
@@ -147,7 +121,7 @@ function result(w: Waiting, csrf: string): Html {
 	const withheld = w.fields.filter((f) => f.value === null);
 	return h`<li class="result" data-task="${w.task}"><div class="head"><span class="kind">${w.taskType}</span><span class="sub">${w.businessName ?? "Entity-wide"} · recorded ${when(w.recordedAt)}</span></div>
 ${shown.length ? h`<dl class="item">${shown.map((f) => h`<div><dt>${label(f.path)}</dt><dd>${f.value}</dd></div>`)}</dl>` : ""}
-${withheld.length ? h`<p class="withheld">Withheld: ${withheld.map((f, i) => h`${i ? "; " : ""}${label(f.path)}, ${f.dataClass ? CLASS[f.dataClass] : "no declared data class"}`)}. The spec does not yet let the console show this class to the owner.</p>` : ""}
+${withheld.length ? h`<p class="withheld">Withheld: ${withheld.map((f, i) => h`${i ? "; " : ""}${label(f.path)}, ${f.dataClass ? CLASS[f.dataClass] : "no declared data class"}`)}. ${viewable(w) ? "Show reads the customer personal and payment fields through control, which records the read with your session." : "The console does not show this class."}</p>` : ""}${viewable(w) ? showForm(w, csrf) : ""}
 <p class="next">${w.next}</p>${decide(w, csrf)}</li>`;
 }
 
@@ -155,4 +129,22 @@ export function resultsPage(rows: readonly Waiting[] | null, csrf: string): Html
 	if (!rows) return h`<p class="empty">This console is not wired to the task-type registry, so it cannot list the results you accept.</p>`;
 	return h`<p class="meta intro">Results only you accept: a task type whose file names the owner, and work of a type outside the registry. Oldest first. Each shows its fields, those of a class the console may show you, and what accepting runs.</p>
 ${rows.length ? h`<ol class="results">${rows.map((w) => result(w, csrf))}</ol>` : h`<p class="empty">Nothing waits on your acceptance. A result lands here when the run of a task you accept finishes with it.</p>`}`;
+}
+
+// The owner's read of a row's withheld fields: control's showResult, with the owner's role and this session.
+export type WithheldPort = { read(by: OwnerSession, task: string, run: string): Promise<Viewed> };
+
+// A row offers Show while it withholds a field of a class that control's recorded read returns.
+const viewable = (w: Waiting) => w.fields.some((f) => f.value === null && f.dataClass !== null && VIEWABLE.has(f.dataClass));
+
+// Show names the row's task and run, so control reads exactly the result the row shows.
+function showForm(w: Waiting, csrf: string): Html {
+	return h`<form method="post" action="/results/show" class="show"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="task" value="${w.task}"><input type="hidden" name="run" value="${w.run}"><button aria-label="${`Show the withheld fields of ${w.taskType} for ${w.businessName ?? "the entity"}`}">Show</button></form>`;
+}
+
+// The rows, with the fields control returned for one of them filled in. Only Show's own response renders them, so a
+// value never reaches a URL, the session or a later page.
+export function withShown(rows: readonly Waiting[], task: string, run: string, fields: readonly Leaf[]): Waiting[] {
+	const text = new Map(fields.map((f) => [f.path, f.text]));
+	return rows.map((w) => (w.task === task && w.run === run ? { ...w, fields: w.fields.map((f) => (f.value === null && text.has(f.path) ? { ...f, value: text.get(f.path) ?? null } : f)) } : w));
 }

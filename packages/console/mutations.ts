@@ -1,5 +1,6 @@
-// Plant one Results-page defect at a time in a copy of the repository, and check that results.db.test.ts fails on
-// each: the read's filter, the console's command, and the owner's session on task.judged. `--check` only checks that
+// Plant one Results-page defect at a time in a copy of the repository, and check that results.db.test.ts or
+// show.db.test.ts fails on each: the read's filter, the console's command, the owner's session on task.judged, and
+// Show's recorded read (its waiting check, entity scope, owner check and record) and the page that renders it. `--check` only checks that
 // each target text appears once. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
@@ -12,8 +13,10 @@ import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } fro
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
-const TESTS = ["packages/console/results.db.test.ts"];
-const READ = "packages/console/results.ts";
+const TESTS = ["packages/console/results.db.test.ts", "packages/console/show.db.test.ts"];
+const PAGE = "packages/console/results.ts";
+// The read's filter is control's one definition of a waiting result, which the Results page and Show share.
+const READ = "packages/control/tasks/waiting.ts";
 const SERVER = "packages/console/server.ts";
 const TASKS = "packages/control/tasks/tasks.ts";
 type Mutation = { name: string; file: string; from: string; to: string };
@@ -30,6 +33,18 @@ const MUTATIONS: Mutation[] = [
 	{ name: "command: server.ts passes no run, so control judges the newest result", file: SERVER, from: "accept({ task: row.task, run: row.run, by: cfg.owner", to: "accept({ task: row.task, by: cfg.owner" },
 	{ name: "command: the owner's session is not passed to control", file: SERVER, from: "by: cfg.owner, accepted, reason, session: by });", to: "by: cfg.owner, accepted, reason });" },
 	{ name: "control: acceptByPerson drops the session from task.judged", file: TASKS, from: ", ...(x.session ? { session: x.session } : {}) });", to: " });" },
+	// Show (L70 b'): control's recorded read of a waiting result's withheld fields, and the page that renders them.
+	{ name: "show: a result that no longer waits is read", file: READ, from: "const row = owner ? (await waiting(c, entity, registry, x))[0] : undefined;", to: 'const row = owner ? ((await waiting(c, entity, registry, x))[0] ?? (await c.query("select t.id as task, a.id as run, t.business, tt.name as type, p.body from task t join task_type tt on tt.id = t.task_type join agent_run a on a.task = t.id join task_report p on p.run = a.id where t.id = $1 and a.id = $2", [x.task, x.run])).rows[0]) : undefined;' },
+	{ name: "show: a run a newer one replaced is read", file: READ, from: "and ($5::text is null or n.run = $5)", to: "and ($5::text is null or n.run = $5 or true)" },
+	{ name: "show: another entity's task is read", file: READ, from: "const row = owner ? (await waiting(c, entity, registry, x))[0] : undefined;", to: 'const row = owner ? ((await waiting(c, entity, registry, x))[0] ?? (await waiting(c, (await c.query("select coalesce(b.entity, $2) as entity from task t left join business b on b.id = t.business where t.id = $1", [x.task, entity])).rows[0]?.entity ?? entity, registry, x))[0]) : undefined;' },
+	{ name: "show: a role other than the owner reads", file: READ, from: "and name = 'owner' and business is null", to: "and name is not null" },
+	{ name: "show: a result with nothing withheld is recorded", file: READ, from: 'fields.length ? null : "nothing_withheld"', to: "null" },
+	{ name: "show: the read is not recorded", file: READ, from: "await c.query(\"select append_event($1, 'result.viewed'", to: "if (Date.now() < 0) await c.query(\"select append_event($1, 'result.viewed'" },
+	{ name: "show: a value enters result.viewed", file: READ, from: "fields: fields.map((f) => f.path), purpose", to: "fields: fields.map((f) => `${f.path}: ${f.text}`), purpose" },
+	{ name: "show: result.viewed drops the owner's session", file: READ, from: "purpose: PURPOSE, session: x.session })", to: "purpose: PURPOSE })" },
+	{ name: "page: a shown value is not escaped", file: PAGE, from: "<dd>${f.value}</dd>", to: "<dd>${{ html: String(f.value) }}</dd>" },
+	{ name: "page: a withheld value renders without the read", file: PAGE, from: "value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null", to: "value: f.dataClass && (SHOWN.has(f.dataClass) || VIEWABLE.has(f.dataClass)) ? f.text : null" },
+	{ name: "page: Show answers without control's read", file: SERVER, from: "const r = await cfg.withheld.read(by, task, run);", to: "const r = { ok: true as const, fields: [] as { path: string; dataClass: null; text: string }[] };" },
 ];
 
 function copy(): string {

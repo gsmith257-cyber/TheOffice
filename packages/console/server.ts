@@ -26,6 +26,7 @@ import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
 import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts";
+import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
 import { minutesOf } from "./static/timer.js";
@@ -60,6 +61,9 @@ export type ConsoleConfig = {
 	// The results the owner accepts (G-34): the task-type registry the Results page reads each type's person and output
 	// schema from. Without it the page says nothing is wired.
 	results?: ResultsPort;
+	// The owner's read of a waiting result's customer personal and payment fields, through control's showResult, which
+	// records result.viewed with the owner's session first (L70). Without it, Show answers 404.
+	withheld?: WithheldPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -257,6 +261,20 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const run = f.get("run") ?? "";
 				const r = await cfg.transcripts.read(by, run, f.get("reason") ?? "");
 				return r.ok ? show("Transcript", transcriptPage(run, r.text)) : back("/audit", r, "");
+			}
+			case "/results/show": {
+				// The values go only into this response, never a URL, a log or a later page, and only after control recorded
+				// the read as result.viewed with the owner's session.
+				if (!cfg.results || !cfg.withheld) return send(404, "text/plain", "not found");
+				const task = f.get("task") ?? "";
+				const run = f.get("run") ?? "";
+				const r = await cfg.withheld.read(by, task, run);
+				if (!r.ok) {
+					session.notice = { kind: "refused", text: REFUSED[r.reason] ?? refusedText(r.reason) };
+					return redirect("/results");
+				}
+				session.notice = { kind: "done", text: `Shown once, and recorded as result.viewed with your session: ${r.fields.map((x) => x.path.replaceAll("_", " ")).join("; ")}. The Results page withholds them again.` };
+				return show("Results to accept", resultsPage(withShown(await cfg.reads.results(cfg.results.registry), task, run, r.fields), session.csrf));
 			}
 			case "/results/judge": {
 				// The owner decides exactly the result the page showed: the row must still wait, on the run it names, in this
