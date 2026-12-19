@@ -47,6 +47,8 @@ import { ARM_RESOURCE, managedIdentity } from "./identity.ts";
 import { power } from "./infra/power.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/record.ts";
 import { projectMaker } from "./infra/project.ts";
+import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
+import { librarySend } from "./library/tags.ts";
 import { dispatchPort, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
 import { versionCheck } from "./infra/version.ts";
@@ -192,11 +194,13 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
 	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
+	// An approved library.publish's capability (B3), which the executor runs once.
+	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of M365_MAILBOX's app.
 	const mailIsolation = (at: Instant) => post<Isolation>("/mail/isolation", { at });
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, execute, mailSubscriptions, mailIsolation };
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, execute, libraryPublish, mailSubscriptions, mailIsolation };
 }
 
 // The weekly isolation test's answer: the report's code and checks, the mailbox it covers, and whether every check passed.
@@ -404,6 +408,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					keep: deps.runnerTokens ?? null,
 				})
 			: null;
+		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
+		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: (record) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record }) });
 		if (env.GITLAB_VM) {
 			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
 			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
@@ -495,6 +501,15 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					if (!stored) return { ok: false, reason: "unknown_capability" };
 					if (stored.kind !== kind) return { ok: false, reason: "not_this_action" };
 					return stored.kind === "deploy.release" ? deployed().release(signed, stored) : makeProject!(signed, stored);
+				},
+				// An approved library.publish's capability, run on the action control stored for its request (B3).
+				"/library/publish": async (b) => {
+					const signed = b.capability as SignedCapability;
+					if (signed?.payload?.kind !== "library.publish") throw new Error(`no handler runs a ${String(signed?.payload?.kind)} capability here`);
+					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"library.publish"> | undefined;
+					if (!stored) return { ok: false, reason: "unknown_capability" };
+					if (stored.kind !== "library.publish") return { ok: false, reason: "not_this_action" };
+					return publishLibrary(signed, stored);
 				},
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
