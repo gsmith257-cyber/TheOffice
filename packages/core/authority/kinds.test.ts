@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { ACTION_KINDS, checkAutoApprove, checkRegistry, type KindRule } from "./kinds.ts";
+import { ACTION_KINDS, checkAutoApprove, checkRegistry, fixedApprovers, type KindRule } from "./kinds.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 
@@ -37,4 +37,13 @@ test("G-23: vendor.update_payment_details has the owner as its fixed approver an
 	const k = ACTION_KINDS["vendor.update_payment_details"];
 	assert.deepEqual(k.approval, { mode: "all", titles: ["owner"] });
 	assert.equal(k.standingCover, false);
+});
+
+test("The venture's GM alone approves gitlab.create_project, and library.publish takes its approver from the version's review", () => {
+	assert.deepEqual(fixedApprovers("gitlab.create_project"), ["gm"]);
+	assert.equal(fixedApprovers("library.publish"), null);
+	for (const k of ["gitlab.create_project", "library.publish"] as const) {
+		assert.equal(ACTION_KINDS[k].effect, "external", `${k} runs at the executor under a capability`);
+		assert.equal(ACTION_KINDS[k].standingCover, false, k);
+	}
 });

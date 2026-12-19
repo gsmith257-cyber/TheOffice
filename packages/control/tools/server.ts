@@ -269,7 +269,8 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the claim: ${r.reason}${r.errors?.length ? ` (${r.errors.join("; ")})` : ""}`);
 				};
 			}
-			// Consults come with a later build plan entry, PR-12c.
+			// Consults come with a later build plan entry, PR-12c. read_message comes with mail.inbound (batch 6, lane T).
+			case "read_message":
 			case "consult":
 				return refuse("not_built", `${tool} has no record behind it yet`);
 		}

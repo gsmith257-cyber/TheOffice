@@ -42,9 +42,11 @@ test("Unit: a kind with fixed approvers never escalates, and a field returned tw
 	for (const kind of ["card.create", "card.raise_limit", "card.unfreeze", "venture.wind_down"] as const) assert.ok(fixed.includes(kind), kind);
 	for (const kind of fixed) {
 		const field = RETURNABLE_FIELDS[kind][0] as ReturnableField;
+		// gitlab.create_project's draft names only its business, so expires_at is the one field it can return.
+		const again: ReturnableField[] = field === "expires_at" ? [field] : ["expires_at", field];
 		for (const from of ["ceo", "controller", "owner"] as const) assert.deepEqual(escalate(kind, 1, from, "gm", all), { route: "refused", reason: "fixed_approver" }, `${kind} from ${from}`);
 		assert.deepEqual(returnOrEscalate(kind, [], [field]), { kind: "return" });
-		assert.deepEqual(returnOrEscalate(kind, [[field]], ["expires_at", field]), { kind: "reject", reason: "returned_twice", repeated: [field] }, kind);
+		assert.deepEqual(returnOrEscalate(kind, [[field]], again), { kind: "reject", reason: "returned_twice", repeated: [field] }, kind);
 		assert.deepEqual(returnOrEscalate(kind, [[field], ["expires_at"]], [field]), { kind: "reject", reason: "returned_twice", repeated: [field] }, `${kind}: a field returned two returns ago`);
 	}
 	// A kind whose approver is routed, or picked from a list that ends at the owner, still escalates.
