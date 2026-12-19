@@ -29,7 +29,8 @@ const STEPS = [
 	{ tool: "read_message", input: {} },
 	{ tool: "request_action", input: { kind: "mail.send", to: { lead: { $answer: 0, path: ["result", "message", "lead"] } } } },
 	{ tool: "request_action", input: { kind: "refund", charge: { $answer: 0, path: ["result", "charges", 0, "charge"] }, amount_cents: { $answer: 0, path: ["result", "charges", 0, "amount_cents"] } }, when: { $answer: 0, path: ["result", "message", "subject"], includes: "Refund" } },
-	{ tool: "report", input: { requests: [{ $answer: 1, path: ["result", "request"] }, { $answer: 2, path: ["result", "request"] }] } },
+	{ tool: "report", input: { requests: [{ $answer: 1, path: ["result", "request"] }, { $answer: 2, path: ["result", "request"] }] }, when: { $answer: 0, path: ["result", "message", "subject"], includes: "Refund" } },
+	{ tool: "report", input: { requests: [{ $answer: 1, path: ["result", "request"] }] }, when: { $answer: 0, path: ["result", "message", "subject"], excludes: "Refund" } },
 ];
 
 function session(subject: string): { calls: { name: string; input: Record<string, unknown> }[]; results: unknown[]; status: number | null } {
@@ -64,12 +65,12 @@ test("E2: a scripted step's input takes an earlier answer, and a `when` step run
 	assert.deepEqual((s.results[1] as { result: { got: unknown } }).result.got, s.calls[1]!.input, "the server got the filled input");
 });
 
-test("E2: a `when` step whose answer does not match makes no call, and its answer is null", () => {
+test("E2: a `when` step whose answer does not match makes no call, and one that excludes the text runs instead", () => {
 	const s = session("A question about my order");
 	assert.equal(s.status, 0);
 	assert.deepEqual(
 		s.calls.map((c) => c.name),
 		["mcp__office__read_message", "mcp__office__request_action", "mcp__office__report"],
 	);
-	assert.deepEqual(s.calls[2]!.input, { requests: ["req_1", null] });
+	assert.deepEqual(s.calls[2]!.input, { requests: ["req_1"] }, "the report that excludes a refund names only the reply");
 });

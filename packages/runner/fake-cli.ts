@@ -13,10 +13,11 @@ import { createInterface } from "node:readline";
 // A step can use what an earlier tool call answered, as an agent reads one result before it writes its next call. In a
 // tool step's input, { "$answer": n, "path": [...] } stands for the value at that path in the n-th tool step's answer
 // (0-based, counting the script's tool steps), which is the call's MCP text parsed as JSON. A tool step with `when` runs
-// only when that value, as text, includes `includes`; a step that does not run makes no call, and its answer is null.
+// only when that value, as text, includes `includes` and does not include `excludes`; a step that does not run makes no
+// call, and its answer is null.
 type Ref = { $answer: number; path?: (string | number)[] };
 type Step =
-	| { tool: string; input: Record<string, unknown>; when?: Ref & { includes: string } }
+	| { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } }
 	| { builtin: string; input: Record<string, unknown> }
 	| { subagent: string }
 	| { rate_limit: Record<string, unknown> }
@@ -127,7 +128,8 @@ let n = 0;
 for (const s of steps) {
 	const id = `toolu_${++n}`;
 	if ("tool" in s) {
-		if (s.when && !String(at(s.when)).includes(s.when.includes)) {
+		const seen = s.when ? String(at(s.when)) : "";
+		if (s.when && ((s.when.includes !== undefined && !seen.includes(s.when.includes)) || (s.when.excludes !== undefined && seen.includes(s.when.excludes)))) {
 			answers.push(null);
 			continue;
 		}
