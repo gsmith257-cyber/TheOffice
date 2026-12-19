@@ -27,6 +27,7 @@ import { projections } from "../briefings/load.ts";
 import { addDays, cycleNamed, dayOf, plan, zoned } from "../loop/cycles.ts";
 import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
+import { closeMonth } from "./close.ts";
 import { BadRegistry, loadTaskTypes, REPO } from "./load.ts";
 import { taskControl } from "./tasks.ts";
 
@@ -1668,4 +1669,55 @@ test("business_mismatch: a director opens, owns and creates tasks only of the ve
 	assert.equal(refusal(await note(x, gmX, director)), "business_mismatch");
 	opened.push(await ok(await note(x, other, other)), await ok(await note(null, director, director)));
 	await s.admin.query("update task set state = 'cancelled' where id = any($1)", [opened]);
+});
+
+// A8: accepting a monthly close closes the month its task's input names (docs/spec/05-treasury.md#ledger), in the
+// acceptance's transaction, through the task type's onAccept.
+test("A8: an accepted monthly close closes its input's month with period.closed, once, and never the month its report names", async () => {
+	const controller = await role(null, "controller");
+	const closing = taskControl({ ...tcConfig(), onAccept: { "controller.monthly_close": closeMonth } });
+	const close = async (period: string, reported: string) => {
+		const o = await closing.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period }, deadline: deadline() });
+		assert.ok(o.ok, JSON.stringify(o));
+		return ran(o.task, controller, "close.package", { period: reported, package: "Trial balance agrees with the ledger.", open_items: [] });
+	};
+	const closed = async () => (await s.admin.query("select c.period, e.type, e.payload ->> 'period' as named from closed_period c join event e on e.id = c.event where c.entity = $1 order by c.period", [w.entity])).rows.map((r) => [r.period, r.type, r.named]);
+	verdictOf = () => ({ accepted: true });
+	const j = await closing.judgeRun(await close("2026-01", "2025-12"));
+	assert.ok(j.ok && "accepted" in j.verdict && j.verdict.accepted, JSON.stringify(j));
+	assert.deepEqual(await closed(), [["2026-01", "period.closed", "2026-01"]], "the input's month closes, and the report's other month does not");
+	// A second accepted close of the same month records nothing again.
+	assert.ok((await closing.judgeRun(await close("2026-01", "2026-01"))).ok);
+	assert.deepEqual(await closed(), [["2026-01", "period.closed", "2026-01"]]);
+	// A rejected run closes nothing.
+	verdictOf = () => ({ accepted: false });
+	const rejected = await closing.judgeRun(await close("2026-02", "2026-02"));
+	verdictOf = () => ({ accepted: true });
+	assert.ok(rejected.ok && "accepted" in rejected.verdict && !rejected.verdict.accepted, JSON.stringify(rejected));
+	assert.deepEqual((await closed()).map((r) => r[0]), ["2026-01"]);
+	// A throw in the close rolls the acceptance back: no verdict is recorded, and the run is judged again later.
+	const failing = taskControl({ ...tcConfig(), onAccept: { "controller.monthly_close": async () => Promise.reject(new Error("the close failed")) } });
+	const run = await close("2026-03", "2026-03");
+	await assert.rejects(failing.judgeRun(run), /the close failed/);
+	assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where run = $1", [run])).rows[0].n, 0);
+	assert.ok((await closing.judgeRun(run)).ok);
+	assert.deepEqual((await closed()).map((r) => r[0]), ["2026-01", "2026-03"]);
+	// Without the handler, as before batch 6, an accepted close closes nothing.
+	assert.ok((await tc.judgeRun(await close("2026-04", "2026-04"))).ok);
+	assert.deepEqual((await closed()).map((r) => r[0]), ["2026-01", "2026-03"]);
+});
+
+test("A8: a person's acceptance runs its task type's onAccept with no run, and a person's rejection runs none", async () => {
+	const seen: unknown[] = [];
+	const t = taskControl({ ...tcConfig(), onAccept: { "support.signoff": async (_c, x) => void seen.push(x) } });
+	const counsel = await role(null, "counsel");
+	const open = async () => {
+		const o = await t.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+		assert.ok(o.ok, JSON.stringify(o));
+		return o.task;
+	};
+	const [no, yes] = [await open(), await open()];
+	assert.equal(refusal(await t.acceptByPerson({ task: no, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
+	assert.equal(refusal(await t.acceptByPerson({ task: yes, by: counsel, accepted: true, reason: null })), "ok");
+	assert.deepEqual(seen, [{ task: yes, task_type: "support.signoff", input: { business: w.a }, run: null }]);
 });

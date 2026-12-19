@@ -97,7 +97,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `journal_entry` | `control` | nobody. A correction is a reversal and a new entry. |
 | `posting` | `control`, with its journal entry | nobody |
 | `account` | the migrations, with the launch chart of accounts | nobody. A new account is a new migration. |
-| `closed_period` | `control`, when the Controller closes a month | nobody. A closed period stays closed. |
+| `closed_period` | `control`, when it accepts the Controller's `controller.monthly_close` result, for the month the task's input names ([ledger](05-treasury.md#ledger)) | nobody. A closed period stays closed. |
 | `statement_line` | `control`, when it imports a bank statement | nobody. Its match is fixed, and its suspense item opens and clears as events. |
 | `processor_event` | `executor`, from a merchant processor webhook whose signature it verified, or from the processor's own events list when the backfill reads what no webhook brought after a stop, with a payout's items from the processor's balance transactions once the processor reconciled the payout | nobody. A second delivery of an event changes nothing. |
 | `processor_posting` | `control`, with the ledger entry it posts from a processor event | nobody. Each event posts once. |
