@@ -26,7 +26,7 @@ Status: [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wir
 - The `synthetic.hourly` cycle runs `hourly` when `SITES_DOMAIN` is set, against `https://<app>.<SITES_DOMAIN>`. Without it the cycle is not scheduled. A failed check rolls the release back through the executor's `/rollback` route and files the `rollbackTickets`.
 - `releaseDispatch` runs on control's minute tick. It reserves and issues each approved `deploy.release` and sends the capability to the executor's `/execute`. A tick that finds the last dispatch still running does not start another.
 
-The nightly rehearsal runs these on fakes. Its QA release check and release steps are seeded until the owner answers `deploy-path/release-tasks` ([the rehearsal runbook](../../../docs/runbooks/rehearsal.md#owner-questions)).
+The nightly rehearsal runs these on fakes. Its QA release check and release steps run in sessions the runner started on control's release tasks ([the rehearsal runbook](../../../docs/runbooks/rehearsal.md#steps)).
 
 Live steps, the operator's: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists.
 

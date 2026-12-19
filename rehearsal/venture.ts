@@ -298,7 +298,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// Pilot: the venture's deploy path (spec 16, releases), in B5's order. The state the spec names no producer for yet is
 	// created here, each on its own seeded row with the owner question it waits for; every act after a seed goes through
 	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
-	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act, seeded: question });
+	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${Number(day.toFixed(2))}: ${name}`, at: day * DAY, act, seeded: question });
 	const P = { app: PILOT_APP, base: PILOT_IMAGES.base, image: PILOT_IMAGES.launch };
 	// The project's day: control sends the approved gitlab.create_project at its next minute tick, within the hour in the
 	// night, and the executor starts the deallocated GitLab VM for it first (L45), within power's two 15-minute start

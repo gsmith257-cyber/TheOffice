@@ -45,14 +45,14 @@ test("a seeded step is never a pass: its row names the owner question its state 
 	const clock = offsetClock(join(mkdtempSync(join(tmpdir(), "driver-")), "offset"));
 	const d: Driver = { clock, procs: [], maxJump: 6 * HOUR, idle: async () => true, cron: [] };
 	const steps = await runSteps(d, [
-		{ name: "Preview", at: HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path/preview" },
+		{ name: "Preview", at: HOUR, act: async () => ["revision pilot-web--0123456789ab"], seeded: "deploy-path/connector-rows" },
 		{ name: "Release", at: 2 * HOUR, act: async () => ["release.deployed general:9"] },
 		{ name: "Rollback", at: 3 * HOUR, act: async () => [] },
 	]);
 	assert.deepEqual(steps.map((s) => [s.name, s.verdict, s.evidence]), [["Preview", "seeded", ["revision pilot-web--0123456789ab"]], ["Release", "pass", ["release.deployed general:9"]], ["Rollback", "fail", []]]);
-	assert.deepEqual(steps[0]!.failures, [`seeded until owner question deploy-path/preview: ${questionText("deploy-path/preview")}`]);
+	assert.deepEqual(steps[0]!.failures, [`seeded until owner question deploy-path/connector-rows: ${questionText("deploy-path/connector-rows")}`]);
 	assert.deepEqual(steps[2]!.failures, ["the step cites no evidence"], "a step that cites nothing is no pass");
-	assert.match(steps[0]!.failures[0]!, /Who asks for a venture's first preview\?/);
+	assert.match(steps[0]!.failures[0]!, /Which process applies a launch plan's app step\?/);
 	assert.equal(verdictOf({ commit: "c", started_at: clock.now(), steps, drills: [], wall_ms: 0 }), "fail");
 });
 

@@ -54,21 +54,18 @@ DONT_FAKE_MONOTONIC=1
 
 Some state the night needs has no producer in the spec yet. The night creates that state itself and shows it in the report as a row with the verdict `seeded`. The row names the owner question the state waits for, from `QUESTIONS` in `night.ts`. A seeded row is never a pass, so a night with one fails.
 
-The pilot's deploy path has these seeded rows, all at venture day 1.5. Each waits on a question in the `deploy-path` group:
+The pilot's deploy path has one seeded row, at venture day 1.58. It waits on the `deploy-path` group's one question:
 
 | Seeded row | What the night does | Owner question |
 |---|---|---|
-| the GM's Incubate run | inserts a task for the GM and a run on it, as admin, for the launch plan's session | `deploy-path/release-tasks` |
-| the venture's live azure-containerapps connector | inserts the connector row as admin | `deploy-path/connector-rows` |
-| the venture's GitLab project, runner and Container Apps app | the executor main's `venture` command makes them at the fakes | `deploy-path/gitlab-project` |
-| the CI template | calls the executor's `/deploy/install` | `deploy-path/install-ci` |
-| the green commit's preview | calls the executor's `/deploy/preview` | `deploy-path/preview` |
-| the QA, developer and GM runs of the release acts | inserts the venture's QA and developer roles, a task for each of the three roles and a run on each task, as admin | `deploy-path/release-tasks` |
+| the venture's app and its live azure-containerapps connector | the executor main's `app` command tags the app at the fake Azure, and the night inserts the connector row as admin | `deploy-path/connector-rows` |
 
-Everything after a seed runs through production paths:
+Everything else on the deploy path runs through production paths:
 
-- The developer's change runs its CI on the venture's runner.
-- QA's `decide`, the developer's `request_action` of `deploy.release` and the GM's `decide` each run in a fake CLI session (`agents/release.ts`) through the run's MCP bridge to `control`'s `/tool`.
+- `control`'s tick opens the GM's `gm.launch_plan`, and the runner's session on it submits the launch plan.
+- `control`'s minute tick sends the approved `gitlab.create_project`, and the executor starts the GitLab VM and makes the project, its runner and its CI template.
+- The developer's change runs its CI on the venture's runner, and the executor's dispatch minute reads the merged commit's CI, which opens `developer.release`, whose session asks for the preview.
+- QA's `decide`, the developer's `request_action` of `deploy.release` and the GM's `decide` each run in a fake CLI session (`agents/release.ts`) that the runner started on `control`'s release tasks, through the run's MCP bridge to `control`'s `/tool`.
 - `control`'s minute tick dispatches the approved release, and the executor deploys it.
 
 The step "control's minute tick dispatches the release" passes only on this evidence:

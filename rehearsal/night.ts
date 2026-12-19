@@ -27,14 +27,11 @@ export const QUESTIONS = {
 	"customer-mail":
 		"Who approves and sends a customer's answer and refund in the night? task-types/mail/inbound.json gives the GM read_message and request_action, and its output names the reply's mail.send and the refund's request, but the night acts out none of it: it has no mail.inbound script, so the runner refuses the task no_evaluation, and nothing approves and dispatches the mail.send and the refund, so no provider call answers or refunds the customer. Recommended: the night scripts mail.inbound, the owner accepts its run, and the approver the authority routes each request to decides it, so control's dispatch sends them as it sends a release.",
 	// A new venture's deploy path (stage B5's spec questions 1 to 5, and release-tasks from stage B6). Until each is
-	// decided the night creates the state it waits for in setup, and shows that state as a seeded row, never a pass.
+	// decided the night creates the state it waits for in setup, and shows that state as a seeded row, never a pass. The
+	// preview and release-tasks keys went once their rows passed on the real path (batch 7's night r3a4-n2).
 	"deploy-path": {
-		preview:
-			"Who asks for a venture's first preview? Spec 16 has the developer's developer.release session ask for one, but control opens that task only on a green ci_result, and the executor writes a ci_result only when it reads CI for a preview or a release. So a venture's first green commit gets no task and no preview. Recommended: the executor reads CI on each push to the default branch through the venture's GitLab webhook, and control opens developer.release on the green ci_result it writes.",
 		"connector-rows":
 			"Which process applies a launch plan's app step? The apply of a hosting step writes the connector row and the connectors pass moves it (spec 03, spec 18), and the GitLab project comes by gitlab.create_project, but the app step's change plan waits for the review board and the owner's batch, which no night role acts out, so the pilot has no Container Apps app and no live azure-containerapps connector. Recommended: the night's script acts out the review board's and the owner's decisions on the launch plan's change plans, so the apply runs on its own path.",
-		"release-tasks":
-			"Who mints a release task's sandbox token? qa.release_check and developer.release are sandboxed task types, and the runner starts a sandboxed run only after its setup's mint returns a token for the venture's own project (packages/runner/main.ts), but no main sets mint, so the runner refuses both as no_sandbox and no release check or deploy.release request is made. Recommended: the executor mints the token with the GitLab connector's tokens.create on an internal route, and the runner's main sets mint to call it.",
 	},
 } as const;
 
