@@ -430,6 +430,7 @@ export function loop(cfg: LoopConfig) {
 			backups: await latestBackups(db),
 			ran: await ranSinceGoodBackup(db, now),
 			audit: await auditOpen(db, entity),
+			actions: await stuckActions(db, entity),
 		};
 	}
 
@@ -581,6 +582,22 @@ export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<
 		)
 	).rows.map((r) => ({ key: String(r.payload.key), check: String(r.payload.check), to: r.payload.to, subject: String(r.payload.subject), raised_at: iso(ms(r.at)) }));
 	return { runs, alerts };
+}
+
+// The entity's actions whose capability the executor claimed and that have not ended (L56): no receipt records their
+// outcome, or control has not moved the request past ready, executing or ambiguous. The watchdog's actions check alerts
+// on those past their capability's expiry and the landing bound.
+export async function stuckActions(db: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<NonNullable<Snapshot["actions"]>> {
+	return (
+		await db.query(
+			`select q.id, q.action ->> 'kind' as kind, q.state, k.expires_at, exists (select from receipt r where r.action_request = q.id) as outcome
+			from capability k join action_request q on q.id = k.action_request
+			where q.action ->> 'entity' = $1 and k.claimed_at is not null
+			and (q.state in ('ready', 'executing', 'ambiguous') or not exists (select from receipt r where r.action_request = q.id))
+			order by k.expires_at, q.id`,
+			[entity],
+		)
+	).rows.map((r) => ({ request: String(r.id), kind: String(r.kind), state: String(r.state), expires: ms(r.expires_at), outcome: r.outcome === true }));
 }
 
 // The audit job's open findings, read by the watchdog and by the console's audit view, so both mean the same by open.
