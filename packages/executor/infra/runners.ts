@@ -102,7 +102,33 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 // The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab answers.
 // A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the
 // VM ran at this minute, which the watchdog's backups check counts.
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">) => async (): Promise<{ started: Started[]; running: boolean }> => {
+// While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39).
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<unknown>) => async (): Promise<{ started: Started[]; running: boolean }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
-	return { started: running ? await ci.dispatch() : [], running };
+	if (!running) return { started: [], running };
+	const started = await ci.dispatch();
+	await heads?.();
+	return { started, running };
 };
+
+// A pipeline status after which GitLab runs nothing more of it.
+export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;
+// L39 (docs/spec/16-objectives-and-delivery.md#releases): on the dispatch minute, while the VM runs, the executor reads
+// CI for each venture's default-branch head that no ci_result of a finished pipeline names yet, so control opens
+// developer.release on the first green commit with no preview. A venture here is one whose gitlab.create_project
+// succeeded. The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no pipeline
+// completes while the VM is deallocated, and the next start's first dispatch reads whatever finished before the stop.
+export function headReads(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; head: (business: BusinessId) => Promise<string>; readCi: (business: BusinessId, commit: string) => Promise<unknown> }) {
+	const sql = `select distinct q.action ->> 'business' as business from action_request q join business b on b.id = q.action ->> 'business'
+		where b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and q.state = 'succeeded' order by 1`;
+	return async (): Promise<{ business: BusinessId; commit: string }[]> => {
+		const read: { business: BusinessId; commit: string }[] = [];
+		for (const { business } of (await cfg.pool.query(sql, [cfg.entity])).rows as { business: BusinessId }[]) {
+			const commit = await cfg.head(business);
+			if ((await cfg.pool.query("select from ci_result where business = $1 and commit_sha = $2 and status = any($3)", [business, commit, FINISHED])).rowCount) continue;
+			await cfg.readCi(business, commit);
+			read.push({ business, commit });
+		}
+		return read;
+	};
+}

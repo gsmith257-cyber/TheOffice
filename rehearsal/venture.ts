@@ -300,8 +300,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// the production path: the executor's ports and deployer, control's /tool and its minute tick.
 	const seed = (day: number, name: string, question: QuestionKey, act: () => Promise<string[]>) => steps.push({ name: `venture day ${day}: ${name}`, at: day * DAY, act, seeded: question });
 	const P = { app: PILOT_APP, base: PILOT_IMAGES.base, image: PILOT_IMAGES.launch };
-	// The preview's day, and the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
-	const PREVIEW_DAY = 1.5 + 1 / 24;
+	// The change's day; the preview's, judged when developer.release's run is due: the executor reads the merged commit's CI
+	// on the first dispatch run while the VM is up (L39), within the hour in the night, and the task is P1, due a day after
+	// it opens; and the day the release acts are judged: three P1 tasks after it, each due a day after it opens.
+	const CHANGE_DAY = 1.5 + 1 / 24;
+	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
 	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string } = {};
 	const releaseTasks = async (b: BusinessId) =>
@@ -368,20 +371,25 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		await w.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'azure-containerapps', 'live')", [id, b]);
 		return [`app ${String(r.app)} serving ${String(r.live)}`, `connector ${id} azure-containerapps live for ${b}`];
 	});
-	step(1.5 + 1 / 24, "pilot: a developer's change and its green CI on the venture's runner", async () => {
+	step(CHANGE_DAY, "pilot: a developer's change and its green CI on the venture's runner", async () => {
 		deploy.since = w.now();
 		const r = (await w.executor("change", { business: need(pilot, "pilot venture"), branch: "pilot-launch", title: "Pilot launch", files: { "tests/home.json": JSON.stringify({ file: "index.html", contains: ["Pilot"] }), "index.html": "<p>Pilot</p>" } })) as { commit: string; status: string };
 		if (r.status !== "success") throw new Error(`the pipeline of ${r.commit} ended ${r.status}`);
 		deploy.commit = r.commit;
 		return [`commit ${r.commit}: pipeline ${r.status} on the venture's runner`];
 	});
-	seed(PREVIEW_DAY, "pilot: the green commit's preview through the executor's /deploy/preview", "deploy-path/preview", async () => {
+	// The preview (L39): the executor's dispatch run reads main's head, the merged commit, and its green ci_result opens
+	// developer.release, whose session asks for the preview with submit.
+	step(PREVIEW_DAY, "pilot: the merged commit's CI read on the executor's dispatch minute opens developer.release, and the developer's session asks for its preview", async () => {
 		const b = need(pilot, "pilot venture");
 		const commit = need(deploy.commit ?? null, "green commit");
-		const p = await w.ports.preview({ business: b, app: P.app, commit, image: P.image });
-		if (!p.ok) throw new Error(`the preview was refused ${p.reason}`);
-		deploy.revision = p.revision;
-		return [`revision ${p.revision}`, ...(await log("ci.read", commit, 1.5 * DAY, "the preview read no CI")), ...(await log("release.previewed", p.revision, 1.5 * DAY, "the preview recorded nothing"))];
+		const revision = revisionOf(P.app, commit);
+		const read = await log("ci.read", commit, CHANGE_DAY * DAY, "the executor's dispatch runs read no CI of main's head");
+		const task = (await w.q("select t.id, count(r.id)::int as runs from task t join task_type y on y.id = t.task_type left join agent_run r on r.task = t.id where y.name = 'developer.release' and t.business = $1 and t.input ->> 'commit' = $2 and not t.input ? 'preview_check' group by t.id", [b, commit]))[0];
+		if (!task) throw new Error(`control opened no developer.release for ${commit}: ${read.join(", ")}`);
+		const previewed = await log("release.previewed", revision, CHANGE_DAY * DAY, `the developer's session on ${String(task.id)} (${String(task.runs)} run(s)) recorded no preview`);
+		deploy.revision = revision;
+		return [...read, `developer.release ${String(task.id)} with ${String(task.runs)} run(s)`, ...previewed];
 	});
 	// The release acts (A15): control's tick opens qa.release_check on the preview, developer.release once QA passes it,
 	// and gm.release_approval once the request waits on the GM; the runner runs each session on control's /tool. QA's

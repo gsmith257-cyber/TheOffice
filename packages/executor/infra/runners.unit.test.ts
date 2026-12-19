@@ -7,7 +7,8 @@ import { test } from "node:test";
 import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/gitlab.ts";
 import { readFileSync } from "node:fs";
 import { type BusinessId, newId } from "../../core/ids.ts";
-import { dispatchPort, venturesOf } from "./runners.ts";
+import { ciCalls, headOf } from "../deploy/ci.ts";
+import { dispatchPort, headReads, venturesOf } from "./runners.ts";
 import { jobOf, runnerImage, world } from "./world.ts";
 
 test("PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it", async () => {
@@ -125,6 +126,43 @@ test("the runners.dispatch cycle's port calls nothing while the tool is off, so 
 		[[a.business, true]],
 		"the merge request's job, pending since before the stop",
 	);
+});
+
+test("L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it", async () => {
+	const w = world({ idleMinutes: 30 });
+	const a = (await ventures(w, 1)).list[0]!;
+	// The executor's records: the succeeded gitlab.create_project of a, and the commits whose ci_result is of a finished
+	// pipeline.
+	const finished = new Set<string>();
+	const pool = { query: async (sql: string, p: unknown[]) => (sql.includes("gitlab.create_project") ? { rows: [{ business: a.business }], rowCount: 1 } : { rows: [], rowCount: finished.has(`${String(p[0])}:${String(p[1])}`) ? 1 : 0 }) };
+	const read: string[] = [];
+	const port = dispatchPort(w.ci, w.tool, headReads({ pool: pool as never, entity: "ent_a" as never, head: (b) => headOf(w.glSend, b), readCi: async (b, c) => void read.push(`${b}:${c}`) }));
+	const head = async () => {
+		const t = (await w.glSend(calls.sandboxToken(a.business, "sandbox-head", day(w, SANDBOX_TOKEN_DAYS)))) as { token: string };
+		return [...w.gl.clone(t.token, projectPath(a.business)).entries()].find(([k]) => k === "main")![1];
+	};
+	w.clock.advance(30 * 60_000);
+	await w.tool.tick();
+	assert.equal(w.tool.state(), "deallocated");
+	assert.deepEqual(await port(), { started: [], running: false });
+	assert.deepEqual(read, [], "no read while the VM is deallocated");
+	assert.equal(w.azure.power("vm-gitlab"), "deallocated", "the read never starts the VM");
+	// Started for other work, the minute reads main's head.
+	const files = await w.tool.use("sandbox-a", head);
+	const sha = (await w.glSend(ciCalls.branch(a.business, "main")) as { commit: { id: string } }).commit.id;
+	assert.equal((await port()).running, true);
+	assert.deepEqual(read, [`${a.business}:${sha}`], "the default branch's head is read on the dispatch minute");
+	// A head whose finished pipeline a ci_result names is not read again; a new head on main is.
+	finished.add(`${a.business}:${sha}`);
+	await port();
+	assert.equal(read.length, 1, "a finished head is read once");
+	await w.tool.use("sandbox-a", async () => {
+		const t = (await w.glSend(calls.sandboxToken(a.business, "sandbox-push", day(w, SANDBOX_TOKEN_DAYS)))) as { token: string };
+		w.gl.push(t.token, projectPath(a.business), "main", { ...files, "index.html": "<p>new</p>" });
+	});
+	await port();
+	assert.equal(read.length, 2);
+	assert.notEqual(read[1], read[0], "the new head is read");
 });
 
 test("Result: a fixture venture's sandbox clones its project, opens a merge request, and its pipeline runs on its own runner", async (t) => {

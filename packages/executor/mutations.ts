@@ -42,6 +42,8 @@ const SUITES = {
 const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
 const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
 const THIRD_PARTY = "packages/runner/third-party.ts";
+const RUNNERS = "packages/executor/infra/runners.ts";
+const HEAD_READS = "L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
@@ -257,6 +259,11 @@ const all: Mutation[] = [
 	m("L40: a loaded fake drops the saved tokens and runners", GITLAB_FAKE, "mine.splice(0, mine.length, ...theirs);", "void theirs;", "gitlab", GITLAB_SAVED),
 	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
 	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
+	// L39: the dispatch minute's read of each venture's default-branch head.
+	m("L39: the dispatch minute reads no heads", RUNNERS, "\tawait heads?.();\n", "\n", "runners", HEAD_READS),
+	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
+	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
+	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

@@ -29,11 +29,12 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		const i = taskInput(r.prompt);
 		return [{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } }];
 	},
-	// The developer's release (developer.release): once QA passed the commit's preview, it requests deploy.release of the
-	// launch image, rolling back to the base revision. A task with no passed check yet has nothing to request.
+	// The developer's release (developer.release): a green commit with no preview gets one of the launch image (spec 16,
+	// L39), and once QA passed the commit's preview, it requests deploy.release of the launch image, rolling back to the
+	// base revision.
 	"developer.release": (r, s) => {
 		const i = taskInput(r.prompt);
-		if (typeof i.preview_check !== "string") return [{ tool: "query", input: { view: "task" } }];
+		if (typeof i.preview_check !== "string") return [{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch } } }];
 		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [{ tool: "request_action", input: { draft } }];
 	},

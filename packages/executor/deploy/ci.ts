@@ -25,6 +25,9 @@ export const ciCalls = {
 	createVariable: (business: BusinessId, key: string, value: string): Call => ({ operation: "variables.create", params: project(business), query: {}, body: { key, value, protected: false, masked: false }, key: `${projectPath(business)}:${key}` }),
 	deleteVariable: (business: BusinessId, key: string): Call => ({ operation: "variables.delete", params: { ...project(business), key }, query: {}, body: null, key: null }),
 	commit: (business: BusinessId, sha: string): Call => ({ operation: "commits.get", params: { ...project(business), sha }, query: {}, body: null, key: null }),
+	// A branch and its head commit (api/branches.md): the connector's commits.get takes a commit id, so the default
+	// branch's head comes from here (L39).
+	branch: (business: BusinessId, branch: string): Call => ({ operation: "branches.get", params: { ...project(business), branch }, query: {}, body: null, key: null }),
 	file: (business: BusinessId, sha: string): Call => ({ operation: "files.raw", params: { ...project(business), file: CI_FILE }, query: { ref: sha }, body: null, key: null }),
 	jobs: (business: BusinessId, pipeline: number): Call => ({ operation: "pipelines.jobs", params: { ...project(business), pipeline: String(pipeline) }, query: {}, body: null, key: null }),
 	mergeRequest: (business: BusinessId, iid: number): Call => ({ operation: "merge_requests.get", params: { ...project(business), merge_request: String(iid) }, query: {}, body: null, key: null }),
@@ -69,6 +72,14 @@ export async function installCi(send: Send, business: BusinessId, allowed: reado
 export const setExceptions = (send: Send, business: BusinessId, exceptions: readonly string[]) => setVariable(send, business, EXCEPTIONS, JSON.stringify([...exceptions].sort()));
 
 export type CiStatus = { commit: string; pipeline: number | null; status: string; jobs: { name: string; status: string }[]; template: boolean; green: boolean };
+
+// The head commit of the venture's default branch, main, where installCi puts the template (L39).
+export async function headOf(send: Send, business: BusinessId): Promise<string> {
+	const b = (await send(ciCalls.branch(business, "main"))) as { commit?: { id?: unknown } } | null;
+	const id = b?.commit?.id;
+	if (typeof id !== "string" || !/^[0-9a-f]{40}$/.test(id)) throw new Error(`${projectPath(business)}'s main names no head commit: GitLab answered ${JSON.stringify(b)}`);
+	return id;
+}
 
 export async function ciStatus(send: Send, business: BusinessId, sha: string): Promise<CiStatus> {
 	const c = (await send(ciCalls.commit(business, sha))) as { last_pipeline?: { id: number; status: string } | null };

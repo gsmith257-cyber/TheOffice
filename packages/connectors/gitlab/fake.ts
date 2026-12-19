@@ -346,6 +346,15 @@ export class FakeGitLab implements Transport {
 			const last = this.pipelines.filter((x) => x.project === p.id && x.sha === commit[1]).at(-1);
 			return { id: commit[1], last_pipeline: last ? { id: last.id, sha: last.sha, ref: last.ref, status: last.status } : null };
 		}
+		// A branch and its head commit (api/branches.md), which is how the executor finds the default branch's head: the
+		// commits route here, as the connector's shape has it, takes a commit id and never a branch name.
+		const branch = /^\/repository\/branches\/([^/]+)$/.exec(rest);
+		if (method === "GET" && branch) {
+			const p = this.visible(t, ref, "read_api", 20);
+			const files = p.branches.get(decodeURIComponent(branch[1]!));
+			if (!files) throw new GitLabError(404, "404 Branch Not Found");
+			return { name: decodeURIComponent(branch[1]!), commit: { id: shaOf(files) } };
+		}
 		const file = /^\/repository\/files\/([^/]+)\/raw$/.exec(rest);
 		if (method === "GET" && file) {
 			const p = this.visible(t, ref, "read_api", 20);

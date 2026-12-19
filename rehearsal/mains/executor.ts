@@ -121,6 +121,9 @@ const env: ExecutorEnv = {
 const VERIFIED = "2026-12-01T00:00:00.000Z";
 const M365 = JSON.parse(readFileSync(new URL("../../packages/connectors/m365-mail/manifest.json", import.meta.url), "utf8"));
 const m365Manifest = { environment: "development", account: { ...M365.account, owner_recoverable_verified_at: VERIFIED } };
+// The GitLab VM's idle minutes in the night: runners.dispatch's night deadline (CADENCE in mains/control.ts), 30 minutes
+// past its hourly interval, so the VM outlasts one dispatch interval after its last work.
+const NIGHT_IDLE_MINUTES = 90;
 // The fake Stripe's terms: its dispute window is the rehearsal policy's 7 days (L10), so the start check that a
 // holdback covers the window (G-14) still runs, and a venture can close inside one night.
 class NightStripe extends Stripe {
@@ -135,6 +138,9 @@ try {
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
 		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),
+		// The GitLab VM's idle minutes, longer than the night's hourly runners.dispatch (rehearsal/mains/control.ts), as
+		// production's 30 are longer than its minute, so a dispatch run falls inside each idle window and reads CI (L39).
+		idleMinutes: NIGHT_IDLE_MINUTES,
 		adapters: (b) => {
 			const body = approvedBody(b.pool);
 			// Each business's footer and sender, from the mail_footer view as office_executor (B2).
@@ -213,9 +219,11 @@ try {
 			const expires = new Date(c.nowMs() + 4 * 86_400_000).toISOString().slice(0, 10);
 			const token = ((await setupGitlab(calls.sandboxToken(business, `sandbox-${String(a.branch)}`, expires))) as { token: string }).token;
 			gl.push(token, path, String(a.branch), { ...gl.clone(token, path).get("main"), ...(a.files as Record<string, string>) });
-			await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) });
+			const mr = (await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) })) as { iid: number };
 			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
 			const p = gl.pipelines.at(-1)!;
+			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads (L39).
+			if (p.status === "success") await gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
 			return { commit: p.sha, status: p.status };
 		},
 		live: async (a) => apps.live(String(a.app)),

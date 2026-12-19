@@ -38,7 +38,7 @@ import type { Adapter, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
 import type { SignedCapability } from "../core/authority/capability.ts";
 import type { BusinessId } from "../core/ids.ts";
-import { type CiStatus, installCi } from "./deploy/ci.ts";
+import { type CiStatus, headOf, installCi } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
 import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
@@ -50,7 +50,7 @@ import { latestBackup, backupRecord, toolCalled, toolsStopped } from "./infra/re
 import { projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
-import { dispatchPort, runners, venturesOf } from "./infra/runners.ts";
+import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
@@ -106,6 +106,9 @@ export type ExecutorDeps = {
 	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
 	// rehearsal pass a fake keeper. Without one, every gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
+	// The GitLab VM's idle minutes before its stop, in place of the policy's. Only the rehearsal's wrapper sets it, so the
+	// VM outlasts one of the night's hourly dispatch runs, as the policy's 30 minutes outlast production's minute (L39).
+	idleMinutes?: number;
 };
 
 // The executor's own secrets, in PROCESS_SCOPE.
@@ -452,14 +455,16 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				arm: armSend,
 				gitlab: glSend,
 				clock,
-				idleMinutes: policy.self_hosted_idle_minutes_before_stop,
+				idleMinutes: deps.idleMinutes ?? policy.self_hosted_idle_minutes_before_stop,
 				backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * MINUTE_MS },
 				record: backupRecord({ pool, entity: env.ENTITY, tool: "gitlab", vm: env.GITLAB_VM }),
 				lastBackup: await latestBackup({ pool, entity: env.ENTITY, tool: "gitlab" }),
 				busy: ci.busy,
 			});
 			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
-			dispatch = dispatchPort(ci, tool);
+			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
+			const heads = deploy ? headReads({ pool, entity: env.ENTITY, head: (b) => headOf(ventureGitlab, b), readCi: (b, c) => deploy.readCi(b, c) }) : undefined;
+			dispatch = dispatchPort(ci, tool, heads);
 			inUse = (holder, body) => tool.use(holder, body);
 			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
 			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));

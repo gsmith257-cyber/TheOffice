@@ -26,6 +26,7 @@
 		"library.protected_tags.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/protected_tags/{tag}" },
 		"repository.commit": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/commits" },
 		"commits.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/commits/{sha}" },
+		"branches.get": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/branches/{branch}" },
 		"files.raw": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/repository/files/{file}/raw", "query": { "ref": null } },
 		"pipelines.jobs": { "effect": "read", "method": "GET", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/pipelines/{pipeline}/jobs", "query": { "per_page": "100" } },
 		"variables.create": { "effect": "write", "method": "POST", "host": "gitlab.office.internal", "path": "/api/v4/projects/{project}/variables" },
