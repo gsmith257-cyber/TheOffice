@@ -218,7 +218,7 @@ The audit job runs as its cron would: segments every 6 hours, verify daily, and 
 
 ## Perf baseline
 
-Build plan PR-17's Perf line takes the first passing night's wall time as the baseline. No night has passed yet, so there is no baseline. Nights 3 to 5 on commit `8bc7830` ran on the builder container with local Postgres 16 under the source-built libfaketime: 21 virtual days in 251 to 259 s of wall time each, at a load average under 1.6. Night 5's report gives 249.9 s. Record the first green night's wall time here as the baseline.
+Build plan PR-17's Perf line takes the first passing night's wall time as the baseline. No night has passed in CI yet. Locally, nights `c7b2-n1` and `c7b2-n2` passed in 386 and 375 s of wall time. Nights 3 to 5 on commit `8bc7830` ran on the builder container with local Postgres 16 under the source-built libfaketime: 21 virtual days in 251 to 259 s of wall time each, at a load average under 1.6. Night 5's report gives 249.9 s. Record the first green night's wall time here as the baseline.
 
 ## Rerun a red night
 
