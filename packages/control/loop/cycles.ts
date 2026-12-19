@@ -21,9 +21,10 @@ export type Deadline = { at: string } | { minutes: number } | { business_day: nu
 // `control` and `audit` are code, not roles: the Platform lead answers for them.
 export type Owner = RoleTitle | "control" | "audit";
 
-// A field's kind in an output, and its check. An output parses when every field is present with its kind.
+// A field's kind in an output, and its check. An output parses when every field is present with its kind; a kind
+// ending in "?" is a field that may be absent.
 type Kind = "string" | "number" | "boolean" | "array" | "object";
-export type Schema = Readonly<Record<string, Kind>>;
+export type Schema = Readonly<Record<string, Kind | `${Kind}?`>>;
 
 export type Cycle = {
 	name: string;
@@ -40,6 +41,10 @@ export type Cycle = {
 	beat?: Heartbeat;
 	// Its missed runs coalesce into one outage, under the watchdog's outage rule, not one miss each (watchdog.ts outage).
 	coalesce?: true;
+	// A run whose provider call a hold of a class in `by` refuses records `output`, with the classes of the holds that
+	// refused it as `refused`, and completes; the next run after the release does the work (03's holds). The owner stop
+	// refuses reads and writes, an audit hold only external writes.
+	held?: { output: Readonly<Record<string, unknown>>; by: readonly ("stop" | "audit")[] };
 };
 
 // The registry. Times are the launch defaults of docs/spec/14-operating-loop.md. The weekly owner batch runs in the
@@ -56,10 +61,10 @@ export const CYCLES: readonly Cycle[] = [
 	{ name: "audit.segment", scope: "entity", trigger: "every audit.segment_minutes", reads: "new events", produces: "audit.segment_written", output: { segment: "string" }, period: { every: "minutes", minutes: 15 }, deadline: { minutes: 15 }, owner: "audit" },
 	{ name: "audit.verification", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the chain, the segments, each effects feed, the Activity Log export", produces: "audit.verified", output: { verified: "boolean", findings: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "09:00" }, owner: "audit" },
 	{ name: "subscription.daily_review", scope: "entity", trigger: "daily", reads: "the subscription register, usage feeds", produces: "subscription.reviewed", output: { renewal_due: "array", cancel: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
-	{ name: "self_hosted.version_check", scope: "entity", trigger: "daily", reads: "each self-hosted tool's version and its vendor's releases", produces: "version.checked", output: { upgrades: "array", tasks: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "10:00" }, owner: "control" },
+	{ name: "self_hosted.version_check", scope: "entity", trigger: "daily", reads: "each self-hosted tool's version and its vendor's releases", produces: "version.checked", output: { upgrades: "array", tasks: "array", refused: "array?" }, period: { every: "day", at: "00:00" }, deadline: { at: "10:00" }, owner: "control", held: { output: { upgrades: [], tasks: [] }, by: ["stop"] } },
 	{ name: "transcript.purge", scope: "entity", trigger: "daily", reads: "transcripts past audit.transcript_retention_days", produces: "transcript.purged", output: { purged: "number", held: "number" }, period: { every: "day", at: "00:00" }, deadline: { at: "23:59" }, owner: "audit" },
 	{ name: "money.invariants", scope: "entity", trigger: "daily, after reconciliation.daily", reads: "the event log, the treasury rows", produces: "money.checked", output: { problems: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "08:00" }, owner: "control" },
-	{ name: "mail.subscriptions", scope: "entity", trigger: "hourly, and each change notification", reads: "mail subscriptions", produces: "mail.subscriptions_kept", output: { renewed: "number", created: "number" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control" },
+	{ name: "mail.subscriptions", scope: "entity", trigger: "hourly, and each change notification", reads: "mail subscriptions", produces: "mail.subscriptions_kept", output: { renewed: "number", created: "number", refused: "array?" }, period: { every: "minutes", minutes: 60 }, deadline: { minutes: 60 }, owner: "control", held: { output: { renewed: 0, created: 0 }, by: ["stop", "audit"] } },
 	{ name: "mail.isolation_test", scope: "entity", trigger: "weekly, at least 2 hours after a scope change", reads: "the tenant's grants, each business mailbox", produces: "mail.isolation_tested", output: { code: "number", checks: "array" }, period: { every: "week", day: "sun", at: "03:00" }, deadline: { minutes: 24 * 60 }, owner: "control" },
 	{ name: "compliance.case_review", scope: "entity", trigger: "daily", reads: "decided cases and their review dates", produces: "cases.reopened", output: { reopened: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "infra.plan_expiry", scope: "entity", trigger: "daily", reads: "change plans past their expiry", produces: "plans.expired", output: { expired: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
@@ -80,8 +85,10 @@ export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): C
 export function outputProblems(c: Cycle, raw: unknown): string[] {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return [`${c.produces} is not an object`];
 	const o = raw as Record<string, unknown>;
-	return Object.entries(c.output).flatMap(([field, kind]) => {
+	return Object.entries(c.output).flatMap(([field, spec]) => {
 		const v = o[field];
+		if (v === undefined && spec.endsWith("?")) return [];
+		const kind = spec.replace(/\?$/, "");
 		const got = Array.isArray(v) ? "array" : v === null ? "null" : typeof v;
 		return got === kind ? [] : [`${c.produces}.${field} is ${got === "undefined" ? "missing" : got}, not ${kind}`];
 	});

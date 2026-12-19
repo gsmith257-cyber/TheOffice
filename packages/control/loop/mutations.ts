@@ -75,6 +75,14 @@ const all: Mutation[] = [
 		"one statement",
 		"loop",
 	),
+	// Batch 6, A6: a run the owner stop or an audit hold refuses completes with its refusal; any other failure is missed.
+	m("A6: a run a hold refuses fails and is missed", STORE, "if (!held || !refused.length) throw e;", "throw e;", "A6", "loop"),
+	m("A6: a refused run records no refusal", STORE, "return { ...held.output, refused };", "return { ...held.output };", "A6", "loop"),
+	m("A6: a hold of any class refuses a held run", STORE, "where class = any($2) and released_at is null", "where $2::text[] is not null and released_at is null", "A6", "loop"),
+	m("A6: a released hold still refuses a held run", STORE, "where class = any($2) and released_at is null", "where class = any($2)", "A6", "loop"),
+	m("A6: another entity's hold refuses this entity's run", STORE, "(scope = 'entity' and scope_ref = $1)) order by class", "(scope = 'entity' and $1::text is not null)) order by class", "A6", "loop"),
+	m("A6: an audit hold refuses the version check, which only reads", "packages/control/loop/cycles.ts", 'held: { output: { upgrades: [], tasks: [] }, by: ["stop"] }', 'held: { output: { upgrades: [], tasks: [] }, by: ["stop", "audit"] }', "A6", "unit"),
+	m("A6: the output's refused is required", "packages/control/loop/cycles.ts", 'if (v === undefined && spec.endsWith("?")) return [];', "", "A6", "unit"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
 ];

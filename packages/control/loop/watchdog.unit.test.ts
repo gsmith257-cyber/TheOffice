@@ -310,6 +310,19 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
+test("A6: the two cycles a hold can refuse record their held output with or without its refusal, and a refusal of another kind does not parse", () => {
+	const held = CYCLES.filter((c) => c.held).map((c) => c.name);
+	assert.deepEqual(held, ["self_hosted.version_check", "mail.subscriptions"]);
+	for (const name of held) {
+		const c = cycleNamed(name)!;
+		const output = c.held!.output;
+		assert.deepEqual([outputProblems(c, output), outputProblems(c, { ...output, refused: ["stop", "audit"] })], [[], []], name);
+		assert.deepEqual(outputProblems(c, { ...output, refused: "stop" }), [`${c.produces}.refused is string, not array`], name);
+	}
+	assert.deepEqual(CYCLES.filter((c) => c.held).map((c) => [c.name, c.held!.by]), [["self_hosted.version_check", ["stop"]], ["mail.subscriptions", ["stop", "audit"]]], "the version check only reads, so only the stop refuses it");
+	assert.deepEqual(outputProblems(cycleNamed("mail.subscriptions")!, { renewed: 1 }), ["mail.subscriptions_kept.created is missing, not number"], "only refused may be absent");
+});
+
 test("Unit: an open chain break alerts the owner and holds the entity, and an unexplained effect alerts the Controller and the owner, holds treasury and opens the Controller's task", () => {
 	assert.deepEqual(fire("audit", {}), [], "no findings, no alert");
 	const a = fire("audit", { audit: { broken: [{ chain: "accounting", seq: 18, reason: "segment_mismatch", at: NOW }], unexplained: [{ ref: "processor:ch_a", connector: "processor", kind: "charge", at: NOW }] } });

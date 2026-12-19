@@ -1201,6 +1201,89 @@ test("G-79: an upgrade due opens one upgrade task for the Platform lead per vers
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w.role.platform_lead]);
 });
 
+// A6 (lead decision L1): the executor refuses every provider call of the entity under the owner stop, and every external
+// write under an audit hold, so a cycle's port that calls a provider throws. These ports throw while `held` says so,
+// with the executor's own messages.
+const ok = <T>(r: { ok: true; value: T } | { ok: false }): T => {
+	if (!r.ok) throw new Error(`refused: ${JSON.stringify(r)}`);
+	return r.value;
+};
+const cyclesMissed = async (entity: LegalEntityId) => (await events(entity, "cycle.missed")).map((p) => [p.cycle, p.planned_at, p.reason]);
+
+test("A6: a mail.subscriptions run refused by the owner stop completes with its refusal and is not missed, the version check too, and the next run after the release does the work", async () => {
+	const day = zoned("2026-12-10", "00:00", TZ);
+	const ten = zoned("2026-12-10", "10:00", TZ);
+	const w = await world({ "mail.subscriptions": at(ten), "self_hosted.version_check": at(day) });
+	const up = await upgradeTasks(w);
+	let held = true;
+	let calls = 0;
+	const kept = async () => {
+		calls++;
+		if (held) throw new Error('the executor answered /mail/subscriptions with 500: {"error":"blocked"}');
+		return { renewed: 1, created: 0 };
+	};
+	const stop = ok(await w.a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner as RoleId, at: at(day - H) }));
+	const sub = (h: number) => w.l.run("mail.subscriptions", null, at(ten + h * H), kept, () => at(ten + h * H + 60_000));
+	assert.deepEqual(await sub(0).then((r) => r.ok && r.state), "completed");
+	const versions = await w.l.checkVersions(at(day), at(day + 5 * 60_000), async () => Promise.reject(new Error("releases.list was not sent: an owner stop is in force")), up);
+	assert.equal(versions.ok && versions.state, "completed");
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner as RoleId, at: at(ten + 30 * 60_000) }));
+	held = false;
+	assert.equal(await sub(1).then((r) => r.ok && r.state), "completed");
+	assert.equal(calls, 2, "the refused run called its port once, and the run after the release called it again");
+	assert.deepEqual(await runsOf(w.entity, "mail.subscriptions"), [
+		[at(ten), "completed", { renewed: 0, created: 0, refused: ["stop"] }],
+		[at(ten + H), "completed", { renewed: 1, created: 0 }],
+	]);
+	assert.deepEqual(await runsOf(w.entity, "self_hosted.version_check"), [[at(day), "completed", { upgrades: [], tasks: [], refused: ["stop"] }]]);
+	const raised = (await w.l.watch(at(ten + 2 * H + 30 * 60_000))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual([raised, await cyclesMissed(w.entity)], [[], []], "the watchdog counts neither refused run missed");
+});
+
+test("A6: the same under an audit hold: a refused mail.subscriptions run completes with its refusal, is not missed, and the next run after the owner's release does the work", async () => {
+	const ten = zoned("2026-12-10", "10:00", TZ);
+	const w = await world({ "mail.subscriptions": at(ten) });
+	let held = true;
+	const kept = async () => {
+		if (held) throw new Error('the executor answered /mail/subscriptions with 500: {"error":"blocked"}');
+		return { renewed: 0, created: 1 };
+	};
+	const hold = ok(await w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "audit", by: w.role.controller as RoleId, at: at(ten - H) }));
+	const sub = (h: number) => w.l.run("mail.subscriptions", null, at(ten + h * H), kept, () => at(ten + h * H + 60_000));
+	assert.equal(await sub(0).then((r) => r.ok && r.state), "completed");
+	ok(await w.a.releaseHold({ hold, by: w.role.owner as RoleId, at: at(ten + 30 * 60_000) }));
+	held = false;
+	assert.equal(await sub(1).then((r) => r.ok && r.state), "completed");
+	assert.deepEqual(await runsOf(w.entity, "mail.subscriptions"), [
+		[at(ten), "completed", { renewed: 0, created: 0, refused: ["audit"] }],
+		[at(ten + H), "completed", { renewed: 0, created: 1 }],
+	]);
+	const raised = (await w.l.watch(at(ten + 2 * H + 30 * 60_000))).raised.filter((a) => a.check === "cycles");
+	assert.deepEqual([raised, await cyclesMissed(w.entity)], [[], []]);
+});
+
+test("A6: a run that fails for any other reason is still missed: with no hold, under a treasury hold, under another entity's stop, and after the stop's release", async () => {
+	const ten = zoned("2026-12-10", "10:00", TZ);
+	const w = await world({ "mail.subscriptions": at(ten) });
+	const other = await world();
+	const failing = async () => Promise.reject(new Error("Graph unreachable"));
+	const sub = (h: number) => w.l.run("mail.subscriptions", null, at(ten + h * H), failing, () => at(ten + h * H + 60_000));
+	await assert.rejects(sub(0), /Graph unreachable/, "no hold");
+	ok(await w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "treasury", by: w.role.controller as RoleId, at: at(ten + 30 * 60_000) }));
+	await assert.rejects(sub(1), /Graph unreachable/, "a treasury hold refuses no read, and is no hold of this rule");
+	ok(await other.a.stop({ scope: { scope: "entity", entity: other.entity }, owner: other.role.owner as RoleId, at: at(ten + 90 * 60_000) }));
+	await assert.rejects(sub(2), /Graph unreachable/, "another entity's stop");
+	const stop = ok(await w.a.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.owner as RoleId, at: at(ten + 2 * H + 40 * 60_000) }));
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner as RoleId, at: at(ten + 2 * H + 50 * 60_000) }));
+	await assert.rejects(sub(3), /Graph unreachable/, "a stop released before the run");
+	await w.l.watch(at(ten + 4 * H + 30 * 60_000));
+	assert.deepEqual(
+		await cyclesMissed(w.entity),
+		[0, 1, 2, 3].map((h) => ["mail.subscriptions", at(ten + h * H), "deadline_passed"]),
+		"each run is the watchdog's to record missed at its deadline",
+	);
+});
+
 // G-69 and G-71: a world whose watchdog places the audit hold through authority and opens the Controller's P0 task
 // through control's task opener, as the control main wires them. `without` leaves one port out.
 async function auditWorld(without?: "auditHold" | "controllerTasks") {
