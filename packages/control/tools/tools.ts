@@ -13,7 +13,11 @@ type Schema = { type: "object"; properties: Record<string, unknown>; required: s
 const schema = (properties: Record<string, unknown>, required: string[]): Schema => ({ type: "object", properties, required, additionalProperties: false });
 
 export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema }> = {
-	query: { description: "Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it).", inputSchema: schema({ view: { enum: ["task"] } }, ["view"]) },
+	query: {
+		description:
+			"Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it); launch_tests, for a venture's GM (the launch tests on file, the checkout the others pair with, and for each area not on file the event ids control accepts as its evidence in a launch.tests record).",
+		inputSchema: schema({ view: { enum: ["task", "launch_tests"] } }, ["view"]),
+	},
 	submit: {
 		description:
 			"Create a typed internal record in control. Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured, your report that a configure step of your venture's provisioning plan is done, with plan and step; the step that sets up the venture's sending also names sender {email, name}, an address on the business's own domain and a display name, and no other step takes one. And kind owner_capital.limit, the CEO's change of a G-18 owner-capital limit, with field downside_limit_cents or concentration_limit_bps, value (whole cents, or basis points up to 10000; null clears your value) and reason; the owner's value overrides yours. And kind release.preview, a developer's preview of a green commit of the venture's default branch, with app, commit (40 hex digits) and image; answers {revision}. And kind launch.tests, the GM's launch tests of its own venture, with one field per area tested (checkout, refund, fulfillment, support), each the id of the event that shows it; control checks each area's event on the log, refuses the record naming every area whose event does not show it, and answers the venture's tested areas.",

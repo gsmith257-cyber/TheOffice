@@ -99,6 +99,13 @@ async function submit(record: Record<string, unknown>, as: RoleId = role.gm) {
 	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{submit}')", [run, await task(biz.b, type.gm), as, entity, sha256(key)]);
 	return server.call({ run, key, tool: "submit", input: { record: { kind: "launch.tests", ...record } } });
 }
+// The launch_tests view, read by a live run of a GM task as `as`, granted query.
+async function view(as: RoleId = role.gm) {
+	const [run, key] = [newId("agent_run"), randomBytes(16).toString("hex")];
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query}')", [run, await task(biz.b, type.gm), as, entity, sha256(key)]);
+	return server.call({ run, key, tool: "query", input: { view: "launch_tests" } });
+}
+const sorted = (v: { tested: unknown; sale: unknown; candidates: Record<string, string[]> }) => ({ ...v, candidates: Object.fromEntries(Object.entries(v.candidates).map(([k, ids]) => [k, [...ids].sort()])) });
 const refusal = (r: { ok: boolean; refused?: string; message?: string }) => (r.ok ? assert.fail(`not refused: ${JSON.stringify(r)}`) : { refused: r.refused, message: r.message ?? "" });
 const tests = async () => (await s.admin.query("select area, evidence, recorded_by from launch_test where business = $1 order by area collate \"C\"", [biz.b])).rows.map((r) => [r.area, r.evidence, r.recorded_by]);
 const tested = async () => (await s.admin.query("select payload from event where type = 'launch.tested' and business = $1 order by seq", [biz.b])).rows.map((r) => r.payload);
@@ -124,6 +131,17 @@ test("B1: launch.tests refuses every area whose named event does not show it, re
 	assert.deepEqual(await tested(), []);
 });
 
+test("L24: the GM's launch_tests view lists, for each area not on file, exactly the events launch.tests accepts against the earliest sale, and answers only the venture's GM", async () => {
+	const r = await view();
+	assert.equal(r.ok, true, JSON.stringify(r));
+	const v = (r as { result: { tested: unknown; sale: unknown; candidates: Record<string, string[]> } }).result;
+	// The sales at another business's connector and of another business are no candidates, nor is any refund, mail or
+	// judgment that does not pair with the earliest sale.
+	assert.deepEqual(sorted(v), { tested: [], sale: ev.sale, candidates: { checkout: [ev.sale, ev.later].sort(), refund: [ev.refund], fulfillment: [ev.mail], support: [ev.accepted] } });
+	assert.equal(refusal(await view(role.worker)).refused, "not_gm");
+	assert.deepEqual(await tests(), [], "the view writes nothing");
+});
+
 test("B1: the GM's launch.tests records each area once its event shows it, with launch.tested, and an area keeps its first event", async () => {
 	const answer = await submit({ checkout: ev.sale });
 	assert.deepEqual(answer, { ok: true, result: { tested: [{ area: "checkout", evidence: ev.sale }] } });
@@ -145,4 +163,16 @@ test("B1: the GM's launch.tests records each area once its event shows it, with 
 		{ area: "fulfillment", evidence: ev.mail },
 		{ area: "support", evidence: ev.accepted },
 	]);
+});
+
+test("L24: once every area is on file, the view pairs with the checkout on file and lists no candidate", async () => {
+	const r = await view();
+	assert.deepEqual(r, {
+		ok: true,
+		result: {
+			tested: (await tests()).map(([area, evidence]) => ({ area, evidence })),
+			sale: ev.sale,
+			candidates: { checkout: [], refund: [], fulfillment: [], support: [] },
+		},
+	});
 });

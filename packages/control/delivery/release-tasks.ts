@@ -5,15 +5,23 @@
 //   qa.release_check      for the venture's QA, once for each preview revision release.previewed records
 //   developer.release     again, naming the check, when QA passes a preview and the commit has no deploy.release
 //   gm.release_approval   for the GM, when a deploy.release request waits on the GM
+//   gm.launch_tests       for the GM of a venture in incubating with a posted sale, when an area not on file has evidence
+//                         newer than the last such task's and no such task is open (G-43)
 // Each opener is a query for what is due and has no task yet, so a second call opens nothing (idempotent), and one
 // session lock makes concurrent calls take turns. A venture without the role a task needs opens nothing until it hires one.
 import type pg from "pg";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { taskControl } from "../tasks/tasks.ts";
+import { EVIDENCE, LAUNCH_AREAS } from "../tools/launch.ts";
 
 const DEVELOPER = "(select w.role from worker w where w.business = b.id and w.skill = 'developer' and w.state = 'active' order by w.hired_at, w.role limit 1)";
 const QA = "(select r.id from role r where r.business = b.id and r.name = 'qa' order by r.id limit 1)";
 const GM = "(select r.id from role r where r.business = b.id and r.name = 'gm' order by r.id limit 1)";
+// The newest event of venture b that is evidence of a launch-test area not on file (packages/control/tools/launch.ts).
+// A GM's task names it, so the next task opens only for evidence that came after.
+const NEWEST_UNTESTED = `select x.id from (${LAUNCH_AREAS.map(
+	(area) => `select id, at from (${EVIDENCE[area]("b.entity", "b.id")}) s where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')`,
+).join(" union all ")}) x order by x.at desc, x.id collate "C" desc limit 1`;
 
 // Each opener's query answers rows of (business, owner, input) that are due. A row is already open when a task of the
 // type in that business has the same input field `key`, the one that tells its tasks apart.
@@ -54,6 +62,14 @@ const OPENERS: readonly { type: string; key: string; due: string }[] = [
 			from action_request q join business b on b.id = q.action ->> 'business'
 			where q.action ->> 'kind' = 'deploy.release' and q.state = 'pending_approval'
 			and (select 'gm' = any(h.approvers) from approval_hop h where h.action_request = q.id order by h.hop desc limit 1)`,
+	},
+	{
+		type: "gm.launch_tests",
+		key: "evidence",
+		due: `select b.id as business, ${GM} as owner, jsonb_build_object('business', b.id, 'evidence', n.id) as input
+			from business b cross join lateral (${NEWEST_UNTESTED}) n
+			where b.state = 'incubating' and exists (${EVIDENCE.checkout("b.entity", "b.id")})
+			and not exists (select from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = b.id and t.state in ('open', 'claimed', 'waiting'))`,
 	},
 ];
 

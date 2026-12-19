@@ -19,7 +19,7 @@ import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
-import { parseLaunchTests, recordLaunchTests } from "./launch.ts";
+import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
 import { type Answer, isSubmitKind, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
@@ -63,6 +63,8 @@ export function toolServer(cfg: {
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
+	// The venture whose GM the run's role is, or null: only a venture's GM reads and records its launch tests.
+	const gmBusiness = async (role: RoleId): Promise<BusinessId | null> => (await cfg.pool.query("select business from role where id = $1 and name = 'gm' and business is not null", [role])).rows[0]?.business ?? null;
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -131,7 +133,13 @@ export function toolServer(cfg: {
 		const authority = cfg.authority;
 		switch (tool) {
 			case "query":
-				if (i.view !== "task") return refuse("unknown_view", "views: task");
+				// The GM's launch tests of its own venture (G-43): what is on file and the events control accepts for the rest.
+				if (i.view === "launch_tests") {
+					const business = await gmBusiness(run.role);
+					if (!business) return refuse("not_gm", "a venture's GM reads its launch tests");
+					return async (db) => ({ ok: true, result: await launchTestsView(db, { entity: run.entity, business }) });
+				}
+				if (i.view !== "task") return refuse("unknown_view", "views: task, launch_tests");
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
@@ -242,7 +250,7 @@ export function toolServer(cfg: {
 				if (rec.kind === "launch.tests") {
 					const tests = parseLaunchTests(rec);
 					if (!tests) return refuse("bad_input", "a launch.tests record names, for one or more of checkout, refund, fulfillment and support, the id of the event that shows it");
-					const business: BusinessId | null = (await cfg.pool.query("select business from role where id = $1 and name = 'gm' and business is not null", [run.role])).rows[0]?.business ?? null;
+					const business = await gmBusiness(run.role);
 					if (!business) return refuse("not_gm", "a venture's GM records its launch tests");
 					return async (db) => {
 						const r = await recordLaunchTests(db, { entity: run.entity, business, by: run.role, task: run.task, tests, at });
