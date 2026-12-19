@@ -143,6 +143,13 @@ A `returned` request is resubmitted as a new request with a new digest. A change
 
 Every state keeps an owner and an authorized support and refund path.
 
+The `operating` row's launch tests and the close rows' records are counts that `control` reads in the move's own transaction ([G-43](15-gates.md#ventures-and-research)), in `packages/control/ventures/sources.ts`:
+
+- Launch tests: the areas of checkout, fulfillment, support and refund that have no `launch_test` row. `control` writes one per area, with `launch.tested`, when the GM's `launch.tests` record names an event that shows it.
+- Campaigns: acquisition that may still reach someone new. The company acquires only by mail, and no ads connector exists, so a campaign is an approved `mail.send` of a new message that has not been sent and has not expired, other than a wind-down notice, or a live standing authorization for `mail.send` in the business.
+- Notice receipts: the customers with a confirmed contact that no succeeded `mail.send` from a `gm.wind_down_notice` task of the business reached. The move to `winding_down` opens that task in its own transaction.
+- Unrelated paying customers ([G-18](10-research-and-ventures.md#additional-owner-capital)): the distinct payers of the business's sales that are neither refunded in full nor disputed. A payer is the keyed hash of the billing email in `processor_event.payer`, so one person counts once, and a sale stored with no payer counts nobody.
+
 A business starts in `incubating`, and only a transition moves it on. Migration 0033 refuses `control`'s insert of a business in any later state, and a change to `business.state` without its `venture_transition` row from the same transaction.
 
 A proposal of more owner cash for a venture ([G-18](10-research-and-ventures.md#additional-owner-capital)) is an `owner_capital_proposal` row, linked to the venture's option in the entity's latest capital memo in the forecast archive, with the tranche capital it was compared with and the limits in force. The limits' changes are `owner_capital_limit` rows, each the owner's or the CEO's. Both are write-once.

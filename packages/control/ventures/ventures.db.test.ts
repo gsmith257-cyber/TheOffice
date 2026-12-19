@@ -196,12 +196,12 @@ test("G-43: each close record refuses from its record, and a record nobody keeps
 	await windDown(biz, "refund", "approved");
 	await s.admin.query("update connector set state = 'revoked' where business = $1", [biz]);
 	assert.deepEqual(await v.move({ entity: w.entity, business: biz, event: "financially_closed", by: roles.controller!, verifiedBy: roles.compliance!, at: ago(0) }), { ok: false, reason: "refund_open" });
-	// With the records the repository does not keep yet unwired, nothing closes.
+	// A source that answers no record refuses the close as record_missing.
 	const winding = await venture("winding_down");
-	const bare = ventures({ pool: s.control, policy });
+	const missing = ventures({ pool: s.control, policy, sources: { ...clean, liveCampaigns: async () => null } });
 	// Its GM decides, and the CEO verifies, standing in as director for a venture in the CEO pool.
 	const close = { entity: w.entity, business: winding, event: "commercially_closed", by: await gm(winding), verifiedBy: roles.ceo!, at: ago(0) } as const;
-	assert.deepEqual(await bare.move(close), { ok: false, reason: "record_missing" });
+	assert.deepEqual(await missing.move(close), { ok: false, reason: "record_missing" });
 	const notices = ventures({ pool: s.control, policy, sources: { ...clean, customersWithoutNotice: async () => 2 } });
 	assert.deepEqual(await notices.move(close), { ok: false, reason: "notice_missing" });
 	assert.deepEqual(await v.move(close), { ok: true, from: "winding_down", to: "commercially_closed" });
@@ -325,6 +325,22 @@ test("03: a wind-down needs the CEO's approved venture.wind_down, and a hold sto
 	await s.admin.query("update hold set released_at = now(), released_by = $2 where id = $1", [hold, roles.compliance]);
 });
 
+test("G-43: the move to winding_down runs onWindingDown inside its transaction, and a throw there refuses the move", async () => {
+	const biz = await venture("watch");
+	const failing = ventures({ pool: s.control, policy, sources: clean, onWindingDown: async () => Promise.reject(new Error("no notice task")) });
+	await assert.rejects(failing.move({ entity: w.entity, business: biz, event: "no_testable_cause", by: roles.ceo!, request: await windDown(biz), at: ago(0) }), /no notice task/);
+	assert.equal(await state(biz), "watch", "the move rolled back");
+	const seen: string[] = [];
+	const opening = ventures({
+		pool: s.control,
+		policy,
+		sources: clean,
+		onWindingDown: async (c, x) => void seen.push(`${x.business} ${(await c.query("select state from business where id = $1", [x.business])).rows[0].state}`),
+	});
+	assert.deepEqual(await opening.move({ entity: w.entity, business: biz, event: "no_testable_cause", by: roles.ceo!, request: await windDown(biz), at: ago(0) }), { ok: true, from: "watch", to: "winding_down" });
+	assert.deepEqual(seen, [`${biz} winding_down`], "it runs once, and sees the move it belongs to");
+});
+
 test("04: a venture's director is the director whose pool holds it, and the CEO stands in only for the CEO pool", async () => {
 	const [biz, other, unpooled] = [await venture("watch"), await venture("watch"), await venture("watch")];
 	const [mine, theirs] = [await director(biz), await director(other)];
@@ -430,8 +446,8 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	assert.ok((at59 as { reasons: string[] }).reasons.includes("too_soon"));
 	const at60 = await propose(-1);
 	assert.ok(!(at60 as { reasons: string[] }).reasons.includes("too_soon"));
-	// Without a record of unrelated paying customers, the proposal is refused.
-	assert.ok(((await propose(-1, {})) as { reasons: string[] }).reasons.includes("record_missing"));
+	// The real source counts payers, and these sales name none, so it counts no paying customer and refuses.
+	assert.ok(((await propose(-1, {})) as { reasons: string[] }).reasons.includes("too_few_customers"));
 	// A compliance case not yet decided is an open issue, referred or not.
 	const issue = async () => ((await propose(-1)) as { reasons: string[] }).reasons.includes("open_issue");
 	assert.equal(await issue(), false);

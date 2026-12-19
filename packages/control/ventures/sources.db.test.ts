@@ -1,6 +1,5 @@
-// The close records' sources against Postgres (gate G-43): each source that has a record finds the business's live one
-// and refuses the close, another business's never does, and with none left the close passes. A source with no record
-// answers null, so the close refuses as record_missing.
+// The close records' sources against Postgres (gate G-43): each source finds the business's live record and refuses the
+// close, another business's never does, and with none left the close passes. Every source answers a count.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/ventures/sources.db.test.ts
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -94,18 +93,84 @@ test("G-43: a subscription that still renews refuses the close of its own busine
 	assert.deepEqual(await v.move(b.close), { ok: true, from: "winding_down", to: "commercially_closed" });
 });
 
-test("G-43: a record the spec names no source for answers null, never none, so the close refuses as record_missing", async () => {
-	const sources = closeSources(s.control);
-	const { business, close } = await winding();
-	const c = await s.control.connect();
-	try {
-		for (const k of ["launchUntested", "liveCampaigns", "customersWithoutNotice", "payingCustomers"] as const) assert.equal(await sources[k](c, business), null, k);
-		assert.equal(await sources.liveCheckouts(c, business), 0);
-		assert.equal(await sources.liveSubscriptions(c, business), 0);
-	} finally {
-		c.release();
-	}
-	// ventures() reads these sources when it is given none: with nothing live, only the missing records refuse.
-	assert.deepEqual(await ventures({ pool: s.control, policy }).move(close), { ok: false, reason: "record_missing" });
-	assert.deepEqual(await ventures({ pool: s.control, policy, sources: { customersWithoutNotice: async () => 0, liveCampaigns: async () => 0 } }).move(close), { ok: true, from: "winding_down", to: "commercially_closed" });
+// Each source's record, written as its writer would, for one business.
+const at = () => new Date().toISOString();
+async function taskOf(business: BusinessId, type: string, owner: RoleId): Promise<string> {
+	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'L1') on conflict (name) do nothing", [newId("task_type"), type]);
+	const id = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, (select id from task_type where name = $3), $4, now() + interval '1 day')", [id, business, type, owner]);
+	return id;
+}
+async function mailSend(task: string, requester: RoleId, x: { business: BusinessId; customer: string; state: string; thread?: boolean; expiresIn?: string }): Promise<void> {
+	const action = { kind: "mail.send", entity: w.entity, business: x.business, to: { customer: x.customer }, body_sha256: "0".repeat(64), data: ["customer_personal"], expires_at: new Date(Date.now() + 86_400_000 * (x.expiresIn === "past" ? -1 : 1)).toISOString(), recipients: [], in_pattern: false, thread: x.thread ? { connector: "con_x", mailbox: "m", message: "x" } : null };
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, $6)", [newId("action_request"), task, requester, createHash("sha256").update(newId("event")).digest("hex"), action, x.state]);
+}
+async function contact(business: BusinessId, customer: string, state: "confirmed" | "pending"): Promise<void> {
+	await s.admin.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, $4, now(), $5)", [business, customer, `${customer.toLowerCase()}@example.com`, state, state === "confirmed" ? at() : null]);
+}
+let charge = 0;
+async function sale(connector: string, business: BusinessId, payer: string | null, after?: "refunded" | "partly_refunded" | "disputed"): Promise<void> {
+	const ch = `ch_s${++charge}`;
+	const row = (type: string, amount: number, p: string | null) =>
+		s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at, payer) values ($1, $2, $3, $4, $5, $6, $7, now(), $8)", [connector, `evt_s${charge}${type.replace(/\W/g, "")}`, w.entity, business, type, ch, amount, p]);
+	await row("charge.succeeded", 2900, payer);
+	if (after === "refunded") await row("charge.refunded", 2900, null);
+	if (after === "partly_refunded") await row("charge.refunded", 1000, null);
+	if (after === "disputed") await row("charge.dispute.created", 2900, null);
+}
+
+test("G-43 and G-18: each source answers a count from its own business's records, never null", async () => {
+	const src = closeSources(s.control);
+	const a = await winding();
+	const b = await winding();
+	const counts = async (business: BusinessId) => {
+		const c = await s.control.connect();
+		try {
+			return Object.fromEntries(await Promise.all((["launchUntested", "liveCampaigns", "customersWithoutNotice", "payingCustomers"] as const).map(async (k) => [k, await src[k](c, business)])));
+		} finally {
+			c.release();
+		}
+	};
+	assert.deepEqual(await counts(a.business), { launchUntested: 4, liveCampaigns: 0, customersWithoutNotice: 0, payingCustomers: 0 });
+
+	// Launch tests: one row per area the GM's launch.tests record showed.
+	for (const area of ["checkout", "refund"]) await s.admin.query("insert into launch_test (business, area, evidence, recorded_at, recorded_by) values ($1, $2, $3, now(), $4)", [a.business, area, newId("event"), a.close.by]);
+	// Campaigns: an approved new message, and a live standing authorization for mail.send. A reply, a sent one, an expired
+	// one and a wind-down notice are none.
+	const work = await taskOf(a.business, "gm.daily_review", a.close.by);
+	const notice = await taskOf(a.business, "gm.wind_down_notice", a.close.by);
+	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved" });
+	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved", thread: true });
+	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "succeeded" });
+	await mailSend(work, a.close.by, { business: a.business, customer: "cus_x", state: "approved", expiresIn: "past" });
+	await mailSend(notice, a.close.by, { business: a.business, customer: "cus_y", state: "approved" });
+	const owner = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'owner')", [owner]);
+	await s.admin.query(
+		`insert into standing_authorization (id, entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, signature)
+		values ($1, $2, $3, 'mail.send', $4, 'cus_x', '{"per_action_cents": 1, "period_cents": 1, "period_days": 30}', '[]', now() - interval '1 day', now() + interval '1 day', 'sig')`,
+		[newId("standing_authorization"), w.entity, owner, a.business],
+	);
+	// Notices: three confirmed customers and a pending one; a succeeded notice reaches one, and a sent ordinary message,
+	// an unsent notice and another business's notice reach nobody.
+	for (const [customer, state] of [["cus_x", "confirmed"], ["cus_y", "confirmed"], ["cus_z", "confirmed"], ["cus_p", "pending"]] as const) await contact(a.business, customer, state);
+	await mailSend(notice, a.close.by, { business: a.business, customer: "cus_z", state: "succeeded" });
+	const other = await taskOf(b.business, "gm.wind_down_notice", b.close.by);
+	await mailSend(other, b.close.by, { business: b.business, customer: "cus_x", state: "succeeded" });
+	// Paying customers: payers 1 and 2 pay twice and once; a sale refunded in full, a disputed one and one with no payer
+	// count nobody; a part refund leaves its payer counted.
+	const con = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'revoked')", [con, a.business]);
+	const payer = (n: number) => String(n).repeat(64);
+	await sale(con, a.business, payer(1));
+	await sale(con, a.business, payer(1));
+	await sale(con, a.business, payer(2), "partly_refunded");
+	await sale(con, a.business, payer(3), "refunded");
+	await sale(con, a.business, payer(4), "disputed");
+	await sale(con, a.business, null);
+	assert.deepEqual(await counts(a.business), { launchUntested: 2, liveCampaigns: 2, customersWithoutNotice: 2, payingCustomers: 2 });
+	assert.deepEqual(await counts(b.business), { launchUntested: 4, liveCampaigns: 0, customersWithoutNotice: 0, payingCustomers: 0 });
+	// ventures() reads these sources when it is given none: the campaigns and notices refuse a's close, and b closes.
+	assert.deepEqual(await ventures({ pool: s.control, policy }).move(a.close), { ok: false, reason: "live_campaign" });
+	assert.deepEqual(await ventures({ pool: s.control, policy }).move(b.close), { ok: true, from: "winding_down", to: "commercially_closed" });
 });

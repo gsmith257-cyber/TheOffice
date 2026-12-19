@@ -16,10 +16,17 @@ type Mutation = { name: string; file: string; from: string; to: string };
 
 const SOURCES = "control/ventures/sources.ts";
 const all: Mutation[] = [
-	// A source never answers "none" for a record nobody keeps.
-	{ name: "s1: the notice receipts answer none when no record exists", file: SOURCES, from: "customersWithoutNotice: missing,", to: "customersWithoutNotice: async () => 0," },
-	{ name: "s2: the launch tests answer none when no record exists", file: SOURCES, from: "launchUntested: missing,", to: "launchUntested: async () => 0," },
-	{ name: "s3: the campaigns answer none when no record exists", file: SOURCES, from: "liveCampaigns: missing,", to: "liveCampaigns: async () => 0," },
+	// Each source counts what its own record holds: the launch tests, the campaigns, the notices and the payers.
+	{ name: "s1: the launch tests count another business's", file: SOURCES, from: "from launch_test where business = $1", to: "from launch_test where $1::text is not null" },
+	{ name: "s2: a reply counts as a campaign", file: SOURCES, from: "and q.action -> 'thread' = 'null'::jsonb ", to: "" },
+	{ name: "s3: a wind-down notice counts as a campaign", file: SOURCES, from: "and tt.name <> $2`", to: "and $2::text is not null`" },
+	{ name: "s9: a standing authorization for mail.send is no campaign", file: SOURCES, from: ")) + (await count(c, \"select count(*) as n from standing_authorization", to: ")) + 0 * (await count(c, \"select count(*) as n from standing_authorization" },
+	{ name: "s10: a pending contact waits for a notice", file: SOURCES, from: "and x.state = 'confirmed'", to: "" },
+	{ name: "s11: any sent message counts as a notice", file: SOURCES, from: "tt.name = $2 and q.state = 'succeeded'", to: "$2::text is not null and q.state = 'succeeded'" },
+	{ name: "s12: a disputed sale's payer counts", file: SOURCES, from: "not exists (select from processor_event r where r.connector = s.connector and r.charge = s.charge and r.type = 'charge.dispute.created')", to: "true" },
+	{ name: "s13: a sale refunded in full counts its payer", file: SOURCES, from: "and s.amount_cents > coalesce(", to: "and s.amount_cents + 1 > coalesce(" },
+	{ name: "s14: a payer counts once per sale", file: SOURCES, from: "count(distinct s.payer)", to: "count(s.payer)" },
+	{ name: "s15: the move to winding_down runs no hook", file: "control/ventures/ventures.ts", from: 'if (d.to === "winding_down") await cfg.onWindingDown?.(', to: "if (false) await cfg.onWindingDown?.(" },
 	// Each source reads its own business's records, and only them.
 	{ name: "s4: live checkouts ignore which business opened them", file: SOURCES, from: "type = 'provider.called' and business = $1 and", to: "type = 'provider.called' and $1::text is not null and" },
 	{ name: "s5: live subscriptions ignore which business holds them", file: SOURCES, from: "from subscription where business = $1 and", to: "from subscription where $1::text is not null and" },
