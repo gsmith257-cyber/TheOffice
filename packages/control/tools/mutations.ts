@@ -20,6 +20,7 @@ const AUTHORITY = "control/authority/authority.ts";
 const CONTACT = "control/tools/contact.ts";
 const SERVER = "control/tools/server.ts";
 const TOOLS = "control/tools/tools.ts";
+const LAUNCH = "control/tools/launch.ts";
 const all: Mutation[] = [
 	// The digest covers the new address.
 	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
@@ -61,7 +62,17 @@ const all: Mutation[] = [
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
 	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind owner_capital.limit", to: "Built so far: kind owner_capital.limit" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
-	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: 'SUBMIT_KINDS = ["provisioning.plan", "owner_capital.limit"] as const;', to: 'SUBMIT_KINDS = ["provisioning.plan", "owner_capital.limit", "task"] as const;' },
+	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: '"release.preview", "launch.tests"] as const;', to: '"release.preview", "launch.tests", "task"] as const;' },
+	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
+	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = $3 and c.business = $3`;", to: "and p.business = $3`;" },
+	{ name: "l2: refund takes a refund of any charge", file: LAUNCH, from: '(await executed(db, evidence, x, "refund"))?.action.charge === sale.charge ? null', to: '(await executed(db, evidence, x, "refund")) ? null' },
+	{ name: "l3: fulfillment takes a mail sent before the charge", file: LAUNCH, from: " && sent.at.getTime() > sale.occurred_at.getTime()", to: "" },
+	{ name: "l4: fulfillment takes a mail to anyone", file: LAUNCH, from: "to?.customer === sale.customer && ", to: "" },
+	{ name: "l5: support takes a rejected mail.inbound task", file: LAUNCH, from: "and (e.payload ->> 'accepted')::boolean ", to: "" },
+	{ name: "l6: one failing area leaves the others recorded", file: LAUNCH, from: "if (problems.length) return { ok: false, problems };", to: "" },
+	{ name: "l7: a venture's worker records launch tests", file: SERVER, from: "where id = $1 and name = 'gm' and business is not null", to: "where id = $1 and business is not null" },
+	{ name: "l8: a launch test is recorded without launch.tested", file: LAUNCH, from: "if (r.rowCount)\n", to: "if (false)\n" },
+	{ name: "l9: an area named again fails the call", file: LAUNCH, from: " on conflict (business, area) do nothing", to: "" },
 	{ name: "h1: decide answers a hold's id as no action request", file: "control/tools/server.ts", from: 'if (typeof i.request === "string" && i.request.startsWith("hold_")) {', to: "if (false) {" },
 	{ name: "h2: decide releases a hold as the Controller whatever role calls", file: "control/tools/server.ts", from: "authority.releaseHold({ hold: i.request as HoldId, by: run.role, at }, db)", to: "authority.releaseHold({ hold: i.request as HoldId, by: (await db.query(\"select id from role where name = 'controller'\")).rows[0].id, at }, db)" },
 ];

@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
-import { type ActionRequestId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
@@ -19,6 +19,7 @@ import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
+import { parseLaunchTests, recordLaunchTests } from "./launch.ts";
 import { type Answer, isSubmitKind, isTool, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
@@ -235,6 +236,19 @@ export function toolServer(cfg: {
 			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
+				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
+				// The GM's launch tests of its own venture (G-43): recordLaunchTests checks each named area's event on the log
+				// and writes the areas only when every one holds, on the call's connection after its agent.tool_called row.
+				if (rec.kind === "launch.tests") {
+					const tests = parseLaunchTests(rec);
+					if (!tests) return refuse("bad_input", "a launch.tests record names, for one or more of checkout, refund, fulfillment and support, the id of the event that shows it");
+					const business: BusinessId | null = (await cfg.pool.query("select business from role where id = $1 and name = 'gm' and business is not null", [run.role])).rows[0]?.business ?? null;
+					if (!business) return refuse("not_gm", "a venture's GM records its launch tests");
+					return async (db) => {
+						const r = await recordLaunchTests(db, { entity: run.entity, business, by: run.role, task: run.task, tests, at });
+						return r.ok ? { ok: true, result: { tested: r.tested } } : refuse("unproven", `control refused the launch tests: ${r.problems.join("; ")}`);
+					};
+				}
 				// A preview of a green commit of the run's own venture, asked by its developer: an active worker of the venture
 				// hired with the developer skill. The executor reads the commit's CI and previews only a green one, recording
 				// ci.read and release.previewed itself. Those records take the chain heads, which this call's transaction holds
@@ -250,7 +264,6 @@ export function toolServer(cfg: {
 					const r = await preview({ business: business as string, app: rec.app, commit: rec.commit, image: rec.image });
 					return async () => (r.ok ? { ok: true, result: { revision: r.revision } } : refuse(r.reason, `the executor refused the preview: ${r.reason}${r.detail ? ` (${r.detail})` : ""}`));
 				}
-				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
 				// provisioning.accept checks that the run's role is its venture's GM, and the plan itself, and stores the plan,
 				// its steps and its owner exceptions on the call's connection, after the agent.tool_called row (G-70).
 				if (rec.kind === "provisioning.plan") {

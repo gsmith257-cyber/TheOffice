@@ -395,6 +395,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"gm.launch_plan",
 		"gm.library_update",
 		"gm.release_approval",
+		"gm.wind_down_notice",
 		"mail.inbound",
 		"platform.self_hosted_upgrade",
 		"procurement.subscription_review",
