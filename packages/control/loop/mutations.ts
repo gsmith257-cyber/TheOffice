@@ -21,6 +21,8 @@ const SUITES = {
 	main: ["packages/control/loop/main.db.test.ts"],
 	mail: ["packages/control/loop/mail.unit.test.ts"],
 	console: ["packages/console/audit/audit.db.test.ts"],
+	// L42: control's minute dispatch and the executor's /execute, which control's tick wires to each other.
+	dispatch: ["packages/connectors/processor/dispatch.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -110,6 +112,9 @@ const all: Mutation[] = [
 	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
 	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
 	m("L33: an accepted monthly close closes no month", MAIN, 'onAccept: { "controller.monthly_close": closeMonth },', "onAccept: {},", "^L33: ", "main"),
+	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
+	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
+	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
 ];
 
 function copy(): string {

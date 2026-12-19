@@ -538,10 +538,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let inbox: Promise<unknown> | null = null;
 		let opening: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
-		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
-		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
+		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
+		// reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row, and L42).
+		// A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
-		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: deploy.release ${d.request}: ${JSON.stringify(d.outcome)}`));
+		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: ${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));
 		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.

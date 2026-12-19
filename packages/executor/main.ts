@@ -521,7 +521,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/execute": async (b) => {
 					const signed = b.capability as SignedCapability;
 					const kind = signed?.payload?.kind;
-					if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);
+					// L42: every other kind runs through the executor's core, which claims it and checks its digest itself.
+					if (kind !== "deploy.release" && kind !== "gitlab.create_project") return ex.execute(signed);
 					if (kind === "gitlab.create_project" && !makeProject) throw new Error("no gitlab.create_project runs here: GITLAB_VENTURES_GROUP is unset");
 					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | ActionOf<"gitlab.create_project"> | undefined;
 					if (!stored) return { ok: false, reason: "unknown_capability" };

@@ -119,5 +119,7 @@ export async function processorWorld(o: Options) {
 			(await s.admin.query("select p.account, sum(p.amount_cents)::int as total from posting p join journal_entry j on j.id = p.entry where j.entity = $1 and p.business = $2 group by p.account order by p.account", [entity, business])).rows.map((r) => [r.account, r.total]),
 		);
 	const obligations = async () => (await s.admin.query("select h.kind, o.amount_cents::int as amount, h.releases_at, o.closed_at from holdback h join obligation o on o.id = h.obligation where o.entity = $1 order by h.releases_at", [entity])).rows;
-	return { entity, business, role, a, t, ex, ctx, db, receiver, deliver, refundRequest, pauseRequest, resumeOf, approveResume, balances, obligations, connector };
+	// control's public key, which an executor process reads from its vault to check a capability.
+	const controlKey = signing.publicKey;
+	return { entity, business, role, task, a, t, ex, ctx, db, receiver, deliver, refundRequest, pauseRequest, resumeOf, approveResume, balances, obligations, connector, controlKey };
 }
