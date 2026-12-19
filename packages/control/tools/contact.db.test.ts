@@ -73,15 +73,18 @@ const change = (customer: string, address: string) => ({ kind: "customer.change_
 const ok = (r: { ok: boolean }) => (r.ok ? (r as { ok: true; result: Record<string, unknown> }).result : assert.fail(`refused: ${JSON.stringify(r)}`));
 const contacts = async (customer: string) => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
 const approve = (request: unknown) => call("gm", "decide", { request, decision: { outcome: "approved", expires_at: LATER } });
+const sha256 = (x: string) => createHash("sha256").update(x).digest("hex");
+// The confirmed contact row a change's link goes to, as L47 binds it: its seq and its address's SHA-256.
+const confirmedRow = async (customer: string, address: string) => ({ contact: (await s.admin.query("select seq::text as seq from customer_contact where business = $1 and customer = $2 and address = $3 and state = 'confirmed'", [business, customer, address])).rows[0].seq, sha256: sha256(address) });
 
 test("G-23: Compliance requests a contact change, the GM's approval records it pending, its link goes to the old address, and only a POST through the confirm route confirms it", async () => {
 	await recordContact(s.control, { business, customer: "cus_a", address: OLD, at: now() });
 	const asked = ok(await call("compliance", "request_action", { draft: change("cus_a", NEW) }));
 	assert.deepEqual(asked.approvers, ["gm"]);
-	// The digest covers the new address and the old one the link goes to.
+	// The digest covers the new address and the old one the link goes to, which it binds by its row and its SHA-256 (L47).
 	const q = (await s.admin.query("select digest, action from action_request where id = $1", [asked.request])).rows[0];
 	assert.equal(q.action.address, NEW);
-	assert.equal(q.action.previous, OLD);
+	assert.deepEqual(q.action.previous, await confirmedRow("cus_a", OLD));
 	assert.equal(q.digest, digestOf(q.action));
 	assert.notEqual(digestOf({ ...q.action, address: "pat.other@customer.example.org" }), q.digest);
 	assert.deepEqual(await contacts("cus_a"), [`${OLD} confirmed`], "nothing changes before the approval");
@@ -108,7 +111,7 @@ test("G-23: a link for an earlier change confirms nothing through the confirm ro
 	for (const address of [NEW, "pat.newer@customer.example.org"]) {
 		const asked = ok(await call("compliance", "request_action", { draft: change("cus_b", address) }));
 		// Each change's link goes to the latest confirmed contact, never to a pending one.
-		assert.equal((await s.admin.query("select action ->> 'previous' as p from action_request where id = $1", [asked.request])).rows[0].p, OLD);
+		assert.deepEqual((await s.admin.query("select action -> 'previous' as p from action_request where id = $1", [asked.request])).rows[0].p, await confirmedRow("cus_b", OLD));
 		const { contact } = ok(await approve(asked.request)).applied as { contact: { confirmation_sha256: string } };
 		links.push(new URL(confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_b", sha256: contact.confirmation_sha256 })).pathname);
 	}

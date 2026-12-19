@@ -119,9 +119,10 @@ export type Resolved = {
 	"staffing.request": { terms: StaffingTerms };
 	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
 	"deploy.release": { revision: string; pipeline: number; preview_check: string };
-	// The latest confirmed contact, where the change's confirmation link goes. The change sends nothing itself, so it
-	// stays in pattern and the venture's GM approves it.
-	"customer.change_contact": { previous: string; in_pattern: true };
+	// The latest confirmed contact, where the change's confirmation link goes, bound as L47 binds a recipient: its
+	// customer_contact row's seq as decimal text, and its address's SHA-256. The change sends nothing itself, so it stays
+	// in pattern and the venture's GM approves it.
+	"customer.change_contact": { previous: { contact: string; sha256: string }; in_pattern: true };
 	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names it,
 	// and the name@version dependencies the business's decided license_exception cases allow, sorted: what installCi
 	// writes to the project at execution (A12). control reads both at submit, so the GM's approval covers them.

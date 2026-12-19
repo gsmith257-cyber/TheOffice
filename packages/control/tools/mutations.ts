@@ -24,8 +24,8 @@ const LAUNCH = "control/tools/launch.ts";
 const all: Mutation[] = [
 	// The digest covers the new address.
 	{ name: "c1: the draft has no field for the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, address },', to: '"customer.change_contact": { ...business, customer: text },' },
-	{ name: "c2: the resolved action drops the new address", file: AUTHORITY, from: "return { ...d, previous: String(confirmed.address), in_pattern: true };", to: 'return { ...d, address: "", previous: String(confirmed.address), in_pattern: true };' },
-	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "previous: String(confirmed.address)", to: "previous: String(now.address)" },
+	{ name: "c2: the resolved action drops the new address", file: AUTHORITY, from: "return { ...d, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };", to: 'return { ...d, address: "", previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };' },
+	{ name: "c3: the link goes to the latest contact, pending or not", file: AUTHORITY, from: "sha256: recipientSha256(String(confirmed.address))", to: "sha256: recipientSha256(String(now.address))" },
 	// Only the role the spec names starts it.
 	{ name: "c4: a support worker may request a contact change", file: "core/authority/kinds.ts", from: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance"] }', to: 'REQUESTERS: Partial<Record<ActionKind, readonly RoleTitle[]>> = { "customer.change_contact": ["compliance", "worker"] }' },
 	{ name: "c5: authority asks nobody's title before a request", file: AUTHORITY, from: 'if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };', to: "" },

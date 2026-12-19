@@ -493,14 +493,15 @@ export function authority(cfg: Config) {
 
 	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which
 	// would change nothing. Its link goes to the latest confirmed contact, the old address. Read in contact.ts's order.
+	// L47 (G-25): the action binds that contact by its row's seq and its address's SHA-256, and stores no address.
 	async function resolveContactChange(d: DraftOf<"customer.change_contact">): Promise<ActionOf<"customer.change_contact">> {
-		const latest = "select address from customer_contact where business = $1 and customer = $2";
+		const latest = "select seq::text as seq, address from customer_contact where business = $1 and customer = $2";
 		const first = "order by recorded_at desc, seq desc limit 1";
 		const now = await one(pool, `${latest} ${first}`, [d.business, d.customer]);
 		const confirmed = await one(pool, `${latest} and state = 'confirmed' ${first}`, [d.business, d.customer]);
 		if (!now || !confirmed) return refuse("unknown_customer");
 		if (now.address === d.address) return refuse("no_change");
-		return { ...d, previous: String(confirmed.address), in_pattern: true };
+		return { ...d, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
 	}
 
 	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
