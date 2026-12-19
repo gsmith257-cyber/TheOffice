@@ -267,10 +267,18 @@ export function provisioning(cfg: Config) {
 			or exists (select from event v where v.entity = $1 and v.type = 'release.previewed' and v.business = p.business and v.payload ->> 'revision' = p.payload ->> 'preview'))
 		order by p.at, p.chain, p.seq limit 1`;
 
-	// Moves each approved or tested connector a provisioning step made on from its first call that landed: approved to
-	// tested, then to live unless its provider needs the owner's bootstrap. Safe to run again: it moves only what a
-	// landed call allows, and the loop runs it each minute. Returns each connector it moved and where to.
-	async function connectors(_r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
+	// The loop's minute pass (18's connectors). First it advances each running plan with a started change plan step, so
+	// a step whose plan control's apply driver applied is done and writes its connector approved (L52). Then it moves
+	// each approved or tested connector a provisioning step made on from its first call that landed: approved to tested,
+	// then to live unless its provider needs the owner's bootstrap. Safe to run again: advance changes only what its
+	// records say changed, and a connector moves only as a landed call allows. Returns each connector it moved from a
+	// landed call and where to.
+	async function connectors(r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
+		const changing = await pool.query(
+			"select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id where p.entity = $1 and p.state = 'running' and s.kind = 'change_plan' and s.state = 'started' order by p.id",
+			[entity],
+		);
+		for (const { id } of changing.rows) await advance({ plan: id, at: r.at });
 		return tx(async (c) => {
 			const rows = (await c.query("select k.id, k.business, k.provider, k.state from connector k join business b on b.id = k.business where b.entity = $1 and k.provider = any($2) and k.state in ('approved', 'tested') order by k.id for update of k", [entity, Object.keys(STEP_CONNECTORS)])).rows;
 			const moved: { connector: string; provider: string; to: ConnectorState }[] = [];

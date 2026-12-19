@@ -180,6 +180,11 @@ const all: Mutation[] = [
 	{ name: "mail identity: another step takes a sender", file: CONTROL, from: 'if (r.sender !== undefined) return refuse("step_mismatch");', to: "" },
 	{ name: "mail identity: the sending step takes no sender", file: CONTROL, from: 'if (!r.sender) return refuse("sender_required");', to: 'if (!r.sender) return refuse("invalid_sender");' },
 	{ name: "mail identity: the disclosure names no business", file: CONTROL, from: "vars: { business_name: business }", to: 'vars: { business_name: "this business" }' },
+	// L52 (b): the minute's connectors pass advances running plans with a started change plan step first.
+	{ name: "L52: the connectors pass advances no plan", file: CONTROL, from: "for (const { id } of changing.rows) await advance({ plan: id, at: r.at });", to: "" },
+	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state <> 'running' and s.kind = 'change_plan' and s.state = 'started'" },
+	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'pending'" },
+	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

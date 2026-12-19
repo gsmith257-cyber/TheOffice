@@ -19,7 +19,7 @@ import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
 import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { authority } from "../authority/authority.ts";
-import { infra } from "../infra/infra.ts";
+import { type InfraPort, infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
 import type { LineKey } from "../ledger/statement.ts";
 import { loop } from "../loop/store.ts";
@@ -1473,6 +1473,34 @@ test("A13: a connector's first call that landed makes it tested, then live, and 
 	assert.deepEqual(await l.p.connectors({ at: hoursAfter(T1, 1) }), []);
 	// office_control may move a connector's state and nothing else.
 	await assert.rejects(s.control.query("update connector set provider = 'other' where id = $1", [stripe]), { code: "42501" });
+});
+
+test("L52 (b): the minute's connectors pass first advances each running plan's started change plan steps, so an applied step is done on the next minute and writes its connector once, while a change in flight or withdrawn moves nothing", async () => {
+	const l = await launched(CONNECTED);
+	const app = l.changes.app!;
+	ok(await l.x.delegate({ plan: app, by: l.role.gm, worker: l.worker, expires_at: hoursAfter(T1, 24), at: T1 }));
+	const target = (await s.admin.query("select body -> 'resources' -> 0 as r from change_plan where id = $1", [app])).rows[0].r;
+	const change = (applier: Applier, at: Instant) => l.x.apply({ worker: l.worker, target: { resource: target.id, change: target.change, size: target.size }, applier, at });
+	const minute = async (at: Instant) => [await l.p.connectors({ at }), (await l.stateOf(l.id)).app, await connectorsOf(l.business)];
+	const waiting = [[], "started", [["stripe", "approved"]]];
+	// A change the applier refused before any call is withdrawn: its step waits, and no connector is written.
+	assert.equal(reason(await change({ apply: async () => ({ outcome: "refused", refused: { reason: "blocked", blockers: [] } }) }, T1)), "blocked");
+	assert.deepEqual(await minute(T1), waiting);
+	// A change whose answer was lost is in flight: its step still waits.
+	await assert.rejects(change({ apply: async () => Promise.reject(new Error("the executor answered /infra/apply with 502")) }, hoursAfter(T1, 1)), /502/);
+	assert.deepEqual(await minute(hoursAfter(T1, 1)), waiting);
+	// Reconciliation records its result and the plan is applied. The next minute's pass makes the step done, and the
+	// app's connector is written approved with the step's done event, no other process taking part.
+	const landed: InfraPort = { apply: async () => assert.fail("no change is due"), reconcile: async (xs) => xs.map(({ call }) => ({ call, outcome: "succeeded", receipt: "arm-op-a" })) };
+	assert.deepEqual((await l.x.drive({ port: landed, at: hoursAfter(T1, 2) })).reconciled.map((x) => x.outcome), ["succeeded"]);
+	assert.equal((await l.stateOf(l.id)).app, "started");
+	const done = [[], "done", [["azure-containerapps", "approved"], ["stripe", "approved"]]];
+	assert.deepEqual(await minute(hoursAfter(T1, 2)), done);
+	assert.deepEqual(await movesOf(l.business, "azure-containerapps"), [["proposed", "approved", await doneOf(l, "app")]]);
+	// A rerun changes nothing: one done event, one connector, one move.
+	assert.deepEqual(await minute(hoursAfter(T1, 3)), done);
+	const count = async (type: string) => (await s.admin.query("select count(*)::int as n from event where business = $1 and type = $2 and (payload ->> 'step' = 'app' or payload ->> 'provider' = 'azure-containerapps')", [l.business, type])).rows[0].n;
+	assert.deepEqual([await count("provisioning.step_done"), await count("connector.transitioned")], [1, 1]);
 });
 
 test("B2: the sending step names the business's sender on its own domain, and control writes it with the disclosure it renders", async () => {
