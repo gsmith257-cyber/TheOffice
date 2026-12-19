@@ -138,6 +138,21 @@ test("L34: the GM's mail.inbound session replies to the lead read_message names,
 	assert.deepEqual((question[3]!.input as { body: { requests: string[] } }).body.requests, ["req_00000000000000000000000001"]);
 });
 
+test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.wind_down_notice")!.output;
+	const calls = mailSession("", "gm.wind_down_notice", { business: "biz_a", customers: ["cust_a", "cust_b"], orders: [{ customer: "cust_a", order: "ord-a" }] });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "request_action", "report"]);
+	const drafts = calls.slice(1, 3).map((c) => c.input as { draft: { to: unknown; purpose: unknown; business: unknown; data: unknown }; body: string });
+	assert.deepEqual(drafts.map((d) => [d.draft.business, d.draft.to, d.draft.purpose, d.draft.data]), [
+		["biz_a", { customer: "cust_a" }, { transactional: { order: "ord-a" } }, ["business_internal"]],
+		["biz_a", { customer: "cust_b" }, "campaign", ["business_internal"]],
+	]);
+	assert.ok(drafts.every((d) => /^[^\n]+\n\n/.test(d.body)), "a new message's body starts with its subject line, then a blank line");
+	const report = calls[3]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.requests, ["req_00000000000000000000000001", "req_00000000000000000000000002"]);
+});
+
 test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {
 	const hold = "hold_01MA3Q30Q5MNYKNAA270PZ7K2G";
 	const prompt = `playbook\n\n## Task tsk_c\n\n${JSON.stringify({ ref: "stripe:ch_dash", connector: "processor", kind: "charge", hold })}`;

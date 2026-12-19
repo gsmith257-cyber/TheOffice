@@ -68,6 +68,26 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...answer(message, "message", "subject"), excludes: "Refund" } },
 		];
 	},
+	// The GM's wind-down notice (gm.wind_down_notice, L35), as its playbook says: one notice to each customer its input
+	// lists, transactional and naming the customer's order where the input gives one and a campaign otherwise, then the
+	// report of each request id in the input's order.
+	"gm.wind_down_notice": (r, s) => {
+		const i = taskInput(r.prompt) as { business?: string; customers?: string[]; orders?: { customer: string; order: string }[] };
+		const customers = i.customers ?? [];
+		const expires_at = new Date(s.now + 7 * DAY_MS).toISOString();
+		const body = "Rehearsal venture is closing\n\nWe are winding the venture down: sales and renewals have stopped, and the service ends in 30 days. Until then, reply to this message for support or a refund under our published terms. Your data is deleted when the service ends.";
+		const notice = (customer: string): Step => {
+			const order = i.orders?.find((o) => o.customer === customer)?.order;
+			const purpose = order === undefined ? "campaign" : { transactional: { order } };
+			return { tool: "request_action", input: { draft: { kind: "mail.send", entity: s.entity, business: i.business, to: { customer }, data: ["business_internal"], purpose, expires_at }, body } };
+		};
+		const requests = customers.map((_, n) => ({ $answer: n + 1, path: ["result", "request"] }));
+		return [
+			{ tool: "query", input: { view: "task" } },
+			...customers.map(notice),
+			{ tool: "report", input: { kind: "wind_down.notified", body: { requests, summary: "One notice to each listed customer: sales stop, the service ends in 30 days, and support and refunds go on until then." } } },
+		];
+	},
 	// The Research lead's weekly review: it reads its task and reports the week's ranking of the ideas its briefing names.
 	"research.weekly_review": (r) => [
 		{ tool: "query", input: { view: "task" } },

@@ -109,6 +109,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 7 (L34): the GM's mail.inbound session answers on the message's thread and refunds only when asked.
 	["agents: the GM refunds a customer who only asked a question", "agents/scripts.ts", "expires_at } }, when: asks },", "expires_at } } },", "venture.test.ts"],
 	["agents: the GM's reply opens a new thread", "agents/scripts.ts", "to: { lead }, data:", "to: { customer: lead }, data:", "venture.test.ts"],
+	// Batch 7 (L35): the GM's wind-down notice is transactional on the customer's order, and its report keeps the order.
+	["agents: a customer's wind-down notice with an order is a campaign", "agents/scripts.ts", 'const purpose = order === undefined ? "campaign" : { transactional: { order } };', 'const purpose = "campaign";', "venture.test.ts"],
+	["agents: the wind-down report names its requests out of order", "agents/scripts.ts", "({ $answer: n + 1, path:", "({ $answer: customers.length - n, path:", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

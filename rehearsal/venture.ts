@@ -594,6 +594,19 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return [...(await log("challenge.recorded", request, 0, "no challenge was recorded")), ...(await log("venture.transitioned", '"to": "winding_down"', 0, "no move to winding_down"))];
 	});
 
+	// The wind-down notice (lead decision L35): the move to winding_down opened the GM's gm.wind_down_notice task, whose
+	// run requests one notice per confirmed customer through control's /tool, and an independent reviewer's run accepts
+	// it (L33). The approver the authority routed each notice to decides it, so control's minute dispatch sends it
+	// through the executor's SendGrid connector and the close finds every confirmed customer notified (G-43).
+	step(13.5, "wind-down notice: the routed approver decides each customer's notice", async () => {
+		const b = w.operating;
+		const task = (await w.q("select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'gm.wind_down_notice' order by t.id desc limit 1", [b]))[0]?.id;
+		if (!task) throw new Error(`control opened no gm.wind_down_notice task for ${b}, because the day-13 wind-down failed: ${after(WIND_DOWN)}`);
+		const decided = await decidePending(String(task), b, 13.5);
+		if (!decided.length) throw new Error(`the GM's notice task ${String(task)} has no request waiting on an approver: its run requested no mail.send`);
+		return (await Promise.all(decided.map((r) => log("approval.decided", r, 13.5 * DAY, "the approval recorded nothing")))).flat();
+	});
+
 	// Close: the GM's commercial close, verified by the director, then the Controller's monthly close and its archive.
 	step(14, "close: the venture closes commercially", async () => {
 		const b = w.operating;

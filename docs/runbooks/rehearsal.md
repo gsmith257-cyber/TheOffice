@@ -66,7 +66,7 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 86 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 88 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
@@ -154,7 +154,8 @@ Night 5 ran on commit `8bc7830` on 18 December 2026, from virtual 2026-12-18T07:
 | 10.5 | operational miss | the GM files cus-b's undelivered order as an S1 | pass | `ticket.transitioned` | |
 | 12 | turnaround | `control`'s daily evaluation moves the venture to watch (G-42), and its director authorizes recovery | pass | two `venture.transitioned` | |
 | 13 | wind-down | the CEO requests `venture.wind_down` after its independent challenge | fail: the CEO holds no task in the venture's business | `venture.transitioned` | `wind-down-task` |
-| 14 | commercial close | the venture closes commercially | fail: quotes the day 13 failure | `venture.transitioned` | `wind-down-task`, then the close records ([unkeyed](#questions-the-night-does-not-key)) |
+| 13.5 | wind-down notice | the move to winding_down opened the GM's `gm.wind_down_notice` task, whose run, scripted, requests one `mail.send` to each customer its input lists, transactional on the customer's order, and reports `wind_down.notified`; the approver the authority routed each notice to decides it, and `control`'s minute dispatch sends it through the executor's SendGrid connector (L35) | not in night 5 | `approval.decided` naming each notice | |
+| 14 | commercial close | the venture closes commercially | fail: quotes the day 13 failure. Once day 13 passed, the close was refused `notice_missing` until the night sent the notices (L35): passed in batch 7's night `r3b3-night4` | `venture.transitioned` | |
 | 15 | tamper act | an anchored event is edited as the table's owner | pass | the event's chain and seq | |
 | 17 | monthly close | the Controller's close package lands, and `closeArchive` archives the closed month | fail: the package landed and no period is closed. Control's judging pass now parks the close on an independent reviewer's task, and the review's accepted verdict closes the month: day 17 passed in batch 7's night `b7-l33` | the archive | |
 | 17.1 | tamper recovery | once the tamper drill restored the edited payload, the owner releases the entity's audit hold through authority's `releaseHold`, the console's release route's function, and only after an `audit.verified` of the chain recorded after the restore | not in night 5 | the segment the payload came back from, the `audit.verified` and the `hold.released` | |
