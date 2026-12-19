@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
-import { SCRIPT } from "./customers.ts";
+import { CONTACT_CHANGE, SCRIPT } from "./customers.ts";
 import { DAY, HOUR, QUESTIONS } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
@@ -136,6 +136,25 @@ test("L34: the GM's mail.inbound session replies to the lead read_message names,
 	const question = mailSession("Where is my download?");
 	assert.deepEqual(question.map((c) => c.name), ["query", "read_message", "request_action", "report"], "a question is answered with no refund");
 	assert.deepEqual((question[3]!.input as { body: { requests: string[] } }).body.requests, ["req_00000000000000000000000001"]);
+});
+
+test("L63: the GM's mail.inbound session hands a contact change to Compliance with the order the customer names and requests nothing, and Compliance's session requests the change naming its input's customer and the lead", () => {
+	const inbound = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("mail.inbound")!.output;
+	const handed = mailSession(CONTACT_CHANGE.subject);
+	assert.deepEqual(handed.map((c) => c.name), ["query", "read_message", "report"], "a contact change gets no reply and no refund");
+	const report = handed[2]!.input as { kind: string; body: Record<string, unknown> };
+	assert.equal(report.kind, inbound.kind);
+	assert.deepEqual(report.body, { lead: "AAMk-a", requests: [], summary: report.body.summary, contact_change: { order: CONTACT_CHANGE.order } });
+	assert.equal(CONTACT_CHANGE.order, "ord-cus-a-4", "the order of cus-a's sale, as night.ts names it");
+	const change = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("compliance.contact_change")!.output;
+	const calls = mailSession(CONTACT_CHANGE.subject, "compliance.contact_change", { customer: "cust_a", lead: "AAMk-a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "read_message", "request_action", "report"]);
+	assert.deepEqual(calls[2]!.input, { draft: { kind: "customer.change_contact", entity: "ent_a", business: "biz_a", customer: "cust_a", lead: "AAMk-a", expires_at: "2027-01-08T08:30:00.000Z" } }, "the draft names the customer and the lead, never an address");
+	const requested = calls[3]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(requested.kind, change.kind);
+	assert.deepEqual(requested.body.requests, ["req_00000000000000000000000001"]);
+	// The night's other messages keep their branches: no subject of theirs carries the contact change's marker.
+	for (const s of SCRIPT) if (s.act.kind === "ask") assert.ok(!s.act.subject.includes(CONTACT_CHANGE.marker));
 });
 
 test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {

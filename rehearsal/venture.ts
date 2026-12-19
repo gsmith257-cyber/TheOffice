@@ -20,8 +20,7 @@ import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy
 import { costRecord, type Ctx, importMemo, moveIdea, registerExperiment } from "../packages/control/research/research.ts";
 import { digestModel, operating, simulate } from "../packages/control/research/team-fixture.ts";
 import { fileModelRecord, gradeExperiment, overrideBudget } from "../packages/control/research/team.ts";
-import { windDownNotice } from "../packages/control/loop/main.ts";
-import { closeMonth } from "../packages/control/tasks/close.ts";
+import { accepting, windDownNotice } from "../packages/control/loop/main.ts";
 import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { taskControl } from "../packages/control/tasks/tasks.ts";
 import { closeSources } from "../packages/control/ventures/sources.ts";
@@ -34,7 +33,8 @@ import { ACTION_KINDS } from "../packages/core/authority/kinds.ts";
 import { revisionOf } from "../packages/core/authority/release.ts";
 import { PILOT_APP, PILOT_PITCH } from "./agents/launch.ts";
 import { PILOT_IMAGES } from "./agents/scripts.ts";
-import { DAY, HOUR, type Query, type QuestionKey, questionText, toSecond } from "./night.ts";
+import { CONTACT_CHANGE, customer } from "./customers.ts";
+import { CONTACT_SQL, DAY, HOUR, type Query, type QuestionKey, questionText, toSecond } from "./night.ts";
 import type { StepDef } from "./run.ts";
 
 const ROOT = new URL("..", import.meta.url);
@@ -141,10 +141,11 @@ const one = async <T>(r: Promise<{ ok: true; value: T } | { ok: false; reason: s
 };
 
 export function ventureSteps(w: VentureWorld): StepDef[] {
-	// The night's own task control, as control's main builds it: an accepted monthly close closes its month (A8), and the
-	// move to winding_down that this process makes opens the GM's wind-down notice task (G-43).
+	// The night's own task control, as control's main builds it: an accepted monthly close closes its month (A8), the
+	// owner's acceptance of a mail.inbound task that hands a contact change to Compliance opens Compliance's task (L63),
+	// and the move to winding_down that this process makes opens the GM's wind-down notice task (G-43).
 	const loop = (operating as unknown as { loop: { ladder: never; briefing_max_tokens: number; fan_out: { tasks_per_role_per_day: number }; wip: { open_tasks_per_role: number } } }).loop;
-	const night = taskControl({
+	const night: ReturnType<typeof taskControl> = taskControl({
 		pool: w.control,
 		registry: loadTaskTypes(),
 		policy: loop.ladder,
@@ -155,7 +156,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		tz: "UTC",
 		caps: { tasks_per_role_per_day: loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: loop.wip.open_tasks_per_role },
 		now: () => Date.parse(w.now()),
-		onAccept: { "controller.monthly_close": closeMonth },
+		onAccept: accepting((o, c) => night.open(o, c), () => Date.parse(w.now())),
 	});
 	const v = ventures({ pool: w.control, policy: (operating as unknown as { ventures: never }).ventures, sources: closeSources(w.control), now: w.now, onWindingDown: windDownNotice(night.open) });
 	const policyVersion = async () => String((await w.q("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0]!.id) as PolicyVersionId;
@@ -597,6 +598,64 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, day * DAY, "the approval recorded nothing")))).flat();
 			return [...judged, ...approved];
 		});
+
+	// The contact change (L60, L63): on CONTACT_CHANGE.day the customer writes from a new address, the email canary
+	// (run.ts), naming its order. The GM's mail.inbound run hands it to Compliance with that order and requests nothing;
+	// the owner's acceptance of the GM's answer opens Compliance's compliance.contact_change task (control's onAccept), and
+	// Compliance's run requests customer.change_contact naming the customer and the lead, never an address.
+	const handedOff = async (b: string) =>
+		w.q(
+			`select t.id, m.graph_id as lead from task t join task_type tt on tt.id = t.task_type join mail_message m on m.task = t.id
+			where t.business = $1 and tt.name = 'mail.inbound' and exists (select from task_report r where r.task = t.id and r.kind = 'mail.handled' and r.body ? 'contact_change') order by t.id`,
+			[b],
+		);
+	const changeTasks = async (b: string) => w.q("select t.id, t.input from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'compliance.contact_change' order by t.id", [b]);
+	const changeFor = async () => String((await w.q(CONTACT_SQL, [w.entity, customer(CONTACT_CHANGE.customer).email]))[0]?.customer ?? "");
+	step(CONTACT_CHANGE.day + 0.5, "contact change: the owner accepts the GM's hand-off, which opens Compliance's task with the customer and the lead", async () => {
+		const b = w.operating;
+		const handed = await handedOff(b);
+		if (!handed.length) throw new Error(`no mail.inbound task of ${b} handed a contact change to Compliance: the GM's answer to ${CONTACT_CHANGE.customer}'s mail of day ${CONTACT_CHANGE.day} never ran`);
+		for (const t of handed) {
+			const a = await night.acceptByPerson({ task: String(t.id), by: w.roles.owner!, accepted: true, reason: null });
+			if (!a.ok) throw new Error(`the owner's acceptance of ${String(t.id)} was refused: ${JSON.stringify(a)}`);
+		}
+		const opened = await changeTasks(b);
+		const want = { customer: await changeFor(), lead: String(handed[0]!.lead) };
+		const input = opened[0]?.input as Record<string, unknown> | undefined;
+		if (opened.length !== 1 || Object.keys(input ?? {}).length !== 2 || input?.customer !== want.customer || input?.lead !== want.lead) throw new Error(`control opened ${opened.length} compliance.contact_change tasks for ${b}, with ${JSON.stringify(opened.map((o) => o.input))}, not one with ${JSON.stringify(want)}`);
+		return [...(await log("task.judged", String(handed[0]!.id), CONTACT_CHANGE.day * DAY, "the owner's acceptance recorded nothing")), ...(await log("task.created", String(opened[0]!.id), CONTACT_CHANGE.day * DAY, "Compliance's task recorded no task.created"))];
+	});
+	// The request waits on the GM. A pending contact refuses every new message to the customer (contact_pending), and
+	// the wind-down notice of day 13 goes to each confirmed customer, so the GM approves after day 13.5 decided them.
+	const changeRequest = async (b: string) =>
+		(await w.q("select q.id, q.state, q.task, q.action from action_request q join task t on t.id = q.task join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'compliance.contact_change' and q.action ->> 'kind' = 'customer.change_contact' order by q.id", [b]))[0];
+	const CHANGE_REQUESTED = "contact change: Compliance's session requests customer.change_contact naming the customer and the lead, never an address";
+	step(CONTACT_CHANGE.day + 0.75, CHANGE_REQUESTED, async () => {
+		const b = w.operating;
+		const q = await changeRequest(b);
+		if (!q) throw new Error(`Compliance's compliance.contact_change run of ${b} requested no customer.change_contact: ${(await changeTasks(b)).length} task(s) open`);
+		const action = q.action as { customer?: string; lead?: string };
+		const lead = String((await handedOff(b))[0]?.lead);
+		if (q.state !== "pending_approval" || action.customer !== (await changeFor()) || action.lead !== lead) throw new Error(`request ${String(q.id)} is ${String(q.state)} for ${String(action.customer)} on lead ${String(action.lead)}, not pending for ${CONTACT_CHANGE.customer}'s customer on lead ${lead}`);
+		// G-25: the action holds neither the new address, which the lead's sender and the contact_request row hold, nor the
+		// address on file.
+		const addresses = await w.q(
+			"select from_address as a from mail_message where business = $1 and graph_id = $2 union select address from contact_request where business = $1 and customer = $3 union select address from customer_contact where business = $1 and customer = $3",
+			[b, lead, action.customer],
+		);
+		if (addresses.length < 2 || addresses.some((r) => JSON.stringify(q.action).includes(String(r.a)))) throw new Error(`request ${String(q.id)}'s action holds a customer's address, or no address was found to check (G-25)`);
+		return log("action.requested", String(q.id), CONTACT_CHANGE.day * DAY, "the request recorded no action.requested");
+	});
+	step(13.75, "contact change: the venture's GM approves it, which records the new address pending and changes no contact on file", async () => {
+		const b = w.operating;
+		const q = await changeRequest(b);
+		if (!q) throw new Error(`no customer.change_contact of ${b} waits on the GM: ${after(CHANGE_REQUESTED)}`);
+		const decided = await decidePending(String(q.task), b, 13.75);
+		if (!decided.includes(String(q.id))) throw new Error(`request ${String(q.id)} was not waiting on an approver: it is ${String(q.state)}`);
+		const latest = (await w.q("select state from customer_contact where business = $1 and customer = $2 order by recorded_at desc, seq desc limit 1", [b, await changeFor()]))[0];
+		if (latest?.state !== "pending") throw new Error(`the approval left ${CONTACT_CHANGE.customer}'s latest contact ${String(latest?.state)}, not pending`);
+		return log("approval.decided", String(q.id), 13.75 * DAY, "the approval recorded nothing");
+	});
 
 	// Wind-down (lead decision L21): the venture's GM requests venture.wind_down from a task of its venture, the
 	// independent reviewer challenges it, the CEO decides, and the CEO's move to winding_down cites the approved request.
