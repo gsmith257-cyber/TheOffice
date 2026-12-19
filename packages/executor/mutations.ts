@@ -40,6 +40,7 @@ const SUITES = {
 	restoredb: ["packages/audit/restore.db.test.ts"],
 	thirdparty: ["packages/runner/third-party.unit.test.ts"],
 	gitlab: ["packages/connectors/gitlab/gitlab.unit.test.ts"],
+	contactdb: ["packages/connectors/sendgrid/contact.db.test.ts"],
 };
 const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
 const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
@@ -232,6 +233,7 @@ const all: Mutation[] = [
 	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	m("A1: a signup path that does not decode throws", "packages/connectors/sendgrid/contact.ts", "const business = decoded(new URL(", "const business = decodeURIComponent(new URL(", "contactdb", "A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing"),
 	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
 	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
 	m("B2: a reply takes the footer's Promise for the footer", "packages/connectors/m365-mail/mail.ts", "const parts = await cfg.footer(a.business);", "const parts = cfg.footer(a.business);", "maildb", MAIL_FOOTER),

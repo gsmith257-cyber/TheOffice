@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import ts from "typescript";
 import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
@@ -159,8 +160,10 @@ const mutations: Mutation[] = [
 ];
 
 // Every file the tests reach: their imports, resolved as Node resolves them, and each file they read through
-// `new URL(..., import.meta.url)`. A workspace package reached is copied whole and any other file alone, so the copy
-// follows the packages' imports and needs no list kept by hand.
+// `new URL(..., import.meta.url)`. TypeScript's scanner reads the imports, so it finds `import`, `export ... from` and
+// `import("...")` and never takes the text of a string or template, such as SQL's `as "from"`, for a module path.
+// A workspace package reached is copied whole and any other file alone, so the copy follows the packages' imports and
+// needs no list kept by hand.
 function reached(tests: readonly string[]): string[] {
 	const seen = new Set<string>();
 	const todo = tests.map((t) => join(repo, t));
@@ -170,9 +173,9 @@ function reached(tests: readonly string[]): string[] {
 		if (!file.endsWith(".ts")) continue;
 		const src = readFileSync(file, "utf8");
 		const from = createRequire(file);
-		for (const [, spec] of src.matchAll(/(?:from|import)\s*\(?\s*"([^"]+)"/g)) {
-			if (spec?.startsWith("node:")) continue;
-			const path = realpathSync(from.resolve(spec as string));
+		for (const { fileName: spec } of ts.preProcessFile(src, true, false).importedFiles) {
+			if (spec.startsWith("node:")) continue;
+			const path = realpathSync(from.resolve(spec));
 			if (!relative(repo, path).split("/").includes("node_modules")) todo.push(path);
 		}
 		for (const [, rel] of src.matchAll(/new URL\("([^"]+)", import\.meta\.url\)/g)) {

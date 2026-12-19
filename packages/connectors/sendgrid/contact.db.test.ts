@@ -59,10 +59,11 @@ test("A1: a second signup of an address on file, in any case and at the same mom
 	assert.notEqual(mine.customer, theirs.customer);
 });
 
-test("A1: a malformed address answers 400, an unknown business 404 and any other method 405, each writing nothing", async () => {
+test("A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing", async () => {
 	const b = await business();
 	for (const body of ["", "email=", "email=not-an-address", "email=a%40example.com%0Abcc%3Ac%40example.org", "name=x"]) assert.equal((await post(b, body)).status, 400, body);
 	assert.equal((await post(newId("business"), "email=x%40example.com")).status, 404);
+	for (const path of ["%", "%zz", `${b}%E0%A4%A`]) assert.equal((await post(path, "email=x%40example.com")).status, 404, path);
 	assert.equal((await post(b, "email=x%40example.com", "GET")).status, 405);
 	assert.deepEqual(await contacts(b), []);
 	assert.deepEqual(await recorded(b), []);
