@@ -34,6 +34,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { toolCalled, toolsStopped } from "./infra/record.ts";
 import { COMPUTE, direct } from "./infra/send.ts";
+import { FakeAzure } from "./infra/fake.ts";
+import { virtualClock } from "./fake.ts";
 import { type FileEntry, PROCESS_SCOPE } from "./vault.ts";
 
 const control = generateKeyPairSync("ed25519");
@@ -736,6 +738,51 @@ test("L30: control's /sandbox/token port mints a project token on the venture's 
 		await assert.rejects(port.sandboxToken({ business: newId("business") as BusinessId, task: "task_sandbox_b" }), /is no venture of/);
 	} finally {
 		await x.stop();
+	}
+});
+
+test("L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call", async () => {
+	const ent = await entity();
+	const { path, business, approved } = await gitlabWorld(ent);
+	const virtual = virtualClock(new Date().toISOString());
+	const azure = new FakeAzure(virtual, "arm-token-a");
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
+	// GitLab answers only while its VM runs, and every GitLab call is logged beside the VM's power at that moment.
+	const seen: string[] = [];
+	gl.reachable = () => azure.runningSince("vm-gitlab") !== null;
+	const gitlabSeen: Transport = { send: async (r) => (seen.push(`gitlab ${azure.power("vm-gitlab")}`), gl.send(r)) };
+	const armSeen: Transport = { send: async (r) => (r.method === "POST" && seen.push(`arm ${r.path.split("/").pop()}`), azure.send(r)) };
+	const starter = gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n" });
+	const project = await approved({ kind: "gitlab.create_project", entity: ent, business, expires_at: in1d(), project: business.toLowerCase(), exceptions: [] });
+	const tag = await approved({ kind: "library.publish", entity: ent, business, expires_at: in1d(), item: newId("library_item"), version: "1.0.0", slug: "site-starter", commit: starter.commit } as ActionOf<"library.publish">);
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(Math.floor(Date.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	// A fresh executor for each act, with the VM deallocated at its start.
+	const act = async <T>(body: (port: ReturnType<typeof executorPorts>) => Promise<T>): Promise<T> => {
+		azure.addVm("vm-gitlab", "deallocated");
+		const x = await startExecutor(
+			{ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2", GITLAB_VENTURES_GROUP: gl.group.id },
+			{ clock: { ...virtual, every: () => () => {} }, fetchFn: identity, transports: { "management.azure.com": armSeen, "gitlab.office.internal": gitlabSeen }, runnerTokens: async () => undefined },
+		);
+		try {
+			return await body(executorPorts(x.internal, async () => "internal-key-a"));
+		} finally {
+			await x.stop();
+		}
+	};
+	try {
+		const made = (await act((port) => port.execute(project.signed))) as unknown as { ok: boolean };
+		assert.ok(made.ok, JSON.stringify(made));
+		assert.deepEqual([seen[0], seen.slice(1).every((l) => l === "gitlab running")], ["arm start", true], seen.join("; "));
+		seen.length = 0;
+		const out = await act((port) => port.libraryPublish(tag.signed));
+		assert.ok(out.ok, JSON.stringify(out));
+		assert.deepEqual([seen[0], seen.slice(1).every((l) => l === "gitlab running")], ["arm start", true], seen.join("; "));
+	} finally {
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
 	}
 });
 

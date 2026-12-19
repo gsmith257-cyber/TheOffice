@@ -540,7 +540,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"deploy.release"> | ActionOf<"gitlab.create_project"> | undefined;
 					if (!stored) return { ok: false, reason: "unknown_capability" };
 					if (stored.kind !== kind) return { ok: false, reason: "not_this_action" };
-					return stored.kind === "deploy.release" ? deployed().release(signed, stored) : makeProject!(signed, stored);
+					// A project's create runs on the company GitLab, so it holds the VM, started first when it is deallocated (L45).
+					return stored.kind === "deploy.release" ? deployed().release(signed, stored) : inUse("create_project", () => makeProject!(signed, stored));
 				},
 				// An approved library.publish's capability, run on the action control stored for its request (B3).
 				"/library/publish": async (b) => {
@@ -549,7 +550,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					const stored = (await pool.query("select action from action_request where id = $1", [signed.payload.request])).rows[0]?.action as ActionOf<"library.publish"> | undefined;
 					if (!stored) return { ok: false, reason: "unknown_capability" };
 					if (stored.kind !== "library.publish") return { ok: false, reason: "not_this_action" };
-					return publishLibrary(signed, stored);
+					// The library group lives on the company GitLab too, so the tag's calls hold its VM (L45).
+					return inUse("library_publish", () => publishLibrary(signed, stored));
 				},
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),

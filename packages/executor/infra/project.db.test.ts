@@ -124,20 +124,33 @@ test("A14: a create_project for another project, with exceptions the digest does
 	assert.deepEqual(await w.rows(y.request), []);
 });
 
-test("L39: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor claimed, and of no refused one, as office_executor", async () => {
+test("L45: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor ran with effect_confirmed, and of no refused or failed one, as office_executor", async () => {
 	const w = await world();
-	const entity = (await s.admin.query("select entity from business where id = $1", [w.business])).rows[0].entity as LegalEntityId;
+	const entityOf = async (business: BusinessId) => (await s.admin.query("select entity from business where id = $1", [business])).rows[0].entity as LegalEntityId;
 	const read: string[] = [];
-	const heads = headReads({ pool: execPool, entity, head: async (b) => (read.push(b), "a".repeat(40)), readCi: async () => null });
+	const heads = async (business: BusinessId) => headReads({ pool: execPool, entity: await entityOf(business), head: async (b) => (read.push(b), "a".repeat(40)), readCi: async () => null })();
+	const none = { read: [], unread: [] };
 	// A refused create claims nothing, so its venture has no project to read.
 	const wrong = w.action({ project: "another-project" });
 	const x = await w.approved(wrong);
 	assert.equal((await w.create(x.signed, wrong)).ok, false);
-	assert.deepEqual([await heads(), read], [[], []]);
-	// control never moves the request past ready here: the executor's own claim is what it reads.
+	assert.deepEqual([await heads(w.business), read], [none, []]);
+	// A create that claimed its capability and then failed made no venture project to read either.
+	const f = await world();
+	let answered = 0;
+	f.fake.reachable = () => answered++ < 1;
+	const fa = f.action();
+	const fx = await f.approved(fa);
+	await assert.rejects(f.create(fx.signed, fa), /does not answer/);
+	assert.equal(await f.claimed(fx.capability), true);
+	assert.deepEqual([await heads(f.business), read], [none, []]);
+	// Nor did one whose receipt records no effect, as a run refused after its claim records it.
+	await s.admin.query("insert into receipt (id, action_request, capability, result) values ($1, $2, $3, $4)", [newId("receipt"), fx.request, fx.capability, { operation: "projects.create", answer: "refused", effect: null, trigger: "no_effect_confirmed" }]);
+	assert.deepEqual([await heads(f.business), read], [none, []]);
+	// control never moves the request past ready here: the executor's own effect_confirmed record is what it reads.
 	const a = w.action();
 	const { request, signed } = await w.approved(a);
 	assert.ok((await w.create(signed, a)).ok);
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [request])).rows[0].state, "ready");
-	assert.deepEqual([await heads(), read], [[{ business: w.business, commit: "a".repeat(40) }], [w.business]]);
+	assert.deepEqual([await heads(w.business), read], [{ read: [{ business: w.business, commit: "a".repeat(40) }], unread: [] }, [w.business]]);
 });

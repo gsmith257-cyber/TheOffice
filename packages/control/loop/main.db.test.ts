@@ -512,6 +512,37 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 	}
 });
 
+test("L43: control's settled() waits on an in-flight /runner/mint until the executor's sandbox token port answers", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture M')", [business, entity]);
+	// An open qa.release_check task with no run: a sandboxed type, so control asks the executor for its token.
+	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'qa.release_check', 'manual') on conflict (name) do nothing", [newId("task_type")]);
+	const [qa, task] = [newId("role"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, now() + interval '1 day' from task_type where name = 'qa.release_check'", [task, business, qa]);
+	// The executor's port answers only when the test says, as it does once its start of the GitLab VM ends.
+	let answer: (t: { project: string; value: string; expires_at: string }) => void = () => undefined;
+	const asked: unknown[] = [];
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { ports: { ...fakePorts, sandboxToken: (b) => (asked.push(b), new Promise((resolve) => (answer = resolve))) } });
+	try {
+		const minted = fetch(`${x.c.url}/runner/mint`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${INTERNAL}` }, body: JSON.stringify({ task }) });
+		const end = Date.now() + 10_000;
+		while (!asked.length && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+		assert.deepEqual(asked, [{ business, task }]);
+		let settled = false;
+		const waiting = x.c.settled().then(() => (settled = true));
+		await new Promise((r) => setTimeout(r, 200));
+		assert.equal(settled, false, "settled() does not answer while the mint is in flight");
+		answer({ project: `ventures/${business.toLowerCase()}`, value: "glpat-sandbox-a", expires_at: "2026-12-16" });
+		await waiting;
+		const r = await minted;
+		assert.deepEqual([r.status, ((await r.json()) as { value?: string }).value], [200, "glpat-sandbox-a"]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("A1: control's /signup refuses a request without the internal key, and with it records the signup and signs the answer", async () => {
 	const entity = await world();
 	const business = newId("business");

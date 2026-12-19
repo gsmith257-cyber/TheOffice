@@ -44,8 +44,12 @@ const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its pr
 const THIRD_PARTY = "packages/runner/third-party.ts";
 const RUNNERS = "packages/executor/infra/runners.ts";
 const HEAD_READS = "L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it";
-const HEADS_CLAIMED = "L39: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor claimed, and of no refused one, as office_executor";
+const HEADS_CLAIMED = "L45: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor ran with effect_confirmed, and of no refused or failed one, as office_executor";
 const HEADS_STOPPED = "L39: under an owner stop the dispatch minute sends no head read and still completes";
+const HEADS_UNREAD = "L45: a venture whose head or CI read fails is skipped and named in the minute's unread, and the minute reads the others";
+const HEADS_DONE = "r.result ->> 'trigger' = 'effect_confirmed' order by 1";
+const HEAD_UNREAD = "out.unread.push({ business, reason: e instanceof Error ? e.message : String(e) });";
+const IN_USE = "L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
@@ -262,13 +266,18 @@ const all: Mutation[] = [
 	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
 	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
 	// L39: the dispatch minute's read of each venture's default-branch head.
-	m("L39: the dispatch minute reads no heads", RUNNERS, "\tawait heads?.();\n", "\n", "runners", HEAD_READS),
+	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = (await heads?.())?.unread ?? [];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
 	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
 	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
 	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
-	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, "and k.claimed_at is not null order by 1", "and q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
-	m("L39: a refused create's venture is read", RUNNERS, "and k.claimed_at is not null order by 1", "order by 1", "projectdb", HEADS_CLAIMED),
-	m("L39: an owner stop fails the dispatch minute", RUNNERS, "if (!(e instanceof OwnerStopped)) throw e;", "throw e;", "runners", HEADS_STOPPED),
+	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, HEADS_DONE, "q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
+	m("L45: heads are read for a create whose receipt records no effect", RUNNERS, HEADS_DONE, "true order by 1", "projectdb", HEADS_CLAIMED),
+	m("L45: heads are read for a claimed create whose run failed", RUNNERS, `from receipt r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and ${HEADS_DONE}`, `from capability r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.claimed_at is not null order by 1`, "projectdb", HEADS_CLAIMED),
+	m("L39: an owner stop fails the dispatch minute", RUNNERS, "if (e instanceof OwnerStopped) break;", "", "runners", HEADS_STOPPED),
+	m("L45: a failed head read fails the dispatch minute", RUNNERS, HEAD_UNREAD, "throw e;", "runners", HEADS_UNREAD),
+	m("L45: a failed head read is skipped unrecorded", RUNNERS, HEAD_UNREAD, "", "runners", HEADS_UNREAD),
+	m("L45: a project's create runs on a deallocated VM", MAIN, 'inUse("create_project", () => makeProject!(signed, stored))', "makeProject!(signed, stored)", "maindb", IN_USE),
+	m("L45: a library tag runs on a deallocated VM", MAIN, 'inUse("library_publish", () => publishLibrary(signed, stored))', "publishLibrary(signed, stored)", "maindb", IN_USE),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.
