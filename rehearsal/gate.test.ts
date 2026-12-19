@@ -2,9 +2,12 @@
 // tested exactly the commit, and refuses everything else, an API error included.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { decide } from "./gate.ts";
+import { decide, RUNS_PATH } from "./gate.ts";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -61,4 +64,120 @@ test("the command exits 0 only on a pass, reading the runs from its input", () =
 	assert.equal(red.status, 1);
 	assert.match(red.stdout, /^refused: /);
 	assert.equal(exec("", A).status, 1, "no input refuses");
+});
+
+// The workflows that hold the gate and the red-night notice, read line by line in the layout they are written in. These
+// checks do not prove a file is valid YAML, and an invalid workflow file runs none of its jobs, so load a changed
+// workflow with a YAML parser before it lands.
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const workflow = (name: string) => readFileSync(join(ROOT, ".github", "workflows", name), "utf8");
+const indent = (l: string) => l.length - l.trimStart().length;
+
+// The lines under `key:` at `at` spaces, up to the next line indented as little, comments dropped.
+function under(lines: readonly string[], key: string, at: number): string[] {
+	const start = lines.findIndex((l) => l === `${" ".repeat(at)}${key}:`);
+	if (start < 0) return [];
+	const out: string[] = [];
+	for (const l of lines.slice(start + 1).filter((l) => !l.trimStart().startsWith("#"))) {
+		if (l.trim() && indent(l) <= at) break;
+		out.push(l);
+	}
+	return out;
+}
+const entries = (lines: readonly string[]) => lines.filter((l) => l.trim()).map((l) => l.trim());
+// A job's steps, each as its lines, from `steps:` at four spaces.
+function steps(job: readonly string[]): string[][] {
+	const out: string[][] = [];
+	for (const l of under(job, "steps", 4)) {
+		if (/^ {6}- /.test(l)) out.push([]);
+		if (l.trim()) out.at(-1)?.push(l);
+	}
+	return out;
+}
+// A step's `run:` script, its block dedented, or null when it runs none.
+function script(step: readonly string[]): string | null {
+	const at = step.findIndex((l) => /^ {6}[- ] run:/.test(l));
+	if (at < 0) return null;
+	const inline = step[at]!.replace(/^ {6}[- ] run:\s*/, "");
+	if (inline !== "|") return `${inline}\n`;
+	const body: string[] = [];
+	for (const l of step.slice(at + 1)) {
+		if (indent(l) <= 8) break;
+		body.push(l.slice(10));
+	}
+	return `${body.join("\n")}\n`;
+}
+// A script as the runner runs it under `shell: bash`, from the repository's root.
+function bash(code: string, env: Record<string, string>) {
+	const e: Record<string, string | undefined> = { ...process.env, ...env };
+	delete e.NODE_TEST_CONTEXT;
+	return spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", code], { cwd: ROOT, encoding: "utf8", env: e, timeout: 60_000 });
+}
+
+test("deploy.yml runs only by hand, in the production environment, with no secret and no write but the OIDC token", () => {
+	const text = workflow("deploy.yml");
+	const lines = text.split("\n");
+	assert.deepEqual(entries(under(lines, "on", 0)), ["workflow_dispatch:"]);
+	assert.deepEqual(entries(under(lines, "permissions", 0)), ["contents: read", "actions: read", "id-token: write"]);
+	assert.equal(text.match(/^\s*permissions:/gm)?.length, 1, "no job sets its own permissions");
+	assert.deepEqual(entries(under(lines, "defaults", 0)), ["run:", "shell: bash"], "every step runs under bash -eo pipefail, so a failed gh fails the step");
+	assert.deepEqual(entries(under(lines, "jobs", 0)).filter((l) => /^[a-z-]+:$/.test(l) && lines.includes(`  ${l}`)), ["deploy:"]);
+	assert.ok(under(lines, "deploy", 2).includes("    environment: production"), "the job waits on the production environment's reviewers");
+	assert.doesNotMatch(text, /secrets\./);
+	assert.doesNotMatch(text, /GITHUB_TOKEN/);
+});
+
+test("deploy.yml's first command is the deploy gate, so nothing deploys past a red night or onto an untested commit", () => {
+	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2));
+	const first = all.findIndex((s) => script(s) !== null);
+	assert.ok(first > 0, "the gate needs the checkout and Node before it");
+	for (const s of all.slice(0, first)) assert.match(s.join("\n"), /^ {6}- uses: actions\/(checkout|setup-node)@[0-9a-f]{40} # v[\d.]+(\n {8}with:\n {10}node-version: \$\{\{ env\.NODE_VERSION \}\})?$/);
+	const gate = script(all[first]!)!;
+	assert.match(all[first]!.join("\n"), /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m);
+	assert.equal(gate, `gh api "repos/$GITHUB_REPOSITORY/${RUNS_PATH}" \\\n  | node rehearsal/gate.ts --commit "$GITHUB_SHA"\n`);
+	// The step itself, with a gh that answers from a file and records what it was asked.
+	const dir = mkdtempSync(join(tmpdir(), "deploy-gate-"));
+	try {
+		writeFileSync(join(dir, "gh"), '#!/bin/sh\necho "$*" > "$FAKE_DIR/asked"\n[ -n "$FAKE_FAIL" ] && { echo \'{"message":"Bad credentials"}\'; exit 1; }\ncat "$FAKE_DIR/runs.json"\n');
+		chmodSync(join(dir, "gh"), 0o755);
+		writeFileSync(join(dir, "runs.json"), answer(run(3, A), run(2, B)));
+		const at = (commit: string, fail = "") => bash(gate, { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, FAKE_FAIL: fail, GITHUB_REPOSITORY: "o/r", GITHUB_SHA: commit });
+		const ok = at(A);
+		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+		assert.match(ok.stdout, /^pass: night 3/);
+		assert.equal(readFileSync(join(dir, "asked"), "utf8"), `api repos/o/r/${RUNS_PATH}\n`);
+		assert.notEqual(at(B).status, 0, "a commit the latest green night did not test is refused");
+		assert.notEqual(at(A, "1").status, 0, "an API error is refused");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("deploy.yml stops as not configured without the owner's Azure client id, and every later step fails closed", () => {
+	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2)).filter((s) => script(s) !== null);
+	const [, configured, ...later] = all;
+	assert.ok(configured && later.length, "a configuration check and at least one deploy step follow the gate");
+	assert.match(configured.join("\n"), /^ {10}AZURE_CLIENT_ID: \$\{\{ vars\.AZURE_CLIENT_ID \}\}$/m);
+	const empty = bash(script(configured)!, { AZURE_CLIENT_ID: "" });
+	assert.notEqual(empty.status, 0);
+	assert.match(empty.stdout, /not configured/);
+	assert.equal(bash(script(configured)!, { AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000" }).status, 0);
+	for (const s of later) {
+		assert.ok(!s.some((l) => /^ {6}[- ] uses:/.test(l)), "no action runs until the PR-18 runbook fills these steps");
+		assert.notEqual(bash(script(s)!, { AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000" }).status, 0, s[0]);
+	}
+});
+
+test("nightly.yml: only the notify job writes, only issues, after every scheduled night, with the workflow's own token", () => {
+	const text = workflow("nightly.yml");
+	const lines = text.split("\n");
+	assert.deepEqual(entries(under(lines, "permissions", 0)), ["contents: read", "actions: read"]);
+	const notify = under(lines, "notify", 2);
+	assert.ok(notify.includes("    needs: rehearsal"));
+	assert.ok(notify.includes("    if: always() && github.event.schedule == '17 3 * * *'"));
+	assert.deepEqual(entries(under(notify, "permissions", 4)), ["contents: read", "actions: read", "issues: write"]);
+	assert.deepEqual(entries(lines.filter((l) => /:\s*write\s*$/.test(l))), ["issues: write"], "no other job writes");
+	assert.match(notify.join("\n"), /^ {10}GH_TOKEN: \$\{\{ github\.token \}\}$/m);
+	assert.doesNotMatch(text, /secrets\./);
+	assert.doesNotMatch(text, /GITHUB_TOKEN/);
 });

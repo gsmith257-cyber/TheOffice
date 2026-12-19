@@ -197,14 +197,16 @@ A failure that names an owner question does not go away with a rerun. It waits f
 
 ## The deploy gate
 
-A control-plane deploy runs:
+A control-plane deploy is [`.github/workflows/deploy.yml`](../../.github/workflows/deploy.yml), started by hand from the Actions tab or with `gh workflow run deploy.yml --ref main`. Its job waits on the `production` environment's required reviewers, which the owner sets in the repository's environment settings. Its first command is the gate:
 
 ```sh
 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&exclude_pull_requests=true&per_page=20" \
   | node rehearsal/gate.ts --commit "$GITHUB_SHA"
 ```
 
-The deploy job reads the runs with its own token through `gh`, so the gate never handles a credential. It passes only when the latest completed night on `main`, started by the schedule or by `workflow_dispatch`, succeeded and tested exactly the commit being deployed. It refuses on an API error, an answer it cannot read, no completed night, a red night, or a night on another commit. A pull request's run on the workflow tests a branch, so it never counts. There is no override: the way past a red night is a green one. The owner may change this rule.
+The deploy job reads the runs with its own token through `gh`, so the gate never handles a credential. It passes only when the latest completed night on `main`, started by the daily schedule, succeeded and tested exactly the commit being deployed. It refuses on an API error, an answer it cannot read, no completed night, a red night, or a night on another commit. A pull request's run on the workflow tests a branch, so it never counts. There is no override: the way past a red night is a green one. The owner may change this rule.
+
+After the gate, the job stops as `not configured` while the repository variable `AZURE_CLIENT_ID` is empty. The workflow holds no secret: its only write is the `id-token` that OpenID Connect needs, and it will sign in to Azure only through the federated credential the owner creates, with the variables `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. The deploy steps after that are a stub that fails, so no run deploys anything until the PR-18 runbook fills them. `rehearsal/gate.test.ts` checks that the gate is the first command, the permissions, the stop and the stub, and that no `secrets.` appears. Those checks read lines, so load a changed workflow with a YAML parser too: an invalid workflow file runs none of its jobs.
 
 ## The pilot gate
 
@@ -238,7 +240,7 @@ The restore drill and a real restore follow one order. The spec's rule is in [se
 
 - Provider sandboxes with real keys and the real Microsoft 365 tenant. The night uses fakes, and builders never hold production credentials.
 - Azure's own immutability on the audit containers, which PR-09c tests. The night uses a local write-once store with the same interface.
-- Making the gate a required step of the deploy job.
+- Done: the gate is the first command of the deploy job, [above](#the-deploy-gate). Still the owner's: the `production` environment's required reviewers, the federated credential and the `AZURE_*` variables.
 - The first CI build of the Postgres image. Record the libfaketime sha256 it prints.
 - Seven green nights in a row before PR-18 starts. [The pilot gate](#the-pilot-gate) checks them.
 

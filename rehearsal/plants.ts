@@ -109,7 +109,7 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
 	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
 	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
-	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks"]) symlinkSync(join(ROOT, n), join(dir, n));
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github"]) symlinkSync(join(ROOT, n), join(dir, n));
 	return dir;
 }
 
