@@ -375,6 +375,19 @@ test("venture: a step that cannot act without an earlier one fails quoting that 
 	await assert.rejects(act("close: the venture closes commercially"), (e: Error) => e.message.startsWith("the venture is turnaround, not winding_down, because the day-13 wind-down failed: ") && e.message.includes(question));
 });
 
+test("L82 D1 a: row 1.58 passes only on a step_done naming provider azure and an azure vendor row naming verified", async () => {
+	const done = '{"step": "azure_account", "verified": {"account": "sub_a", "provider": "azure"}}';
+	const vendor = '{"vendor": "azure", "verified": {"account": "sub_a", "provider": "azure"}}';
+	const night = (events: [string, string][]) => {
+		const q = async (sql: string, args: unknown[]) => (sql === LOGGED_SQL ? events.filter(([type, payload]) => type === args[1] && (args[3] as string[]).every((r) => payload.includes(r))).map(() => ({ ev: "general:1 evt_a" })) : []);
+		const world = { q, control: null, auth: { onDecision: () => undefined }, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+		return (ventureSteps(world).find((s) => s.name.includes("verifies the company's Azure account")) ?? assert.fail("no Azure verify step")).act();
+	};
+	assert.deepEqual(await night([["provisioning.step_done", done], ["vendor.recorded", vendor]]), ["provisioning.step_done general:1 evt_a", "vendor.recorded general:1 evt_a"]);
+	await assert.rejects(night([["provisioning.step_done", done.replace('"provider": "azure"', '"provider": "stripe"')], ["vendor.recorded", vendor]]), /did not verify the Azure account/);
+	await assert.rejects(night([["provisioning.step_done", done], ["vendor.recorded", '{"vendor": "azure"}']]), /did not enter the vendor registry/);
+});
+
 test("venture: the commercial close passes only on its move, and record_missing fails with the owner's decisions", () => {
 	assert.deepEqual(closeOutcome({ ok: true, from: "winding_down", to: "commercially_closed" }), ["moved winding_down -> commercially_closed"]);
 	assert.throws(() => closeOutcome({ ok: false, reason: "record_missing" }), (e: Error) => e.message === OWNER_RECORDS);

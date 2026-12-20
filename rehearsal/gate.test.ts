@@ -163,8 +163,29 @@ test("deploy.yml stops as not configured without the owner's Azure client id, an
 	assert.match(empty.stdout, /not configured/);
 	assert.equal(bash(script(configured)!, { AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000" }).status, 0);
 	for (const s of later) {
-		assert.ok(!s.some((l) => /^ {6}[- ] uses:/.test(l)), "no action runs until the PR-18 runbook fills these steps");
+		assert.ok(!s.some((l) => /^ {6}[- ] uses:/.test(l)), "a step that runs a script uses no action");
 		assert.notEqual(bash(script(s)!, { AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000000" }).status, 0, s[0]);
+	}
+});
+
+test("deploy.yml signs in with azure/login pinned by commit, then updates each app once, by digest, with COMMIT and IMAGE_DIGEST (PR-18a)", () => {
+	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2));
+	const login = all.findIndex((s) => s.some((l) => /^ {6}[- ] uses: azure\/login@/.test(l)));
+	assert.ok(login > 0, "a sign-in step follows the checkout");
+	assert.deepEqual(all[login]!.filter((l) => / uses: /.test(l)), ["        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0"]);
+	const update = all.findIndex((s) => (script(s) ?? "").includes("az containerapp update"));
+	assert.ok(update > login, "the update runs after the sign-in");
+	const dir = mkdtempSync(join(tmpdir(), "deploy-update-"));
+	try {
+		writeFileSync(join(dir, "az"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_DIR/calls"\n');
+		chmodSync(join(dir, "az"), 0o755);
+		const digest = `sha256:${"c".repeat(64)}`;
+		const r = bash(script(all[update]!)!, { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, AZURE_RESOURCE_GROUP: "rg-a", IMAGE_REPOSITORY: "reg.example.com/office", CONTAINER_APPS: "control-a executor-a", IMAGE_DIGEST: digest, GITHUB_SHA: A });
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		const call = (app: string) => `containerapp update --name ${app} --resource-group rg-a --image reg.example.com/office@${digest} --set-env-vars COMMIT=${A} IMAGE_DIGEST=${digest} --query {name:name, revision:properties.latestRevisionName} --output tsv`;
+		assert.deepEqual(readFileSync(join(dir, "calls"), "utf8").trim().split("\n"), [call("control-a"), call("executor-a")]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

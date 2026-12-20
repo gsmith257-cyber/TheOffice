@@ -117,6 +117,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: the second-bound rounds up", "night.ts", "Math.floor(Date.parse(iso) / 1000)", "Math.ceil(Date.parse(iso) / 1000)", "night.test.ts"],
 	["venture: a failed step's reason is not kept", "venture.ts", "failed.set(name, (e as Error).message);", "", "venture.test.ts"],
 	["venture: the close names no wind-down failure", "venture.ts", "because the day-13 wind-down failed: ${after(WIND_DOWN)}", "and its failure is that step's", "venture.test.ts"],
+	// Batch 8 (L82 D1 a, L87): row 1.58 judges the verified Azure account by its provider and by the vendor row's verify.
+	["venture: the Azure verify row passes on a step_done naming no provider", "venture.ts", `'"step": "azure_account"', '"provider": "azure"'`, `'"step": "azure_account"'`, "venture.test.ts"],
+	["venture: the Azure verify row passes on a vendor row that names no verify", "venture.ts", `'"vendor": "azure"', '"verified"'`, `'"vendor": "azure"'`, "venture.test.ts"],
 	// Stage C2: the release's dispatch order, and the one verdict rule every drill shares.
 	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
 	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
