@@ -7,6 +7,7 @@
 // tranche ceiling.
 import type pg from "pg";
 import { type ChallengePolicy, type ChallengeRefusal, challengeFault, challengeRefusal, fundingIsMaterial } from "../../core/authority/challenge.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
 import { type BusinessId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type RoleId } from "../../core/ids.ts";
 import { check, type Limits, parsePlan, type ProvisioningStep } from "../../core/provisioning/plan.ts";
@@ -20,7 +21,8 @@ import { cut, isObject, text } from "./memo.ts";
 import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
 import { termsAllow } from "./terms.ts";
 
-export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months"> };
+// The account readers are the registry's, which the move reads itself (accountReaders), never policy.
+export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months" | "account_readers"> };
 export type IncubateReason =
 	| Reason
 	| ChallengeRefusal
@@ -333,7 +335,7 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 			draft(p, k);
 		}
 		const { state, policy: money } = await stateOn(c, ctx.entity, at);
-		const limits = { ...policy.provisioning, forecast_horizon_months: money.forecast_horizon_months, max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes };
+		const limits = { ...policy.provisioning, account_readers: accountReaders(), forecast_horizon_months: money.forecast_horizon_months, max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes };
 		const problem = check({ id: pitch.id, business: idea.id, stack_budget_cents: Number(pitch.stack_budget_cents), steps: fresh.map((p) => ({ ...pitch.packets[p]!, id: p })) }, limits)[0];
 		if (problem) throw refuse(problem.code, problem.step ?? "packets");
 		// Spec 10's order: every new vendor's packet before any partner's manifest and recovery date.

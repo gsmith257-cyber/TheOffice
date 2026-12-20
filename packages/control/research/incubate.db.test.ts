@@ -18,7 +18,7 @@ import { OPERABILITY } from "./memo.ts";
 import { type Ctx, latestModel, moveIdea, registerExperiment } from "./research.ts";
 import { afford, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
-import { ACCOUNT_READ, accountReaders } from "../../core/connector/account.ts";
+import { ACCOUNT_READ } from "../../core/connector/account.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 30);
@@ -78,8 +78,8 @@ const NEW = "acme-data";
 const DRAFT = { ...manifest("sendgrid"), provider: NEW };
 // L82 D1 (a): a plan's owner exception names the provider whose manifest has an account read. The registry holds no
 // manifest for the new vendor, so its packet's draft manifest is its reader when it declares the read (L87, L89): the
-// draft is sendgrid's, which declares one. The readers list is the registry's alone.
-const policy: IncubatePolicy = { ...(operating as IncubatePolicy), provisioning: { ...(operating as IncubatePolicy).provisioning, account_readers: accountReaders() } };
+// draft is sendgrid's, which declares one. The move reads the registry's readers itself, as the night's does.
+const policy = operating as IncubatePolicy;
 const { [ACCOUNT_READ]: _read, ...UNREAD } = DRAFT.operations as Record<string, unknown>;
 const packetOf = (termsCase: string, change: object = {}, packet: object = {}) => ({
 	kind: "owner_exception",
