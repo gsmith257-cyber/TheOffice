@@ -55,3 +55,21 @@ jobs:
         run: |
           node images/images.ts inspect "runner:$GITHUB_SHA"
           node images/images.ts starts "runner:$GITHUB_SHA" --kind runner
+
+  brain:
+    name: Build and check the brain worker's image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Check that the image copies the worker's import graph
+        run: node images/images.ts list --kind brain > /dev/null
+      - name: Build the brain image at this commit
+        run: docker build -f images/brain.Dockerfile --build-arg REVISION="$GITHUB_SHA" -t "brain:$GITHUB_SHA" .
+      - name: Check the built image, and start the worker with no flags
+        run: |
+          node images/images.ts inspect "brain:$GITHUB_SHA"
+          node images/images.ts starts "brain:$GITHUB_SHA" --kind brain
