@@ -1,0 +1,68 @@
+// G-36's committed replay result (docs/spec/15-gates.md, lead decision L88 D13). The runtime gate is the authority: the
+// runner refuses a key with no passing replay, shadow and canary records (packages/runner/run.ts). This file is the
+// repository's side of it, which CI's `tools/check-replay.ts --pr` reads: a replay result committed at
+// `evaluations/<task type>/<content sha256>.json`, keyed by the content hash the registry computes when it loads, and
+// holding the hash of each role file the evaluation key reads. The format is in task-types/README.md.
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Registry, TaskType } from "../../core/tasks/registry.ts";
+import type { Evaluation } from "../../runner/eval.ts";
+
+export type ReplayResult = {
+	task_type: string;
+	// TaskType.sha256, as loadTaskTypes computes it: never computed here.
+	task_type_sha256: string;
+	stage: "replay";
+	passed: boolean;
+	// The number of cases the replay ran, which is the evaluation set's.
+	cases: number;
+	recorded_at: string;
+	// Each role file by its path in the repository, with the SHA-256 of its text when the replay ran.
+	roles: Record<string, string>;
+};
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+// The role files a task type's evaluation key reads (runner/run.ts evaluationKey): its skill and roles/COMMON.md.
+export const roleFiles = (t: Pick<TaskType, "skill">): string[] => [`roles/${t.skill}/SKILL.md`, "roles/COMMON.md"];
+// The files the task type's content hash covers, by their path in the repository: its own file, which holds both
+// schemas, its playbook and its evaluation set.
+export const typeFiles = (t: TaskType): string[] => [`task-types/${t.name.replace(".", "/")}.json`, `task-types/${t.playbook.file}`, `task-types/${t.eval_set.file}`];
+export const resultPath = (t: Pick<TaskType, "name" | "sha256">): string => `evaluations/${t.name}/${t.sha256}.json`;
+const roleHashes = (repo: string, t: TaskType) => Object.fromEntries(roleFiles(t).map((f) => [f, sha256(readFileSync(join(repo, f), "utf8"))]));
+
+// The evaluation runner's way to commit a replay result: evaluate()'s `record` calls it with the task type it evaluated,
+// from the registry loaded at `repo`. It writes the file and returns its path in the repository.
+export function writeReplayResult(repo: string, t: TaskType, e: Pick<Evaluation, "stage" | "passed"> & { cases: readonly unknown[] }, at: Date): string {
+	if (e.stage !== "replay") throw new Error(`only a replay result is committed, not a ${e.stage} result`);
+	const r: ReplayResult = { task_type: t.name, task_type_sha256: t.sha256, stage: "replay", passed: e.passed, cases: e.cases.length, recorded_at: at.toISOString(), roles: roleHashes(repo, t) };
+	const path = resultPath(t);
+	mkdirSync(dirname(join(repo, path)), { recursive: true });
+	writeFileSync(join(repo, path), `${JSON.stringify(r, null, "\t")}\n`);
+	return path;
+}
+
+// The task types whose hashed files are among `changed`, a list of paths in the repository.
+export const changedTypes = (registry: Registry, changed: readonly string[]): TaskType[] => {
+	const touched = new Set(changed);
+	return [...registry.types.values()].filter((t) => [...typeFiles(t), ...roleFiles(t)].some((f) => touched.has(f)));
+};
+
+// Why the task type has no committed passing replay result for its files as they are at `repo`, or null when it has one.
+export function noReplay(repo: string, t: TaskType): string | null {
+	const path = resultPath(t);
+	if (!existsSync(join(repo, path))) return `${t.name}: no replay result ${path} for its new content hash`;
+	let r: Partial<ReplayResult>;
+	try {
+		r = JSON.parse(readFileSync(join(repo, path), "utf8"));
+	} catch {
+		return `${t.name}: ${path} is not JSON`;
+	}
+	if (r.task_type !== t.name || r.task_type_sha256 !== t.sha256) return `${t.name}: ${path} is the result of ${String(r.task_type)} at ${String(r.task_type_sha256)}`;
+	if (r.stage !== "replay" || r.passed !== true) return `${t.name}: ${path} is not a passing replay`;
+	if (r.cases !== t.eval_set.cases.length) return `${t.name}: ${path} ran ${String(r.cases)} cases, and its evaluation set holds ${t.eval_set.cases.length}`;
+	if (typeof r.recorded_at !== "string" || Number.isNaN(Date.parse(r.recorded_at))) return `${t.name}: ${path} has no recorded time`;
+	const now = roleHashes(repo, t);
+	const stale = Object.keys(now).filter((f) => r.roles?.[f] !== now[f]);
+	return stale.length ? `${t.name}: ${path} was recorded with another ${stale.join(" and ")}` : null;
+}
