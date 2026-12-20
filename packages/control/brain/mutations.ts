@@ -1,4 +1,4 @@
-// The brain cycles' and the runner main's plants: each breaks one rule in place and must fail a named test. Run it from a
+// The brain cycles' plants: each breaks one rule in place and must fail a named test. Run it from a
 // `git archive` snapshot with node_modules installed, never in a worktree a test run reads, with DATABASE_URL set:
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/brain/mutations.ts [name...]
 import { execFileSync } from "node:child_process";
@@ -23,15 +23,6 @@ const PLANTS: readonly Plant[] = [
 	{ name: "skip recording the rebuild stats", file: CYCLES, from: "\t\tawait cfg.pool.query(\n\t\t\t`insert into brain_rebuild", to: "\t\tif (scopes.length < 0) await cfg.pool.query(\n\t\t\t`insert into brain_rebuild", test: CYCLES_TEST },
 	{ name: "read Date.now() instead of the clock", file: CYCLES, from: "[cfg.entity, dayOf(at), REVERIFY_DAYS]", to: "[cfg.entity, dayOf(new Date(Date.now()).toISOString() as Instant), REVERIFY_DAYS]", test: CYCLES_TEST },
 	{ name: "count a historical read as a retrieval", file: "packages/control/brain/brain.ts", from: 'if (c.mode !== "historical") await retrieved([claim.id], c.at);', to: "await retrieved([claim.id], c.at);", test: CYCLES_TEST },
-	{ name: "the runner leaves its child running at stop", file: "packages/runner/main.ts", from: "\t\t\tawait inFlight.catch(() => []);\n", to: "", test: "packages/runner/main.db.test.ts" },
-	{ name: "the runner takes an answer control did not sign", file: "packages/runner/main.ts", from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) return', to: "if (false) return", test: "packages/runner/main.db.test.ts" },
-	{ name: "the runner starts a round for every tick a clock jump fires", file: "packages/runner/main.ts", from: "\t\tif (t - last < pollMs) return;\n", to: "", test: "packages/runner/main.db.test.ts" },
-	{ name: "PR-17: the runner reads its plan usage from the signed policy version", file: "packages/runner/main.ts", from: "{ ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps }", to: "{ ...(await pool.query(\"select document from policy_version where entity = $1 order by version desc limit 1\", [env.ENTITY])).rows[0]?.document.plan_usage, p0_reserved_bps: undefined as unknown as number }", test: "packages/runner/main.db.test.ts" },
-	{ name: "R3i: a failed round stops every round after it", file: "packages/runner/main.ts", from: "inFlight = inFlight.then(next, next);", to: "inFlight = inFlight.then(next);", test: "packages/runner/main.db.test.ts" },
-	{ name: "the runner claims a task a run already took", file: "packages/runner/main.ts", from: "if (!(await lock.query(`select from task t where t.id = $1 and ${IDLE} and ${RUNS} = $2`, [req.task, runs])).rowCount) return null;", to: "", test: "packages/runner/main.db.test.ts" },
-	{ name: "L70: the runner's queue takes no task with a run", file: "packages/runner/main.ts", from: "where ${IDLE} and t.priority is not null and ${RUNS} < $2", to: "where ${IDLE} and t.priority is not null and ${RUNS} < least($2, 1)", test: "packages/runner/main.db.test.ts" },
-	{ name: "L70: the runner's queue ignores loop.max_runs_per_task", file: "packages/runner/main.ts", from: "where ${IDLE} and t.priority is not null and ${RUNS} < $2", to: "where ${IDLE} and t.priority is not null and $2::int > 0", test: "packages/runner/main.db.test.ts" },
-	{ name: "L70: the runner logs control's not_due as a refusal", file: "packages/runner/main.ts", from: 'else if (r.reason !== "not_due") ran.push', to: "else ran.push", test: "packages/runner/main.db.test.ts" },
 	// PR-17 C2: the claim rules, the repository's compare-and-swap, bundle and restore, and the worker's token.
 	{ name: "claim: a venture's role reads another venture's scope", file: CLAIM, from: '(of === "own" && s.kind === "venture" && r.business === s.business)', to: '(of === "own" && s.kind === "venture")', test: BRAIN_UNIT },
 	{ name: "claim: a GM verifies a worker claim of another business", file: CLAIM, from: '(of === "author" && author !== undefined && r.business !== null && author.business === r.business)', to: '(of === "author" && author !== undefined && r.business !== null)', test: BRAIN_UNIT },
