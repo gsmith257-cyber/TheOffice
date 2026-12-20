@@ -1052,6 +1052,7 @@ test("L30: control's /sandbox/token port mints a project token on the venture's 
 		const port = executorPorts(x.internal, async () => "internal-key-a");
 		assert.ok(((await port.execute(signed)) as unknown as { ok: boolean }).ok);
 		const t = await port.sandboxToken({ business, task: "task_sandbox_a" });
+		assert.ok(!("ok" in t), JSON.stringify(t));
 		assert.equal(t.project, projectPath(business));
 		const days = (Date.parse(`${t.expires_at}T00:00:00Z`) - Date.now()) / 86_400_000;
 		assert.ok(days > 0 && days <= SANDBOX_TOKEN_DAYS, t.expires_at);
@@ -1061,6 +1062,28 @@ test("L30: control's /sandbox/token port mints a project token on the venture's 
 		assert.deepEqual(called.map((r) => r.payload.tool), ["gitlab"]);
 		assert.ok(!JSON.stringify(called).includes(t.value), "the record names no token");
 		await assert.rejects(port.sandboxToken({ business: newId("business") as BusinessId, task: "task_sandbox_b" }), /is no venture of/);
+	} finally {
+		await x.stop();
+	}
+});
+
+test("L79: the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500", async () => {
+	const ent = await entity();
+	const { path, business } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async () => undefined });
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		// No gitlab.create_project ran for the business, so GitLab answers the mint 404.
+		assert.deepEqual(await port.sandboxToken({ business, task: "task_sandbox_a" }), { ok: false, reason: "no_project" });
+		const body = JSON.stringify({ business, task: "task_sandbox_a" });
+		const raw = await fetch(`${x.internal}/sandbox/token`, { method: "POST", headers: { authorization: "Bearer internal-key-a", "content-type": "application/json" }, body });
+		const text = await raw.text();
+		assert.deepEqual([raw.status, JSON.parse(text)], [409, { code: "no_project" }]);
+		assert.equal(raw.headers.get(MAC_HEADER), macOf("internal-key-a", "/sandbox/token", text), "the refusal is signed as every answer is");
+		// GitLab not answering is no missing project.
+		gl.reachable = () => false;
+		await assert.rejects(port.sandboxToken({ business, task: "task_sandbox_b" }), /answered \/sandbox\/token with 500/);
 	} finally {
 		await x.stop();
 	}

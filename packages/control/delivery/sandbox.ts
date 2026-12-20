@@ -13,7 +13,8 @@ import { REPO, taskTypeFiles } from "../tasks/load.ts";
 import { dueRuns } from "../tasks/tasks.ts";
 
 export type SandboxToken = { project: string; value: string; expires_at: string };
-export type SandboxRefusal = { ok: false; reason: "unknown_task" | "not_sandboxed" | "not_due" | "no_mint"; message: string };
+export type SandboxRefusal = { ok: false; reason: "unknown_task" | "not_sandboxed" | "not_due" | "no_mint" | "no_project"; message: string };
+export type NoProject = { ok: false; reason: "no_project" };
 
 // The task types whose file sets `sandbox` (task-types/).
 export const SANDBOXED: ReadonlySet<string> = new Set(
@@ -23,10 +24,11 @@ export const SANDBOXED: ReadonlySet<string> = new Set(
 		.map((t) => String(t.name)),
 );
 
-export function sandboxTokens(cfg: { pool: pg.Pool; entity: LegalEntityId; mint: ((x: { business: BusinessId; task: string }) => Promise<SandboxToken>) | undefined }) {
+export function sandboxTokens(cfg: { pool: pg.Pool; entity: LegalEntityId; mint: ((x: { business: BusinessId; task: string }) => Promise<SandboxToken | NoProject>) | undefined }) {
 	const refuse = (reason: SandboxRefusal["reason"], message: string): SandboxRefusal => ({ ok: false, reason, message });
-	// Per task, the run count of the next run its token is for, and that one executor call. A failed call is forgotten.
-	const minted = new Map<string, { runs: number; token: Promise<SandboxToken> }>();
+	// Per task, the run count of the next run its token is for, and that one executor call. A failed call, and an
+	// answer of no project, are forgotten.
+	const minted = new Map<string, { runs: number; token: Promise<SandboxToken | NoProject> }>();
 	return async (task: string): Promise<SandboxToken | SandboxRefusal> => {
 		const t = (await cfg.pool.query("select t.business, y.name from task t join task_type y on y.id = t.task_type join business b on b.id = t.business where t.id = $1 and b.entity = $2", [task, cfg.entity])).rows[0];
 		if (!t) return refuse("unknown_task", `${task} is no task of a venture of ${cfg.entity}`);
@@ -37,11 +39,16 @@ export function sandboxTokens(cfg: { pool: pg.Pool; entity: LegalEntityId; mint:
 			return refuse("not_due", `${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its runs`);
 		}
 		if (!cfg.mint) return refuse("no_mint", "no executor port mints a sandbox token here");
-		const held = minted.get(task);
-		if (held?.runs === runs) return held.token;
-		const next = { runs, token: cfg.mint({ business: t.business, task }) };
-		minted.set(task, next);
-		next.token.catch(() => minted.get(task) === next && minted.delete(task));
-		return next.token;
+		let next = minted.get(task);
+		if (next?.runs !== runs) {
+			const made = { runs, token: cfg.mint({ business: t.business, task }) };
+			minted.set(task, made);
+			made.token.catch(() => minted.get(task) === made && minted.delete(task));
+			next = made;
+		}
+		const token = await next.token;
+		if (!("ok" in token)) return token;
+		if (minted.get(task) === next) minted.delete(task);
+		return refuse("no_project", `${t.business} has no GitLab project yet, so ${task}'s sandbox cannot open`);
 	};
 }

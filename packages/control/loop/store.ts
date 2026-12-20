@@ -97,7 +97,8 @@ export type ExecutorPorts = {
 	execute(capability: SignedCapability): Promise<unknown>;
 	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
 	// task (L30, packages/control/delivery/sandbox.ts).
-	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string }>;
+	// A venture with no GitLab project yet answers `no_project` (L79).
+	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string } | { ok: false; reason: "no_project" }>;
 	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was lost,
 	// for control/infra's minute driver (L45, L48).
 	infraApply?: InfraPort;
