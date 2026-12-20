@@ -27,6 +27,22 @@ Load is all or nothing: one bad file fails the whole registry, and the errors na
 - Every evaluation case fits the input schema, its expected output fits the output schema unless the case expects a rejection, and a deterministic check agrees with each case's verdict.
 - The file's name matches its path, and the playbook and evaluation set exist.
 
+## Replay results
+
+A change to a task type's hashed files runs only after its evaluation passes, as gate G-36 in the [gate register](../docs/spec/15-gates.md) says. The runner enforces that at run time. In the repository, the evaluation runner commits each replay's result as `evaluations/<task type>/<content sha256>.json`, through `writeReplayResult` in [`packages/control/tasks/replay.ts`](../packages/control/tasks/replay.ts), which `evaluate()`'s `record` calls. The file holds:
+
+| Field | Holds |
+|---|---|
+| `task_type` | the task type's name |
+| `task_type_sha256` | its content hash, as `loadTaskTypes` computes it over its own file, its playbook and its evaluation set |
+| `stage` | `replay` |
+| `passed` | whether the replay passed its evaluation set's `pass_bps` |
+| `cases` | the number of cases it ran, which is the evaluation set's |
+| `recorded_at` | when it ran, as an ISO 8601 time |
+| `roles` | the SHA-256 of `roles/<skill>/SKILL.md` and of `roles/COMMON.md`, each by its path, as they were when it ran |
+
+`node tools/check-replay.ts --pr` lists every task type whose own file, playbook, evaluation set, skill's `SKILL.md` or `roles/COMMON.md` a pull request changes. It fails each one with no committed result for its new content hash that passed, ran every case, and holds the role files' hashes at the PR's head. CI runs it on every pull request. It fails the PR only when the repository variable `REPLAY_GATE` is `on`, which the operator sets once the evaluation runner runs in the operator's environment. Until then it prints what would fail and passes. `adhoc` has no evaluation set and borrows another type's records, so the check does not list it.
+
 ## Adding one
 
 1. Write the three files. Prefer a deterministic check over a reviewer model.

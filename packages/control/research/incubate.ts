@@ -7,6 +7,7 @@
 // tranche ceiling.
 import type pg from "pg";
 import { type ChallengePolicy, type ChallengeRefusal, challengeFault, challengeRefusal, fundingIsMaterial } from "../../core/authority/challenge.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
 import { type BusinessId, type ForecastId, type IdeaId, type LegalEntityId, newId, parseId, type RoleId } from "../../core/ids.ts";
 import { check, type Limits, parsePlan, type ProvisioningStep } from "../../core/provisioning/plan.ts";
@@ -20,7 +21,8 @@ import { cut, isObject, text } from "./memo.ts";
 import { actingAs, append, type Ctx, type Db, latestModel, lockIdea, type Reason, Refusal, type ResearchPolicy, type Result, room, tx } from "./research.ts";
 import { termsAllow } from "./terms.ts";
 
-export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months"> };
+// The account readers are the registry's, which the move reads itself (accountReaders), never policy.
+export type IncubatePolicy = ResearchPolicy & { challenge: ChallengePolicy; provisioning: Omit<Limits, "forecast_horizon_months" | "account_readers"> };
 export type IncubateReason =
 	| Reason
 	| ChallengeRefusal
@@ -278,16 +280,23 @@ const PARTS: readonly [string, (k: NonNullable<Packet["packet"]>) => boolean][] 
 	["manifest", (k) => isObject(k.manifest)],
 	["verify", (k) => text(k.verify)],
 ];
-// A partner at a vendor the company has never used. Its packet's terms review allows it, and its draft manifest passes
-// the core schema for this partner with no recovery date: only the owner's command sets one, once the owner has created
-// the account. The partner enters the recovery inventory pending, and the venture's launch waits for that date.
-async function pending(c: Db, entity: LegalEntityId, provider: string, s: Packet): Promise<Recoverable> {
-	const k = s.packet!;
-	if (!(await termsAllow(c, entity, k.terms_case))) throw refuse("packet_terms_not_allowed", provider);
+// A new vendor's draft manifest passes the core schema for this partner with no recovery date: only the owner's command
+// sets one, once the owner has created the account. It is checked with the packet's parts, before the plan's checks,
+// because only a valid draft can be the provider's account reader (L87, L89).
+function draft(provider: string, k: NonNullable<Packet["packet"]>) {
 	const m = parseManifest(k.manifest);
 	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
 	if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);
-	return { provider, owner_login: m.value.account.owner_login, recovery_email: m.value.account.recovery_email, recovery: m.value.recovery, verified_at: null };
+	return m.value;
+}
+
+// A partner at a vendor the company has never used. Its packet's terms review allows it, and its draft manifest is
+// valid. The partner enters the recovery inventory pending, and the venture's launch waits for the owner's date.
+async function pending(c: Db, entity: LegalEntityId, provider: string, s: Packet): Promise<Recoverable> {
+	const k = s.packet!;
+	if (!(await termsAllow(c, entity, k.terms_case))) throw refuse("packet_terms_not_allowed", provider);
+	const m = draft(provider, k);
+	return { provider, owner_login: m.account.owner_login, recovery_email: m.account.recovery_email, recovery: m.recovery, verified_at: null };
 }
 
 // The CEO moves a funded idea into Incubate (G-40, G-59). In one transaction it checks, refusing by name: the latest
@@ -313,16 +322,20 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 			}
 		if (!pitch.partners.length) throw refuse("no_recovery_inventory", "partners");
 		// A partner at a new vendor needs an owner exception packet with PARTS, then PR-12g's checks over all the packets:
-		// each step's rules, the cap less the pitch's own owner minutes, and the stack's share at the forecast horizon.
+		// each step's rules, the cap less the pitch's own owner minutes, and the stack's share at the forecast horizon. The
+		// registry holds no manifest for a new vendor, so its packet's draft manifest is its account reader when it
+		// declares `account.read` (spec/provisioning/plan.ts draftReaders, L87, L89). Provisioning still verifies the
+		// account through the executor's /verify/account before the owner exception's step is done.
 		const fresh = pitch.partners.filter((p) => manifestOf(p) === undefined);
 		for (const p of fresh) {
 			const k = pitch.packets[p]?.kind === "owner_exception" ? pitch.packets[p]!.packet : undefined;
 			if (!k) throw refuse("partner_no_packet", p);
 			const missing = PARTS.find(([, ok]) => !ok(k));
 			if (missing) throw refuse("incomplete_packet", `${p}.${missing[0]}`);
+			draft(p, k);
 		}
 		const { state, policy: money } = await stateOn(c, ctx.entity, at);
-		const limits = { ...policy.provisioning, forecast_horizon_months: money.forecast_horizon_months, max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes };
+		const limits = { ...policy.provisioning, account_readers: accountReaders(), forecast_horizon_months: money.forecast_horizon_months, max_owner_minutes_per_launch: policy.provisioning.max_owner_minutes_per_launch - pitch.owner_minutes };
 		const problem = check({ id: pitch.id, business: idea.id, stack_budget_cents: Number(pitch.stack_budget_cents), steps: fresh.map((p) => ({ ...pitch.packets[p]!, id: p })) }, limits)[0];
 		if (problem) throw refuse(problem.code, problem.step ?? "packets");
 		// Spec 10's order: every new vendor's packet before any partner's manifest and recovery date.
