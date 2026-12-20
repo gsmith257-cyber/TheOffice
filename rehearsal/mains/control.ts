@@ -50,6 +50,9 @@ const keys: ControlKeys = {
 	signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
 	internal: readFileSync(need("INTERNAL_KEY"), "utf8").trim(),
 	unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
+	// The console key (L88), as control's main reads CONSOLE_KEY: it opens only the /console routes the night's console
+	// process calls.
+	...(process.env.CONSOLE_KEY ? { console: readFileSync(process.env.CONSOLE_KEY, "utf8").trim() } : {}),
 };
 
 // The brain: with BRAIN_PYTHON, a Python with packages/brain/requirements.txt, the worker packages/brain/server.py runs
