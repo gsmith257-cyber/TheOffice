@@ -62,7 +62,7 @@ async function brainWorker(python: string): Promise<{ BRAIN_DIR: string; BRAIN_W
 	const paths = brainPaths(need("OFFICE_CLOCK_FILE"));
 	mkdirSync(paths.bundles, { recursive: true });
 	if (!(await repo(paths.dir).exists())) await repo(paths.dir).init();
-	const p = spawn(python, [fileURLToPath(new URL("../../packages/brain/server.py", import.meta.url)), "--repo", paths.dir, "--index", paths.index, "--port", "0", "--no-auth"], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+	const p = spawn(python, [fileURLToPath(new URL("../../packages/brain/server.py", import.meta.url)), "--repo", paths.dir, "--index", paths.index, "--port", "0", "--no-auth", "--hash-embedder", "256"], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
 	process.once("exit", () => p.kill());
 	const port = await new Promise<string>((resolve, reject) => {
 		p.stdout.on("data", (b: Buffer) => {
