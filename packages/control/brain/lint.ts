@@ -131,14 +131,15 @@ function accountProblems(p: Props): string[] {
 	];
 }
 
-// infra/brain defines exactly brain-rw and brain-ro, named so the lint can read them; no other file defines either or
-// any storage on the brain share.
+// infra/brain defines exactly brain-rw, brain-ro and models-ro, the bound model's read-only mount, named so the lint can
+// read them; no other file defines brain-rw or brain-ro, or any storage on the brain share.
 function storageProblems(file: string, r: Resource): string[] {
 	const name = storageName(r);
 	const p = r.properties ?? {};
 	if (file === BRAIN_FILE) {
 		if (name === null) return ["a storage definition's name is an expression the lint cannot read"];
-		if (!isMount(name)) return [`defines ${name}, and only brain-rw and brain-ro may be defined here`];
+		if (name === "models-ro") return p.azurefile?.accessmode === "ReadOnly" ? [] : ["models-ro is not ReadOnly"];
+		if (!isMount(name)) return [`defines ${name}, and only brain-rw, brain-ro and models-ro may be defined here`];
 		return name === "brain-ro" && p.azurefile?.accessmode !== "ReadOnly" ? ["brain-ro is not ReadOnly"] : [];
 	}
 	if (name !== null && isMount(name)) return [`defines ${name} outside infra/brain`];

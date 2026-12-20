@@ -177,7 +177,7 @@ test("G-26: no template mounts the brain share into a process other than control
 	assert.deepEqual(brainLint({ "infra/runner/main.json": { resources: [runner] } }), ["infra/runner/main.json: runner mounts brain-ro"], "a template that mounts the share into runner fails");
 	const writable = structuredClone(brain);
 	for (const r of writable.resources as unknown as { properties: { azureFile?: { accessMode?: string } } }[]) if (r.properties.azureFile?.accessMode === "ReadOnly") r.properties.azureFile.accessMode = "ReadWrite";
-	assert.deepEqual(brainLint({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly"]);
+	assert.deepEqual(brainLint({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly", "infra/brain/main.json: models-ro is not ReadOnly"]);
 	const withArgs = (f: (args: string[]) => string[]) => {
 		const t = structuredClone(brain);
 		const c = (t.resources.find((r) => r.name === "brain") as unknown as { properties: { template: { containers: { args: string[] }[] } } }).properties.template.containers[0];
@@ -250,10 +250,10 @@ test("G-26: infra/brain defines only brain-rw and brain-ro, by exact name, and n
 	};
 	const mounting = (storageName: string) => ({ resources: [{ type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "v", storageType: "AzureFile", storageName }] } } }] });
 	assert.deepEqual(brainLint({ [B]: withStorage("[format('{0}/brain-extra', parameters('environmentName'))]"), [R]: mounting("brain-extra") }), [
-		`${B}: defines brain-extra, and only brain-rw and brain-ro may be defined here`,
+		`${B}: defines brain-extra, and only brain-rw, brain-ro and models-ro may be defined here`,
 		`${R}: runner mounts brain-extra, a storage on the brain share`,
 	]);
-	assert.deepEqual(brainLint({ [B]: withStorage("env/brain-rwx") }), [`${B}: defines brain-rwx, and only brain-rw and brain-ro may be defined here`], "a name that only starts like brain-rw");
+	assert.deepEqual(brainLint({ [B]: withStorage("env/brain-rwx") }), [`${B}: defines brain-rwx, and only brain-rw, brain-ro and models-ro may be defined here`], "a name that only starts like brain-rw");
 	assert.deepEqual(brainLint({ [B]: withStorage("[concat(parameters('environmentName'), '/brain-rw')]") }), [`${B}: a storage definition's name is an expression the lint cannot read`]);
 	const share = (s: Record<string, unknown>) => ({ resources: [{ type: "Microsoft.App/managedEnvironments/storages", name: "env/notes", properties: { azureFile: { shareName: "[variables('notes')]" } } }], variables: s });
 	assert.deepEqual(brainLint({ "infra/notes/main.json": share({ notes: "brain" }) as never, [R]: mounting("notes") }), [
