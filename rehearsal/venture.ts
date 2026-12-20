@@ -990,6 +990,48 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("ticket.transitioned", filed.ticket, 0, "the S1 recorded no ticket.transitioned");
 	});
 
+	// The S1's fix (L79.3, L92). The operating venture starts with no GitLab project, so the runner's first try of the S1's
+	// developer.fix_s1_ticket task meets the executor's no_project, which control records once as the Platform lead's
+	// sandbox alert. The Platform lead then requests the venture's gitlab.create_project from that P0 task, and each role
+	// the authority routes it to approves it. control's minute tick sends it, the executor starts the GitLab VM and makes
+	// the project at the fake GitLab, and confirms the effect; the watchdog's next pass clears the alert, control asks the
+	// executor for the venture's sandbox tokens again, and the runner's session on the P0 task reports ticket.fix, which
+	// control's ticket.fix check accepts. After the request every act is a process's, which the rows only read.
+	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11 } as const;
+	const noProject = (b: string) => `"key": "sandbox/no_project/${b}"`;
+	const fix: { task?: string; request?: string } = {};
+	const FIX_REQUESTED = "operational fix: control alerts the Platform lead once that the venture has no GitLab project, and the Platform lead requests its gitlab.create_project from the S1's P0 task, which each role the authority routes it to approves";
+	step(FIX.request, FIX_REQUESTED, async () => {
+		const b = w.operating;
+		const task = String((await w.q("select p0_task from ticket where business = $1 and severity = 'S1' and p0_task is not null order by filed_at, id limit 1", [b]))[0]?.p0_task ?? "");
+		if (!task) throw new Error(`no S1 of ${b} has a P0 task for the project to unblock`);
+		const alert = await log("watchdog.alert", [noProject(b), '"state": "open"'], 10.5 * DAY, "control recorded no sandbox alert, so the runner's try of the S1's developer.fix_s1_ticket met no no_project");
+		const expires_at = w.iso((FIX.request + 7) * DAY);
+		const sub = await w.auth.submit({ requester: w.roles.platform_lead!, task: task as TaskId, draft: { kind: "gitlab.create_project", entity: w.entity, business: b, expires_at }, at: w.now() });
+		if (!sub.ok) throw new Error(`the Platform lead's gitlab.create_project was refused: ${JSON.stringify(sub)}`);
+		Object.assign(fix, { task, request: sub.value.request });
+		if (!(await decidePending(task, b, FIX.request)).includes(sub.value.request)) throw new Error(`request ${sub.value.request} was not waiting on an approver`);
+		return [...alert, ...(await log("action.requested", sub.value.request, FIX.request * DAY, "the request recorded nothing")), ...(await log("approval.decided", sub.value.request, FIX.request * DAY, "the approval recorded nothing"))];
+	});
+	step(FIX.project, "operational fix: control's minute tick sends the venture's gitlab.create_project, and the executor makes its project at the fake GitLab and confirms the effect", async () => {
+		const request = need(fix.request ?? null, "operating venture's gitlab.create_project request");
+		const executed = await log("action.executed", [`"action_request": "${request}"`, '"trigger": "effect_confirmed"'], FIX.request * DAY, "the executor recorded no confirmed gitlab.create_project");
+		const p = (await w.executor("project", { business: w.operating })) as { project: number } | null;
+		if (!p) throw new Error(`no project of ${w.operating} at the fake GitLab`);
+		return [...executed, `project ${p.project} at the fake GitLab`];
+	});
+	step(FIX.cleared, "operational fix: the watchdog clears the Platform lead's sandbox alert, since the venture's gitlab.create_project made its project", async () =>
+		log("watchdog.alert", [noProject(w.operating), '"state": "cleared"'], FIX.request * DAY, "the watchdog kept the sandbox alert after the project was made"),
+	);
+	step(FIX.fixed, "operational fix: the runner runs the S1's developer.fix_s1_ticket in the venture's sandbox, and control's ticket.fix check accepts its report", async () => {
+		const task = need(fix.task ?? null, "S1's P0 task");
+		const runs = await w.q("select id, outcome from agent_run where task = $1 order by started_at, id", [task]);
+		const reported = (await w.q("select run from task_report where task = $1 and kind = 'ticket.fix' order by recorded_at, run", [task]))[0]?.run;
+		if (!reported) throw new Error(`the S1's P0 task ${task} has ${runs.length} run(s) and no ticket.fix report`);
+		const judged = await log("task.judged", [`"task": "${task}"`, '"via": "check"', '"accepted": true'], FIX.request * DAY, "control's ticket.fix check accepted no report");
+		return [...runs.map((r) => `agent_run ${String(r.id)} ${String(r.outcome)}`), `task_report ticket.fix of ${String(reported)}`, ...judged, ...(await log("task.done", task, FIX.request * DAY, "the accepted fix closed no task"))];
+	});
+
 	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a
 	// dated recovery experiment, which moves it to turnaround.
 	step(12, "turnaround: control's evaluation moves the venture to watch, and its director authorizes recovery", async () => {

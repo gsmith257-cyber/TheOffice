@@ -164,6 +164,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// L69: a refund at a venture's fake Stripe account sends its connector Stripe's charge.refunded, once.
 	["fake Stripe: a venture's refund sends no charge.refunded", "night.ts", "\t\t\t\tawait deliver(account.refundedDelivery(answer.charge));\n", "", "night.test.ts"],
 	["fake Stripe: a replayed refund call sends charge.refunded again", "night.ts", "&& !sent.has(answer.id)) {", ") {", "night.test.ts"],
+	// Batch 8 (L79.3, I11): the operating venture's project is made on its real path, and the S1's fix runs.
+	["I11: fix_s1_ticket is skipped", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return Object.keys(SCRIPTS).filter((name) => name !== "developer.fix_s1_ticket").flatMap((name) => {', "venture.test.ts"],
+	["I11: the GitLab project is seeded rather than created", "venture.ts", 'await log("action.executed", [`"action_request": "${request}"`, \'"trigger": "effect_confirmed"\'], FIX.request * DAY, "the executor recorded no confirmed gitlab.create_project")', "[] as string[]", "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
@@ -171,7 +174,8 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
 	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
 	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
-	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github"]) symlinkSync(join(ROOT, n), join(dir, n));
+	// gate.test.ts reads images/images.ts (L93).
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github", "images"]) symlinkSync(join(ROOT, n), join(dir, n));
 	return dir;
 }
 
