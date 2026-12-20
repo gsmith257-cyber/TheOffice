@@ -147,6 +147,9 @@ async function world(minTerm = 1) {
 	const verified: string[] = [];
 	const asked: { step: string; business: BusinessId | null; provider: string }[] = [];
 	const absent = new Set<string>();
+	// Whether the owner also records the data provider through authority's registerVendor, with its quote, as the
+	// console's harness does. Off, the verified clear's own entry is the only one.
+	const harness = { records: true };
 	const cfg: Parameters<typeof provisioning>[0] = {
 		pool: s.control,
 		entity,
@@ -159,11 +162,12 @@ async function world(minTerm = 1) {
 			asked.push({ step, business: b, provider });
 			if (absent.has(step)) return { verified: false, reason: "not_found" };
 			verified.push(step);
-			if (step === "data_account") {
+			if (step === "data_account" && harness.records) {
 				ok(await a.registerVendor({ vendor: "data-api" as VendorKey, merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1", at: T1 }));
 				ok(await a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: T1, period: "month", unit_cents: 2900, min_term_months: minTerm, source: "billing page" }));
 			}
-			return { verified: true, account: { provider, id: `acct-${step}` } };
+			const billing = step === "data_account" ? { merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1" } : {};
+			return { verified: true, account: { provider, id: `acct-${step}`, ...billing } };
 		},
 	};
 	const p = provisioning(cfg);
@@ -200,7 +204,7 @@ async function world(minTerm = 1) {
 	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
 	// this shared database it may be another fixture's Platform lead.
 	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
-	return { entity, business, role, worker, task, a, x, tasks, cfg, p, plan, body, verified, asked, absent, stateOf, ownerOf, terms, caseCx, reopen };
+	return { entity, business, role, worker, task, a, x, tasks, cfg, p, plan, body, verified, asked, absent, harness, stateOf, ownerOf, terms, caseCx, reopen };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -292,6 +296,37 @@ test("L82 D1 a: the connectors pass verifies each cleared owner exception at its
 	w.absent.clear();
 	await w.p.connectors({ at: T1 });
 	assert.equal((await w.stateOf(plan)).mailbox, "done");
+});
+
+test("L82: a verified account's step writes its vendor entry in the step's own transaction, once, and a failed commit writes neither", async () => {
+	const w = await world();
+	w.harness.records = false;
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, T1]);
+	const vendors = async () => (await s.admin.query("select v.key, v.merchant, d.checkout_domain, d.payment_ref from vendor v left join payment_details d on d.entity = v.entity and d.vendor = v.key where v.entity = $1 order by v.key", [w.entity])).rows;
+	const azure = { key: "azure", merchant: "Microsoft Azure", checkout_domain: "portal.azure.com", payment_ref: "card-on-file-1" };
+	// The step's commit fails: neither the step nor its vendor is recorded.
+	await assert.rejects(provisioning({ ...w.cfg, pool: failingCommit(s.control) }).advance({ plan, at: T1 }));
+	assert.deepEqual(await vendors(), [azure]);
+	assert.deepEqual([(await w.stateOf(plan)).data_account, (await w.stateOf(plan)).mailbox], ["started", "started"]);
+	ok(await w.p.advance({ plan, at: T1 }));
+	assert.deepEqual(await vendors(), [
+		azure,
+		{ key: "data-api", merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1" },
+		{ key: "m365-mail", merchant: "Microsoft 365, the existing tenant", checkout_domain: null, payment_ref: null },
+	]);
+	const recorded = (await s.admin.query("select payload from event where entity = $1 and type = 'vendor.recorded' and payload ? 'verified' order by payload ->> 'vendor'", [w.entity])).rows.map((r) => r.payload);
+	assert.deepEqual(recorded, [
+		{ vendor: "data-api", merchant: "Example Data", usable_from: T1, verified: { plan, step: "data_account", account: "acct-data_account" } },
+		{ vendor: "m365-mail", merchant: "Microsoft 365, the existing tenant", usable_from: T1, verified: { plan, step: "mailbox", account: "acct-mailbox" } },
+	]);
+	// A vendor already in the registry is recorded once: a second plan's verified account changes no row.
+	const again = ok(await w.p.accept({ by: w.role.gm, plan: { ...structuredClone(w.plan), id: "prv_digest_again" }, at: T1 }));
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [again.plan, T1]);
+	ok(await w.p.advance({ plan: again.plan, at: T1 }));
+	assert.equal((await w.stateOf(again.plan)).data_account, "done");
+	assert.equal((await vendors()).length, 3);
+	assert.equal((await s.admin.query("select from event where entity = $1 and type = 'vendor.recorded' and payload ? 'verified'", [w.entity])).rowCount, 2);
 });
 
 test("Result: the example plan runs in dev: change plans at the board, two owner exceptions in one batch, subscriptions in the register", async () => {

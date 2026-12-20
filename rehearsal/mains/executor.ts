@@ -160,6 +160,8 @@ if (e.GITLAB_VM) {
 	e.AZURE_CLIENT_ID ??= "00000000-0000-4000-8000-0000000000c1";
 	e.IDENTITY_ENDPOINT ??= `http://${IDENTITY}/msi/token`;
 }
+// The company's subscription, which the owner's Azure account exception names (L82 D1 a): VENTURE_APPS's, or a fixed id.
+azure.addSubscription(String(e.VENTURE_APPS ?? "00000000-0000-4000-8000-0000000000a1").split("/")[0]!, "Office company");
 const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
 const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
 // One ARM host: Container Apps' paths go to its fake, the rest to compute's.

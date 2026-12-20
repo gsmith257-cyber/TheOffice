@@ -365,6 +365,7 @@ export function provisioning(cfg: Config) {
 				} else if (s.kind === "owner_exception" && verified.has(s.step)) {
 					const account = verified.get(s.step)!;
 					await finish(c, p, s, "done", null, { verified: { provider: account.provider, account: account.id } });
+					await recordVendor(c, p, s, account, r.at);
 				}
 			}
 			const next = nextSteps(p.body, states(p));
@@ -372,6 +373,17 @@ export function provisioning(cfg: Config) {
 			if (p.state === "running") for (const id of next.exceptions) await openException(c, p, p.steps.get(id)!, r.at);
 			return { ok: true as const, value: { states: Object.fromEntries(states(p)), ready: nextSteps(p.body, states(p)).ready } };
 		}, db);
+	}
+
+	// The vendor registry's entry for an account verified at its provider (docs/spec/07-security.md#untrusted-input, L82),
+	// in the transaction of the step it completes, so neither commits without the other. The provider is the vendor's key,
+	// recorded once: authority's registerVendor writes the same rows. Its first payment details come with it only when the
+	// provider's answer names them, and later ones only through the owner's vendor.update_payment_details.
+	async function recordVendor(c: pg.ClientBase, p: Loaded, s: StepRow, a: Account, at: Instant): Promise<void> {
+		const merchant = a.merchant ?? stepOf(p, s.step)!.packet!.vendor;
+		if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing", [entity, a.provider, merchant])).rowCount) return;
+		if (a.checkout_domain && a.payment_ref) await c.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from) values ($1, $2, $3, $4, $5)", [entity, a.provider, a.checkout_domain, a.payment_ref, at]);
+		await append(c, "vendor.recorded", null, { vendor: a.provider, merchant, usable_from: at, verified: { plan: p.id, step: s.step, account: a.id } });
 	}
 
 	// One owner exception with its onboarding packet. advance opens a plan's exceptions in one transaction.

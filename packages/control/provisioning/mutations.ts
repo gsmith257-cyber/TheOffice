@@ -211,6 +211,9 @@ const all: Mutation[] = [
 	{ name: "L82: an exception clears with no verify", file: CONTROL, from: "if (v.verified) verified.set(s.step, v.account);", to: 'verified.set(s.step, v.verified ? v.account : { provider: "", id: "" });' },
 	{ name: "L82: the connectors pass skips a cleared owner exception", file: CONTROL, from: " or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)", to: "" },
 	{ name: "L82: the step's done event does not name the verify", file: CONTROL, from: 'await finish(c, p, s, "done", null, { verified: { provider: account.provider, account: account.id } });', to: 'await finish(c, p, s, "done", null);' },
+	{ name: "L82: the vendor entry is written outside the clear's transaction", file: CONTROL, from: 'if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"', to: 'if (!(await pool.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"' },
+	{ name: "L82: a verified account's step writes no vendor entry", file: CONTROL, from: "await recordVendor(c, p, s, account, r.at);", to: "" },
+	{ name: "L82: a verified account's first payment details are dropped", file: CONTROL, from: 'if (a.checkout_domain && a.payment_ref) await c.query("insert into payment_details', to: 'if (a.checkout_domain && a.payment_ref && !a) await c.query("insert into payment_details' },
 	{ name: "L82: a plan's owner exception at a provider with no account read is accepted", file: "spec/provisioning/plan.ts", from: 'else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");', to: "" },
 ];
 
