@@ -25,8 +25,11 @@ export const MAINS = {
 	control: { main: "packages/control/loop/main.ts", args: [], refusal: /^control: OFFICE_ENV is unset$/m },
 	executor: { main: "packages/executor/main.ts", args: [], refusal: /^OFFICE_ENV must be one of development, production$/m },
 	console: { main: "packages/console/main.ts", args: [], refusal: /^console: unset: PORT, CONSOLE_HOST, CONTROL_INTERNAL, CONSOLE_KEY, DATABASE_URL, /m },
-	// The audit job checks no variable before it connects, so its own refusal is the usage line it throws without a task.
-	audit: { main: "packages/audit/job.ts", args: [], refusal: /usage: node packages\/audit\/job\.ts segments\|verify\|reconcile\|purge\|close\|restore/ },
+	audit: {
+		main: "packages/audit/job.ts",
+		args: ["segments"],
+		refusal: /^audit: unset: DATABASE_URL, AUDIT_ENTITY, AUDIT_ACCOUNT_URL, TRANSCRIPTS_ACCOUNT_URL, AZURE_CLIENT_ID, IDENTITY_ENDPOINT, IDENTITY_HEADER$/m,
+	},
 } as const;
 
 // The folders a module names and reads by a computed path, which no import shows: the files of each that the image

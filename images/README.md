@@ -25,7 +25,7 @@ Each app runs one main from `/app`:
 | `control` | `node packages/control/loop/main.ts` | `control: OFFICE_ENV is unset` |
 | the executor | `node packages/executor/main.ts` | `OFFICE_ENV must be one of development, production` |
 | the console | `node packages/console/main.ts` | `console: unset: PORT, CONSOLE_HOST, ...` |
-| the audit job | `node packages/audit/job.ts <task>` (infra/audit's `jobImage`) | its usage line, without a task. It checks no variable before it connects. |
+| the audit job | `node packages/audit/job.ts <task>` (infra/audit's `jobImage`) | `audit: unset: DATABASE_URL, AUDIT_ENTITY, ...`, every variable of its `NEEDS` that is unset, before it connects anywhere. `starts` runs it with the task `segments`. |
 
 Each main's header lists its env. `packages/db/migrate.ts` is not in the image: it runs `psql`, which the image does not hold, and no app migrates the database.
 
