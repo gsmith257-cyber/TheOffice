@@ -147,17 +147,18 @@ const deadline = () => new Date(Date.now() + 86_400_000).toISOString();
 // G-53: a task a role creates cites the key result it serves, of an objective of its own entity and business. A real
 // one, through 0025's triggers: the objective is proposed as a draft, given its key result, then approved by the role
 // given, else by its owner role, since the triggers check its key results and not its approver. One per entity and
-// business, made on first use.
+// business and state, made on first use. A draft is left unapproved, and a dropped one is approved, then dropped.
 const krs = new Map<string, Promise<string>>();
-const keyResult = (entity: string, business: string | null, owner: string, approver = owner) => {
-	const at = `${entity}/${business ?? "company"}`;
+const keyResult = (entity: string, business: string | null, owner: string, approver = owner, state: "draft" | "active" | "dropped" = "active") => {
+	const at = `${entity}/${business ?? "company"}/${state}`;
 	if (!krs.has(at)) krs.set(at, (async () => {
 		const [objective, kr] = [newId("objective"), newId("key_result")];
 		const due = new Date(Date.now() + 30 * 86_400_000).toISOString();
 		await s.admin.query("insert into metric (name, description) values ('task_orders', 'orders, for the task tests') on conflict do nothing");
 		await s.admin.query("insert into objective (id, business, deadline, entity, level, statement, owner_role) values ($1, $2, $3, $4, $5, 'Reach 40 orders a month', $6)", [objective, business, due, entity, business ? "venture" : "company", owner]);
 		await s.admin.query("insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'task_orders', 12, 40, $3)", [kr, objective, due]);
-		await s.admin.query("update objective set state = 'active', approved_by = $2, started_at = now() where id = $1", [objective, approver]);
+		if (state !== "draft") await s.admin.query("update objective set state = 'active', approved_by = $2, started_at = now() where id = $1", [objective, approver]);
+		if (state === "dropped") await s.admin.query("update objective set state = 'dropped', reason = 'The venture changed its offer', decided_at = now() where id = $1", [objective]);
 		return kr;
 	})());
 	return krs.get(at)!;
@@ -1131,7 +1132,9 @@ test("G-53: a planned task cites a key result of its own entity and business; P0
 	// The GM's planned task with no key result is refused, and so is one citing another business's, the company's or
 	// one that does not exist. Nothing is written.
 	assert.deepEqual([refusal(await note({})), refusal(await adhoc())], ["no_key_result", "no_key_result"]);
-	for (const kr of [theirs, company, newId("key_result")]) assert.deepEqual([refusal(await note({ key_result: kr })), refusal(await adhoc(kr))], ["unknown_key_result", "unknown_key_result"], kr);
+	// Only an active objective's key result is cited (lead decision L98 D19): its own business's draft or dropped one is not.
+	const [draft, dropped] = [await keyResult(w.entity, x, gm, director, "draft"), await keyResult(w.entity, x, gm, director, "dropped")];
+	for (const kr of [theirs, company, newId("key_result"), draft, dropped]) assert.deepEqual([refusal(await note({ key_result: kr })), refusal(await adhoc(kr))], ["unknown_key_result", "unknown_key_result"], kr);
 	// The CEO's task outside any business cites a key result of a company objective of its own entity.
 	const wide = (key_result?: string) => note({ business: null, owner: ceo, creator: ceo, ...(key_result ? { key_result } : {}) });
 	assert.deepEqual([refusal(await wide()), refusal(await wide(abroad)), refusal(await wide(mine))], ["no_key_result", "unknown_key_result", "unknown_key_result"]);

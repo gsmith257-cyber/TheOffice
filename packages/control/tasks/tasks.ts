@@ -278,13 +278,13 @@ export function taskControl(cfg: {
 	const exempt = (x: { priority: Priority; creator: string | null }) => x.priority === "P0" || x.creator === null;
 
 	// G-53 (docs/spec/16-objectives-and-delivery.md#objectives): a task a role creates is planned, and cites the key result
-	// it serves, one of an objective of its own entity and business. P0 work and maintenance, the work control opens
-	// itself with no creator (lead decision L94 D16 a), are exempt, as they are from the role caps. A key result one cites
-	// is checked all the same.
+	// it serves, one of an active objective of its own entity and business (lead decision L98 D19). P0 work and
+	// maintenance, the work control opens itself with no creator (lead decision L94 D16 a), are exempt, as they are from
+	// the role caps. A key result one cites is checked all the same.
 	async function keyResult(q: Q, x: { entity: string; business: string | null; creator: string | null; priority: Priority; key_result?: string }): Promise<Refusal | null> {
 		if (x.key_result === undefined) return exempt(x) ? null : refuse("no_key_result", `a planned ${x.priority} task cites the key result it serves (G-53)`);
-		const kr = await q.query("select from key_result k join objective o on o.id = k.objective where k.id = $1 and o.entity = $2 and o.business is not distinct from $3", [x.key_result, x.entity, x.business]);
-		return kr.rowCount ? null : refuse("unknown_key_result", `${x.key_result} is not a key result of an objective of ${x.business ?? "the company"} (G-53)`);
+		const kr = await q.query("select from key_result k join objective o on o.id = k.objective where k.id = $1 and o.state = 'active' and o.entity = $2 and o.business is not distinct from $3", [x.key_result, x.entity, x.business]);
+		return kr.rowCount ? null : refuse("unknown_key_result", `${x.key_result} is not a key result of an active objective of ${x.business ?? "the company"} (G-53)`);
 	}
 
 	// G-33: a GM whose daily review of the business is recorded missed today creates no P1 to P3 task for it that day.

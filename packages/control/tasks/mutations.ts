@@ -52,6 +52,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "G-53 a planned task with no key result opens", file: TASKS, from: 'return exempt(x) ? null : refuse("no_key_result",', to: 'return true ? null : refuse("no_key_result",' },
 	{ name: "G-53 a P0 task is refused for having no key result", file: TASKS, from: 'return exempt(x) ? null : refuse("no_key_result",', to: 'return x.creator === null ? null : refuse("no_key_result",' },
 	{ name: "G-53 a task cites a key result of another business", file: TASKS, from: "o.business is not distinct from $3", to: "$3::text is distinct from ''" },
+	{ name: "G-53 a task cites a key result of an objective that is not active", file: TASKS, from: "o.state = 'active' and", to: "o.state is not null and" },
 	{ name: "G-53 a task cites a key result of another entity", file: TASKS, from: "o.entity = $2 and", to: "$2::text is not null and" },
 	{ name: "G-53 a task cites a key result that does not exist", file: "packages/db/migrations/0061_task_key_result.sql", from: "key_result text references key_result;", to: "key_result text;" },
 ];
