@@ -369,6 +369,7 @@ const all: Mutation[] = [
 	m("L40: a loaded fake drops the saved tokens and runners", GITLAB_FAKE, "mine.splice(0, mine.length, ...theirs);", "void theirs;", "gitlab", GITLAB_SAVED),
 	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
 	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
+	m("L75: the entry names the wrong business", ENTRY, "select s.id, s.connector, k.business, s.mailbox", "select s.id, s.connector, (select min(business) from connector) as business, s.mailbox", "entry", "L75: the entry names each subscription with its own connector's business, a connector of another entity's business included"),
 	m("L79: the mint's 404 still answers 500", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null", "expires)).catch((e: unknown) => (errorStatus(e) === 0 ? null", "maindb", NO_PROJECT),
 	m("L79: every mint failure answers no_project", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))", "expires)).catch(() => null)", "maindb", NO_PROJECT),
 	m("L79: the port answers no_project 200", "packages/executor/main.ts", "new StatusAnswer(409, { code: t.reason })", "new StatusAnswer(200, { code: t.reason })", "maindb", NO_PROJECT),

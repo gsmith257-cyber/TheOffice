@@ -139,6 +139,23 @@ test("G-70: each inbound call, the delta reads and both subscription writes, com
 	assert.deepEqual(await executor.call(w.connector, { operation: "draft.delete", params: { mailbox: A, message: "m" }, query: {}, body: null, key: null }), { ok: false, reason: "disallowed" });
 });
 
+// L75: subscriptions() reads every stored subscription and names each with its own connector's business, by the join on
+// the connector, so the cycle's `skipped` names the right venture. It refuses none: a connector of another business, or
+// of another entity's business, is named with that business, and keepSubscriptions then skips it as unserved.
+test("L75: the entry names each subscription with its own connector's business, a connector of another entity's business included", async () => {
+	const w = await world();
+	const { executor } = await w.boot();
+	const io = w.inbound(executor);
+	await io.subscribe({ connector: w.connector, mailbox: A, folder: "inbox" });
+	const [otherEntity, other, theirs] = [newId("legal_entity"), newId("business"), newId("connector")];
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [otherEntity]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Other')", [other, otherEntity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [theirs, other]);
+	await s.admin.query("insert into mail_subscription values ('sub-other-a', $1, $2, 'inbox', $3, $4)", [theirs, A, WEEK, "c".repeat(64)]);
+	const named = new Map((await io.subscriptions()).map((x) => [x.connector as string, x.business]));
+	assert.deepEqual(named, new Map([[w.connector as string, w.business as string], [theirs, other]]));
+});
+
 test("the entry's start runs recover() before any capability: a reply a crash left claimed is resolved and its draft deleted", async () => {
 	const w = await world();
 	const { executor } = await w.boot();
