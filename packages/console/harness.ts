@@ -17,7 +17,7 @@ import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
 import { accepting } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
-import { showResult } from "../control/tasks/waiting.ts";
+import { showResult, waitingResults } from "../control/tasks/waiting.ts";
 import { taskControl } from "../control/tasks/tasks.ts";
 import { type RoleTitle } from "../core/authority/kinds.ts";
 import { signDocument } from "../core/authority/signed.ts";
@@ -137,7 +137,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		now,
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
-		results: { registry, accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
+		results: { waiting: () => waitingResults(s.control, entity, registry), accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
 		withheld: { read: (by, task, run) => showResult(s.control, registry, entity, { task, run, by: role.owner, session: by }) },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));

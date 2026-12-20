@@ -1,27 +1,19 @@
 // The Results page (docs/spec/14-operating-loop.md#results-the-owner-accepts): the results that wait on the owner's
-// acceptance (G-34), as office_console reads them. The owner accepts the results of a task type whose file names the
-// owner as its person, and of a task of a type outside the registry that is not adhoc. A result waits while its task is
-// open, the task's newest run finished with its type's result, and no acceptance was recorded since that result. Each
-// field shows only when its data class is one the spec lets the owner read; the others are named and withheld.
-import type pg from "pg";
+// acceptance (G-34), as control serves them (L73, L88). The owner accepts the results of a task type whose file names the
+// owner as its person, and of a task of a type outside the registry that is not adhoc. Control sends each field's text
+// only when its data class is one the spec lets the owner read on the page; the others arrive named, with no value, and
+// office_console cannot read a result's body at all.
 import type { DataClass } from "../core/authority/kinds.ts";
-import type { AgentRunId, BusinessId, TaskId } from "../core/ids.ts";
-import type { Registry } from "../core/tasks/registry.ts";
-import type { Schema } from "../core/tasks/schema.ts";
-import type { Instant } from "../core/treasury/keys.ts";
-import { type Leaf, leavesOf, VIEWABLE, type Viewed, waiting } from "../control/tasks/waiting.ts";
+import type { Leaf, Viewed, Waiting } from "../control/tasks/waiting.ts";
+import { VIEWABLE } from "../control/tasks/waiting.ts";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { type Html, h, when } from "./page.ts";
 
-// The classes spec 04's data-flow table lets the owner read on the page: public data, a business's internal data, whose
-// supervisors the owner heads, and the owner's own. Customer personal data and payment references reach the owner only
-// through control's recorded read (VIEWABLE, Show), and a field with no declared class fails closed.
-export const SHOWN: ReadonlySet<DataClass> = new Set(["public", "business_internal", "owner_private"]);
-
-// The console's port to the results: the registry control loaded, and control's acceptByPerson, which records the
-// owner's acceptance or rejection of the named run's result with the owner's session on its task.judged event.
+// The console's port to the results: control's waiting results for the owner's session, with every withheld value
+// null, and control's acceptByPerson, which records the owner's acceptance or rejection of the named run's result with
+// the owner's session on its task.judged event.
 export type ResultsPort = {
-	registry: Registry;
+	waiting(by: OwnerSession): Promise<Waiting[]>;
 	accept(x: { task: string; run: string; by: string; accepted: boolean; reason: string | null; session: OwnerSession }): Promise<{ ok: true } | { ok: false; reason: string }>;
 };
 // A rejection's reason, as acceptByPerson stores it on task.judged.
@@ -45,56 +37,6 @@ export const REFUSED: Readonly<Record<string, string>> = {
 		["missing_search", "search_not_logged", "search_other_run", "search_other_kind", "search_after_result", "stale_search", "query_mismatch", "not_in_search", "not_reusable", "unknown_item", "decision_not_considered", "hits_not_considered", "new_without_reason"].map((r) => [r, `Control refused: ${LIBRARY}: ${r.replaceAll("_", " ")}.`]),
 	),
 };
-
-// One leaf of a result: its path, its declared class, and its text when that class is shown, else null.
-export type Field = { path: string; dataClass: DataClass | null; value: string | null };
-export type Waiting = {
-	task: TaskId;
-	// The run whose result the page shows. The owner's post names it, so a decision covers exactly what the page showed.
-	run: AgentRunId;
-	business: BusinessId | null;
-	businessName: string | null;
-	taskType: string;
-	recordedAt: Instant;
-	fields: Field[];
-	// What accepting it runs next, said without running it.
-	next: string;
-};
-
-// What a person-accepted type's acceptance runs, in control's taskControl onAccept (packages/control/loop/main.ts
-// `accepting`), as a sentence over the result. results.db.test.ts checks that every hook a person-accepted type has
-// is here.
-export const NEXT: Readonly<Record<string, (result: Record<string, unknown>) => string>> = {
-	"mail.inbound": (r) => {
-		const order = (r.contact_change as { order?: unknown } | undefined)?.order;
-		return typeof order === "string"
-			? `Accepting opens Compliance's contact-change task for the customer whose sale names order ${order}, with this message as its lead.`
-			: "Accepting opens nothing else. The answer's own requests wait on their approvers either way.";
-	},
-};
-const NOTHING = "Accepting opens nothing else.";
-
-// Each leaf of the result against its schema, with its text only when its class is shown.
-export function fieldsOf(schema: Schema | null, value: unknown): Field[] {
-	return leavesOf(schema, value).map((f) => ({ path: f.path, dataClass: f.dataClass, value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null }));
-}
-
-// The results that wait on the owner, by control's one definition of waiting, which its recorded read checks too.
-export async function waitingResults(pool: pg.Pool, entity: string, registry: Registry): Promise<Waiting[]> {
-	return (await waiting(pool, entity, registry)).map((x) => {
-		const t = registry.types.get(x.type);
-		return {
-			task: x.task,
-			run: x.run,
-			business: x.business,
-			businessName: x.business_name,
-			taskType: x.type,
-			recordedAt: new Date(x.recorded_at).toISOString() as Instant,
-			fields: fieldsOf(t?.output.schema ?? null, x.body),
-			next: (NEXT[x.type] ?? (() => NOTHING))((x.body ?? {}) as Record<string, unknown>),
-		};
-	});
-}
 
 const CLASS: Record<DataClass, string> = {
 	public: "public",
