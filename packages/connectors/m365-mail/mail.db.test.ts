@@ -140,8 +140,11 @@ test("Result: mail to the business's shared mailbox opens a task, and an approve
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'task.created' and payload ->> 'task' = $1", [tasks[0]])).rows[0].n, 1);
 
 	const { request, cap } = await w.approved();
+	// L47 (G-25): the stored action holds no address. It binds the lead's message and the sender's SHA-256, never the
+	// Reply-To the sender chose, and the executor reads the sender from that message at send time.
 	const action = (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
-	assert.deepEqual(action.recipients, [SENDER], "the sender, never the Reply-To it chose");
+	assert.equal(JSON.stringify(action).includes(SENDER), false, "no customer address in the stored action");
+	assert.deepEqual([action.thread, action.contact, action.recipient_sha256], [{ connector: w.connector, mailbox: A, message: `msg-${w.business}` }, null, sha256(SENDER)]);
 	const ex = await w.start();
 	const out = ok(await ex.execute(cap));
 	assert.equal(out.state, "succeeded");
@@ -621,7 +624,7 @@ test("B2: a SendGrid send's sender and footer come from mail_footer, its check r
 	const body = "Your order shipped\n\nIt arrives on Friday.";
 	const { footer, sender } = mailIdentity(execPool);
 	const sg = sendgrid({ body: (h) => (h === sha256(body) ? body : null), footer, sender, unsubscribe: { base: UNSUBSCRIBE, key: UNSUBSCRIBE_KEY }, confirm: "https://mail.example.com/confirm", manifest: DEV });
-	const action = { kind: "mail.send", entity: w.entity, business: w.business, to: { customer: "cus_1" }, body_sha256: sha256(body), data: ["customer_personal"], expires_at: WEEK, recipients: [SENDER], in_pattern: true, thread: null } as unknown as Action;
+	const action = { kind: "mail.send", entity: w.entity, business: w.business, to: { customer: "cus_1" }, body_sha256: sha256(body), data: ["customer_personal"], expires_at: WEEK, recipient_sha256: sha256(SENDER), in_pattern: true, thread: null, contact: "1", address: SENDER } as unknown as Action;
 	// Another business's sender and address are not this one's.
 	const other = await world();
 	await identity(other, "Another business's disclosure.", T0, "hello@other.example.com");
@@ -648,6 +651,21 @@ test("G-50: a recipient who unsubscribed after the approval is refused before th
 	assert.equal(reason(await (await w.start()).execute(cap)), "suppressed");
 	assert.equal(w.fake.calls.filter((c) => c.method === "POST").length, 0);
 	assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [request])).rows[0].n, 0);
+});
+
+test("L47: a reply whose bound message no longer holds the approved sender, or is gone, makes no provider call", async () => {
+	const w = await world();
+	await w.sync();
+	const lead = [w.connector, `msg-${w.business}`];
+	const changed = await w.approved();
+	// The test rewrites and removes the row as the table's owner, which no process role can do.
+	await s.admin.query("update mail_message set from_address = 'other@elsewhere.example.net' where connector = $1 and graph_id = $2", lead);
+	assert.equal(reason(await (await w.start()).execute(changed.cap)), "recipient_mismatch");
+	const gone = await w.approved();
+	await s.admin.query("delete from mail_message where connector = $1 and graph_id = $2", lead);
+	assert.equal(reason(await (await w.start()).execute(gone.cap)), "recipient_missing");
+	assert.equal(w.fake.calls.filter((c) => c.method !== "GET").length, 0);
+	for (const r of [changed.request, gone.request]) assert.equal((await s.admin.query("select count(*)::int as n from event where type = 'provider.called' and payload ->> 'action_request' = $1", [r])).rows[0].n, 0);
 });
 
 // The unsubscribe link in a sent reply's footer.

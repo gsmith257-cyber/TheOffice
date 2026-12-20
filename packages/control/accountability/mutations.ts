@@ -133,6 +133,10 @@ function copy(): string {
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+	// rehearsal: the console's harness imports control/loop/main.ts for `accepting` (L65), which loads rehearsal/checks
+	// and rehearsal/clock.
+	cpSync(join(repo, "rehearsal"), join(dir, "rehearsal"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
+	if (existsSync(join(repo, "rehearsal", "node_modules"))) symlinkSync(join(repo, "rehearsal", "node_modules"), join(dir, "rehearsal", "node_modules"));
 	// playbooks: the provisioning suite reads playbooks/fixtures.json.
 	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;

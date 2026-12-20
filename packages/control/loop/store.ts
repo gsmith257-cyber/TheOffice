@@ -7,7 +7,9 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
+import type { CheckoutPort } from "../compliance/checkout.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
+import type { InfraPort } from "../infra/infra.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Preview } from "../tools/server.ts";
@@ -88,10 +90,18 @@ export type ExecutorPorts = {
 	rollback(r: { business: string; release: string; check: string; at: string }): Promise<{ revision: string }>;
 	// The deployer's preview of a CI-green commit, which a venture's developer asks for through the agent tools (A11).
 	preview: Preview;
-	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number }>;
+	mailSubscriptions(at: Instant): Promise<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>;
 	mailIsolation(at: Instant): Promise<{ ok: boolean; mailbox: string; code: 0 | 1 | 2 | 3; checks: Check[] }>;
 	// The executor's run of an issued capability: so far the deployer's release of a deploy.release (PR-17).
 	execute(capability: SignedCapability): Promise<unknown>;
+	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
+	// task (L30, packages/control/delivery/sandbox.ts).
+	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string }>;
+	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was lost,
+	// for control/infra's minute driver (L45, L48).
+	infraApply?: InfraPort;
+	// A customer's hosted checkout session, which control's checkoutEndpoint asks for once the gate passed (L61 B).
+	checkout?: CheckoutPort;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
@@ -423,6 +433,7 @@ export function loop(cfg: LoopConfig) {
 			backups: await latestBackups(db),
 			ran: await ranSinceGoodBackup(db, now),
 			audit: await auditOpen(db, entity),
+			actions: await stuckActions(db, entity),
 		};
 	}
 
@@ -574,6 +585,22 @@ export async function loopStatus(pool: pg.Pool, entity: LegalEntityId): Promise<
 		)
 	).rows.map((r) => ({ key: String(r.payload.key), check: String(r.payload.check), to: r.payload.to, subject: String(r.payload.subject), raised_at: iso(ms(r.at)) }));
 	return { runs, alerts };
+}
+
+// The entity's actions whose capability the executor claimed and that have not ended (L56): no receipt records their
+// outcome, or control has not moved the request past ready, executing or ambiguous. The watchdog's actions check alerts
+// on those past their capability's expiry and the landing bound.
+export async function stuckActions(db: pg.Pool | pg.ClientBase, entity: LegalEntityId): Promise<NonNullable<Snapshot["actions"]>> {
+	return (
+		await db.query(
+			`select q.id, q.action ->> 'kind' as kind, q.state, k.expires_at, exists (select from receipt r where r.action_request = q.id) as outcome
+			from capability k join action_request q on q.id = k.action_request
+			where q.action ->> 'entity' = $1 and k.claimed_at is not null
+			and (q.state in ('ready', 'executing', 'ambiguous') or not exists (select from receipt r where r.action_request = q.id))
+			order by k.expires_at, q.id`,
+			[entity],
+		)
+	).rows.map((r) => ({ request: String(r.id), kind: String(r.kind), state: String(r.state), expires: ms(r.expires_at), outcome: r.outcome === true }));
 }
 
 // The audit job's open findings, read by the watchdog and by the console's audit view, so both mean the same by open.

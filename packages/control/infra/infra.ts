@@ -10,8 +10,9 @@ import type { DecisionOutcome } from "../../core/authority/decision.ts";
 import type { Blocker } from "../../core/authority/hold.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { approveS1, type BoardPolicy, type BoardReview, type BoardState, boardState, type S1Refusal, type Vote, type VoteRefusal, voteRefusal } from "../../core/infra/board.ts";
-import { type Applier, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Recheck, type Target } from "../../core/infra/grant.ts";
-import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest } from "../../core/infra/plan.ts";
+import { type Applied, type Applier, type ApplyCall, applyChange, type ChangeRefusal, changeRefusal, type GrantRefusal, grantRefusal, type InfraGrant, type Recheck, type Target } from "../../core/infra/grant.ts";
+import { type Actor, type ChangePlan, type ChangePlanBody, nextState, type PlanField, type PlanState, type PlanStep, parsePlan, planDigest, type TemplateRef, templateSha } from "../../core/infra/plan.ts";
+import { type InfraVersion, infraVersion } from "../library/library.ts";
 import type { Digest } from "../../core/authority/digest.ts";
 import { OPEN, type TicketState } from "../../core/tickets/tickets.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ReservationId, type RoleId, type TaskId, type TicketId } from "../../core/ids.ts";
@@ -21,7 +22,7 @@ import { type RecheckResult, recheck } from "../../core/treasury/treasury.ts";
 import type { Authority, Result } from "../authority/authority.ts";
 import { stateOn, treasury } from "../treasury/treasury.ts";
 
-export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | "in_flight" | "recheck_failed" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
+export type Refusal = "invalid_plan" | "wrong_entity" | "unknown_role" | "unknown_plan" | "wrong_state" | "no_request" | "no_delegation" | "unknown_ticket" | "in_flight" | "recheck_failed" | "template_unavailable" | VoteRefusal | S1Refusal | GrantRefusal | ChangeRefusal;
 export type Outcome<T> = { ok: true; value: T } | { ok: false; reason: Refusal | Exclude<Result<never>, { ok: true }>["reason"]; treasury?: string; blockers?: Blocker[]; recheck?: RecheckResult };
 
 export type Config = {
@@ -33,6 +34,14 @@ export type Config = {
 	// The control plane's time zone, an IANA name, as the operating loop takes it. The S1 review is due one business
 	// day later there.
 	tz: string;
+};
+
+// The executor's change port (L45): /infra/apply runs one change through the executor's Azure applier, and
+// /infra/reconcile looks up each change whose call never answered, with the deployments manifest's landing bound.
+export type Reconciled = { call: ApplyCall; outcome: "succeeded" | "failed"; receipt: string } | { call: ApplyCall; outcome: "withdrawn" | "running" | "may_land" };
+export type InfraPort = {
+	apply(call: ApplyCall): Promise<Applied>;
+	reconcile(attempts: readonly { call: ApplyCall; started_at: number }[]): Promise<readonly Reconciled[]>;
 };
 
 export type Ballot = { vote: "approve" } | { vote: "reject"; checks: readonly [string, ...string[]] } | { vote: "return"; fields: readonly [PlanField, ...PlanField[]] };
@@ -63,6 +72,16 @@ const refuse = (reason: Refusal): never => {
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
+
+// L48: a resource that names an `infra` library template names an approved version of the entity's, the company's or
+// the plan's own business's, by the SHA-256 the version pins, with a value for exactly its parameters.
+type TemplateRefusal = "unknown_template" | "template_not_approved" | "template_mismatch" | "wrong_variables";
+function templateProblem(ref: TemplateRef, v: InfraVersion | undefined, business: BusinessId | null): TemplateRefusal | null {
+	if (!v || (v.business !== null && v.business !== business)) return "unknown_template";
+	if (v.status !== "approved") return "template_not_approved";
+	if (v.sha256 !== ref.sha256 || templateSha(v.template) !== ref.sha256) return "template_mismatch";
+	return Object.keys(ref.variables).sort().join() === [...v.variables].sort().join() ? null : "wrong_variables";
+}
 
 export function infra(cfg: Config) {
 	const { pool, entity } = cfg;
@@ -141,6 +160,10 @@ export function infra(cfg: Config) {
 		if (!parsed.ok) return { ok: false as const, reason: "invalid_plan" as const };
 		const body = parsed.value;
 		if (body.entity !== entity) return { ok: false as const, reason: "wrong_entity" as const };
+		for (const x of body.resources) {
+			const why = x.template && templateProblem(x.template, await infraVersion(pool, entity, x.template.item, x.template.version), body.business);
+			if (why) return { ok: false as const, reason: why };
+		}
 		const id = newId("change_plan") as ChangePlanId;
 		const digest = planDigest(body);
 		const draft = { kind: "infra.change", entity, business: body.business, plan: id, category: r.category, ceilings: r.ceilings ?? [], expires_at: body.expires_at };
@@ -289,6 +312,11 @@ export function infra(cfg: Config) {
 		const covered = changeRefusal(r.worker, r.target, grants, r.at);
 		if (!covered.ok) return covered;
 		const { grant } = covered;
+		// L48: the template the resource names, read again from the library and handed over with the call. A version
+		// withdrawn since the board's approval, or one whose template no longer hashes to the plan's SHA-256, is not.
+		const ref = grant.scope.resources.find((x) => x.id === r.target.resource)?.template;
+		const v = ref && (await infraVersion(pool, entity, ref.item, ref.version));
+		if (ref && (!v || !["approved", "deprecated"].includes(v.status) || templateSha(v.template) !== ref.sha256)) return { ok: false, reason: "template_unavailable" };
 		const q = await requestOf(pool, { id: grant.plan, digest: grant.digest });
 		if (!q) return { ok: false, reason: "no_request" };
 		const stopped = await cfg.authority.blockers({ request: q.id, issuer: grant.issued_by }, r.at);
@@ -340,8 +368,8 @@ export function infra(cfg: Config) {
 				checkThrew = true;
 				throw e;
 			});
-		const withdraw = () => pool.query("update change_attempt a set withdrawn_at = $3 where plan = $1 and resource = $2 and withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [grant.plan, r.target.resource, r.at]);
-		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall).catch(async (e: unknown) => {
+		const withdraw = () => withdrawAttempt(grant.plan, r.target.resource, r.at);
+		const done = await applyChange(r.applier, r.worker, r.target, [grant], r.at, atCall, v ? v.template : null).catch(async (e: unknown) => {
 			if (checkThrew) await withdraw();
 			throw e;
 		});
@@ -355,37 +383,109 @@ export function infra(cfg: Config) {
 			}
 			return { ok: false, ...why };
 		}
-		const applied = done.applied;
+		return recordResult(done.plan, r.target, r.worker, done.applied, r.at);
+	}
+
+	// A change's result, from the applier's answer or from reconciliation's: recorded once per resource. Once every listed
+	// resource succeeded the plan is applied; a failure fails it and frees its cost.
+	async function recordResult(plan: ChangePlanId, target: Target, worker: RoleId, applied: { receipt: string; outcome: "succeeded" | "failed" }, at: Instant): Promise<Outcome<{ plan: ChangePlanId; receipt: string; outcome: "succeeded" | "failed"; state: PlanState }>> {
 		const out = await run(async (c) => {
-			const p = await load(c, done.plan, true);
+			const p = await load(c, plan, true);
 			await c.query("insert into change_result (plan, resource, change, worker, receipt, outcome, applied_at) values ($1, $2, $3, $4, $5, $6, $7) on conflict (plan, resource) do nothing", [
 				p.id,
-				r.target.resource,
-				r.target.change,
-				r.worker,
+				target.resource,
+				target.change,
+				worker,
 				applied.receipt,
 				applied.outcome,
-				r.at,
+				at,
 			]);
 			const results = (await c.query("select resource, receipt, outcome from change_result where plan = $1", [p.id])).rows;
 			let state = p.state;
 			if (p.state === "delegated" && applied.outcome === "failed") {
 				state = await step(c, p, "fail");
-				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: r.target.resource, receipt: applied.receipt }, r.worker);
+				await append(c, "change.failed", p.body.business, { plan: p.id, digest: p.digest, resource: target.resource, receipt: applied.receipt }, worker);
 			} else if (p.state === "delegated" && p.body.resources.every((x) => results.some((y) => y.resource === x.id && y.outcome === "succeeded"))) {
 				state = await step(c, p, "apply");
 				const q = await requestOf(c, p);
-				await append(c, "change.applied", p.body.business, { plan: p.id, digest: p.digest, request: q?.id ?? null, receipts: results.map((y) => y.receipt).sort() }, r.worker);
+				await append(c, "change.applied", p.body.business, { plan: p.id, digest: p.digest, request: q?.id ?? null, receipts: results.map((y) => y.receipt).sort() }, worker);
 			}
 			return { plan: p.id, receipt: applied.receipt, outcome: applied.outcome, state };
 		});
 		if (!out.ok || out.value.state !== "failed") return out;
-		const freed = await free(out.value.plan, r.at);
+		const freed = await free(out.value.plan, at);
 		return freed.ok ? out : freed;
 	}
 
-	// A change in flight on plan $1: the applier was called for a resource and its result is not recorded yet.
-	const IN_FLIGHT = "exists (select from change_attempt a where a.plan = $1 and a.withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource))";
+	// control's minute driver of the apply (L45, L48). First the executor reconciles each change whose call never
+	// answered: it looks up the change's deployment by the name its idempotency key gives, and an ended one is recorded
+	// as the applier's answer would have been, while one that can no longer land is withdrawn. Then each delegated plan
+	// with a live grant, a resource still to apply and no change in flight is applied, one resource a minute, under the
+	// grant's worker. Its applier is the executor's /infra/apply port, which apply's own checks reach only after the
+	// stops and treasury's recheck let the call go, run again right before it hands the call over (PR-12h).
+	async function drive(r: { port: InfraPort; at: Instant }): Promise<{ applied: { plan: ChangePlanId; resource: string; result: string }[]; reconciled: { plan: ChangePlanId; resource: string; outcome: string }[] }> {
+		const open = (
+			await pool.query(
+				`select a.plan, a.resource, a.started_at, p.body, g.worker from change_attempt a join change_plan p on p.id = a.plan join infra_grant g on g.plan = a.plan
+				where p.entity = $1 and a.withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource) order by a.plan, a.resource`,
+				[entity],
+			)
+		).rows;
+		const reconciled: { plan: ChangePlanId; resource: string; outcome: string }[] = [];
+		const targetOf = (body: ChangePlanBody, resource: string): Target => {
+			const x = body.resources.find((y) => y.id === resource)!;
+			return { resource: x.id, change: x.change, size: x.size };
+		};
+		if (open.length) {
+			const calls = open.map((a) => {
+				const t = targetOf(a.body, a.resource);
+				return { call: { ...t, region: a.body.region, idempotency_key: `${a.plan}:${t.resource}:${t.change}`, template: null } as ApplyCall, started_at: new Date(a.started_at).getTime() };
+			});
+			for (const s of await r.port.reconcile(calls)) {
+				const a = open.find((x) => `${x.plan}:${x.resource}:${targetOf(x.body, x.resource).change}` === s.call.idempotency_key);
+				if (!a) continue;
+				if (s.outcome === "succeeded" || s.outcome === "failed") {
+					const done = await recordResult(a.plan, targetOf(a.body, a.resource), a.worker, { receipt: s.receipt, outcome: s.outcome }, r.at);
+					if (!done.ok) throw new Error(`reconciling ${a.plan} ${a.resource}: ${done.reason}`);
+				} else if (s.outcome === "withdrawn")
+					await withdrawAttempt(a.plan, a.resource, r.at);
+				reconciled.push({ plan: a.plan, resource: a.resource, outcome: s.outcome });
+			}
+		}
+		const due = (
+			await pool.query(
+				`select p.id, p.body, g.worker from change_plan p join infra_grant g on g.plan = p.id where p.entity = $1 and p.state = 'delegated' and g.issued_at <= $2 and $2 < g.expires_at and not ${inFlight("p.id")} order by p.id`,
+				[entity, r.at],
+			)
+		).rows;
+		const applier: Applier = {
+			async apply(call, recheck) {
+				const refused = await recheck();
+				return refused ? { outcome: "refused", refused } : r.port.apply(call);
+			},
+		};
+		// One plan's refusal or a lost answer stops none after it: a change whose answer was lost stays in flight for the
+		// next minute's reconciliation.
+		const applied: { plan: ChangePlanId; resource: string; result: string }[] = [];
+		for (const p of due) {
+			const results = (await pool.query("select resource from change_result where plan = $1 and outcome = 'succeeded'", [p.id])).rows.map((x) => x.resource as string);
+			const next = (p.body as ChangePlanBody).resources.find((x) => !results.includes(x.id));
+			if (!next) continue;
+			const result = await apply({ worker: p.worker, target: { resource: next.id, change: next.change, size: next.size }, applier, at: r.at }).then(
+				(o) => (o.ok ? `${o.value.outcome}, plan ${o.value.state}` : `refused ${o.reason}`),
+				(e: unknown) => `no answer: ${e instanceof Error ? e.message : String(e)}`,
+			);
+			applied.push({ plan: p.id, resource: next.id, result });
+		}
+		return { applied, reconciled };
+	}
+
+	// A change in flight on a plan: the applier was called for a resource and its result is not recorded yet.
+	const inFlight = (plan: string) => `exists (select from change_attempt a where a.plan = ${plan} and a.withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource))`;
+	const IN_FLIGHT = inFlight("$1");
+	// A change that never went, or never landed, is withdrawn, so a retry may call. One with a recorded result stays.
+	const withdrawAttempt = (plan: ChangePlanId, resource: string, at: Instant) =>
+		pool.query("update change_attempt a set withdrawn_at = $3 where plan = $1 and resource = $2 and withdrawn_at is null and not exists (select from change_result x where x.plan = a.plan and x.resource = a.resource)", [plan, resource, at]);
 
 	// A failed or expired plan frees its cost: treasury releases each open reservation of its infra.change requests,
 	// the latest month first so a subscription stops, each under its own key so a retry releases what is left. A plan
@@ -465,7 +565,7 @@ export function infra(cfg: Config) {
 		return q.ok ? cfg.authority.decide({ request: q.value.id, approver: r.approver, outcome: r.outcome, at: r.at }) : q;
 	};
 
-	return { submit, vote, approveIncident, decideSpend, reserve, delegate, apply, expire, record };
+	return { submit, vote, approveIncident, decideSpend, reserve, delegate, apply, drive, expire, record };
 }
 
 export type Infra = ReturnType<typeof infra>;

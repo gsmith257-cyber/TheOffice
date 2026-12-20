@@ -121,3 +121,71 @@ test("A3: a mail.inbound run answers with a mail.send to its message's lead and 
 	assert.deepEqual((await action("mail.send")).thread, { connector, mailbox: "support@venture.example.com", message: t.graph });
 	assert.equal((await action("refund")).original_charge, charge);
 });
+
+test("L63: read_message reads the lead its task's input names, of its own business only, and no other business's message", async () => {
+	const changeType = newId("task_type");
+	await s.admin.query("insert into task_type values ($1, 'compliance.contact_change', 'manual')", [changeType]);
+	const [elsewhere, otherConnector] = [newId("business") as BusinessId, newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Elsewhere')", [elsewhere, entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live')", [otherConnector, elsewhere]);
+	const store = async (into: string, of: BusinessId, graph: string, subject: string) =>
+		s.admin.query(
+			`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+			values ($1, $2, 'support@venture.example.com', 'inbox', $3, $4, $5, '{}', $6, 'Please write to my new address.', $7, '2026-12-03T09:00:00Z')`,
+			[into, of, graph, `<${graph}-${into}@mail.example>`, ADDRESS, subject, sha256("Please write to my new address.")],
+		);
+	// The same lead in two businesses, and a lead only the other business holds.
+	const [shared, theirs] = [`AAMk-${randomBytes(6).toString("hex")}`, `AAMk-${randomBytes(6).toString("hex")}`];
+	await store(connector, business, shared, "New address");
+	await store(otherConnector, elsewhere, shared, "Not yours");
+	await store(otherConnector, elsewhere, theirs, "Not yours either");
+	const asking = async (lead: string) => {
+		const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline, input) values ($1, $2, $3, $4, now() + interval '1 day', $5)", [task, business, changeType, gm, { customer, lead }]);
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, gm, entity, sha256(key), MAIL_TOOLS]);
+		return (tool: string, input: unknown) => server.call({ run, key, tool, input });
+	};
+	const answer = ok(await (await asking(shared))("read_message", {}));
+	assert.deepEqual(JSON.parse(JSON.stringify(answer.message)), { lead: shared, label: "untrusted", subject: "New address", body: "Please write to my new address.", received_at: "2026-12-03T09:00:00.000Z" });
+	assert.equal(answer.customer, customer);
+	assert.ok(!JSON.stringify(answer).includes(ADDRESS), "the sender's address is not in the answer");
+	assert.equal(refused(await (await asking(theirs))("read_message", {})), "no_message", "another business's lead is no message of this task");
+	assert.equal(refused(await (await asking("AAMk-none"))("read_message", {})), "no_message");
+});
+
+test("L41: a transactional message names an order or charge of its own customer and never asks the launch gate; a campaign, or one with no purpose, asks it; a reply names no purpose", async () => {
+	// A business of its own, with a live sender, a buyer with one sale and a customer with none, behind a closed gate.
+	const shop = newId("business") as BusinessId;
+	const gmShop = newId("role") as RoleId;
+	const [buyer, other, task, stripe] = [newId("customer"), newId("customer"), newId("task"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Shop')", [shop, entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gmShop, shop]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, shop, mailType, gmShop]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live'), ($3, $2, 'stripe', 'live')", [newId("connector"), shop, stripe]);
+	await recordContact(s.control, { business: shop, customer: buyer, address: "ada@customer.example.com", at: now() });
+	await recordContact(s.control, { business: shop, customer: other, address: "bo@customer.example.com", at: now() });
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, 'evt_L41sale1', $2, $3, 'charge.succeeded', 'ch_L41sale1', 2900, 'ord-L41-1', '2026-12-01T10:00:00Z', $4)", [
+		stripe,
+		entity,
+		shop,
+		buyer,
+	]);
+	const asked: BusinessId[] = [];
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map(), launch: async (b) => (asked.push(b), ["no_pass:refund_policy"]) });
+	assert.equal((await a.delegate(signDocument({ role: gmShop, kind: "data", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const send = async (over: Record<string, unknown>) => {
+		const r = await a.submit({ requester: gmShop, task, draft: { kind: "mail.send", entity, business: shop, to: { customer: buyer }, body_sha256: sha256("Your order"), data: ["customer_personal"], expires_at: LATER, ...over }, at: now() });
+		return r.ok ? r.value.request : r.reason;
+	};
+	const byCharge = await send({ purpose: { transactional: { charge: "ch_L41sale1" } } });
+	const byOrder = await send({ purpose: { transactional: { order: "ord-L41-1" } } });
+	assert.deepEqual(asked, [], "a transactional message never asks the gate");
+	for (const request of [byCharge, byOrder]) assert.equal((await s.admin.query("select action ->> 'sale' as sale from action_request where id = $1", [request])).rows[0]?.sale, "ch_L41sale1", "the digest covers the sale it names");
+	assert.equal(await send({ to: { customer: other }, purpose: { transactional: { charge: "ch_L41sale1" } } }), "unknown_sale", "another customer's sale is none of this one's");
+	assert.equal(await send({ purpose: { transactional: { order: "ord-L41-2" } } }), "unknown_sale");
+	assert.equal(await send({ purpose: "campaign" }), "launch_gate");
+	assert.equal(await send({}), "launch_gate", "a message that names no purpose is a campaign");
+	assert.deepEqual(asked, [shop, shop]);
+	assert.equal(await send({ purpose: "transactional" }), "invalid_draft", "a transactional message names its order or charge");
+	assert.equal(await send({ to: { lead: "AAMk-none" }, purpose: "campaign" }), "purpose_on_reply");
+});

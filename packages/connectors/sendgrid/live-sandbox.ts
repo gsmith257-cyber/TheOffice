@@ -11,7 +11,7 @@
 // `error` names; 2 on a refused run.
 import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
-import type { ActionOf } from "../../core/authority/action.ts";
+import type { Addressed } from "../../core/authority/action.ts";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Request, requestFor, type Transport } from "../../executor/connector.ts";
@@ -39,7 +39,8 @@ export async function liveSandbox(transport: Transport, o: { from: string; to: s
 	const sent: Report["sent"] = [];
 	try {
 		for (const body of [message, confirmation]) {
-			const action: ActionOf<"mail.send"> = {
+			// The test plays the executor's part: it hands the adapter the address with the hash an approval would bind (L47).
+			const action: Addressed = {
 				kind: "mail.send",
 				entity: "ent_live_test" as LegalEntityId,
 				business: "biz_live_test" as BusinessId,
@@ -47,9 +48,11 @@ export async function liveSandbox(transport: Transport, o: { from: string; to: s
 				to: { customer: "cus_live_test" },
 				body_sha256: sha256(body),
 				data: ["public"],
-				recipients: [o.to],
+				recipient_sha256: sha256(o.to),
 				in_pattern: true,
 				thread: null,
+				contact: null,
+				address: o.to,
 			};
 			const call = await adapter.write(action, randomBytes(12).toString("base64url"));
 			const req = requestFor(adapter.parsed, call, o.credential);

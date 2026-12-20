@@ -12,6 +12,7 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `agents/` | the night's agent sessions: `scripts.ts`, what the runner's fake CLI acts out for each task type a step needs; `launch.ts`, the GM's launch plan; `release.ts`, the release acts of QA, the developer and the GM; and `evaluations.ts`, the passing evaluations each scripted task type needs (G-36) |
 | `mains/` | the night's executor, `control` and runner: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `ipc.ts` answers the driver's commands. |
 | `clock.ts` | the offset clock every process and Postgres share, below |
+| `rounds.ts` | the runner main's poll: it starts each runner round through the runner's `round()` on the runner's poll interval and answers the driver's `settled` once no round the clock started is still running (L66) |
 | `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
 | `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
 | `job.ts` | runs one task of the audit job against the night's database, file store and clock |
@@ -24,7 +25,7 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
 | `checks/` | PR-12e's hourly synthetic checks and the fixture site the night serves, with [their own README](checks/README.md) |
 | `test/stub-main.ts` | a stand-in process for the driver's tests |
-| `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them |
+| `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them, and runs the same check on a table and runbook of its own, since `QUESTIONS` holds none |
 
 The night serves each venture's site from `checks/site/` under `SITES_DOMAIN` (`sites.rehearsal.example.com` unless set), and runs the internal GitLab's VM on the fake Azure. With `BRAIN_PYTHON`, a Python 3.13 venv with `packages/brain/requirements.txt`, `control`'s main starts the brain worker on loopback with `--no-auth` and runs the brain cycles. Without it the brain cycles do not run. [The runbook](../docs/runbooks/rehearsal.md#locally) has the whole command, and [what the night changes from production](../docs/runbooks/rehearsal.md#what-the-night-changes-from-production), such as its two cadence overrides.
 
@@ -54,21 +55,13 @@ DONT_FAKE_MONOTONIC=1
 
 Some state the night needs has no producer in the spec yet. The night creates that state itself and shows it in the report as a row with the verdict `seeded`. The row names the owner question the state waits for, from `QUESTIONS` in `night.ts`. A seeded row is never a pass, so a night with one fails.
 
-The pilot's deploy path has these seeded rows, all at venture day 1.5. Each waits on a question in the `deploy-path` group:
+The pilot's deploy path has no seeded row since lane R3a6's night n5, and `QUESTIONS` holds no key since lane R3a7 (L57). A seeded step that names a key `QUESTIONS` does not hold fails. The deploy path runs through production paths:
 
-| Seeded row | What the night does | Owner question |
-|---|---|---|
-| the GM's Incubate run | inserts a task for the GM and a run on it, as admin, for the launch plan's session | `deploy-path/release-tasks` |
-| the venture's live azure-containerapps connector | inserts the connector row as admin | `deploy-path/connector-rows` |
-| the venture's GitLab project, runner and Container Apps app | the executor main's `venture` command makes them at the fakes | `deploy-path/gitlab-project` |
-| the CI template | calls the executor's `/deploy/install` | `deploy-path/install-ci` |
-| the green commit's preview | calls the executor's `/deploy/preview` | `deploy-path/preview` |
-| the QA, developer and GM runs of the release acts | inserts the venture's QA and developer roles, a task for each of the three roles and a run on each task, as admin | `deploy-path/release-tasks` |
-
-Everything after a seed runs through production paths:
-
-- The developer's change runs its CI on the venture's runner.
-- QA's `decide`, the developer's `request_action` of `deploy.release` and the GM's `decide` each run in a fake CLI session (`agents/release.ts`) through the run's MCP bridge to `control`'s `/tool`.
+- The owner records the company's Azure account, the Platform lead's infra library item is approved, and the GM's app step goes through the board, the spend approval, treasury's reservation and the GM's grant; `control`'s apply tick applies it through the executor's `/infra/apply`, and the connectors pass writes its `azure-containerapps` connector.
+- `control`'s tick opens the GM's `gm.launch_plan`, and the runner's session on it submits the launch plan.
+- `control`'s minute tick sends the approved `gitlab.create_project`, and the executor starts the GitLab VM and makes the project, its runner and its CI template.
+- The developer's change runs its CI on the venture's runner, and the executor's dispatch minute reads the merged commit's CI, which opens `developer.release`, whose session asks for the preview.
+- QA's `decide`, the developer's `request_action` of `deploy.release` and the GM's `decide` each run in a fake CLI session (`agents/release.ts`) that the runner started on `control`'s release tasks, through the run's MCP bridge to `control`'s `/tool`.
 - `control`'s minute tick dispatches the approved release, and the executor deploys it.
 
 The step "control's minute tick dispatches the release" passes only on this evidence:
@@ -110,4 +103,4 @@ Limits:
 
 ## Tests
 
-`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `night.test.ts` checks that a step passes only on its event-log row, that the clock never jumps while `control` has a cycle in flight, and that the mains restart only after the reconciliation that follows a restore passes. `run.test.ts` checks that a step citing no evidence fails. `node rehearsal/plants.ts` plants 82 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.
+`pnpm --filter @theoffice/rehearsal test` type-checks the package and runs its unit tests. Among them, `clock.test.ts` checks that the offset only moves forward, that `advanceTo` wakes timers in order, and that two processes agree. `night.test.ts` checks that a step passes only on its event-log row, that the clock never jumps while `control` has a cycle in flight or the runner a session its clock started, and that the mains restart only after the reconciliation that follows a restore passes. `run.test.ts` checks that a step citing no evidence fails. `node rehearsal/plants.ts` plants 122 defects and fails unless the tests catch each one. The drills' database halves run in a night, and the restore drill also runs alone, as [the runbook](../docs/runbooks/rehearsal.md#locally) shows.

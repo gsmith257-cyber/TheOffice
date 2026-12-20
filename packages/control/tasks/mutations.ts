@@ -1,0 +1,115 @@
+// Plant one reviewer-acceptance defect at a time (lead decision L33) in a copy of the repository, and check that this
+// package's database tests fail on each. `--check` only checks that each target text appears once. Arguments, if any,
+// run only the mutations whose names contain one of them.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/tasks/mutations.ts [--check] [name ...]
+import { execFile } from "node:child_process";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+
+const run = promisify(execFile);
+const repo = fileURLToPath(new URL("../../..", import.meta.url));
+const TESTS = ["packages/control/tasks/tasks.db.test.ts"];
+const TASKS = "packages/control/tasks/tasks.ts";
+type Mutation = { name: string; file: string; from: string; to: string };
+
+const MUTATIONS: Mutation[] = [
+	{ name: "L33 an accepted review records nothing on the run it reviews", file: TASKS, from: "if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(", to: "if (false) await reviewed(" },
+	{ name: "L33 the review may go to the claimant", file: TASKS, from: "where business is null and name = 'independent_reviewer' and id <> $1 order by id", to: "where business is null and name = 'independent_reviewer' and $1::text is not null order by id" },
+	{ name: "L33 a second judgment opens a second review", file: TASKS, from: "if (had) return { ok: true as const, review: String(had.id) };", to: "" },
+	{ name: "L33 the judging pass judges a parked run again", file: TASKS, from: "and not exists (select from task v join task_type vy on vy.id = v.task_type where vy.name = $3 and v.input ->> 'run' = a.id)", to: "and $3::text is not null" },
+	{ name: "L33 a rejecting verdict accepts the run", file: TASKS, from: "accepted: x.verdict.accepted, reason: x.verdict.reason, reviewer: x.reviewer", to: "accepted: true, reason: x.verdict.reason, reviewer: x.reviewer" },
+	{ name: "L70 an accepted run leaves its task open", file: TASKS, from: "const closed = v.accepted && (await close(c, j.task));", to: "const closed = false;" },
+	{ name: "L70 a person's acceptance leaves its task open", file: TASKS, from: "const closed = x.accepted && (await close(c, x.task));", to: "const closed = false;" },
+	{ name: "L70 a run's acceptance closes its task with no task.done", file: TASKS, from: 'if (closed) await event(c, "task.done", w, { task: j.task, run: j.run });', to: "" },
+	{ name: "L70 a person's acceptance closes its task with no task.done", file: TASKS, from: 'if (closed) await event(c, "task.done", w, { task: x.task });', to: "" },
+	{ name: "L70 a person's decision takes no lock on its task", file: TASKS, from: 'await c.query("select from task where id = $1 for no key update", [x.task]);', to: "" },
+	{ name: "L70 a second decision on one result is recorded", file: TASKS, from: "if (now.run && now.judged) return", to: "if (false) return" },
+	{ name: "L70 a decision on a replaced result is recorded", file: TASKS, from: "if (x.run !== undefined && x.run !== now.run) return", to: "if (false) return" },
+	{ name: "L70 a done task is decided again", file: TASKS, from: 'if (now.state === "done") return', to: "if (false) return" },
+	{ name: "L70 request answers a task that is not due", file: TASKS, from: "if (!(await isDue(pool, task)))", to: "if (false)" },
+	{ name: "L70 a failed run is not redone", file: TASKS, from: "e.payload ->> 'outcome' = 'failed')", to: "e.payload ->> 'outcome' = 'never')" },
+	{ name: "L70 a person's rejection is not redone", file: TASKS, from: "x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))", to: "false))" },
+	{ name: "L70 the redo ignores the cap", file: TASKS, from: "(${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))", to: "(${RUNS} = 0 or ($2::int > 0 and ${REDO}))" },
+	{ name: "L70 the judging pass fails no spent task", file: TASKS, from: "for (const task of spent) out.failed.push(...(await fail(task)));", to: "" },
+	{ name: "L70 a spent task fails again on every pass", file: TASKS, from: "const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;", to: "const SPENT = `${RUNS} >= $2 and ${REDO}`;" },
+	{ name: "L70 a spent task fails without its failed state", file: TASKS, from: "await c.query(\"update task set state = 'failed' where id = $1\", [id]);", to: "" },
+	{ name: "L80 a failed review rejects nothing", file: TASKS, from: 'await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } });', to: "" },
+	{ name: "L80 a failed review's rejection names another reason", file: TASKS, from: 'accepted: false, reason: "review_failed" }', to: 'accepted: false, reason: "failed" }' },
+	{ name: "L80 the rejection that spends the reviewed task leaves it open", file: TASKS, from: "await end(of, u);", to: "" },
+	{ name: "L72 a spent task ends cancelled", file: TASKS, from: "update task set state = 'failed' where id = $1", to: "update task set state = 'cancelled' where id = $1" },
+	{ name: "L72 task.failed commits apart from the failed state", file: TASKS, from: 'await event(c, "task.failed",', to: 'await event(pool, "task.failed",' },
+	{ name: "L72 a run that succeeded with no result is not redone", file: TASKS, from: "or not exists (select from task_report p where p.run = n.id", to: "or false and not exists (select from task_report p where p.run = n.id" },
+	{ name: "L72 a report of any kind is the run's result", file: TASKS, from: "p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))", to: "true)" },
+	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
+];
+
+function copy(): string {
+	const dir = mkdtempSync(join(tmpdir(), "tasks-mutant-"));
+	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
+	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
+	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
+	return dir;
+}
+
+async function suite(dir: string): Promise<Failure | null> {
+	try {
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...TESTS], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
+		return null;
+	} catch (err) {
+		return failure(err);
+	}
+}
+
+function planted(x: Mutation): string {
+	const source = readFileSync(join(repo, x.file), "utf8");
+	const count = source.split(x.from).length - 1;
+	if (count !== 1) throw new Error(`the target text appears ${count} times in ${x.file}, not once`);
+	return source.replace(x.from, () => x.to);
+}
+
+const args = process.argv.slice(2);
+const names = args.filter((a) => a !== "--check");
+const chosen = MUTATIONS.filter((m) => !names.length || names.some((n) => m.name.includes(n)));
+if (args.includes("--check")) {
+	const bad = chosen.flatMap((m) => {
+		try {
+			planted(m);
+			return [];
+		} catch (e) {
+			return [`FAIL ${m.name}: ${(e as Error).message}`];
+		}
+	});
+	console.log(bad.length ? bad.join("\n") : `all ${chosen.length} targets appear once`);
+	process.exit(bad.length ? 1 : 0);
+}
+const dir = copy();
+try {
+	const broken = await suite(dir);
+	if (broken) {
+		console.log(unmutatedFails(broken));
+		process.exit(1);
+	}
+	const lines: string[] = [];
+	for (const m of chosen) {
+		const original = readFileSync(join(dir, m.file), "utf8");
+		try {
+			writeFileSync(join(dir, m.file), planted(m));
+			const failed = await judged(() => suite(dir));
+			lines.push(failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`);
+		} catch (e) {
+			lines.push(`FAIL ${m.name}: ${(e as Error).message}`);
+		} finally {
+			writeFileSync(join(dir, m.file), original);
+		}
+		console.log(lines[lines.length - 1]);
+	}
+	const failed = lines.filter(failsSuite).length;
+	console.log(failed ? `${failed} of ${chosen.length} mutations survived or broke the copy` : `all ${chosen.length} mutations caught`);
+	process.exitCode = failed ? 1 : 0;
+} finally {
+	rmSync(dir, { recursive: true, force: true });
+}

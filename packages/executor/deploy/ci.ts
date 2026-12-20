@@ -23,8 +23,11 @@ export const ciCalls = {
 		key: `${projectPath(business)}:ci`,
 	}),
 	createVariable: (business: BusinessId, key: string, value: string): Call => ({ operation: "variables.create", params: project(business), query: {}, body: { key, value, protected: false, masked: false }, key: `${projectPath(business)}:${key}` }),
-	deleteVariable: (business: BusinessId, key: string): Call => ({ operation: "variables.delete", params: { ...project(business), key }, query: {}, body: null, key: null }),
+	updateVariable: (business: BusinessId, key: string, value: string): Call => ({ operation: "variables.update", params: { ...project(business), key }, query: {}, body: { value, protected: false, masked: false }, key: null }),
 	commit: (business: BusinessId, sha: string): Call => ({ operation: "commits.get", params: { ...project(business), sha }, query: {}, body: null, key: null }),
+	// A branch and its head commit (api/branches.md): the connector's commits.get takes a commit id, so the default
+	// branch's head comes from here (L39).
+	branch: (business: BusinessId, branch: string): Call => ({ operation: "branches.get", params: { ...project(business), branch }, query: {}, body: null, key: null }),
 	file: (business: BusinessId, sha: string): Call => ({ operation: "files.raw", params: { ...project(business), file: CI_FILE }, query: { ref: sha }, body: null, key: null }),
 	jobs: (business: BusinessId, pipeline: number): Call => ({ operation: "pipelines.jobs", params: { ...project(business), pipeline: String(pipeline) }, query: {}, body: null, key: null }),
 	mergeRequest: (business: BusinessId, iid: number): Call => ({ operation: "merge_requests.get", params: { ...project(business), merge_request: String(iid) }, query: {}, body: null, key: null }),
@@ -40,14 +43,12 @@ async function setVariable(send: Send, business: BusinessId, key: string, value:
 		await send(ciCalls.createVariable(business, key, value));
 	} catch (e) {
 		if (!taken(e)) throw e;
-		await send(ciCalls.deleteVariable(business, key));
-		await send(ciCalls.createVariable(business, key, value));
+		await send(ciCalls.updateVariable(business, key, value));
 	}
 }
 
-// Install the template and the license inputs. Idempotent: a second run updates the same file and variables. A
-// variable is replaced by a delete and a create, since the manifest lists no variable update; a pipeline in between
-// finds it missing and its license check fails closed. First, no one may run a pipeline with variables, which would
+// Install the template and the license inputs. Idempotent: a second run updates the same file, and each variable in
+// place, so no pipeline finds a license input missing (L56). First, no one may run a pipeline with variables, which would
 // override the license inputs; a GitLab that does not keep that setting (before 17.1) gets no template, so no CI.
 export async function installCi(send: Send, business: BusinessId, allowed: readonly string[], exceptions: readonly string[]): Promise<void> {
 	const set = (await send(calls.pipelineVariables(business))) as { ci_pipeline_variables_minimum_override_role?: unknown; restrict_user_defined_variables?: unknown };
@@ -69,6 +70,14 @@ export async function installCi(send: Send, business: BusinessId, allowed: reado
 export const setExceptions = (send: Send, business: BusinessId, exceptions: readonly string[]) => setVariable(send, business, EXCEPTIONS, JSON.stringify([...exceptions].sort()));
 
 export type CiStatus = { commit: string; pipeline: number | null; status: string; jobs: { name: string; status: string }[]; template: boolean; green: boolean };
+
+// The head commit of the venture's default branch, main, where installCi puts the template (L39).
+export async function headOf(send: Send, business: BusinessId): Promise<string> {
+	const b = (await send(ciCalls.branch(business, "main"))) as { commit?: { id?: unknown } } | null;
+	const id = b?.commit?.id;
+	if (typeof id !== "string" || !/^[0-9a-f]{40}$/.test(id)) throw new Error(`${projectPath(business)}'s main names no head commit: GitLab answered ${JSON.stringify(b)}`);
+	return id;
+}
 
 export async function ciStatus(send: Send, business: BusinessId, sha: string): Promise<CiStatus> {
 	const c = (await send(ciCalls.commit(business, sha))) as { last_pipeline?: { id: number; status: string } | null };

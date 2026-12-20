@@ -16,7 +16,7 @@
 // receipt that decides nothing and so has no event, calls lock_chain_heads().
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
-import type { Action } from "../core/authority/action.ts";
+import { type Action, type Addressed, recipientSha256 } from "../core/authority/action.ts";
 import { type CapabilityPayload, type CapabilityRefusal, type SignedCapability, verifyCapability } from "../core/authority/capability.ts";
 import { canonical, digestOf } from "../core/authority/digest.ts";
 import { type Blocker, blockedBy, type Guards, type Hold, type OwnerStop, type Scope, type Subject } from "../core/authority/hold.ts";
@@ -30,7 +30,7 @@ import type { RecheckResult } from "../core/treasury/treasury.ts";
 import { treasury } from "../control/treasury/treasury.ts";
 import { type Adapter, type Call, type Clock, Disallowed, type Effect, errorStatus, type FeedEffect, NoResponse, type Request, requestFor, requestDigest, type Step, type Transport } from "./connector.ts";
 import { credentialProblem } from "./credential.ts";
-import type { Vault } from "./vault.ts";
+import { type Vault, VaultMissing } from "./vault.ts";
 
 export type Config = {
 	pool: pg.Pool;
@@ -53,7 +53,9 @@ export type Config = {
 // `disallowed`: the adapter or the manifest's allowlist refused the request before it existed, so nothing was claimed
 // or sent, such as a refund that names anything but its original charge (G-57).
 // `suppressed`: a mail recipient unsubscribed after the approval (G-50).
-export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed" | "suppressed";
+// `recipient_missing`, `recipient_mismatch`: the row a mail.send binds is gone, or its address no longer hashes to the
+// action's recipient_sha256 (L47), so nothing is sent.
+export type Refusal = CapabilityRefusal | "wrong_entity" | "unknown_capability" | "payload_mismatch" | "digest_mismatch" | "no_connector" | "not_ready" | "already_claimed" | "recheck_failed" | "blocked" | "disallowed" | "suppressed" | "recipient_missing" | "recipient_mismatch";
 
 // The outcome the executor reports. `applied` is a stop runbook action whose last plan was empty. A call stays ambiguous when the owner stop halts its lookups, which makes it
 // residual exposure, or when the provider stops answering them after the landing bound. Reconciliation against the
@@ -170,10 +172,17 @@ export function executor(cfg: Config) {
 			const secrets = new Map<string, string>();
 			if (parsed.ok && !problems.length)
 				for (const ref of parsed.value.auth.secrets) {
-					const c = await cfg.vault(id, ref);
-					const p = credentialProblem(c, cfg.environment);
+					// A secret the vault does not hold for this connector refuses this connector alone, so one venture whose
+					// secrets the operator has not put in yet stops no other connector from loading (L61 D). Any other refusal,
+					// such as a secret tagged for another environment, still throws and stops the start (G-26). The reason
+					// names the reference, never a secret.
+					const c = await cfg.vault(id, ref).catch((e: unknown) => {
+						if (e instanceof VaultMissing) return e;
+						throw e;
+					});
+					const p = c instanceof VaultMissing ? c.message : credentialProblem(c, cfg.environment);
 					if (p) problems.push(p);
-					else secrets.set(ref, c.secret);
+					else if (!(c instanceof VaultMissing)) secrets.set(ref, c.secret);
 				}
 			if (problems.length || !parsed.ok || !adapter) refused.push({ connector: id, problems });
 			else next.set(id, { id, business: r.business as BusinessId, provider: String(r.provider), state: String(r.state), manifest: parsed.value, adapter, secrets });
@@ -339,7 +348,7 @@ export function executor(cfg: Config) {
 				// G-50: a recipient who unsubscribed after the approval is refused here, before the provider call. Every
 				// recipient and every suppression row is an address as the database stored it, its own lower() in any locale,
 				// so the comparison is exact.
-				if (a.kind === "mail.send" && (await c.query("select from mail_suppression where business = $1 and address = any($2)", [a.business, a.recipients])).rowCount) refuse("suppressed");
+				if (a.kind === "mail.send" && (await c.query("select from mail_suppression where business = $1 and address = $2", [a.business, (a as Addressed).address])).rowCount) refuse("suppressed");
 				if (p.reservation) {
 					const r = await treasury(within(c), entity).recheck(p.reservation, now);
 					if (r !== "ok") throw new Refused({ ok: false, reason: "recheck_failed", recheck: r });
@@ -483,7 +492,7 @@ export function executor(cfg: Config) {
 		if (!conn || !feed || !("operation" in conn.manifest.effects_feed)) return { ok: false, reason: "no_connector" };
 		const effects: FeedEffect[] = [];
 		const [from, to] = [Date.parse(since), Date.parse(until)];
-		for (let c: Call | null = feed.window(since, until); c; ) {
+		for (let c: Call | null = feed.window(since, until, id); c; ) {
 			if (c.operation !== conn.manifest.effects_feed.operation) return { ok: false, reason: "disallowed" };
 			const a = await call(id, c);
 			if (!a.ok) return a;
@@ -533,6 +542,24 @@ export function executor(cfg: Config) {
 		};
 	}
 
+	// L47 (G-25): a mail.send stores no address. The executor reads it from the one row the action binds, its lead's
+	// mail_message or the customer_contact row of its seq, and hands it to the adapter only when it hashes to the
+	// approved recipient_sha256. A missing row or another address refuses before any provider call. Neither table ever
+	// loses or rewrites a row, so a contact change after the approval leaves the approved address bound.
+	async function addressed(a: Action): Promise<Action> {
+		if (a.kind !== "mail.send") return a;
+		const row = a.thread
+			? await pool.query("select from_address as address from mail_message where business = $1 and connector = $2 and mailbox = $3 and graph_id = $4", [a.business, a.thread.connector, a.thread.mailbox, a.thread.message])
+			: "customer" in a.to && a.contact !== null
+				? await pool.query("select address from customer_contact where business = $1 and customer = $2 and seq = $3", [a.business, a.to.customer, a.contact])
+				: null;
+		const address: unknown = row?.rows[0]?.address;
+		if (typeof address !== "string") return refuse("recipient_missing");
+		if (recipientSha256(address) !== a.recipient_sha256) return refuse("recipient_mismatch");
+		const sendable: Addressed = { ...a, address };
+		return sendable;
+	}
+
 	async function execute(signed: SignedCapability): Promise<Result> {
 		try {
 			return { ok: true, value: await run(signed) };
@@ -553,11 +580,12 @@ export function executor(cfg: Config) {
 		).rows[0];
 		if (!row) return refuse("unknown_capability");
 		if (canonical(row.payload) !== canonical(p)) return refuse("payload_mismatch");
-		const a = row.action as Action;
-		if (digestOf(a) !== p.digest || row.digest !== p.digest || a.kind !== p.kind || a.entity !== p.entity || a.business !== p.business) return refuse("digest_mismatch");
-		const conn = await serving(() => connectorFor(a));
+		const stored = row.action as Action;
+		if (digestOf(stored) !== p.digest || row.digest !== p.digest || stored.kind !== p.kind || stored.entity !== p.entity || stored.business !== p.business) return refuse("digest_mismatch");
+		const conn = await serving(() => connectorFor(stored));
 		if (row.claimed_at !== null) return refuse("already_claimed");
 		if (row.state !== "ready") return refuse("not_ready");
+		const a = await addressed(stored);
 		const running = { p, a, conn };
 		if (ACTION_KINDS[a.kind].runbook) return runbook(running, { claimed: false, ambiguous: false, deadline: 0 });
 		const bound = conn.manifest.retry.max_landing_seconds * 1000;

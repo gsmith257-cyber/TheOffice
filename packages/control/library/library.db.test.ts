@@ -19,7 +19,8 @@ import { loadLibrary } from "../compliance/library.ts";
 import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
 import type { Venture } from "../compliance/venture.ts";
 import { AT, operating, OUTPUT, sha256, taskTypesDir, world, type World } from "./fixture.ts";
-import { legalInstances, library, reuseProblem, withdrawnLegal } from "./library.ts";
+import { templateSha } from "../../core/infra/plan.ts";
+import { infraVersion, legalInstances, library, reuseProblem, withdrawnLegal } from "./library.ts";
 
 let s: Scratch;
 let types: ReturnType<typeof taskTypesDir>;
@@ -541,6 +542,28 @@ test("G-82: a code item lists its dependencies, each under an allowed licence or
 	okOf(await w.lib.submit(code("d", [{ ...closed, terms_case: await terms(subject, ["allow_with_conditions"]) }])));
 	okOf(await w.lib.submit(code("e", [])));
 	await assert.rejects(s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, now() from library_version where item = (select id from library_item where entity = $1 and name = 'e')", [w.entity]), /lists its dependencies/);
+});
+
+test("L48: an infra item holds its JSON template, pinned by its one file's SHA-256, with the template's parameters as its variables", async () => {
+	const w = await world(s, types.dir);
+	const template = { $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", parameters: { appName: { type: "string" }, business: { type: "string" } }, resources: [] };
+	const of = (slug: string, over: Record<string, unknown> = {}) =>
+		({ role: w.role("platform-lead"), kind: "infra", slug, business: null, version: "1.0.0", title: "Venture app", description: "A venture's app on Container Apps, scaled to zero.", owner_role: w.role("platform-lead"), license: "company-owned", files: [{ path: "template.json", sha256: templateSha(template) }], variables: ["business", "appName"], template, provenance: { task: null, from: [] }, at: AT, ...over }) as never;
+	const refused = ["an infra item holds one JSON template with its parameters, and its one file is pinned to the template's SHA-256"];
+	assert.deepEqual(await w.lib.submit(of("a", { template: undefined })), { ok: false, reason: "invalid_item", errors: refused });
+	assert.deepEqual(await w.lib.submit(of("a", { files: [{ path: "template.json", sha256: sha256("other") }] })), { ok: false, reason: "invalid_item", errors: refused });
+	assert.deepEqual(await w.lib.submit(of("a", { template: { ...template, parameters: undefined } })), { ok: false, reason: "invalid_item", errors: refused });
+	assert.deepEqual(await w.lib.submit(of("a", { template: { ...template, cpu: 0.25 } })), { ok: false, reason: "invalid_item", errors: refused });
+	assert.deepEqual(await w.lib.submit(of("a", { variables: ["appName"] })), { ok: false, reason: "wrong_variables", errors: ["the template takes appName, business"] });
+	assert.deepEqual(await w.lib.submit({ ...legalOf(w, "t")("1.0.0"), template } as never), { ok: false, reason: "invalid_item", errors: ["only an infra item holds a template"] });
+	const item = okOf(await w.lib.submit(of("venture-app"))).item;
+	assert.equal(reason(await w.lib.approve({ role: w.role("platform-lead"), item, version: "1.0.0", at: AT })), "self_approved");
+	assert.equal(reason(await w.lib.approve({ role: w.role("ceo"), item, version: "1.0.0", at: AT })), "not_reviewer");
+	okOf(await w.lib.approve({ role: w.role("controller"), item, version: "1.0.0", at: AT }));
+	const v = await infraVersion(s.control, w.entity, item, "1.0.0");
+	assert.deepEqual(v && [v.status, v.business, v.sha256, [...v.variables].sort(), templateSha(v.template)], ["approved", null, templateSha(template), ["appName", "business"], templateSha(template)]);
+	assert.equal(await infraVersion(s.control, w.entity, okOf(await w.lib.submit(codeOf1(w, "not-infra")("1.0.0") as never)).item, "1.0.0"), undefined);
+	await assert.rejects(s.control.query("update library_version set template = '{}' where item = $1", [item]), /permission denied/);
 });
 
 test("G-82: at submit, control stores the three nearest other items of its kind on the version, and the card shows them to the reviewer", async () => {

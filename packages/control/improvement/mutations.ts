@@ -77,7 +77,7 @@ const all: Mutation[] = [
 	{ name: "V11: close takes an unknown role", file: IMP, from: 'if (!(await c.query("select from role where id = $1", [x.by])).rowCount) return refuse(', to: "if (false) return refuse(" },
 	{ name: "V12: file takes a shared lock, so two filings race", file: IMP, from: "pg_advisory_xact_lock(hashtext('theoffice improvement')", to: "pg_advisory_xact_lock_shared(hashtext('theoffice improvement')" },
 	{ name: "V13: an L2 filing costs no usage", file: TASKS, from: "signals: [{ ref: `L2/${at}`, usage_bps: usage }],", to: "signals: [{ ref: `L2/${at}`, usage_bps: 0 }],", suite: "tasks" },
-	{ name: "V14: a rejected run's signal costs no usage", file: TASKS, from: "v.reason, Number(r.usage_bps), stamp()", to: "v.reason, 0, stamp()", suite: "tasks" },
+	{ name: "V14: a rejected run's signal costs no usage", file: TASKS, from: "v.reason, j.usage_bps, stamp()", to: "v.reason, 0, stamp()", suite: "tasks" },
 	// V15 planted a stored reading's correction. Since the combine joined PR-15b's registry, metricValue computes the value
 	// over a range from the loop's records and stores none, so the rule it broke is the range the value is read over.
 	{ name: "V15: metricValue reads the metric's whole history, not its range", file: "control/improvement/metric.ts", from: "{ entity: x.entity, business: x.business }, x.from, x.to)", to: '{ entity: x.entity, business: x.business }, "-infinity", x.to)' },

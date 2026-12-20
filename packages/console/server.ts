@@ -26,7 +26,9 @@ import { staffingPage } from "./staffing.ts";
 import { parsePolicy } from "../core/staffing/staffing.ts";
 import { type BoardPolicy, boardPage, portfolioPage } from "./board/board.ts";
 import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts";
+import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
+import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
@@ -56,6 +58,12 @@ export type ConsoleConfig = {
 	// owner's signed change. Without it the weekly batch shows no limits. Their defaults come from `operating`'s ventures
 	// section.
 	capital?: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
+	// The results the owner accepts (G-34): the task-type registry the Results page reads each type's person and output
+	// schema from. Without it the page says nothing is wired.
+	results?: ResultsPort;
+	// The owner's read of a waiting result's customer personal and payment fields, through control's showResult, which
+	// records result.viewed with the owner's session first (L70). Without it, Show answers 404.
+	withheld?: WithheldPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -210,6 +218,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Ventures", portfolioPage(await cfg.reads.ventures(at, cfg.operating.accountability)));
 				case "/audit":
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
+				case "/results":
+					return show("Results to accept", resultsPage(cfg.results ? await cfg.reads.results(cfg.results.registry) : null, session.csrf));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -251,6 +261,37 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const run = f.get("run") ?? "";
 				const r = await cfg.transcripts.read(by, run, f.get("reason") ?? "");
 				return r.ok ? show("Transcript", transcriptPage(run, r.text)) : back("/audit", r, "");
+			}
+			case "/results/show": {
+				// The values go only into this response, never a URL, a log or a later page, and only after control recorded
+				// the read as result.viewed with the owner's session.
+				if (!cfg.results || !cfg.withheld) return send(404, "text/plain", "not found");
+				const task = f.get("task") ?? "";
+				const run = f.get("run") ?? "";
+				const r = await cfg.withheld.read(by, task, run);
+				if (!r.ok) {
+					session.notice = { kind: "refused", text: REFUSED[r.reason] ?? refusedText(r.reason) };
+					return redirect("/results");
+				}
+				session.notice = { kind: "done", text: `Shown once, and recorded as result.viewed with your session: ${r.fields.map((x) => x.path.replaceAll("_", " ")).join("; ")}. The Results page withholds them again.` };
+				return show("Results to accept", resultsPage(withShown(await cfg.reads.results(cfg.results.registry), task, run, r.fields), session.csrf));
+			}
+			case "/results/judge": {
+				// The owner decides exactly the result the page showed: the row must still wait, on the run it names, in this
+				// entity. control's acceptByPerson then records it with the owner's session.
+				if (!cfg.results) return send(404, "text/plain", "not found");
+				const refused = (reason: string) => {
+					session.notice = { kind: "refused", text: REFUSED[reason] ?? refusedText(reason) };
+					return redirect("/results");
+				};
+				const accepted = f.get("outcome") === "accepted";
+				const reason = accepted ? null : (f.get("reason") ?? "").trim();
+				if (reason !== null && (reason.length < 1 || reason.length > REASON_MAX)) return refused("reason_required");
+				const row = (await cfg.reads.results(cfg.results.registry)).find((x) => x.task === f.get("task") && x.run === f.get("run"));
+				if (!row) return refused("not_waiting");
+				const r = await cfg.results.accept({ task: row.task, run: row.run, by: cfg.owner, accepted, reason, session: by });
+				if (!r.ok) return refused(r.reason);
+				return back("/results", r, `${accepted ? "Accepted" : "Rejected"} the ${row.taskType} result for ${row.businessName ?? "the entity"}.${accepted ? "" : " Its task stays open for a redo."}`);
 			}
 			case "/signout":
 				sessions.delete(sid);

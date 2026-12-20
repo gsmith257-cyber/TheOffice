@@ -144,6 +144,32 @@ test("an email canary in mail_message.from_address or customer_contact.address p
 	]);
 });
 
+// L53 and L58: a contact change's requested address lives in contact_request.address, and nowhere else: not in its
+// action, nor in the confirmation body stored for the old address.
+test("an email canary in contact_request.address passes, and in a contact change's action or a stored mail body it fails", () => {
+	const c = plant();
+	const requested = [
+		"COPY public.contact_request (seq, business, customer, address, recorded_at) FROM stdin;",
+		`1\tbiz_a\tcust_a\t${c.email}\t2027-01-02 00:00:00+00`,
+		"\\.",
+	];
+	const kept = canaryJudge(["the database dump"], scanText(c, "dump.sql", requested.join("\n")));
+	assert.equal(kept.verdict, "pass", kept.failures.join("; "));
+	assert.deepEqual(kept.evidence, ["scanned the database dump", "the email canary is kept in dump.sql at line 2 (contact_request.address), where G-25 allows a customer's address"]);
+	const dump = [
+		...requested,
+		"COPY public.action_request (id, task, requester, digest, action, state, resubmits) FROM stdin;",
+		`req_a\ttsk_a\trole_a\t${"a".repeat(64)}\t{"kind": "customer.change_contact", "address": "${c.email}"}\tpending_approval\t\\N`,
+		"\\.",
+		"COPY public.mail_body (sha256, body, recorded_at) FROM stdin;",
+		`${"b".repeat(64)}\tConfirm your new email address\\n\\nWe were asked to send your mail to ${c.email} from now on.\t2027-01-02 00:00:00+00`,
+		"\\.",
+	].join("\n");
+	const r = canaryJudge(["the database dump"], scanText(c, "dump.sql", dump));
+	assert.equal(r.verdict, "fail");
+	assert.deepEqual(r.failures, ["the email canary is in dump.sql at line 5 (action_request.action)", "the email canary is in dump.sql at line 8 (mail_body.body)"]);
+});
+
 test("the email canary in any other column, table, log or transcript fails, and so does any other canary in a kept column", () => {
 	const c = plant();
 	const dump = [

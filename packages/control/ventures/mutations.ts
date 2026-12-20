@@ -1,4 +1,5 @@
-// Plant one defect at a time in the venture close sources (gate G-43, sources.ts) in a copy of the packages, and check
+// Plant one defect at a time in the venture close sources (gate G-43, sources.ts) and the fulfillment opener (L66,
+// fulfill.ts) in a copy of the packages, and check
 // that this package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/ventures/mutations.ts [name ...]
@@ -15,11 +16,26 @@ const repo = fileURLToPath(new URL("../../..", import.meta.url));
 type Mutation = { name: string; file: string; from: string; to: string };
 
 const SOURCES = "control/ventures/sources.ts";
+const FULFILL = "control/ventures/fulfill.ts";
+const VENTURES = "control/ventures/ventures.ts";
 const all: Mutation[] = [
+	// L74: the launch waits for every connector its launch plan made to be live, and names those that are not.
+	{ name: "L74: the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
+	{ name: "L74: a tested planned connector counts as live", file: VENTURES, from: "where k.business = $1 and k.state <> 'live'\n", to: "where k.business = $1 and k.state = 'proposed'\n" },
+	{ name: "L74: a connector no plan made holds the launch", file: VENTURES, from: "\tjoin event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'\n\tjoin event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'\n", to: "" },
+	{ name: "L74: another venture's planned connector holds the launch", file: VENTURES, from: "where k.business = $1 and k.state", to: "where $1::text is not null and k.state" },
+	{ name: "L80: a live replacement does not clear a revoked planned connector", file: VENTURES, from: "\n\tand not (k.state = 'revoked' and exists (select from connector l where l.business = k.business and l.provider = k.provider and l.state = 'live'))", to: "" },
+	{ name: "L80: a revoked planned connector never holds the launch", file: VENTURES, from: "and not (k.state = 'revoked' and exists (select", to: "and not (k.state = 'revoked' or exists (select" },
+	{ name: "L80: another business's live connector replaces a revoked one", file: VENTURES, from: "connector l where l.business = k.business and l.provider", to: "connector l where l.provider" },
+	{ name: "L80: a live connector of any provider replaces a revoked one", file: VENTURES, from: "and l.provider = k.provider and l.state = 'live'", to: "and l.state = 'live'" },
+	{ name: "L74: the refusal does not name its connectors", file: VENTURES, from: "throw new Refused(d.reason, (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rows.map((r) => String(r.id)));", to: "throw new Refused(d.reason);" },
+	{ name: "L74: the launched row drops the connectors guard", file: "core/ventures/lifecycle.ts", from: '"launch_tested", "connectors_live"]', to: '"launch_tested"]' },
 	// Each source counts what its own record holds: the launch tests, the campaigns, the notices and the payers.
 	{ name: "s1: the launch tests count another business's", file: SOURCES, from: "from launch_test where business = $1", to: "from launch_test where $1::text is not null" },
 	{ name: "s2: a reply counts as a campaign", file: SOURCES, from: "and q.action -> 'thread' = 'null'::jsonb ", to: "" },
 	{ name: "s3: a wind-down notice counts as a campaign", file: SOURCES, from: "and tt.name <> $2`", to: "and $2::text is not null`" },
+	{ name: "s18: a contact change's confirmation counts as a campaign (L68)", file: SOURCES, from: "and tt.name <> $3 ", to: "and $3::text is not null " },
+	{ name: "s16: a transactional message counts as a campaign (L41)", file: SOURCES, from: "and not (q.action ? 'sale') ", to: "" },
 	{ name: "s9: a standing authorization for mail.send is no campaign", file: SOURCES, from: ")) + (await count(c, \"select count(*) as n from standing_authorization", to: ")) + 0 * (await count(c, \"select count(*) as n from standing_authorization" },
 	{ name: "s10: a pending contact waits for a notice", file: SOURCES, from: "and x.state = 'confirmed'", to: "" },
 	{ name: "s11: any sent message counts as a notice", file: SOURCES, from: "tt.name = $2 and q.state = 'succeeded'", to: "$2::text is not null and q.state = 'succeeded'" },
@@ -34,6 +50,17 @@ const all: Mutation[] = [
 	{ name: "s6: a checkout's landing bound is dropped from its lifetime", file: SOURCES, from: "24 * 3600 + 120", to: "24 * 3600" },
 	{ name: "s7: any provider call counts as a checkout", file: SOURCES, from: "and payload -> 'checkout' = 'true'::jsonb ", to: "" },
 	{ name: "s8: ventures() takes no live subscription from its register", file: "control/ventures/ventures.ts", from: "{ ...closeSources(pool), ...cfg.sources }", to: "{ ...closeSources(pool), liveSubscriptions: async () => 0, ...cfg.sources }" },
+	// A move's lock on its venture never blocks the foreign-key check of an event that names it (L65, night r3h-n2).
+	{ name: "s17: a move locks its venture for update", file: "control/ventures/ventures.ts", from: "and not research for no key update", to: "and not research for update" },
+	// L66: one fulfillment task per posted, unrefunded sale of a digital offer at the business's own connector.
+	{ name: "f1: a refunded sale opens a fulfillment task", file: FULFILL, from: "and not exists (select from processor_event x where x.connector = p.connector and x.charge = p.charge and x.type = 'charge.refunded')", to: "" },
+	{ name: "f6: a sale whose refund executed opens a fulfillment task before the processor's refund event", file: FULFILL, from: "and q.action ->> 'kind' = 'refund' and", to: "and q.action ->> 'kind' = 'no_such_kind' and" },
+	{ name: "f2: a physical or service offer opens a fulfillment task", file: FULFILL, from: "and o.kind = 'digital'", to: "" },
+	{ name: "f3: a rerun opens a second fulfillment task", file: FULFILL, from: "and t.input ->> 'order' = p.order_ref)", to: "and t.input ->> 'order' = p.order_ref and false)" },
+	{ name: "f4: a sale at another business's connector opens a fulfillment task", file: FULFILL, from: "on c.id = p.connector and c.business = p.business", to: "on c.id = p.connector" },
+	{ name: "f5: a fulfillment task names its business, not its order", file: FULFILL, from: "customer: r.customer, order: r.order_ref }", to: "customer: r.customer, order: r.business }" },
+	// L69: the task opens on the recorded, verified sale, without waiting for the daily posting.
+	{ name: "f7: a sale opens its fulfillment task only once control posts it", file: FULFILL, from: "\tfrom processor_event p\n", to: "\tfrom processor_event p join event e on e.entity = p.entity and e.type = 'journal.posted' and e.payload ->> 'processor_event' = p.connector || '/' || p.id\n" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

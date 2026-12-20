@@ -18,6 +18,8 @@ const SUITES = {
 	route: ["packages/executor/route.unit.test.ts"],
 	send: ["packages/executor/infra/send.unit.test.ts"],
 	reconcile: ["packages/executor/infra/reconcile.unit.test.ts"],
+	applier: ["packages/executor/infra/applier.unit.test.ts"],
+	infraport: ["packages/executor/infra/apply.unit.test.ts"],
 	runners: ["packages/executor/infra/runners.unit.test.ts"],
 	main: ["packages/executor/main.unit.test.ts"],
 	host: ["packages/executor/host.unit.test.ts"],
@@ -31,13 +33,32 @@ const SUITES = {
 	auditjobdb: ["packages/audit/job.db.test.ts"],
 	pilotdb: ["packages/executor/deploy/pilot.db.test.ts"],
 	maildb: ["packages/connectors/m365-mail/mail.db.test.ts"],
+	// L47: the mail.send path end to end, and each mail connector's check of the address the executor hands it.
+	sendgriddb: ["packages/connectors/sendgrid/sendgrid.db.test.ts"],
+	mailunit: ["packages/connectors/m365-mail/mail.unit.test.ts"],
+	sendgridunit: ["packages/connectors/sendgrid/sendgrid.unit.test.ts"],
 	projectdb: ["packages/executor/infra/project.db.test.ts"],
 	deploy: ["packages/executor/deploy/deploy.unit.test.ts"],
 	executor: ["packages/executor/executor.unit.test.ts"],
 	manifest: ["packages/core/connector/manifest.test.ts"],
 	restoredb: ["packages/audit/restore.db.test.ts"],
+	thirdparty: ["packages/runner/third-party.unit.test.ts"],
+	gitlab: ["packages/connectors/gitlab/gitlab.unit.test.ts"],
 	contactdb: ["packages/connectors/sendgrid/contact.db.test.ts"],
 };
+const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
+const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
+const THIRD_PARTY = "packages/runner/third-party.ts";
+const RUNNERS = "packages/executor/infra/runners.ts";
+const HEAD_READS = "L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it";
+const HEADS_CLAIMED = "L45: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor ran with effect_confirmed, and of no refused or failed one, as office_executor";
+const HEADS_STOPPED = "L39: under an owner stop the dispatch minute sends no head read and still completes";
+const HEADS_UNREAD = "L45: a venture whose head or CI read fails is skipped and named in the minute's unread, and the minute reads the others";
+const HEADS_DONE = "r.result ->> 'trigger' = 'effect_confirmed' order by 1";
+const HEAD_UNREAD = "out.unread.push({ business, reason: e instanceof Error ? e.message : String(e) });";
+const IN_USE = "L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call";
+const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
+const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
 const LAUNCH_TESTS_MAIN =
@@ -47,6 +68,8 @@ type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `catches` is the name of the test that must fail.
 type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
 const m = (name: string, file: string, from: string, to: string, suite: Suite, catches: string): Mutation => ({ name, file, from, to, suite, catches });
+const SG_CONTACT = "packages/connectors/sendgrid/contact.ts";
+const MASKED = "L58: a confirmation body names the new address only masked, whatever its shape";
 const VAULT = "packages/executor/vault.ts";
 const ARM = "packages/executor/arm.ts";
 const IDENTITY = "packages/executor/identity.ts";
@@ -54,6 +77,20 @@ const ROUTE = "packages/executor/route.ts";
 const SEND = "packages/executor/infra/send.ts";
 const RECONCILE = "packages/executor/infra/reconcile.ts";
 const MAIN = "packages/executor/main.ts";
+const MAIL_APPS = "packages/executor/mail/apps.ts";
+const MAIL_EFFECTS = "PR-17: with M365_TENANT the executor reads a business's mailbox's effects through Graph, its token minted from the client id and secret in its connector's vault scope, and without it Graph has no transport";
+const APP_SCOPE = "L61 D: each business's app comes from its own connector's vault scope: a request goes through the app whose secret it carries, a credential no app holds sends nothing, and a connector without its app is refused while the others load and serve";
+const APP_INBOUND = "L61 D: the executor subscribes to and receives each business's mail through its own app and mailbox, stored under that business's connector";
+const APP_ISOLATION = "L61 D: the weekly isolation test runs once per business app, each denied every other business's mailbox, and one app that reads another's fails it";
+const APP_SHARED = "L61 D: two connectors that name one app or one mailbox are both refused, and so is a mailbox that is not one address, while the others serve";
+const APPLIER = "packages/executor/infra/applier.ts";
+const TEMPLATE_HASH = "L48: the executor deploys only a template that hashes to the plan's SHA-256, with exactly its parameters";
+const INFRA_PORT = "packages/executor/infra/apply.ts";
+const PORT_STOP = "L45: the executor's /infra/apply deploys one change with no call before its PUT, and refuses it under an owner stop with no call";
+const PORT_LOOKUP = "L45: the executor's /infra/reconcile finds a change whose answer was lost by its deployment's name, and one that never landed is withdrawn past the bound";
+const AZURE_FAKE = "packages/executor/infra/fake.ts";
+const APPS_FAKE = "packages/executor/deploy/fake.ts";
+const FAKE_APP = "L52: a succeeded app deployment through /infra/apply makes the tagged container app at the fake, once, and a failed one makes none";
 const ENTRY = "packages/executor/entry.ts";
 const HOST = "packages/executor/host.ts";
 const STRIPE_HOOK = "PR-17: the executor's public host takes a live Stripe connector's signed webhook, stores it once, and refuses a bad signature, a stale one and another connector";
@@ -80,20 +117,44 @@ const TOOLS_STOP = "PR-17: the company's tools stop under an owner stop of their
 const MAIL_STORED = "G-25: an inbound mail's subject, body and Reply-To are stored through core's store redactor, so no token, card, address or phone lands in mail_message";
 const SIGNUP_FORWARD = "A1: a venture's signup form the executor serves reaches control's signupEndpoint with its method, url and body and the key, and only a signed answer is served";
 const SIGNUP_HOST = "A1: POST /signup/<business> forwards its method, url and body to the signup handle and serves its page, and no other path reaches it";
+const CHECKOUT_FORWARD = "L61 B: a customer's checkout the executor serves reaches control's /checkout with its absolute url and the key, a signed 303 sends the customer to the processor's page, and the internal /checkout opens only a checkout";
+const CHECKOUT_HOST = "L61 B: POST /checkout/<business> reaches the checkout handle, a 303 is served with its Location, and no other path reaches it";
 const MAIL_FOOTER = "B2: a reply's footer is its business's disclosure and its entity's latest postal address from mail_footer, and with no sender or no address on file the reply is refused before the provider call";
 const SENDGRID_FOOTER = "B2: a SendGrid send's sender and footer come from mail_footer, its check reads the latest sender, and with none on file no call is built";
 const CHECK_AWAITED = "B2: an adapter check that refuses through a Promise, as SendGrid's does once it reads mail_footer, keeps the request from its provider.called row and the provider";
 const DIRECT_CHECK_AWAITED = "B2: a check that refuses through a Promise leaves the call unrecorded and unsent";
 const MAIL_STORE = "packages/connectors/m365-mail/store.ts";
 const SENDGRID = "packages/connectors/sendgrid/sendgrid.ts";
+const AUTHORITY = "packages/control/authority/authority.ts";
+const MAIL = "packages/connectors/m365-mail/mail.ts";
+const L47_BOUND = "L47 (G-25): a new message's stored action binds the contact row control chose and its address's SHA-256, which the digest covers";
+const L69_SENDER = "L69: an incubating venture's approved or tested SendGrid connector, which the executor serves, sends its transactional mail, and a campaign still asks the launch gate";
+const L47_CHANGED =
+	"L47 (G-23): a contact change after the approval leaves the approved message bound to the approved address, and while it is pending only its confirmation leaves, to the confirmed address";
+const L47_REFUSED = "L47: a contact row that no longer holds the approved address, or is gone, makes no provider call";
+const L47_REPLY_REFUSED = "L47: a reply whose bound message no longer holds the approved sender, or is gone, makes no provider call";
+const L51_GRANT = "L51: the executor's role reads only a contact row's business, customer, seq and address, and changes none";
+const REPLY_RESULT = "Result: mail to the business's shared mailbox opens a task, and an approved reply sends with the outbound footer";
+const SENDGRID_RESULT = "Result: a new message to a customer sends through SendGrid with PR-11's footer, its one-click headers and its key";
+const SENDGRID_SUPPRESSED = "G-50: a new message's one-click unsubscribe link writes a suppression row, and the next send is refused before the provider call";
 const PROJECT = "packages/executor/infra/project.ts";
 const PROJECT_MADE = "A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions";
 const PROJECT_EXECUTED = "A14: control's /execute port runs an approved gitlab.create_project in GITLAB_VENTURES_GROUP and keeps its runner's token, and an executor without the group runs none";
 const PUBLISH = "packages/executor/library/publish.ts";
 const LIBRARY_PUBLISHED = "B3: control's /library/publish port runs an approved library.publish once, its tag at the resolved commit and protected, each call recorded under the request, and refuses an action its capability did not sign";
+const PUBLISH_CUT = "L49: a library.publish cut off by GitLab's 503 on its protection after its tag was made ends failed with its receipt, and a second approved request protects that tag with no second one";
 const DEPLOY = "packages/executor/deploy/deploy.ts";
 const VENTURE_APP = "A10: preview and release of an app tagged for another business, or untagged, are refused not_venture_app before anything else is read or written";
 const PROJECT_REFUSED = "A14: a create_project for another project, with exceptions the digest does not cover, or with no token keeper sends nothing and claims nothing";
+const PROJECT_CUT = "L49: a create cut off by GitLab's 503 on its runner after its project was made ends failed with its receipt, and a second approved request converges on that project with one runner";
+const PROJECT_KEPT = "L49: a create cut off after its runner's token was kept makes no second runner under a new approval, and updates the CI it had installed";
+const PROJECT_OUTSIDE = "L49: a project at the business's path that no earlier request asked GitLab for is never reused: the create is refused, and the request ends failed";
+const PROJECT_TAKEN = "L56: a create that GitLab refused as taken by a project made outside the office leaves no claim on it: a second approval asks for the project again, is refused, and never reuses the outside project";
+const PROJECT_SWAPPED = "L56: a project at the path that is not the one an earlier receipt names, made outside the office after the office's was deleted, is never reused";
+const PROJECT_UNRECORDED = "L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval";
+const CI_UPDATED = "L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing";
+const CI_VARIABLE_RULES = "L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted";
+const RUNNER_ORPHAN = "L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone";
 
 const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
@@ -112,7 +173,25 @@ const all: Mutation[] = [
 	m("control's client accepts an answer without the key", MAIN, 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(k, path, text)))', "if (false)", "main", "control's client refuses an answer that the key did not sign"),
 	m("the forward to control serves an answer control did not sign", MAIN, 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control\'s answer to ${path} does not carry the key`);', "", "maindb", "PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused"),
 	m("the confirmation route stays closed with control's address", MAIN, 'handle: env.CONTROL_URL ? controlForward(env.CONTROL_URL, internalKey, "/confirm", fetchFn) : unavailable', "handle: unavailable", "maindb", "PR-17: a confirmation or unsubscribe link the executor serves reaches control's port with the key and returns control's page, and an answer control did not sign is refused"),
-	m("the main leaves the Graph host on the plain transport", MAIN, '"graph.microsoft.com": graphTransport({ tenant: env.M365_TENANT, clientId: env.M365_CLIENT_ID, now, fetchFn })', '"graph.microsoft.com": publicRead(fetchFn)', "maindb", "PR-17: with M365_TENANT and M365_CLIENT_ID the executor reads M365_MAILBOX's effects through Graph, its token minted from the vault's m365-mail/client-secret, and without them Graph has no transport"),
+	m("the main leaves the Graph host on the plain transport", MAIN, '"graph.microsoft.com": mail.transport({ tenant: env.M365_TENANT, now, fetchFn })', '"graph.microsoft.com": publicRead(fetchFn)', "maindb", MAIL_EFFECTS),
+	// L61 D: one app, mailbox and isolation run per business, from its own connector's vault scope.
+	m("one connector's missing secret stops the start", EXECUTOR, "if (e instanceof VaultMissing) return e;", "", "maindb", APP_SCOPE),
+	m("a secret tagged for another environment refuses only its connector", VAULT, "if (problem) throw new VaultRefused(c.ref, problem);", "if (problem) throw new VaultMissing(c.ref, problem);", "maindb", "a live connector whose credential is tagged for another environment stops the start (G-26)"),
+	m("Key Vault's refused token reads as a missing secret", VAULT, "r.status === 404 ? VaultMissing : VaultRefused", "r.status >= 400 ? VaultMissing : VaultRefused", "vault", "Key Vault answers a scope's secret by its name, with the identity's token"),
+	m("the file vault's absent secret stops the start", VAULT, "throw new VaultMissing(ref, `${ref} is not in ${connector}'s scope`)", "throw new VaultRefused(ref, `${ref} is not in ${connector}'s scope`)", "maindb", APP_SCOPE),
+	m("the effects read hands the feed no connector", EXECUTOR, "feed.window(since, until, id)", "feed.window(since, until, undefined as never)", "maindb", MAIL_EFFECTS),
+	m("a mail request goes through the first business's app", MAIL_APPS, "const app = held.find((a) => a.secret === secret);", "const app = held[0];", "maindb", APP_SCOPE),
+	m("a credential no app holds goes through the first business's app", MAIL_APPS, "?? (await load(), of(r.credential));", '?? (await load(), of(r.credential)) ?? of(held[0]?.secret ?? "");', "maindb", APP_SCOPE),
+	m("a connector's missing mail reference stops every business's mail", MAIL_APPS, "if (!(e instanceof VaultMissing)) throw e;", "if (e instanceof Error) throw e;", "maindb", APP_SCOPE),
+	m("every connector's feed reads the first business's mailbox", MAIL_APPS, "held.find((a) => a.connector === connector)?.mailbox ?? null", "held[0]?.mailbox ?? null", "maindb", APP_SCOPE),
+	m("two connectors with one mailbox both load", MAIL_APPS, '...shared(a, "mailbox").map((b) => `its mailbox is also ${b}\'s`),', "", "maindb", APP_SHARED),
+	m("two connectors with one app both load", MAIL_APPS, '...shared(a, "clientId").map((b) => `its app is also ${b}\'s`),', "", "maindb", APP_SHARED),
+	m("a mailbox that is not one address loads", MAIL_APPS, "if (box && !ADDRESS.test(mailbox))", "if (false)", "maindb", APP_SHARED),
+	m("the inbound subscribes only the first business's mailbox", ENTRY, "return (await cfg.mailboxes()).map(", "return (await cfg.mailboxes()).slice(0, 1).map(", "maindb", APP_INBOUND),
+	m("the isolation test denies an app no other business's mailbox", MAIL_APPS, "[...o.apps.filter((b) => b.connector !== app.connector).map((b) => b.mailbox), ...o.deny]", "[...o.deny]", "maindb", APP_ISOLATION),
+	m("the isolation test runs the first business's app only", MAIL_APPS, "for (const app of o.apps) {", "for (const app of o.apps.slice(0, 1)) {", "maindb", APP_ISOLATION),
+	m("the isolation test reads every mailbox with the first business's app", MAIL_APPS, "const appToken = await clientToken(o.fetchFn, o.tenant, app.clientId, app.secret);", "const appToken = await clientToken(o.fetchFn, o.tenant, o.apps[0]!.clientId, o.apps[0]!.secret);", "maindb", APP_ISOLATION),
+	m("the isolation test answers the first app's code", MAIL_APPS, "const code = worst(apps.map((a) => a.code));", "const code = apps[0]?.code ?? 0;", "maindb", APP_ISOLATION),
 	m("the runner poll reads no ventures", MAIN, "ventures: venturesOf({ pool, entity: env.ENTITY, vm: env.GITLAB_VM, gitlab: glSend })", "ventures: () => []", "maindb", "PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not"),
 	m("the runner poll reads a runner connector that is not live", "packages/executor/infra/runners.ts", "c.provider = $2 and c.state = 'live' order by c.business", "c.provider = $2 order by c.business", "maindb", "PR-17: the runner poll reads its ventures from the database: a business with a live runner connector is polled, and one without is not"),
 	m("a checkout opens for a venture winding down or closed", "packages/connectors/processor/receive.ts", "if (refused) throw new CheckoutRefused(refused);", "", "processordb", "G-43: a venture winding down or closed opens no checkout, refused by name before Stripe is called, and an operating one still opens"),
@@ -138,13 +217,13 @@ const all: Mutation[] = [
 	m("the deployer's recheck asks control nothing", MAIN, '(await post<{ refusal: string | null }>("/releases/recheck", { action, release })).refusal', "null", "main", "PR-17: the deployer's recheck asks control's port with the key and takes only control's signed answer"),
 	m("the rollback route answers without the deployer", MAIN, '"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),', '"/rollback": async () => ({ revision: "" }),', "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the mail subscriptions route keeps nothing", MAIN, "(inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 }))", "Promise.resolve({ renewed: 0, created: 0 })", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
-	m("the isolation test reads with the scan app's token", MAIN, "const r = await isolationReport(get, { base: GRAPH, appToken, scanToken,", "const r = await isolationReport(get, { base: GRAPH, appToken: scanToken, scanToken,", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
+	m("the isolation test reads with the scan app's token", MAIL_APPS, "const r = await isolationReport(get, { base: GRAPH, appToken, scanToken,", "const r = await isolationReport(get, { base: GRAPH, appToken: scanToken, scanToken,", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
 	m("the scheduled effects read covers one interval, not two", MAIN, "iso(now() - 2 * RECONCILE_MS)", "iso(now() - RECONCILE_MS)", "maindb", "G-71: two scheduled effects reads a day apart, then a reconcile, list and judge a mail sent in the seconds between the two reads' last days"),
 	m("PR-17: the public host mounts no Stripe webhook route", MAIN, "stripe: { path: STRIPE_PATH, handle: stripeWebhook },", "", "maindb", STRIPE_HOOK),
 	m("PR-17: the public host drops Stripe's signature header", HOST, 'signature: [req.headers["stripe-signature"]].flat()[0] ?? ""', 'signature: ""', "maindb", STRIPE_HOOK),
 	m("PR-17: a Stripe webhook is checked with the first Stripe connector's secret", MAIN, 'webhookSecret: (await vault(connector, "stripe-webhook-secret")).secret', 'webhookSecret: (await vault((await live()).find((c) => c.provider === "stripe")!.id, "stripe-webhook-secret")).secret', "maindb", STRIPE_HOOK),
 	m("PR-17: the Stripe webhook route takes any live connector", MAIN, "where c.id = $1 and b.entity = $2 and c.provider = 'stripe'", "where c.id = $1 and b.entity = $2 and c.provider is not null", "maindb", STRIPE_HOOK),
-	m("PR-17: the executor watches every entity's mail connectors", ENTRY, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", "PR-17: control's rollback, mail subscriptions and isolation ports reach the executor's deployer and Graph, and each answers only what it ran"),
+	m("PR-17: the executor watches every entity's mail connectors", MAIL_APPS, "where b.entity = $1 and c.provider = 'm365-mail'", "where $1::text is not null and c.provider = 'm365-mail'", "maindb", APP_SCOPE),
 	m("the load takes a runner connector for a provider to load", EXECUTOR, "and ${SERVES} and c.provider <> all($2) order by c.id", "and ${SERVES} and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
 	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", MAIL_STORED),
 	m("G-25: an inbound mail's Reply-To is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", 'const reply_to = m.reply_to.map((a) => redact(a, "store"));', "const reply_to = m.reply_to;", "maildb", MAIL_STORED),
@@ -211,6 +290,13 @@ const all: Mutation[] = [
 	m("A1: the forward to control drops the form's body", MAIN, 'body: req.body ?? "" });', 'body: "" });', "maindb", SIGNUP_FORWARD),
 	m("A1: the host hands the signup handle no body", HOST, "body: req.body }, cfg.now())", 'body: "" }, cfg.now())', "host", SIGNUP_HOST),
 	m("A1: the host's signup route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.signup.path}/`)", "url.pathname.startsWith(cfg.signup.path)", "host", SIGNUP_HOST),
+	// Batch 7 (lane R3a, L61 B). A customer's checkout reaches control's gated /checkout through the public host, and the
+	// internal /checkout opens a hosted checkout and nothing else.
+	m("L61 B: the public host mounts no checkout route", MAIN, "checkout: { path: CHECKOUT_PATH, handle: env.CONTROL_URL ?", 'checkout: { path: "/checkout-off", handle: env.CONTROL_URL ?', "maindb", CHECKOUT_FORWARD),
+	m("L61 B: the forward names the path, not the URL on the public base", MAIN, "forward({ ...req, url: `${env.PUBLIC_BASE}${req.url}` })", "forward(req)", "maindb", CHECKOUT_FORWARD),
+	m("L61 B: the internal /checkout runs any operation", MAIN, '(b.call as Call | undefined)?.operation === "checkout" ?', "true ?", "maindb", CHECKOUT_FORWARD),
+	m("L61 B: the host serves a 303 without its Location", HOST, "...(page.location ? { location: page.location } : {})", "", "host", CHECKOUT_HOST),
+	m("L61 B: the host's checkout route takes any path that starts with its name", HOST, "url.pathname.startsWith(`${cfg.checkout.path}/`)", "url.pathname.startsWith(cfg.checkout.path)", "host", CHECKOUT_HOST),
 	m("A1: a signup path that does not decode throws", "packages/connectors/sendgrid/contact.ts", "const business = decoded(new URL(", "const business = decodeURIComponent(new URL(", "contactdb", "A1: a malformed address answers 400, an unknown business or a path that does not decode 404 and any other method 405, each writing nothing"),
 	m("B2: a business with no postal address on file still gets a footer", MAIL_STORE, "return r && r.postal_address !== null ? {", "return r ? {", "maildb", SENDGRID_FOOTER),
 	m("B2: the mail reader takes any business's sender and footer", MAIL_STORE, "from mail_footer where business = $1", "from mail_footer where business = $1 or true", "maildb", SENDGRID_FOOTER),
@@ -225,11 +311,31 @@ const all: Mutation[] = [
 	m("A14: another project than the business's is made", PROJECT, "if (a.project !== a.business.toLowerCase()) return", "if (a.project === null) return", "projectdb", PROJECT_REFUSED),
 	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
-	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") throw', 'if (kind !== "deploy.release") throw', "maindb", PROJECT_EXECUTED),
+	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") return', 'if (kind !== "deploy.release") return', "maindb", PROJECT_EXECUTED),
 	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
+	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? (", "const atPath = false ? (", "projectdb", PROJECT_CUT),
+	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;", "const found = (await send(calls.project(a.business)).catch(() => null)) as { id: number } | null;", "projectdb", PROJECT_OUTSIDE),
+	m("L49: a project counts as asked for by a claim of another business", PROJECT, "q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1)", "q.action ->> 'kind' = 'gitlab.create_project' and $1::text is not null)", "projectdb", PROJECT_OUTSIDE),
+	m("L56: an earlier claimed run with a receipt counts as one that may have made the project", PROJECT, "where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded", "where k.claimed_at is not null) as unrecorded", "projectdb", PROJECT_TAKEN),
+	m("L56: a project at the path is reused once any earlier receipt names a project", PROJECT, "before.projects.includes(String(atPath.id))", "before.projects.length > 0", "projectdb", PROJECT_SWAPPED),
+	m("L56: a cut-off run's receipt does not count the project it left", PROJECT, "coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project')", "r.result ->> 'project'", "projectdb", PROJECT_CUT),
+	m("L56: a taken CI variable is created again, not updated in place", "packages/executor/deploy/ci.ts", "await send(ciCalls.updateVariable(business, key, value));", "await send(ciCalls.createVariable(business, key, value));", "projectdb", CI_UPDATED),
+	m("L56: check lets the executor delete a CI variable", "packages/connectors/gitlab/gitlab.ts", 'if (r.method !== "POST" && r.method !== "PUT") throw new Disallowed(', "if (false) throw new Disallowed(", "gitlab", CI_VARIABLE_RULES),
+	m("L56: a CI variable update may set more than its value, protected and masked", "packages/connectors/gitlab/gitlab.ts", ': ["value", "protected", "masked"], "a CI variable");', ': ["value", "protected", "masked", "key", "environment_scope", "variable_type"], "a CI variable");', "gitlab", CI_VARIABLE_RULES),
+	m("L56: a CI variable update needs no action request", "packages/db/migrations/0057_ci_variable_update.sql", "insert into capability_operation values ('gitlab', 'variables.update');", "", "processordb", "17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability"),
+	m("L56: a reused project keeps the runner a crashed run left", PROJECT, "await send(calls.deleteRunner(r.id));", "void r;", "projectdb", RUNNER_ORPHAN),
+	m("L56: a reused project loses every project runner, the office's or not", PROJECT, 'r.runner_type === "project_type" && r.description === runnerJob(a.business)', 'r.runner_type === "project_type"', "projectdb", RUNNER_ORPHAN),
+	m("L56: check lets any run delete a runner", "packages/connectors/gitlab/gitlab.ts", 'if (action?.kind !== "gitlab.create_project" || ', "if (false || ", "gitlab", "L56: a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once"),
+	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
+	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
+	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),
+	m("L49: the executor hands its project maker no keeper read", MAIN, "held: deps.runnerTokenHeld,", "held: undefined,", "maindb", PROJECT_EXECUTED),
 	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),
+	m("L49: a publish cut off after its claim records no receipt", PUBLISH, 'await run.executed({ business: a.business, request, capability, result: { operation: "library.publish",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "library.publish",', "maindb", PUBLISH_CUT),
+	m("L49: a publish refused at its claim records a receipt for the run that holds it", PUBLISH, "if (claim !== null) {", "if (false) {", "maindb", PUBLISH_CUT),
 	m("B3: the executor serves no /library/publish route", MAIN, '"/library/publish": async (b) => {', '"/library/unpublished": async (b) => {', "maindb", LIBRARY_PUBLISHED),
 	m("A10: a preview does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(x.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
 	m("A10: a release does not read the app's venture tag", DEPLOY, "const foreign = await notVentureApp(a.business, r);", "const foreign = null;", "deploy", VENTURE_APP),
@@ -242,6 +348,68 @@ const all: Mutation[] = [
 	m("A13: the Stripe webhook takes a connector in any state", MAIN, "and c.provider = 'stripe' and ${SERVES}", "and c.provider = 'stripe' and c.state is not null", "maindb", LAUNCH_TESTS_MAIN),
 	m("B1: the executor's receiver carries no payer key", MAIN, "now: () => Math.floor(now() / 1000), ...payerKey });", "now: () => Math.floor(now() / 1000) });", "maindb", "B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none"),
 	m("A13: a preview names only a live Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state in ('live') order by c.id limit 1", "maindb", LAUNCH_TESTS_MAIN),
+	// L29: the runner image's pinned third-party copies.
+	m("L29: the image check takes a copy at any commit", THIRD_PARTY, "return head === p.commit ? [] :", "return head !== null ? [] :", "thirdparty", THIRD_PARTY_TEST),
+	m("L29: the install places a checkout that is not the pinned commit", THIRD_PARTY, "if (head !== p.commit) throw", "if (head === null) throw", "thirdparty", THIRD_PARTY_TEST),
+	// L30: a sandboxed task's project token.
+	m("L30: the executor mints on a business of another entity", "packages/executor/infra/project.ts", "select from business where id = $1 and entity = $2", "select from business where entity = $2 or id = $1", "maindb", SANDBOX_TOKEN),
+	// L40: the night's fake GitLab keeps its data across an executor restart.
+	m("L40: a loaded fake drops the saved projects", GITLAB_FAKE, "for (const [k, v] of theirs) mine.set(k, v);", "void theirs;", "gitlab", GITLAB_SAVED),
+	m("L40: a loaded fake drops the saved tokens and runners", GITLAB_FAKE, "mine.splice(0, mine.length, ...theirs);", "void theirs;", "gitlab", GITLAB_SAVED),
+	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
+	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
+	// L39: the dispatch minute's read of each venture's default-branch head.
+	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = (await heads?.())?.unread ?? [];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
+	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
+	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
+	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
+	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, HEADS_DONE, "q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
+	m("L45: heads are read for a create whose receipt records no effect", RUNNERS, HEADS_DONE, "true order by 1", "projectdb", HEADS_CLAIMED),
+	m("L45: heads are read for a claimed create whose run failed", RUNNERS, `from receipt r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and ${HEADS_DONE}`, `from capability r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.claimed_at is not null order by 1`, "projectdb", HEADS_CLAIMED),
+	m("L39: an owner stop fails the dispatch minute", RUNNERS, "if (e instanceof OwnerStopped) break;", "", "runners", HEADS_STOPPED),
+	m("L45: a failed head read fails the dispatch minute", RUNNERS, HEAD_UNREAD, "throw e;", "runners", HEADS_UNREAD),
+	m("L45: a failed head read is skipped unrecorded", RUNNERS, HEAD_UNREAD, "", "runners", HEADS_UNREAD),
+	m("L45: a project's create runs on a deallocated VM", MAIN, 'inUse("create_project", () => makeProject!(signed, stored))', "makeProject!(signed, stored)", "maindb", IN_USE),
+	m("L45: a library tag runs on a deallocated VM", MAIN, 'inUse("library_publish", () => publishLibrary(signed, stored))', "publishLibrary(signed, stored)", "maindb", IN_USE),
+	// L48: the executor deploys the library template control hands it only when it hashes to the plan's SHA-256.
+	m("L48: the executor deploys a template that is not the plan's", APPLIER, "if (!t || templateSha(t.body) !== t.sha256) return null;", "if (!t) return null;", "applier", TEMPLATE_HASH),
+	m("L48: the executor deploys with other parameters than the template's", APPLIER, "if (names.join() !== Object.keys(t.variables).sort().join()) return null;", "", "applier", TEMPLATE_HASH),
+	// L45: the executor's /infra/apply refuses a change under an owner stop, and /infra/reconcile looks each attempt up.
+	m("L45: the executor's /infra/apply deploys under an owner stop", INFRA_PORT, 'return hold ? { reason: "blocked", blockers: [{ blocker: "owner_stop", hold }] } : null;', "return null;", "infraport", PORT_STOP),
+	m("L45: the executor's /infra/apply takes a call that names no Azure resource", INFRA_PORT, "if (!resource.ok) throw new Error(`the change's ${resource.errors.join(\"; \")}`);", "", "infraport", PORT_STOP),
+	m("L45: the executor's /infra/reconcile withdraws a change still inside the landing bound", INFRA_PORT, "pending: async () => attempts, record: async () => {}, now: cfg.now", "pending: async () => attempts, record: async () => {}, now: cfg.now, landingMs: 0", "infraport", PORT_LOOKUP),
+	// L52: the fake Resource Manager's succeeded deployment makes its template's container app, as the night's apply needs.
+	m("L52: the fake's succeeded deployment makes no app", AZURE_FAKE, "this.onDeployed(d.body);", "", "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes its app on every read", AZURE_FAKE, 'if (state === "Succeeded" && !d.made) {', 'if (state === "Succeeded") {', "infraport", FAKE_APP),
+	m("L52: the fake's failed deployment makes its app", AZURE_FAKE, 'if (state === "Succeeded" && !d.made) {', 'if (state !== "Running" && !d.made) {', "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes its app untagged", APPS_FAKE, "this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix), tags);", "this.addApp(name, value(r.properties?.template?.containers?.[0]?.image), value(r.properties?.template?.revisionSuffix));", "infraport", FAKE_APP),
+	m("L52: the fake's deployment makes every resource an app", APPS_FAKE, 'if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;', "if (this.apps.has(name)) continue;", "infraport", FAKE_APP),
+	m("L52: the fake's deployment replaces an app that exists", APPS_FAKE, 'if (r.type !== "Microsoft.App/containerApps" || this.apps.has(name)) continue;', 'if (r.type !== "Microsoft.App/containerApps") continue;', "infraport", FAKE_APP),
+	// L47 (G-25): a mail.send stores no address. It binds one row and its address's SHA-256, and the executor reads the
+	// row at send time and hands the address to the adapter only when it hashes to the approval's.
+	m("L47: authority stores a new message's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(to?.address)),", "return { ...d, recipients: [String(to?.address)], recipient_sha256: recipientSha256(String(to?.address)),", "sendgriddb", L47_BOUND),
+	m("L47: authority stores a reply's address in its action", AUTHORITY, "return { ...d, recipient_sha256: recipientSha256(String(m.from_address)),", "return { ...d, recipients: [String(m.from_address)], recipient_sha256: recipientSha256(String(m.from_address)),", "maildb", REPLY_RESULT),
+	m("L47: a new message binds no contact row", AUTHORITY, "contact: String(to?.seq)", "contact: null", "sendgriddb", L47_BOUND),
+	// L69: control's sender rule takes the SendGrid connector the executor serves, so an incubating venture's approved
+	// connector sends its first message, its launch test, and a live venture's still needs a live one.
+	m("L69: an incubating venture's approved SendGrid connector is no sender", AUTHORITY, "c.provider = $2 and ${SERVED}`", "c.provider = $2 and c.state = 'live'`", "sendgriddb", L69_SENDER),
+	m("L69: a live venture's approved SendGrid connector sends", AUTHORITY, "c.state in ('approved', 'tested') and b.state = 'incubating' and c.provider in", "c.state in ('approved', 'tested') and b.state is not null and c.provider in", "sendgriddb", L69_SENDER),
+	m("L47: a reply binds another address's hash than its sender's", AUTHORITY, "recipientSha256(String(m.from_address))", "recipientSha256(String(m.mailbox))", "maildb", REPLY_RESULT),
+	m("L47: the executor hands the adapter the stored action without its address", EXECUTOR, "const a = await addressed(stored);", "const a = stored;", "sendgriddb", SENDGRID_RESULT),
+	m("L47: the executor reads the customer's latest contact, not the bound row", EXECUTOR, "from customer_contact where business = $1 and customer = $2 and seq = $3", "from customer_contact where business = $1 and customer = $2 and $3::bigint > 0 order by seq desc limit 1", "sendgriddb", L47_CHANGED),
+	m("L47: the executor sends to a contact row that no longer hashes to the approval", EXECUTOR, '\t\tif (recipientSha256(address) !== a.recipient_sha256) return refuse("recipient_mismatch");\n', "", "sendgriddb", L47_REFUSED),
+	m("L47: the executor sends to a lead message that no longer hashes to the approval", EXECUTOR, '\t\tif (recipientSha256(address) !== a.recipient_sha256) return refuse("recipient_mismatch");\n', "", "maildb", L47_REPLY_REFUSED),
+	m("L47: a missing contact row passes the stored action on", EXECUTOR, 'if (typeof address !== "string") return refuse("recipient_missing");', 'if (typeof address !== "string") return a;', "sendgriddb", L47_REFUSED),
+	m("L47: a missing lead message passes the stored action on", EXECUTOR, 'if (typeof address !== "string") return refuse("recipient_missing");', 'if (typeof address !== "string") return a;', "maildb", L47_REPLY_REFUSED),
+	m("L47: the suppression check reads the stored action, not the bound address", EXECUTOR, '[a.business, (a as Addressed).address])).rowCount) refuse("suppressed");', '[a.business, (a as unknown as { recipients?: string[] }).recipients?.[0]])).rowCount) refuse("suppressed");', "sendgriddb", SENDGRID_SUPPRESSED),
+	m("L47: the reply adapter sends to an address the approval did not bind", MAIL, '\tif (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";\n', "", "mailunit", "Unit: a reply to a recipient outside the data-flow table is rejected before the provider call"),
+	m("L47: SendGrid sends to an address the approval did not bind", MAIL, '\tif (sha256(address) !== a.recipient_sha256) return "the recipient is not the address the approval bound";\n', "", "sendgridunit", "only a new message to a customer, with a subject line, goes through this connector"),
+	// L58 (G-25): a confirmation body names the new address only masked, stored and sent.
+	m("L58: the confirmation body names the new address in clear", SG_CONTACT, "send your mail to ${masked(address)} from now on", "send your mail to ${address} from now on", "sendgriddb", "Result: a new contact's confirmation link reaches the old address, and only its POST confirms the new one"),
+	m("L58: the mask keeps the whole local part", SG_CONTACT, "`${first(local)}***@", "`${local}***@", "sendgridunit", MASKED),
+	m("L58: a domain with no dot shows its first character", SG_CONTACT, 'dot < 0 ? "***" :', "dot < 0 ? `${first(domain)}***` :", "sendgridunit", MASKED),
+	m("L58: the mask shows the domain's first dot-label, not its last", SG_CONTACT, "domain.slice(dot)", 'domain.slice(domain.indexOf("."))', "sendgridunit", MASKED),
+	m("L51: the executor's role reads every column of a contact row", "packages/db/grants.sql", "grant select (business, customer, seq, address) on table customer_contact to office_executor;", "grant select on table customer_contact to office_executor;", "sendgriddb", L51_GRANT),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

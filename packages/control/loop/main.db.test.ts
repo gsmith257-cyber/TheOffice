@@ -15,7 +15,12 @@ import { after, before, test } from "../../db/db-test.ts";
 import { append as auditAppend } from "../../audit/trail.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type LegalEntityId, newId } from "../../core/ids.ts";
+import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import type { Receiver } from "../../connectors/processor/receive.ts";
+import { recordContact } from "../../connectors/sendgrid/contact.ts";
+import { runLaunchGate } from "../compliance/gate.ts";
+import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
+import type { Venture } from "../compliance/venture.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { authority } from "../authority/authority.ts";
@@ -25,7 +30,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
+import { accepting, brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
@@ -463,6 +468,31 @@ test("A13: control's tick moves a Stripe connector a provisioning step made from
 	}
 });
 
+test("L64: a failed weekly isolation test holds every m365-mail connector the executor serves, an incubating venture's approved or tested one too, and no other", async () => {
+	const entity = await world();
+	const connector = async (state: "incubating" | "operating", provider: string, at: string) => {
+		const [business, id] = [newId("business"), newId("connector")];
+		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, $3, $4)", [business, entity, `Fixture ${id.slice(-4)}`, state]);
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, $4)", [id, business, provider, at]);
+		return id;
+	};
+	// SERVES: a live connector, or a launch plan's partner connector in approved or tested while its venture incubates.
+	const served = [await connector("incubating", "m365-mail", "approved"), await connector("incubating", "m365-mail", "tested"), await connector("operating", "m365-mail", "live")];
+	const unserved = [await connector("incubating", "m365-mail", "proposed"), await connector("operating", "m365-mail", "approved"), await connector("incubating", "m365-mail", "revoked"), await connector("incubating", "sendgrid", "approved")];
+	const failed = { ok: true, mailbox: "support@a.example.com", code: 1 as const, checks: [{ check: "graph", pass: false, detail: "another business's mailbox was read" }] };
+	// Sunday 03:00 in the entity's zone, when the weekly isolation test is planned.
+	const x = await stepped(entity, zoned("2026-12-13", "03:00", TZ) + 30_000, { ports: { ...fakePorts, mailIsolation: async () => failed } });
+	try {
+		await x.tick(60_000);
+	} finally {
+		await x.c.stop();
+	}
+	const run = (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = 'mail.isolation_test'", [entity])).rows;
+	assert.deepEqual(run.map((r) => [r.state, r.output?.code]), [["completed", 1]], x.log.join("\n"));
+	const held = (await s.admin.query("select scope_ref from hold where scope = 'connector' and class = 'compliance' and released_at is null and scope_ref = any($1) order by scope_ref", [[...served, ...unserved]])).rows.map((r) => r.scope_ref);
+	assert.deepEqual(held, [...served].sort(), "each served m365-mail connector is held, and no other");
+});
+
 // A live run of the venture's developer, a worker hired with the developer skill, and its tool key.
 async function developerRun(entity: LegalEntityId, business: string) {
 	const [role, gm, stf, route, task, run, key, tty] = [newId("role"), newId("role"), newId("staffing_request"), `route-${randomBytes(4).toString("hex")}`, newId("task"), newId("agent_run"), randomBytes(16).toString("hex"), newId("task_type")];
@@ -477,7 +507,7 @@ async function developerRun(entity: LegalEntityId, business: string) {
 	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
 	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, true, '{query,submit,request_action,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
-	return { run, key };
+	return { run, key, role: role as RoleId };
 }
 
 test("A11: control's port takes a developer's release.preview to the executor's preview port, and an executor that fails is a refusal the call records", async () => {
@@ -512,6 +542,71 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 	}
 });
 
+test("L43: control's settled() waits on an in-flight /runner/mint until the executor's sandbox token port answers", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture M')", [business, entity]);
+	// An open qa.release_check task with no run: a sandboxed type, so control asks the executor for its token.
+	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'qa.release_check', 'manual') on conflict (name) do nothing", [newId("task_type")]);
+	const [qa, task] = [newId("role"), newId("task")];
+	await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, now() + interval '1 day' from task_type where name = 'qa.release_check'", [task, business, qa]);
+	// The executor's port answers only when the test says, as it does once its start of the GitLab VM ends.
+	let answer: (t: { project: string; value: string; expires_at: string }) => void = () => undefined;
+	const asked: unknown[] = [];
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { ports: { ...fakePorts, sandboxToken: (b) => (asked.push(b), new Promise((resolve) => (answer = resolve))) } });
+	try {
+		const minted = fetch(`${x.c.url}/runner/mint`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${INTERNAL}` }, body: JSON.stringify({ task }) });
+		const end = Date.now() + 10_000;
+		while (!asked.length && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+		assert.deepEqual(asked, [{ business, task }]);
+		let settled = false;
+		const waiting = x.c.settled().then(() => (settled = true));
+		await new Promise((r) => setTimeout(r, 200));
+		assert.equal(settled, false, "settled() does not answer while the mint is in flight");
+		answer({ project: `ventures/${business.toLowerCase()}`, value: "glpat-sandbox-a", expires_at: "2026-12-16" });
+		await waiting;
+		const r = await minted;
+		assert.deepEqual([r.status, ((await r.json()) as { value?: string }).value], [200, "glpat-sandbox-a"]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L41: control's authority asks a campaign's mail.send the launch gate about the business's registered offer: launch_gate until a gate run passes it, then a request", async () => {
+	const entity = await world();
+	const business = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture M')", [business, entity]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [newId("connector"), business]);
+	const customer = newId("customer");
+	await recordContact(s.control, { business, customer, address: "ada@customer.example.com", at: at(Date.now()) });
+	const { run, key, role } = await developerRun(entity, business);
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+	assert.equal((await a.delegate(signDocument({ role, kind: "data", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(Date.now()), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
+	const campaign = async () =>
+		(await (
+			await fetch(`${c.url}/tool`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ run, key, tool: "request_action", input: { draft: { kind: "mail.send", entity, business, to: { customer }, data: ["customer_personal"], purpose: "campaign", expires_at: at(Date.now() + 7 * 86_400_000) }, body: "Our spring offer is open." } }),
+			})
+		).json()) as { ok: boolean; refused?: string };
+	try {
+		await c.settled();
+		assert.equal((await campaign()).refused, "launch_gate", "no gate run has passed the business's offer");
+		// A gate run reads only its receiver's environment, which a rehearsal's processor connector holds.
+		const ctx = { entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [entity])).rows[0].id, role: (await s.admin.query("select id from role where name = 'compliance' order by id limit 1")).rows[0].id, tz: TZ };
+		const venture = mergePatch(loadPlaybooks().bases.digital, { offer: { business } }) as Venture;
+		assert.ok((await runLaunchGate(s.control, ctx, { environment: "development" } as Receiver, venture, "rehearsal_L41", at(Date.now()))).passed);
+		const sent = await campaign();
+		assert.equal(sent.ok, true, JSON.stringify(sent));
+		assert.equal((await s.admin.query("select count(*)::int as n from action_request where action ->> 'kind' = 'mail.send' and action ->> 'business' = $1", [business])).rows[0].n, 1);
+	} finally {
+		await c.stop();
+	}
+});
+
 test("A1: control's /signup refuses a request without the internal key, and with it records the signup and signs the answer", async () => {
 	const entity = await world();
 	const business = newId("business");
@@ -531,6 +626,31 @@ test("A1: control's /signup refuses a request without the internal key, and with
 		assert.equal(r.headers.get(MAC_HEADER), macOf(INTERNAL, "/signup", text), "the answer is signed with the key");
 		assert.equal(JSON.parse(text).status, 200);
 		assert.deepEqual(await contacts(), [["ada@customers.example.com", "confirmed"]]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+// L61 B: control's /checkout runs compliance/checkout.ts's endpoint on what the executor's host forwards, so a customer's
+// checkout reaches the gate only with the internal key, and its answer is signed as the other forwards' are.
+test("L61 B: control's /checkout refuses a request without the internal key, and with it runs the gated checkout and signs the answer", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture K')", [business, entity]);
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
+	const form = { method: "POST", url: `https://hooks.rehearsal.example.com/checkout/${business}`, body: "email=ada%40customers.example.com" };
+	const post = (auth: string | null, body: unknown = form) => fetch(`${x.c.url}/checkout`, { method: "POST", headers: { "content-type": "application/json", ...(auth === null ? {} : { authorization: auth }) }, body: JSON.stringify(body) });
+	try {
+		assert.equal((await post(null)).status, 401, "without the key");
+		assert.equal((await post(`Bearer ${INTERNAL}x`)).status, 401, "with another key");
+		assert.equal((await post(`Bearer ${INTERNAL}`, { method: "POST", url: form.url })).status, 400, "a forward without the form's body");
+		const r = await post(`Bearer ${INTERNAL}`);
+		const text = await r.text();
+		assert.equal(r.status, 200);
+		assert.equal(r.headers.get(MAC_HEADER), macOf(INTERNAL, "/checkout", text), "the answer is signed with the key");
+		assert.deepEqual(JSON.parse(text), { status: 404, contentType: "text/plain; charset=utf-8", body: "nothing is for sale here" }, "no gate run has registered the business's offer");
+		const malformed = await (await post(`Bearer ${INTERNAL}`, { ...form, url: "https://hooks.rehearsal.example.com/checkout/not-a-business" })).json();
+		assert.deepEqual(malformed, { status: 404, contentType: "text/plain; charset=utf-8", body: "not found" }, "the endpoint reads the forwarded path");
 	} finally {
 		await x.c.stop();
 	}
@@ -560,10 +680,22 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	const w = await venture(true);
 	const contact = (customer: string, address: string, confirmed: boolean) =>
 		s.admin.query("insert into customer_contact (business, customer, address, state, recorded_at, confirmed_at) values ($1, $2, $3, $4, now(), $5)", [w.business, customer, address, confirmed ? "confirmed" : "pending", confirmed ? new Date() : null]);
-	await contact("cus_b", "b@customers.example.com", true);
-	await contact("cus_a", "a@customers.example.com", true);
-	await contact("cus_a", "a2@customers.example.com", true);
-	await contact("cus_c", "c@customers.example.com", false);
+	const ids: string[] = [newId("customer"), newId("customer")].sort();
+	const [ca, cb] = [ids[0]!, ids[1]!];
+	const cc = newId("customer");
+	await contact(cb, "b@customers.example.com", true);
+	await contact(ca, "a@customers.example.com", true);
+	await contact(ca, "a2@customers.example.com", true);
+	await contact(cc, "c@customers.example.com", false);
+	// L41: ca's latest sale names its order, cb's only sale names none, and cc's contact is unconfirmed.
+	const stripe = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [stripe, w.business]);
+	const sale = (id: string, customer: string, order: string | null, on: string) =>
+		s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, $6, $7, $8)", [stripe, `evt_${id}`, entity, w.business, `ch_${id}`, order, on, customer]);
+	await sale("a1", ca, "ord-a-1", "2026-12-01T10:00:00Z");
+	await sale("a2", ca, "ord-a-2", "2026-12-05T10:00:00Z");
+	await sale("b1", cb, null, "2026-12-02T10:00:00Z");
+	await sale("c1", cc, "ord-c-1", "2026-12-03T10:00:00Z");
 	const move = "2026-12-14T17:00:00.000Z";
 	// The hook runs in the move's transaction: a rollback takes its task with it.
 	const inMove = async (business: string, commit: boolean) => {
@@ -583,9 +715,221 @@ test("G-43: windDownNotice opens the venture GM's gm.wind_down_notice task on th
 	await inMove(w.business, false);
 	assert.deepEqual(await notices(), [], "a move that rolls back opens no task");
 	await inMove(w.business, true);
-	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: ["cus_a", "cus_b"] }, at(Date.parse(move) + 86_400_000)]]);
+	assert.deepEqual(await notices(), [[w.gm, { business: w.business, customers: [ca, cb], orders: [{ customer: ca, order: "ord-a-2" }] }, at(Date.parse(move) + 86_400_000)]]);
 	const orphan = await venture(false);
 	await assert.rejects(inMove(orphan.business, true), /has no GM/);
+});
+
+test("L63: the owner's acceptance of a mail.inbound task whose report names a contact change opens Compliance's compliance.contact_change task for the customer whose sale names that order and the message's lead, once; an order no sale of the business names, or a report naming no change, opens none", async () => {
+	const entity = await world();
+	const tasks: ReturnType<typeof taskControl> = taskControl({
+		pool: s.control,
+		registry: loadTaskTypes(),
+		policy: OPERATING.loop.ladder,
+		briefingCap: OPERATING.loop.briefing_max_tokens,
+		tz: TZ,
+		caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER },
+		now: () => Date.now(),
+		onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse("2026-12-15T09:00:00.000Z")),
+	});
+	await tasks.sync();
+	const [business, elsewhere, gm, mail, stripe, theirStripe] = [newId("business"), newId("business"), newId("role"), newId("connector"), newId("connector"), newId("connector")];
+	await s.admin.query("insert into business (id, entity, name) values ($1, $3, 'Fixture C'), ($2, $3, 'Fixture D')", [business, elsewhere, entity]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $4, 'm365-mail', 'live'), ($2, $4, 'stripe', 'live'), ($3, $5, 'stripe', 'live')", [mail, stripe, theirStripe, business, elsewhere]);
+	const customer = newId("customer");
+	await recordContact(s.control, { business: business as BusinessId, customer, address: "old@customers.example.com", at: at(Date.now()) });
+	const sale = (connector: string, of: string, id: string, order: string, buyer: string) =>
+		s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, order_ref, occurred_at, customer) values ($1, $2, $3, $4, 'charge.succeeded', $5, 2900, $6, '2026-12-01T10:00:00Z', $7)", [connector, `evt_${id}`, entity, of, `ch_${id}`, order, buyer]);
+	await sale(stripe, business, "L63a", "ord-L63-1", customer);
+	await sale(theirStripe, elsewhere, "L63b", "ord-L63-2", newId("customer"));
+	const owner = (await s.admin.query("select min(id) as id from role where business is null and name = 'owner'")).rows[0].id as string;
+	const compliance = (await s.admin.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0].id as string;
+	// A mail.inbound task answering a message from the customer's new address, its run's mail.handled report naming
+	// `order` as a contact change, or no change when it is null, and the owner's acceptance of it.
+	const handled = async (order: string | null) => {
+		const o = await tasks.open({ type: "mail.inbound", entity, business, owner: gm, creator: null, input: {}, deadline: at(Date.now() + 86_400_000) });
+		assert.ok(o.ok, JSON.stringify(o));
+		const [graph, run] = [`AAMk-${randomBytes(6).toString("hex")}`, newId("agent_run")];
+		await s.admin.query(
+			`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at, task)
+			values ($1, $2, 'support@venture.example.com', 'inbox', $3, $4, 'new@customers.example.com', '{}', 'New address', 'Please use this address.', $5, now(), $6)`,
+			[mail, business, graph, `<${graph}@mail.example>`, createHash("sha256").update("Please use this address.").digest("hex"), o.task],
+		);
+		await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, o.task, gm, entity]);
+		const body = JSON.stringify({ lead: graph, requests: [], summary: "The customer asks to change their contact.", ...(order === null ? {} : { contact_change: { order } }) });
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'mail.handled', $3, $4)", [run, o.task, body, createHash("sha256").update(body).digest("hex")]);
+		const accept = async () => tasks.acceptByPerson({ task: o.task, run, by: owner, accepted: true, reason: null });
+		assert.deepEqual(await accept(), { ok: true });
+		return { graph, accept, task: o.task, run };
+	};
+	const changes = async () => (await s.admin.query("select t.owner_role, t.input, t.deadline from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change' and t.business = $1", [business])).rows.map((r) => [r.owner_role, r.input, at((r.deadline as Date).getTime())]);
+	const named = await handled("ord-L63-1");
+	const opened = [[compliance, { customer, lead: named.graph }, "2026-12-16T09:00:00.000Z"]];
+	assert.deepEqual(await changes(), opened);
+	assert.equal(((await named.accept()) as { reason?: string }).reason, "already_judged");
+	assert.deepEqual(await changes(), opened, "a second acceptance is refused already_judged and opens no second task");
+	// The opener itself is idempotent: run again for the same accepted result, as a retried transaction would, it opens none.
+	const again = await s.control.connect();
+	try {
+		await accepting((o, c) => tasks.open(o, c), () => Date.parse("2026-12-15T09:00:00.000Z"))["mail.inbound"]!(again, { task: named.task as TaskId, task_type: "mail.inbound", input: {}, run: named.run });
+	} finally {
+		again.release();
+	}
+	assert.deepEqual(await changes(), opened, "the opener, run again for the same result, opens no second task");
+	await handled("ord-L63-none");
+	await handled("ord-L63-2");
+	await handled(null);
+	assert.deepEqual(await changes(), opened, "an unknown order, another business's order, or no change opens none");
+});
+
+// A run of `role` on its own task of `business`, whose tool calls reach control's port with `key`.
+async function runOf(entity: LegalEntityId, business: string, role: string) {
+	const [task, tty] = [newId("task"), newId("task_type")];
+	await s.admin.query("insert into task_type values ($1, $1, 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, business, tty, role]);
+	return runIn(entity, task, role, "{query,request_action,decide,report}");
+}
+// A run of a task that exists, with the tools given.
+async function runIn(entity: LegalEntityId, task: string, role: string, tools: string) {
+	const [run, key] = [newId("agent_run"), randomBytes(16).toString("hex")];
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, role, entity, createHash("sha256").update(key).digest("hex"), tools]);
+	return { run, key };
+}
+
+// A business whose customer has a confirmed contact and wrote from a new address, with Compliance's and the GM's runs.
+async function contactWorld() {
+	const entity = await world();
+	const business = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture C')", [business, entity]);
+	const inbox = newId("connector");
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', 'live'), ($3, $2, 'sendgrid', 'live')", [inbox, business, newId("connector")]);
+	const customer = newId("customer");
+	const [OLD, NEW] = ["lin@customer.example.com", "lin.new@customer.example.org"];
+	await recordContact(s.control, { business, customer, address: OLD, at: at(Date.now() - 60_000) });
+	const lead = `msg-${randomBytes(6).toString("hex")}`;
+	const body = "Please send my receipts to this address from now on.";
+	await s.admin.query(
+		`insert into mail_message (connector, business, mailbox, folder, graph_id, internet_message_id, from_address, reply_to, subject, body, body_sha256, received_at)
+		values ($1, $2, 'support@fixture.example.com', 'inbox', $3, $4, $5, '{}', 'A new address', $6, $7, now())`,
+		[inbox, business, lead, `<${lead}@mail.example.org>`, NEW, body, createHash("sha256").update(body).digest("hex")],
+	);
+	const gm = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+	const compliance = (await s.admin.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0].id as RoleId;
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+	// The company's Compliance is the same role in every world here, so each world signs its delegation's next version.
+	for (const role of [gm, compliance]) {
+		const version = (await s.admin.query("select coalesce(max(version), 0)::int + 1 as v from delegation where role = $1 and kind = 'data'", [role])).rows[0].v;
+		assert.equal((await a.delegate(signDocument({ role, kind: "data", scope: { entity }, limits: {}, version, revoked: false }, owner.privateKey))).ok, true);
+	}
+	const runs = { compliance: await runOf(entity, business, compliance), gm: await runOf(entity, business, gm) };
+	const contacts = async () => (await s.admin.query("select address, state from customer_contact where business = $1 and customer = $2 order by recorded_at, seq", [business, customer])).rows.map((r) => `${r.address} ${r.state}`);
+	return { entity, business, customer, lead, OLD, NEW, gm, compliance, runs, contacts };
+}
+type ToolAnswer = { ok: boolean; refused?: string; result?: Record<string, unknown> };
+const toolCall = async (url: string, r: { run: string; key: string }, tool: string, input: unknown) =>
+	(await (await fetch(`${url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...r, tool, input }) })).json()) as ToolAnswer;
+
+test("L65: the GM's approval of a customer.change_contact through control's port records the new address pending, not apply_missing", async () => {
+	const x = await contactWorld();
+	const c = await startControl(env(x.entity, "development"), { clock: { now: () => at(Date.now()), every: () => () => undefined }, keys, ports: fakePorts, log: () => undefined });
+	try {
+		await c.settled();
+		const expires_at = at(Date.now() + 7 * 86_400_000);
+		const asked = await toolCall(c.url, x.runs.compliance, "request_action", { draft: { kind: "customer.change_contact", entity: x.entity, business: x.business, customer: x.customer, lead: x.lead, expires_at } });
+		assert.equal(asked.ok, true, JSON.stringify(asked));
+		const decided = await toolCall(c.url, x.runs.gm, "decide", { request: asked.result!.request, decision: { outcome: "approved", expires_at } });
+		assert.equal(decided.ok, true, JSON.stringify(decided));
+		assert.deepEqual(await x.contacts(), [`${x.OLD} confirmed`, `${x.NEW} pending`]);
+	} finally {
+		await c.stop();
+	}
+});
+
+test("L65: the approval opens Compliance's compliance.contact_confirmation, whose mail.send with no body, decided by its routed approver, control's dispatch hands to the executor bound to the old address and the masked confirmation", async () => {
+	const x = await contactWorld();
+	const t0 = Date.now();
+	const executed: { request: string; kind: string }[] = [];
+	const st = await stepped(x.entity, t0, { ports: { ...fakePorts, execute: async (cap) => (executed.push({ request: cap.payload.request, kind: cap.payload.kind }), { ok: true }) } });
+	try {
+		const expires_at = at(t0 + 7 * 86_400_000);
+		const asked = await toolCall(st.c.url, x.runs.compliance, "request_action", { draft: { kind: "customer.change_contact", entity: x.entity, business: x.business, customer: x.customer, lead: x.lead, expires_at } });
+		assert.equal(asked.ok, true, JSON.stringify(asked));
+		const decided = await toolCall(st.c.url, x.runs.gm, "decide", { request: asked.result!.request, decision: { outcome: "approved", expires_at } });
+		assert.equal(decided.ok, true, JSON.stringify(decided));
+		// One P1 task of the company's Compliance, for the customer alone, due a day after the approval, whose task.created
+		// committed with approval.decided.
+		const opened = (
+			await s.admin.query(
+				"select t.id, t.owner_role, t.input, t.deadline, t.priority from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_confirmation' and t.business = $1",
+				[x.business],
+			)
+		).rows;
+		assert.deepEqual(
+			opened.map((t) => [t.owner_role, t.input, new Date(t.deadline).getTime(), t.priority]),
+			[[x.compliance, { customer: x.customer }, t0 + 86_400_000, "P1"]],
+		);
+		const tx = async (type: string, key: string, id: unknown) => (await s.admin.query(`select xmin::text as x from event where type = $1 and payload ->> '${key}' = $2`, [type, id])).rows[0]?.x;
+		assert.equal(await tx("task.created", "task", opened[0].id), await tx("approval.decided", "action_request", asked.result!.request), "the task opens in the decision's transaction");
+		// Its run requests a mail.send with no body to the customer: it binds the old address's row and the pending contact's
+		// confirmation body, which names the new address only masked, and it routes to the GM.
+		const run = await runIn(x.entity, String(opened[0].id), x.compliance, "{query,request_action,report}");
+		const mail = await toolCall(st.c.url, run, "request_action", { draft: { kind: "mail.send", entity: x.entity, business: x.business, to: { customer: x.customer }, data: ["customer_personal"], expires_at } });
+		assert.equal(mail.ok, true, JSON.stringify(mail));
+		const request = String(mail.result!.request);
+		const action = (await s.admin.query("select action from action_request where id = $1", [request])).rows[0].action;
+		const row = async (state: string) => (await s.admin.query("select seq::text as seq, confirmation_sha256 from customer_contact where business = $1 and customer = $2 and state = $3", [x.business, x.customer, state])).rows[0];
+		const [old, pending] = [await row("confirmed"), await row("pending")];
+		assert.deepEqual(
+			[JSON.stringify(action).includes("@"), action.contact, action.recipient_sha256, action.body_sha256],
+			[false, old.seq, createHash("sha256").update(x.OLD).digest("hex"), pending.confirmation_sha256],
+		);
+		const body = String((await s.admin.query("select body from mail_body where sha256 = $1", [action.body_sha256])).rows[0]?.body);
+		assert.deepEqual([body.includes("{{confirm}}"), body.includes(x.NEW)], [true, false]);
+		assert.deepEqual((await s.admin.query("select approvers from approval_hop where action_request = $1 order by hop desc limit 1", [request])).rows[0].approvers, ["gm"]);
+		const approved = await toolCall(st.c.url, x.runs.gm, "decide", { request, decision: { outcome: "approved", expires_at } });
+		assert.equal(approved.ok, true, JSON.stringify(approved));
+		// The next minute's dispatch issues its capability and hands it to the executor's /execute.
+		await st.tick(60_000);
+		assert.deepEqual(executed, [{ request, kind: "mail.send" }], st.log.join("\n"));
+	} finally {
+		await st.c.stop();
+	}
+});
+
+test("L33: control's tick judges each finished run: a monthly close waits on an independent reviewer's task, once, and the review's accepted verdict closes its month on the next tick", async () => {
+	const entity = await world();
+	const tasks = taskControl({ pool: s.control, registry: loadTaskTypes(), policy: OPERATING.loop.ladder, briefingCap: OPERATING.loop.briefing_max_tokens, tz: TZ, caps: { tasks_per_role_per_day: Number.MAX_SAFE_INTEGER, open_tasks_per_role: Number.MAX_SAFE_INTEGER }, now: () => Date.now() });
+	await tasks.sync();
+	const controller = (await s.admin.query("select id from role where business is null and name = 'controller' order by id limit 1")).rows[0].id as string;
+	const o = await tasks.open({ creator: null, type: "controller.monthly_close", entity, business: null, owner: controller, input: { period: "2026-07" }, deadline: at(Date.now() + 86_400_000) });
+	assert.ok(o.ok, JSON.stringify(o));
+	const ran = async (task: string, role: string, kind: string, body: object) => {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, task, role, entity]);
+		await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, $3, $4, $5)", [run, task, kind, JSON.stringify(body), createHash("sha256").update(JSON.stringify(body)).digest("hex")]);
+		return run;
+	};
+	const run = await ran(o.task, controller, "close.package", { period: "2026-07", package: "Trial balance agrees with the ledger.", open_items: [] });
+	const reviews = async () => (await s.admin.query("select t.id, t.owner_role, r.name from task t join task_type y on y.id = t.task_type join role r on r.id = t.owner_role where y.name = 'reviewer.acceptance' and t.input ->> 'run' = $1", [run])).rows;
+	const closed = async () => (await s.admin.query("select from closed_period where entity = $1 and period = '2026-07'", [entity])).rowCount;
+	const x = await stepped(entity, zoned("2026-12-14", "10:00", TZ) + 30_000);
+	try {
+		await x.tick(60_000);
+		const parked = await reviews();
+		assert.deepEqual(parked.map((r) => r.name), ["independent_reviewer"], x.log.join("\n"));
+		assert.notEqual(parked[0].owner_role, controller);
+		assert.equal(await closed(), 0, "no month closes before the verdict");
+		await x.tick(60_000);
+		assert.equal((await reviews()).length, 1, "the next tick opens no second review");
+		await ran(parked[0].id, parked[0].owner_role, "review.verdict", { run, accepted: true, reason: "The package covers the input's month." });
+		await x.tick(60_000);
+		assert.deepEqual((await s.admin.query("select via, accepted, reviewer from task_acceptance where run = $1", [run])).rows, [{ via: "reviewer", accepted: true, reviewer: parked[0].owner_role }]);
+		assert.equal(await closed(), 1, "the review's verdict closes the run's month");
+	} finally {
+		await x.c.stop();
+	}
 });
 
 test("17: control's start records platform.deployed with its commit and image digest once per pair, and a development start without them records none and lists a finding", async () => {

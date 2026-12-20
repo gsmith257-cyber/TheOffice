@@ -2,7 +2,7 @@
 // backup.finished event of the entity whose company hosting runs the tool, written as office_executor under the chain
 // heads and the entity's latest policy. The watchdog's backups check reads each tool's latest one.
 import type pg from "pg";
-import { type LegalEntityId, newId } from "../../core/ids.ts";
+import { type HoldId, type LegalEntityId, newId } from "../../core/ids.ts";
 import { type Call, type Request, requestDigest } from "../connector.ts";
 import type { Backup, LastBackup } from "./power.ts";
 
@@ -20,9 +20,15 @@ export function toolCalled(cfg: { pool: pg.Pool; entity: LegalEntityId; tool: st
 	};
 }
 
-// Whether an owner stop over the company's own tools is in force: one of the entity, or of the portfolio.
+// The owner stop over the company's own tools that is in force, if any: one of the entity, or of the portfolio.
+export function toolsStop(cfg: { pool: pg.Pool; entity: LegalEntityId }): () => Promise<HoldId | null> {
+	return async () => (await cfg.pool.query("select id from hold where class = 'stop' and released_at is null and (scope = 'portfolio' or scope = 'entity' and scope_ref = $1) order by id limit 1", [cfg.entity])).rows[0]?.id ?? null;
+}
+
+// Whether such a stop is in force.
 export function toolsStopped(cfg: { pool: pg.Pool; entity: LegalEntityId }): () => Promise<boolean> {
-	return async () => (await cfg.pool.query("select from hold where class = 'stop' and released_at is null and (scope = 'portfolio' or scope = 'entity' and scope_ref = $1)", [cfg.entity])).rowCount !== 0;
+	const stop = toolsStop(cfg);
+	return async () => (await stop()) !== null;
 }
 
 // The tool's latest backup.finished, which a restarted executor hands to power() as `lastBackup`.

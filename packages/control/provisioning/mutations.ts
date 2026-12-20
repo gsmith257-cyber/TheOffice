@@ -19,6 +19,7 @@ const SERVER = "packages/control/tools/server.ts";
 const PLAN = "packages/core/provisioning/plan.ts";
 const SUBS = "packages/core/provisioning/subscription.ts";
 const LIFECYCLE = "packages/core/connector/lifecycle.ts";
+const AUTH = "packages/control/authority/authority.ts";
 
 const all: Mutation[] = [
 	// Unit: each broken plan is refused with the model's code.
@@ -171,15 +172,41 @@ const all: Mutation[] = [
 	{ name: "connector-rows: an approval cites no evidence", file: CONTROL, from: '{ connector: id, provider, from: "proposed", to: "approved", evidence }', to: '{ connector: id, provider, from: "proposed", to: "approved", evidence: null }' },
 	{ name: "connector-rows: a step names a connector its kind does not make", file: PLAN, from: "STEP_CONNECTORS[s.connector]!.step !== s.kind", to: "false" },
 	{ name: "connector-rows: a runner waits for a call it never makes", file: LIFECYCLE, from: "landed || Object.hasOwn(NO_EFFECTS_FEED, provider)", to: "landed" },
-	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap ? null : "live";', to: 'return "live";' },
+	{ name: "connector-rows: a provider that needs the owner's bootstrap goes live", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return "live";' },
 	{ name: "connector-rows: a call with no effect tests its connector", file: CONTROL, from: "x.payload ->> 'trigger' in ('effect_confirmed', 'effect_found')", to: "x.payload ->> 'trigger' is not null" },
 	{ name: "connector-rows: a preview never recorded tests its connector", file: CONTROL, from: "and v.payload ->> 'revision' = p.payload ->> 'preview'", to: "and v.payload ? 'revision'" },
+	// L61 C: a step that writes a connector approved whose manifest names vault secrets opens one owner exception for them.
+	{ name: "L61 C: a newly approved connector asks for no secrets", file: CONTROL, from: "const secrets = secretsOf(provider);", to: "const secrets: readonly string[] = [];" },
+	{ name: "L61 C: a provider whose manifest names no secrets asks anyway", file: CONTROL, from: "if (!secrets.length) return;", to: "" },
+	{ name: "L61 C: the ask does not name its connector", file: CONTROL, from: "`${provider} connector ${id}: put its secrets", to: "`${provider} connector: put its secrets" },
+	{ name: "L61 C: the event does not name the secrets", file: CONTROL, from: "{ owner_exception: ox, act, connector: id, secrets }", to: "{ owner_exception: ox, act, connector: id }" },
+	{ name: "L61 C: the ask is due in a month", file: CONTROL, from: "at + interval '7 days', $3 from event", to: "at + interval '30 days', $3 from event" },
+	{ name: "L61 C: the ask is written outside the step's transaction", file: CONTROL, from: "await c.query(\"insert into owner_exception (id, business, deadline, act) select", to: "await pool.query(\"insert into owner_exception (id, business, deadline, act) select" },
+	{ name: "L61 C: the ask names the registry's first provider's secrets", file: CONTROL, from: "return vaultSecrets.get(provider) ?? [];", to: "return [...vaultSecrets.values()][0] ?? [];" },
 	// B2: the sending step's sender is on the business's own domain, and control renders the disclosure.
 	{ name: "mail identity: a sender on another domain is recorded", file: CONTROL, from: 'if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");', to: "" },
 	{ name: "mail identity: a domain matches any name it ends with", file: CONTROL, from: "domain === d || domain.endsWith(`.${d}`)", to: "domain.endsWith(d)" },
 	{ name: "mail identity: another step takes a sender", file: CONTROL, from: 'if (r.sender !== undefined) return refuse("step_mismatch");', to: "" },
 	{ name: "mail identity: the sending step takes no sender", file: CONTROL, from: 'if (!r.sender) return refuse("sender_required");', to: 'if (!r.sender) return refuse("invalid_sender");' },
 	{ name: "mail identity: the disclosure names no business", file: CONTROL, from: "vars: { business_name: business }", to: 'vars: { business_name: "this business" }' },
+	// L52 (b): the minute's connectors pass advances running plans with a started change plan step first.
+	{ name: "L52: the connectors pass advances no plan", file: CONTROL, from: "for (const { id } of changing.rows) await advance({ plan: id, at: r.at });", to: "" },
+	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state <> 'running' and s.kind = 'change_plan' and s.state = 'started'" },
+	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'started'", to: "p.state = 'running' and s.kind = 'change_plan' and s.state = 'pending'" },
+	// G-12: a change plan step's request names the ceilings its spend draws on.
+	{ name: "G-12: a change step's request names no ceiling", file: CONTROL, from: "ceilings: r.ceilings ?? [], at: r.at });", to: "at: r.at });" },
+	{ name: "L52: a change step is done while its plan is still delegated", file: CONTROL, from: 'if (plan === "applied") await finish(c, p, s, "done", null);', to: 'if (plan === "applied" || plan === "delegated") await finish(c, p, s, "done", null);' },
+	// L50: a purchase the executor ends failed fails its step, as a rejected, expired or returned one does.
+	{ name: "L50: a purchase request that ends failed leaves its step started", file: CONTROL, from: '"returned", "failed"].includes(q)', to: '"returned"].includes(q)' },
+	// L74: the owner's clear of a connector's vault exception records its bootstrap, so a tested m365-mail connector goes
+	// live in the clear's transaction, and an approved one at its landed call.
+	{ name: "L74: the clear moves no tested connector live", file: AUTH, from: "if (k && STEP_CONNECTORS[String(k.provider)]?.bootstrap) {", to: "if (k && false) {" },
+	{ name: "L74: any exception's clear moves a tested connector live", file: AUTH, from: "and o.payload ->> 'owner_exception' = $2 and k.state = 'tested' for update of k", to: "and k.business = (select business from owner_exception where id = $2) and k.state = 'tested' for update of k" },
+	{ name: "L74: the clear moves an approved connector live", file: AUTH, from: "and k.state = 'tested' for update of k", to: "and k.state in ('approved', 'tested') for update of k" },
+	{ name: "L74: the clear's move names the exception, not its clear", file: AUTH, from: 'to: "live", evidence: cleared });', to: 'to: "live", evidence: r.exception });' },
+	{ name: "L74: the connectors pass ignores the clear", file: CONTROL, from: "const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;", to: "const cleared = undefined as string | undefined;" },
+	{ name: "L74: a bootstrap provider's live move names its landed call", file: CONTROL, from: 'const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;', to: "const why = evidence;" },
+	{ name: "L74: the lifecycle ignores the bootstrap record", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return rule.bootstrap ? null : "live";' },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

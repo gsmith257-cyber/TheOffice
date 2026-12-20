@@ -1,0 +1,41 @@
+{
+	"name": "compliance.contact_change",
+	"role": "compliance",
+	"skill": "compliance",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P1",
+	"budget": { "calls": 30, "tokens": 60000, "usage_bps": 10 },
+	"tools": ["read_message", "query", "request_action", "report"],
+	"input": {
+		"type": "object",
+		"properties": {
+			"customer": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$", "description": "the customer of the sale whose order the message names, as control resolved it", "x-data-class": "business_internal", "x-money": false },
+			"lead": { "type": "string", "maxLength": 500, "description": "the Graph id of the message the customer sent from the new address, which read_message reads", "x-data-class": "business_internal", "x-money": false }
+		},
+		"required": ["customer", "lead"],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "contact_change.requested",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"requests": {
+					"type": "array",
+					"maxItems": 1,
+					"description": "the customer.change_contact request naming the input's customer and lead, or none when the message asks for no contact change",
+					"items": { "type": "string", "pattern": "^req_[0-9A-HJKMNP-TV-Z]{26}$", "x-data-class": "business_internal", "x-money": false }
+				},
+				"summary": { "type": "string", "maxLength": 2000, "description": "what the message asks and what was requested, or why nothing was, naming no address", "x-data-class": "business_internal", "x-money": false }
+			},
+			"required": ["requests", "summary"],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": { "kind": "reviewer", "tier": "strong" },
+	"eval_set": "compliance/contact_change.eval.json",
+	"playbook": "compliance/contact_change.md"
+}

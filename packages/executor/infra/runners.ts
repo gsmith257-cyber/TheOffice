@@ -9,7 +9,7 @@ import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Power } from "./power.ts";
-import { armParams, type Send } from "./send.ts";
+import { armParams, OwnerStopped, type Send } from "./send.ts";
 
 // A venture's runner: its project on the internal GitLab, by GitLab's id, and its Container Apps job's resource id.
 export type Venture = { business: BusinessId; project: number; job: string };
@@ -102,7 +102,47 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 // The runners.dispatch cycle's port (packages/control/loop/store.ts dispatchRunners): a dispatch while GitLab answers.
 // A tool that is off or still starting has no CI job to start, and the poll never starts it. `running` says whether the
 // VM ran at this minute, which the watchdog's backups check counts.
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">) => async (): Promise<{ started: Started[]; running: boolean }> => {
+// While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39), and names each venture whose
+// read failed in `unread`, which the run's output keeps.
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>) => async (): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
-	return { started: running ? await ci.dispatch() : [], running };
+	if (!running) return { started: [], running };
+	const started = await ci.dispatch();
+	const unread = (await heads?.())?.unread ?? [];
+	return unread.length ? { started, running, unread } : { started, running };
 };
+
+// A pipeline status after which GitLab runs nothing more of it.
+export const FINISHED = ["success", "failed", "canceled", "skipped"] as const;
+// L39 (docs/spec/16-objectives-and-delivery.md#releases): on the dispatch minute, while the VM runs, the executor reads
+// CI for each venture's default-branch head that no ci_result of a finished pipeline names yet, so control opens
+// developer.release on the first green commit with no preview. A venture here is one whose gitlab.create_project the
+// executor ran with effect_confirmed (L45): the receipt its action.executed names, written in the same transaction,
+// since the executor's row policy on `event` hides action.executed from it. A claim whose create then failed has no such
+// receipt, so its venture, which has no project, is not read. A venture whose head or CI read fails is skipped and named
+// in `unread` with the error, which control keeps as the cycle run's output, and the minute goes on with the others.
+// The read takes no lease on the VM, so it never starts the VM or keeps it from its idle stop: no pipeline completes
+// while the VM is deallocated, and the next start's first dispatch reads whatever finished before the stop.
+export type HeadReads = { read: { business: BusinessId; commit: string }[]; unread: { business: BusinessId; reason: string }[] };
+export function headReads(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEntityId; head: (business: BusinessId) => Promise<string>; readCi: (business: BusinessId, commit: string) => Promise<unknown> }) {
+	const sql = `select distinct q.action ->> 'business' as business from receipt r join action_request q on q.id = r.action_request
+		join business b on b.id = q.action ->> 'business'
+		where b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.result ->> 'trigger' = 'effect_confirmed' order by 1`;
+	return async (): Promise<HeadReads> => {
+		const out: HeadReads = { read: [], unread: [] };
+		for (const { business } of (await cfg.pool.query(sql, [cfg.entity])).rows as { business: BusinessId }[]) {
+			try {
+				const commit = await cfg.head(business);
+				if ((await cfg.pool.query("select from ci_result where business = $1 and commit_sha = $2 and status = any($3)", [business, commit, FINISHED])).rowCount) continue;
+				await cfg.readCi(business, commit);
+				out.read.push({ business, commit });
+			} catch (e) {
+				// Under an owner stop the sender refuses each read before anything is sent, so the minute reads no more and
+				// still completes: the first dispatch after the stop lifts reads what finished meanwhile.
+				if (e instanceof OwnerStopped) break;
+				out.unread.push({ business, reason: e instanceof Error ? e.message : String(e) });
+			}
+		}
+		return out;
+	};
+}

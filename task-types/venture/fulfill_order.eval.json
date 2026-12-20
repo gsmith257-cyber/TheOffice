@@ -1,0 +1,17 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the order is delivered to its customer",
+			"input": { "business": "biz_01JF0000000000000000000000", "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" },
+			"output": { "request": "req_01JF0000000000000000000001", "summary": "One delivery message for order ord-0001: the digest's sign-in link, support by reply, and the 14-day refund window from the offer." },
+			"accepted": true
+		},
+		{
+			"name": "a summary that does not say what was delivered",
+			"input": { "business": "biz_01JF0000000000000000000000", "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" },
+			"output": { "request": "req_01JF0000000000000000000001", "summary": "Done." },
+			"accepted": false
+		}
+	]
+}

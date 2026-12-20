@@ -2,7 +2,7 @@
 // build plan's Unit item, G-50), delta paging and its links, notifications, and mailbox isolation.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ActionOf } from "../../core/authority/action.ts";
+import type { ActionOf, Addressed } from "../../core/authority/action.ts";
 import { liveProblems, parseManifest } from "../../core/connector/manifest.ts";
 import type { BusinessId, ConnectorId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -33,19 +33,26 @@ function world(over: { body?: string | null; footer?: Omit<Footer, "unsubscribe_
 	return { fake, adapter, send, io };
 }
 
-const reply = (over: Partial<ActionOf<"mail.send">> = {}): ActionOf<"mail.send"> => ({
-	kind: "mail.send",
-	entity: "ent_fixture" as LegalEntityId,
-	business: "biz_fixture" as BusinessId,
-	expires_at: AT,
-	to: { lead: "msg-1" },
-	body_sha256: sha256(BODY),
-	data: ["business_internal"],
-	recipients: ["pat@sender.example.net"],
-	in_pattern: true,
-	thread: { connector: "con_fixture" as ConnectorId, mailbox: A, message: "msg-1" },
-	...over,
-});
+// A reply as the executor hands it over (L47): the stored action, which binds the sender's hash, with the address the
+// executor read from the bound message. An `address` override also sets the hash, unless the override names one.
+const reply = (over: Partial<Addressed> = {}): Addressed => {
+	const address = over.address ?? "pat@sender.example.net";
+	return {
+		kind: "mail.send",
+		entity: "ent_fixture" as LegalEntityId,
+		business: "biz_fixture" as BusinessId,
+		expires_at: AT,
+		to: { lead: "msg-1" },
+		body_sha256: sha256(BODY),
+		data: ["business_internal"],
+		recipient_sha256: sha256(address),
+		in_pattern: true,
+		thread: { connector: "con_fixture" as ConnectorId, mailbox: A, message: "msg-1" },
+		contact: null,
+		address,
+		...over,
+	};
+};
 
 test("the manifest parses, and cannot go live until the owner verifies recovery", () => {
 	const m = parseManifest(MANIFEST);
@@ -57,15 +64,16 @@ test("the manifest parses, and cannot go live until the owner verifies recovery"
 });
 
 test("Unit: a reply to a recipient outside the data-flow table is rejected before the provider call", async () => {
-	const cases: [string, Partial<ActionOf<"mail.send">>][] = [
+	const cases: [string, Partial<Addressed>][] = [
 		["customer data to a lead", { data: ["business_internal", "customer_personal"] }],
 		["payment references to a customer", { to: { customer: "cus_1" }, data: ["payment_reference"] }],
-		["a second recipient", { recipients: ["pat@sender.example.net", "other@elsewhere.example.net"] }],
-		["no recipient", { recipients: [] }],
-		["a recipient that is not an address", { recipients: ["pat@sender.example.net, other@elsewhere.example.net"] }],
-		["a comma inside the local part", { recipients: ["a,b@sender.example.net"] }],
-		["a semicolon inside the local part", { recipients: ["a;b@sender.example.net"] }],
-		["a display name", { recipients: ["Pat <pat@sender.example.net>"] }],
+		// L47: the address comes only from the executor, and only the one whose hash the approval bound.
+		["no address from the executor", { address: undefined } as unknown as Partial<Addressed>],
+		["an address the approval did not bind", { recipient_sha256: sha256("other@elsewhere.example.net") }],
+		["a recipient that is not an address", { address: "pat@sender.example.net, other@elsewhere.example.net" }],
+		["a comma inside the local part", { address: "a,b@sender.example.net" }],
+		["a semicolon inside the local part", { address: "a;b@sender.example.net" }],
+		["a display name", { address: "Pat <pat@sender.example.net>" }],
 		["a new message with no thread", { thread: null }],
 	];
 	for (const [name, over] of cases) {

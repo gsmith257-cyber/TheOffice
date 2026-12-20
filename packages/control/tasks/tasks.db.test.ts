@@ -29,7 +29,7 @@ import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { closeMonth } from "./close.ts";
 import { BadRegistry, loadTaskTypes, REPO } from "./load.ts";
-import { taskControl } from "./tasks.ts";
+import { dueRuns, MAX_RUNS, taskControl } from "./tasks.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -386,6 +386,8 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 	assert.deepEqual([...loadTaskTypes().types.keys()], [
 		"ceo.capital_review",
 		"ceo.review_manager",
+		"compliance.contact_change",
+		"compliance.contact_confirmation",
 		"controller.monthly_close",
 		"controller.unexplained_effect",
 		"developer.fix_s1_ticket",
@@ -407,7 +409,9 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"research.pattern_card",
 		"research.simulation_report",
 		"research.weekly_review",
+		"reviewer.acceptance",
 		"reviewer.monthly_scoring",
+		"venture.fulfill_order",
 	]);
 	const dir = join(tmp, "bad-types");
 	cpSync(join(REPO, "task-types"), dir, { recursive: true });
@@ -680,10 +684,10 @@ test("an acceptance row names its task's own type, and a row that is not a perso
 test("G-36: an edited schema, playbook or evaluation set changes the evaluation key, so the edited task type finds no passing record", async () => {
 	const dir = join(tmp, "g36-types");
 	cpSync(join(tmp, "task-types"), dir, { recursive: true });
-	const task = await gmTask(w.a, "operating");
 	const strong = bindings().bindings.find((b) => b.tier === "strong")!;
+	// A new task each time: a task whose run waits for its verdict is due no run (L70).
 	const requestOf = async () => {
-		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
+		const req = await taskControl({ ...tcConfig(), registry: loadTaskTypes(dir) }).request(await gmTask(w.a, "operating"), { entity: w.entity, policy: `FAKE:${JSON.stringify([{ print: "x" }])}` });
 		assert.ok(!("ok" in req), JSON.stringify(req));
 		return req;
 	};
@@ -1727,4 +1731,336 @@ test("A8: a person's acceptance runs its task type's onAccept with no run, and a
 	assert.equal(refusal(await t.acceptByPerson({ task: no, by: counsel, accepted: false, reason: "the totals are wrong" })), "ok");
 	assert.equal(refusal(await t.acceptByPerson({ task: yes, by: counsel, accepted: true, reason: null })), "ok");
 	assert.deepEqual(seen, [{ task: yes, task_type: "support.signoff", input: { business: w.a }, run: null }]);
+});
+
+// L33: control's process has no reviewer port. A run a reviewer accepts waits on a reviewer.acceptance task, and the
+// review run's verdict, once its own check accepts it, records the run's acceptance in that transaction.
+// control's task configuration as its main builds it: no reviewer port, and the monthly close's onAccept.
+const portless = () => {
+	const { review: _, ...c } = tcConfig();
+	return taskControl({ ...c, onAccept: { "controller.monthly_close": closeMonth } });
+};
+test("L33: a reviewed monthly close waits on an independent reviewer's task, and the review's accepted verdict accepts it and closes its month in one transaction", async () => {
+	const [controller, reviewer] = [await role(null, "controller"), await role(null, "independent_reviewer")];
+	const production = portless();
+	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-07" }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const pkg = { period: "2026-07", package: "Trial balance agrees with the ledger.", open_items: [] };
+	const run = await ran(o.task, controller, "close.package", pkg);
+	const acceptance = async (r: string) => (await s.admin.query("select via, accepted, reviewer, draw_bps from task_acceptance where run = $1", [r])).rows;
+	const closed = async () => (await s.admin.query("select period from closed_period where entity = $1 and period = '2026-07'", [w.entity])).rowCount;
+
+	// The pass parks the run on one review task, owned by an independent reviewer that is not the claimant.
+	const pass = await production.judgeFinished(w.entity);
+	assert.ok(pass.awaiting.includes(run), JSON.stringify(pass));
+	const j = await production.judgeRun(run);
+	assert.ok(j.ok && j.verdict.via === "awaiting_review" && j.review, JSON.stringify(j));
+	const review = j.review!;
+	const t = (await s.admin.query("select t.owner_role, t.input, y.name from task t join task_type y on y.id = t.task_type where t.id = $1", [review])).rows[0];
+	assert.deepEqual([t.name, t.owner_role, t.input.run, t.input.task_type, t.input.tier, JSON.parse(t.input.output)], ["reviewer.acceptance", reviewer, run, "controller.monthly_close", "strong", pkg]);
+	assert.equal((await s.admin.query("select from task t join task_type y on y.id = t.task_type where y.name = 'reviewer.acceptance' and t.input ->> 'run' = $1", [run])).rowCount, 1, "a second judgment opens no second review");
+	assert.ok(!(await production.judgeFinished(w.entity)).awaiting.includes(run), "a parked run is not judged again by the pass");
+	assert.deepEqual([await acceptance(run), await closed()], [[], 0], "nothing is accepted, and no month closes, before the verdict");
+
+	// A verdict on another run fails the review's own check: the review is rejected and the close still waits.
+	const other = await ran(review, reviewer, "review.verdict", { run: `run_${"0".repeat(26)}`, accepted: true, reason: "Fine." });
+	assert.ok((await production.judgeFinished(w.entity)).judged.includes(other));
+	assert.deepEqual([(await acceptance(other))[0]?.via, (await acceptance(other))[0]?.accepted, await acceptance(run), await closed()], ["check", false, [], 0]);
+
+	// The reviewer's verdict on the run: its check accepts it, and the same transaction accepts the close via reviewer,
+	// by the reviewer's role id, and closes the input's month.
+	const verdict = await ran(review, reviewer, "review.verdict", { run, accepted: true, reason: "The package covers the input's month." });
+	const next = await production.judgeFinished(w.entity);
+	assert.ok(next.judged.includes(verdict), JSON.stringify(next));
+	assert.deepEqual(await acceptance(run), [{ via: "reviewer", accepted: true, reviewer, draw_bps: null }]);
+	assert.equal(await closed(), 1);
+	const judgedEvent = (await events("task.judged")).filter((e) => e.run === run);
+	assert.deepEqual(judgedEvent.map((e) => [e.via, e.accepted]), [["reviewer", true]]);
+});
+
+test("L33: the review is never the claimant's: no other independent reviewer is no_reviewer, a claimant's verdict is self_review and records nothing, and a rejecting verdict closes nothing", async () => {
+	const production = portless();
+	// The scoring is the only independent reviewer's own run: no review opens for it.
+	const scorer = String((await s.admin.query("select min(id) as id from role where name = 'independent_reviewer' and business is null")).rows[0].id ?? (await role(null, "independent_reviewer")));
+	assert.equal((await s.admin.query("select count(*)::int as n from role where name = 'independent_reviewer' and business is null", [])).rows[0].n, 1);
+	const sc = await production.open({ creator: null, type: "reviewer.monthly_scoring", entity: w.entity, business: null, owner: scorer, input: { month: "2026-08" }, deadline: deadline() });
+	assert.ok(sc.ok, JSON.stringify(sc));
+	const scored = await ran(sc.task, scorer, "scoring.monthly", { month: "2026-08", forecast_scores: [] });
+	assert.equal(refusal(await production.judgeRun(scored)), "no_reviewer");
+	assert.ok((await production.judgeFinished(w.entity)).refused.some((r) => r.run === scored && r.reason === "no_reviewer"));
+	// A review run whose role is the claimant's is refused self_review, and neither verdict is recorded.
+	const controller = await role(null, "controller");
+	const reviewer = scorer;
+	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-09" }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const run = await ran(o.task, controller, "close.package", { period: "2026-09", package: "Agrees.", open_items: [] });
+	const j = await production.judgeRun(run);
+	assert.ok(j.ok && j.review, JSON.stringify(j));
+	assert.notEqual((await s.admin.query("select owner_role from task where id = $1", [j.review])).rows[0].owner_role, controller);
+	const self = await ran(j.review!, controller, "review.verdict", { run, accepted: true, reason: "Mine is fine." });
+	assert.equal(refusal(await production.judgeRun(self)), "self_review");
+	assert.equal((await s.admin.query("select from task_acceptance where run = any($1)", [[run, self]])).rowCount, 0);
+	// A rejecting verdict by the reviewer rejects the close via reviewer, files its improvement item, and closes nothing.
+	const no = await ran(j.review!, reviewer, "review.verdict", { run, accepted: false, reason: "The package omits the bank reconciliation." });
+	assert.ok((await production.judgeRun(no)).ok);
+	assert.deepEqual((await s.admin.query("select via, accepted, reviewer, reason from task_acceptance where run = $1", [run])).rows, [{ via: "reviewer", accepted: false, reviewer, reason: "The package omits the bank reconciliation." }]);
+	assert.equal((await s.admin.query("select from closed_period where entity = $1 and period = '2026-09'", [w.entity])).rowCount, 0);
+	assert.ok((await s.admin.query("select from improvement_item i join improvement_signal g on g.item = i.id where i.source = 'rejected_result' and g.ref = $1", [run])).rowCount);
+});
+
+// L70 item 1: a task reaches done in the transaction that records its first accepted result, by any path, with
+// task.done. A rejection leaves it as it is, and a later rejected run leaves a done task done.
+const stateOf = async (task: string) => (await s.admin.query("select state from task where id = $1", [task])).rows[0].state as string;
+const doneOf = async (task: string) => [await stateOf(task), (await events("task.done")).filter((e) => e.task === task).length];
+// The transactions that wrote the task's task.judged and task.done events.
+const judgedWithDone = async (task: string) => (await s.admin.query("select count(distinct xmin::text)::int as n from event where correlation = $1 and type = 'task.done'", [task])).rows[0].n === 1 && (await s.admin.query("select from event d join event j on j.xmin::text = d.xmin::text and j.type = 'task.judged' where d.correlation = $1 and d.type = 'task.done'", [task])).rowCount === 1;
+test("L70: a check's, a reviewer's, a sample's, a reviewer.acceptance run's and a person's acceptance each move the task to done with task.done in their transaction; a rejection does not, and a later rejected run leaves it done", async () => {
+	// A check.
+	const gm = await gmTask(w.a, "operating");
+	assert.equal((await judged(await ran(gm, w.gm, "venture.daily_report", report()))).verdict.via, "check");
+	assert.deepEqual(await doneOf(gm), ["done", 1]);
+	assert.ok(await judgedWithDone(gm), "task.done commits with the acceptance's task.judged");
+	// A reviewer rejects, and the task stays open; the next run is accepted, and a later rejected run leaves it done.
+	const note = await noteTask(w.a);
+	verdictOf = () => ({ accepted: false });
+	try {
+		assert.deepEqual((await judged(await ran(note, w.worker, "note.result", { summary: "first" }))).verdict.via, "reviewer");
+		assert.deepEqual(await doneOf(note), ["open", 0]);
+		verdictOf = () => ({ accepted: true });
+		assert.equal((await judged(await ran(note, w.worker, "note.result", { summary: "second" }))).verdict.via, "reviewer");
+		assert.deepEqual(await doneOf(note), ["done", 1]);
+		verdictOf = () => ({ accepted: false });
+		assert.deepEqual((await judged(await ran(note, w.worker, "note.result", { summary: "third" }))).verdict.via, "reviewer");
+		assert.deepEqual(await doneOf(note), ["done", 1], "a later rejected run does not undo done");
+	} finally {
+		verdictOf = () => ({ accepted: true });
+	}
+	// The sample: an unsampled run at L2.
+	await judged(await noteRun(w.b));
+	await s.admin.query("update task_type_state set level = 'L2', incident = null where task_type = (select id from task_type where name = 'support.note') and business = $1", [w.b]);
+	const sampled = await noteTask(w.b);
+	const v = await taskControl({ ...tcConfig(), draw: () => 9999 }).judgeRun(await ran(sampled, w.workerB, "note.result", { summary: "ok" }));
+	assert.ok(v.ok && v.verdict.via === "sample", JSON.stringify(v));
+	assert.deepEqual(await doneOf(sampled), ["done", 1]);
+	// A reviewer.acceptance run's accepted verdict: the reviewed task and the review task are both done.
+	const production = portless();
+	const [controller] = [await role(null, "controller"), await role(null, "independent_reviewer")];
+	const close = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-04" }, deadline: deadline() });
+	assert.ok(close.ok, JSON.stringify(close));
+	const closeRun = await ran(close.task, controller, "close.package", { period: "2026-04", package: "Agrees.", open_items: [] });
+	const parked = await production.judgeRun(closeRun);
+	assert.ok(parked.ok && parked.review, JSON.stringify(parked));
+	assert.deepEqual(await doneOf(close.task), ["open", 0], "a parked run closes nothing");
+	const reviewer = String((await s.admin.query("select owner_role from task where id = $1", [parked.review])).rows[0].owner_role);
+	await ran(parked.review!, reviewer, "review.verdict", { run: closeRun, accepted: true, reason: "Agrees." });
+	await production.judgeFinished(w.entity);
+	assert.deepEqual([await doneOf(close.task), await doneOf(parked.review!)], [["done", 1], ["done", 1]]);
+	// A person: counsel's rejection leaves the sign-off open, and its acceptance closes it.
+	const counsel = await role(null, "counsel");
+	const signoff = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+	assert.ok(signoff.ok, JSON.stringify(signoff));
+	assert.equal(refusal(await tc.acceptByPerson({ task: signoff.task, by: counsel, accepted: false, reason: "Not yet." })), "ok");
+	assert.deepEqual(await doneOf(signoff.task), ["open", 0]);
+	assert.equal(refusal(await tc.acceptByPerson({ task: signoff.task, by: counsel, accepted: true, reason: null })), "ok");
+	assert.deepEqual(await doneOf(signoff.task), ["done", 1]);
+	assert.ok(await judgedWithDone(signoff.task));
+	// 0023's trigger still refuses done with no accepted acceptance row.
+	const rejected = await noteTask(w.a);
+	await judged(await ran(rejected, w.worker, "note.result", { summary: 42 }));
+	await assert.rejects(s.control.query("update task set state = 'done' where id = $1", [rejected]), /done needs an accepted result/);
+	assert.equal(await stateOf(rejected), "open");
+});
+
+// L70 item 2: a person decides the result of the run named, once, under the task's row lock.
+test("L70: acceptByPerson judges the result of the run it names: a second decision is already_judged, a replaced result stale_result, and of two concurrent decisions exactly one is recorded", async () => {
+	const pool = new pg.Pool({ connectionString: as("office_control"), max: 4, options: "-c lock_timeout=10000" });
+	const control = taskControl({ ...tcConfig(), pool });
+	try {
+		const counsel = await role(null, "counsel");
+		const kind = registry.types.get("support.signoff")!.output.kind;
+		const signoff = async () => {
+			const o = await control.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+			assert.ok(o.ok, JSON.stringify(o));
+			return o.task;
+		};
+		const decide = async (task: string, run: string | undefined, accepted: boolean) => refusal(await control.acceptByPerson({ task, ...(run ? { run } : {}), by: counsel, accepted, reason: accepted ? null : "Redo it." }));
+		// Run A's result is rejected once; run B replaces it, so a decision naming A, or a run of no result, is stale.
+		const t = await signoff();
+		const a = await ran(t, w.worker, kind, { summary: "first" });
+		assert.equal(await decide(t, a, false), "ok");
+		assert.equal(await decide(t, a, true), "already_judged");
+		const b = await ran(t, w.worker, kind, { summary: "second" });
+		assert.equal(await decide(t, a, true), "stale_result");
+		assert.equal(await decide(t, `run_${"0".repeat(26)}`, true), "stale_result");
+		// Two concurrent decisions on B's result: exactly one is recorded.
+		assert.deepEqual((await Promise.all([decide(t, b, true), decide(t, b, false)])).sort(), ["already_judged", "ok"]);
+		assert.equal((await s.admin.query("select count(*)::int as n from task_acceptance where task = $1 and recorded_at >= (select recorded_at from task_report where run = $2)", [t, b])).rows[0].n, 1);
+		// The decision waits for the task's row, so a decision another transaction commits first leaves it already_judged.
+		const v = await signoff();
+		const c = await ran(v, w.worker, kind, { summary: "raced" });
+		const holder = await s.admin.connect();
+		try {
+			await holder.query("begin");
+			await holder.query("select from task where id = $1 for update", [v]);
+			const late = decide(v, c, true);
+			assert.equal(await waits(late), "waiting", "the decision waits for the task's row");
+			await holder.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select id, task_type, owner_role, 'person', false, 'Raced.', $2, 0 from task where id = $1", [v, counsel]);
+			await holder.query("commit");
+			assert.equal(await late, "already_judged");
+		} finally {
+			holder.release();
+		}
+		// Without a run, the newest result is judged, once; a done task is already_judged, and a cancelled one not_open.
+		const u = await signoff();
+		await ran(u, w.worker, kind, { summary: "only" });
+		assert.deepEqual([await decide(u, undefined, true), await decide(u, undefined, false), await stateOf(u)], ["ok", "already_judged", "done"]);
+		const gone = await signoff();
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [gone]);
+		assert.equal(await decide(gone, undefined, true), "not_open");
+	} finally {
+		await pool.end();
+	}
+});
+
+// L70 item 3: the person is of the task's entity.
+test("L70: acceptByPerson refuses a person of another entity entity_mismatch, and records nothing", async () => {
+	const other = { entity: newId("legal_entity"), business: newId("business") };
+	await s.admin.query("insert into entity values ($1, 'Other LLC')", [other.entity]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Elsewhere', 'operating')", [other.business, other.entity]);
+	const [outside, outsideOwner] = [await role(other.business, "counsel"), await role(other.business, "owner")];
+	const o = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+	assert.ok(o.ok, JSON.stringify(o));
+	assert.equal(refusal(await tc.acceptByPerson({ task: o.task, by: outside, accepted: true, reason: null })), "entity_mismatch");
+	const tty = newId("task_type");
+	const mail = newId("task");
+	await s.admin.query("insert into task_type values ($1, 'fixture.outside_entity', 'manual')", [tty]);
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [mail, w.a, tty, w.gm]);
+	assert.equal(refusal(await tc.acceptByPerson({ task: mail, by: outsideOwner, accepted: false, reason: "Not mine." })), "entity_mismatch");
+	assert.equal((await s.admin.query("select from task_acceptance where task = any($1)", [[o.task, mail]])).rowCount, 0);
+});
+
+// L70 item 4: 14's redo rule, as control's request answers the runner, and the judging pass at the cap.
+test("L70: request is due again after a failed run or a rejected result, under loop.max_runs_per_task, never while a run waits or after an acceptance, and the judging pass fails a spent task once", async () => {
+	assert.equal(MAX_RUNS, operating.loop.max_runs_per_task);
+	const ask = async (task: string) => {
+		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
+		return "ok" in r ? r.reason : "due";
+	};
+	// A failed run, as the runner records it, is redone.
+	const failed = await noteTask(w.a);
+	assert.equal(await ask(failed), "due");
+	const going = newId("agent_run");
+	await runnerPool.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [going, failed, w.worker, w.entity]);
+	assert.equal(await ask(failed), "not_due", "a run is going");
+	// It reported its result before it failed, so only its outcome makes it due.
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'note.result', $3, $4)", [going, failed, JSON.stringify({ summary: 0 }), sha256(JSON.stringify({ summary: 0 }))]);
+	await runnerPool.query("update agent_run set finished_at = now() where id = $1", [going]);
+	await runnerPool.query("select append_event($1, 'agent_run.finished', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $6)", [newId("event"), w.entity, w.a, { run: going, outcome: "failed", reason: "timeout" }, w.worker, failed]);
+	assert.equal(await ask(failed), "due", "a failed run is redone");
+	// A result a check rejected, and one a person rejected, are redone; one that waits for its verdict is not.
+	const rejected = await noteTask(w.a);
+	const r1 = await ran(rejected, w.worker, "note.result", { summary: 1 });
+	assert.equal(await ask(rejected), "not_due", "a result waits for its verdict");
+	await judged(r1);
+	assert.equal(await ask(rejected), "due", "a rejected result is redone");
+	const counsel = await role(null, "counsel");
+	const signoff = await tc.open({ creator: null, type: "support.signoff", entity: w.entity, business: w.a, owner: w.worker, input: { business: w.a }, deadline: deadline(), priority: "P1" });
+	assert.ok(signoff.ok, JSON.stringify(signoff));
+	await ran(signoff.task, w.worker, registry.types.get("support.signoff")!.output.kind, { summary: "ok" });
+	assert.equal(await ask(signoff.task), "not_due", "a result waits for its person");
+	assert.equal(refusal(await tc.acceptByPerson({ task: signoff.task, by: counsel, accepted: false, reason: "Redo it." })), "ok");
+	assert.equal(await ask(signoff.task), "due", "a person's rejection is redone");
+	// An accepted run is never redone.
+	const accepted = await noteTask(w.a);
+	await judged(await ran(accepted, w.worker, "note.result", { summary: "ok" }));
+	assert.equal(await ask(accepted), "not_due");
+	// At the cap with no accepted run, the pass moves the task to failed, never cancelled, with task.failed in the same
+	// transaction, once (L72).
+	await judged(await ran(rejected, w.worker, "note.result", { summary: 2 }));
+	assert.equal(await ask(rejected), "due", "two runs of three");
+	await judged(await ran(rejected, w.worker, "note.result", { summary: 3 }));
+	assert.equal(await ask(rejected), "not_due", "three runs of three: no fourth");
+	const pass = await tc.judgeFinished(w.entity);
+	assert.ok(pass.failed.includes(rejected) && !pass.failed.includes(failed) && !pass.failed.includes(accepted), JSON.stringify(pass.failed));
+	assert.deepEqual([await stateOf(rejected), (await events("task.failed")).filter((e) => e.task === rejected)], ["failed", [{ task: rejected, task_type: "support.note", runs: 3 }]]);
+	const tx = await s.admin.query("select t.xmin::text = e.xmin::text as one from task t join event e on e.correlation = t.id and e.type = 'task.failed' where t.id = $1", [rejected]);
+	assert.deepEqual(tx.rows, [{ one: true }], "the failed state and task.failed commit in one transaction");
+	assert.equal(await ask(rejected), "not_due");
+	const again = await tc.judgeFinished(w.entity);
+	assert.ok(!again.failed.includes(rejected));
+	assert.equal((await events("task.failed")).filter((e) => e.task === rejected).length, 1, "a rerun of the pass changes nothing");
+});
+
+// L72: a run that finished `succeeded` with no result of its type's result kind is redone as a failed run is, under the cap.
+test("L72: a run that succeeded with no result of its type's kind is due again, a library search or a report of another kind is no result, and at loop.max_runs_per_task such runs fail the task", async () => {
+	const ask = async (task: string) => {
+		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
+		return "ok" in r ? r.reason : "due";
+	};
+	const succeeded = async (task: string, kind: string | null) => {
+		const run = await ran(task, w.worker, kind ?? "note.result", kind ? { summary: kind } : undefined);
+		await runnerPool.query("select append_event($1, 'agent_run.finished', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $6)", [newId("event"), w.entity, w.a, { run, outcome: "succeeded", reason: null }, w.worker, task]);
+		return run;
+	};
+	const empty = await noteTask(w.a);
+	await succeeded(empty, null);
+	assert.equal(await ask(empty), "due", "a run that succeeded with no report is redone");
+	await succeeded(empty, "library.search");
+	assert.equal(await ask(empty), "due", "a library search is no result");
+	// A run that succeeded with its result waits for its verdict.
+	const full = await noteTask(w.a);
+	await succeeded(full, "note.result");
+	assert.equal(await ask(full), "not_due", "a result waits for its verdict");
+	// The third run's report is of another kind: the cap holds, and the judging pass fails the task.
+	await succeeded(empty, "note.other");
+	assert.equal(await ask(empty), "not_due", "three runs of three: no fourth");
+	const pass = await tc.judgeFinished(w.entity);
+	assert.ok(pass.failed.includes(empty) && !pass.failed.includes(full), JSON.stringify(pass.failed));
+	assert.deepEqual([await stateOf(empty), (await events("task.failed")).filter((e) => e.task === empty)], ["failed", [{ task: empty, task_type: "support.note", runs: 3 }]]);
+});
+
+// L80: a review that ends `failed` rejects the run it reviews in the transaction that fails it, `review_failed` by the
+// review's owner, so 14's redo rule runs the reviewed task again, or fails it at loop.max_runs_per_task in the same pass.
+// The pass neither strands that run nor parks it again on the failed review.
+test("L80: a failed reviewer.acceptance task rejects the run it reviews with review_failed, so its task is due again, and at loop.max_runs_per_task fails with task.failed", async () => {
+	const production = portless();
+	const [controller] = [await role(null, "controller"), await role(null, "independent_reviewer")];
+	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-10" }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const due = async () => (await dueRuns(s.admin, o.task)) !== null;
+	const close = (n: number) => ran(o.task, controller, "close.package", { period: "2026-10", package: `Agrees, run ${n}.`, open_items: [] });
+	// The run parks on a review whose every verdict names another run, so the review's own check rejects each one until
+	// the review is spent and the pass fails it.
+	const reviewFails = async (run: string) => {
+		const j = await production.judgeRun(run);
+		assert.ok(j.ok && j.verdict.via === "awaiting_review" && j.review, JSON.stringify(j));
+		const owner = String((await s.admin.query("select owner_role from task where id = $1", [j.review])).rows[0].owner_role);
+		let failed: string[] = [];
+		for (let i = 0; i < MAX_RUNS; i++) {
+			await ran(j.review!, owner, "review.verdict", { run: `run_${"0".repeat(26)}`, accepted: true, reason: "Fine." });
+			failed = (await production.judgeFinished(w.entity)).failed;
+		}
+		return { review: j.review!, owner, failed };
+	};
+	const run1 = await close(1);
+	const first = await reviewFails(run1);
+	assert.ok(first.failed.includes(first.review) && !first.failed.includes(o.task), JSON.stringify(first.failed));
+	assert.equal(await stateOf(first.review), "failed");
+	assert.deepEqual((await s.admin.query("select via, accepted, reviewer, reason from task_acceptance where run = $1", [run1])).rows, [{ via: "reviewer", accepted: false, reviewer: first.owner, reason: "review_failed" }]);
+	const one = await s.admin.query("select x.xmin::text = e.xmin::text as one from task_acceptance x join event e on e.correlation = $2 and e.type = 'task.failed' where x.run = $1", [run1, first.review]);
+	assert.deepEqual(one.rows, [{ one: true }], "the rejection commits with the review's failure");
+	assert.deepEqual([await stateOf(o.task), await due()], ["open", true], "the close is due its second run");
+	// Judged again, the run returns its rejection: no second review opens, and the pass does not pick it up.
+	const again = await production.judgeRun(run1);
+	assert.ok(again.ok && again.verdict.via === "reviewer" && again.verdict.accepted === false && !again.review, JSON.stringify(again));
+	assert.equal((await s.admin.query("select from task t join task_type y on y.id = t.task_type where y.name = 'reviewer.acceptance' and t.input ->> 'run' = $1", [run1])).rowCount, 1);
+	// Two more runs whose reviews fail spend the close: the pass that fails the third review fails the close too, once.
+	await reviewFails(await close(2));
+	assert.equal(await due(), true, "two runs of three");
+	const third = await reviewFails(await close(3));
+	assert.ok(third.failed.includes(third.review) && third.failed.includes(o.task), JSON.stringify(third.failed));
+	assert.deepEqual([await stateOf(o.task), (await events("task.failed")).filter((e) => e.task === o.task)], ["failed", [{ task: o.task, task_type: "controller.monthly_close", runs: 3 }]]);
+	assert.equal(await due(), false);
+	assert.ok(!(await production.judgeFinished(w.entity)).failed.includes(o.task));
+	assert.equal((await events("task.failed")).filter((e) => e.task === o.task).length, 1, "a rerun of the pass changes nothing");
 });

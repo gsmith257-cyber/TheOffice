@@ -373,7 +373,7 @@ const all: Mutation[] = [
 	{ name: "f1: a pending partner is recorded verified", file: I, from: "recovery: m.value.recovery, verified_at: null };", to: 'recovery: m.value.recovery, verified_at: "2026-01-01T00:00:00.000Z" as Instant };' },
 	{ name: "f1: the launch ignores a pending partner", file: "control/ventures/ventures.ts", from: '[x.business])).rowCount ? "partner_unrecoverable" : null;', to: '[x.business])).rowCount ? null : null;' },
 	{ name: "f1: any connector state verifies a pending partner", file: "control/ventures/ventures.ts", from: "k.provider = i.provider and k.state = 'live')", to: "k.provider = i.provider)" },
-	{ name: "f1: the launched row drops the recovery guard", file: "core/ventures/lifecycle.ts", from: '["partners_recoverable", "first_paid_order", "launch_tested"]', to: '["first_paid_order", "launch_tested"]' },
+	{ name: "f1: the launched row drops the recovery guard", file: "core/ventures/lifecycle.ts", from: '["partners_recoverable", "first_paid_order", "launch_tested", "connectors_live"]', to: '["first_paid_order", "launch_tested", "connectors_live"]' },
 	{ name: "f2: a recovery date after the move passes", file: I, from: 'if (Date.parse(owner_recoverable_verified_at) > Date.parse(at)) throw refuse("recovery_after_move", provider);', to: "" },
 	// The third verifier's findings and surviving plants, each caught by a behaviour test.
 	{ name: "f4: a terms review's data class may be blank", file: TERMS, from: ' && x.trim() !== "")', to: ")" },

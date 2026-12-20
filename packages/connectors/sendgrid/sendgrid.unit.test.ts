@@ -27,7 +27,7 @@ const DEV = { environment: "development", account: { ...(MANIFEST.account as obj
 
 const adapter = (over: Partial<Config> = {}) => sendgrid({ body: (h) => [BODY, confirmationBody("new@customer.example.net", REF)].find((b) => sha256(b) === h) ?? null, footer: () => FOOTER, sender: () => SENDER, unsubscribe: { base: UNSUBSCRIBE, key: LINK_KEY }, confirm: CONFIRM, ...over });
 const action = (over: Record<string, unknown> = {}): Action =>
-	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipients: [TO], in_pattern: true, thread: null, ...over }) as unknown as Action;
+	({ kind: "mail.send", entity: newId("legal_entity") as LegalEntityId, business, to: { customer: "cus_1" }, body_sha256: sha256(BODY), data: ["customer_personal"], expires_at: "2026-12-31T00:00:00.000Z", recipient_sha256: sha256(TO), in_pattern: true, thread: null, contact: "1", address: TO, ...over }) as unknown as Action;
 // The request the executor builds for a send, then the adapter's check of it, as the executor runs it.
 async function built(a = action(), over: Partial<Config> = {}): Promise<Request> {
 	const s = adapter(over);
@@ -164,6 +164,10 @@ test("only a new message to a customer, with a subject line, goes through this c
 	await assert.rejects(built(action({ data: ["payment_reference"] })), /data-flow table/);
 	await assert.rejects(built(action(), { sender: () => null }), /no sender address/);
 	await assert.rejects(built(action({ body_sha256: sha256("another body") })), /no body with the approved hash/);
+	// L47: the address comes only from the executor, and only the one whose hash the approval bound.
+	await assert.rejects(built(action({ address: undefined })), /no recipient/);
+	await assert.rejects(built(action({ recipient_sha256: sha256("other@elsewhere.example.net") })), /not the address the approval bound/);
+	refusedFor(await built(), /goes to/, action({ address: "other@elsewhere.example.net", recipient_sha256: sha256("other@elsewhere.example.net") }));
 	const noSubject = "It arrives on Friday.";
 	await assert.rejects(built(action({ body_sha256: sha256(noSubject) }), { body: () => noSubject }), /subject line/);
 	assert.deepEqual(parts("Hi\r\n\r\nthere"), { subject: "Hi", text: "there" });
@@ -176,8 +180,26 @@ test("a confirmation body's marker becomes the link signed for its business, cus
 	const value = (r.body as Record<string, any>).content[0].value as string;
 	assert.ok(!value.includes(CONFIRM_MARKER));
 	assert.ok(value.includes(`\n${confirmLink(CONFIRM, LINK_KEY, { business, customer: "cus_1", sha256: sha256(body) })}\n`));
-	assert.ok(value.includes("new@customer.example.net"));
+	assert.ok(value.includes("n***@c***.net") && !value.includes("new@customer.example.net"), "the sent body names the new address only masked (L58)");
 	assert.equal(checked(r, action({ body_sha256: sha256(body) })), undefined);
+});
+
+// L58: the confirmation goes to the old address, so it hints at the new one for its owner to spot a change they did not
+// ask for, and never names it: the local part's first character, "***@", the domain's first character, "***" and the
+// domain's last dot-label. A domain with no dot is "***" whole.
+test("L58: a confirmation body names the new address only masked, whatever its shape", () => {
+	const shapes: [shape: string, address: string, masked: string][] = [
+		["a plain address", "jane@mail.example", "j***@m***.example"],
+		["a one-character local part", "j@example.com", "j***@e***.com"],
+		["a subdomain", "pat.new@mail.customer.example.net", "p***@m***.net"],
+		["a domain with no dot", "pat@localhost", "p***@***"],
+	];
+	for (const [shape, address, masked] of shapes) {
+		const body = confirmationBody(address, REF);
+		assert.ok(body.includes(` ${masked} `), `${shape}: ${masked}`);
+		assert.ok(!body.toLowerCase().includes(address), `${shape}: the address is not in the body`);
+		assert.ok(!body.includes(address.split("@")[1]!), `${shape}: nor is its domain`);
+	}
 });
 
 test("a confirmation link verifies only as itself, under its own key", () => {

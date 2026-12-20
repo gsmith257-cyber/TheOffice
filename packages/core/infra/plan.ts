@@ -30,7 +30,14 @@ export function parseResourceId(raw: unknown, path: string): Parsed<ResourceId> 
 export const CHANGES = ["create", "resize", "remove", "start", "stop"] as const;
 export type Change = (typeof CHANGES)[number];
 
-export type PlannedResource = { id: ResourceId; change: Change; size: string };
+// The `infra` library item whose JSON template makes a resource's change (docs/spec/19-company-library.md): the item,
+// its version, the SHA-256 of the template's canonical JSON, and a value for each of the template's parameters. The
+// plan's digest covers it. A resource that names none makes no provider call.
+export type TemplateRef = { item: string; version: string; sha256: string; variables: Readonly<Record<string, string>> };
+export type PlannedResource = { id: ResourceId; change: Change; size: string; template?: TemplateRef };
+
+// A template's SHA-256: of its canonical JSON, so control, the library and the executor hash the same bytes.
+export const templateSha = (template: unknown): string => createHash("sha256").update(canonical(template), "utf8").digest("hex");
 
 // How long the resources live: an end time, or the condition that removes them.
 export type Lifetime = { until: Instant } | { removal_condition: string };
@@ -75,7 +82,14 @@ const cents: Parser<unknown> = (raw, path) => {
 };
 const day: Parser<unknown> = (raw, path) =>
 	typeof raw === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw) && new Date(`${raw}T00:00:00Z`).toISOString().startsWith(raw) ? ok(raw) : fail(path, "a date, YYYY-MM-DD");
-const resource = object({ id: parseResourceId, change: oneOf(CHANGES), size: text });
+const sha256: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? ok(raw) : fail(path, "a SHA-256 in lowercase hex"));
+const variables: Parser<unknown> = (raw, path) => {
+	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object of text values");
+	const bad = Object.entries(raw).find(([k, v]) => !/^[A-Za-z][A-Za-z0-9_]{0,79}$/.test(k) || typeof v !== "string" || v.length > 1000);
+	return bad ? fail(`${path}.${bad[0]}`, "a parameter name with a text value of at most 1000 characters") : ok(raw);
+};
+const template = (raw: unknown, path: string) => (raw === undefined ? ok(undefined) : object({ item: (r, p) => parseId("library_item", r, p), version: text, sha256, variables })(raw, path));
+const resource = object({ id: parseResourceId, change: oneOf(CHANGES), size: text, template });
 const lifetime: Parser<unknown> = (raw, path) => {
 	const until = object({ until: parseInstant })(raw, path);
 	return until.ok ? until : object({ removal_condition: text })(raw, path);

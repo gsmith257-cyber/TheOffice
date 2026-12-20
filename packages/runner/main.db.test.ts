@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import type { LegalEntityId } from "../core/ids.ts";
 import { newId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
+import { isDue } from "../control/tasks/tasks.ts";
 import { toolServer } from "../control/tools/server.ts";
 import { type Scratch, scratch } from "../control/treasury/fixture.ts";
 import { after, before, test } from "../db/db-test.ts";
@@ -102,12 +103,16 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 	};
 };
 const cli = join(here, "fake-cli.ts");
+// control's request: not_due unless 14's redo rule makes the task due, then the scripted request.
+const asControl = (base: RunnerSetup): RunnerSetup => ({ ...base, request: async (t) => ((await isDue(s.control, t)) ? base.request(t) : { ok: false, reason: "not_due", message: `${t} is due no run` }) });
 const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256 from agent_run where task = $1", [task])).rows;
+// The run's result, as the session's report tool records it. Without one, a run that succeeded is due again (L72).
+const reported = (run: string, task: string) => s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'gm.review', '{}', $3)", [run, task, "0".repeat(64)]);
 const sessionsWith = (marker: string) => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker) && !l.includes("ps -eo"));
 
 test("the runner main claims an open task and runs its scripted FAKE: session end to end, once", async () => {
 	const task = await openTask();
-	const runner = await startRunner({ OFFICE_ENV: "development",DATABASE_URL: url, ENTITY: w.entity }, { clock: wall, cli, setup: setup([{ print: "reviewed" }]), log: () => {} });
+	const runner = await startRunner({ OFFICE_ENV: "development",DATABASE_URL: url, ENTITY: w.entity }, { clock: wall, cli, setup: asControl(setup([{ print: "reviewed" }])), log: () => {} });
 	try {
 		const ran = await runner.round();
 		const mine = ran.find((r) => r.task === task);
@@ -115,7 +120,54 @@ test("the runner main claims an open task and runs its scripted FAKE: session en
 		const rows = await runOf(task);
 		assert.equal(rows.length, 1);
 		assert.ok(rows[0].finished_at && /^[0-9a-f]{64}$/.test(rows[0].transcript_sha256), "the run finished with its transcript stored");
-		assert.deepEqual((await runner.round()).filter((r) => r.task === task), [], "a task a run took is not claimed again");
+		await reported(rows[0].id, task);
+		assert.deepEqual((await runner.round()).filter((r) => r.task === task), [], "a task whose run waits for its verdict is not claimed again");
+	} finally {
+		await runner.stop();
+	}
+});
+
+// L70: 14's redo rule, with control's answer from its own rule (isDue) and a check's verdicts written as control would.
+test("L70: the runner redoes a task whose newest run failed or was rejected, under loop.max_runs_per_task runs, passes over control's not_due quietly, and never asks for a task at the cap", async () => {
+	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
+	const lines: string[] = [];
+	const asked: string[] = [];
+	const verdict = (run: string, task: string, accepted: boolean) =>
+		s.admin.query("insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, level, usage_bps) values ($1, $2, $3, $4, 'check', $5, $6, 'L1', 0)", [run, task, w.type, w.gm, accepted, accepted ? null : "The check refused it."]);
+	const failing = await openTask();
+	// Every request control receives is counted, those it answers not_due included, so the runner's own cap shows.
+	const scripted = (steps: unknown[]) => {
+		const control = asControl(setup(steps, { request: async (t) => setup(t === failing ? [{ fail: true }] : steps).request(t) }));
+		return { ...control, request: async (t: string) => (asked.push(t), control.request(t)) };
+	};
+	const runner = await startRunner(env, { clock: wall, cli, setup: scripted([{ print: "reviewed" }]), log: (l) => lines.push(l) });
+	const askedFor = (task: string) => asked.filter((t) => t === task).length;
+	try {
+		for (let i = 1; i <= 3; i++) {
+			await runner.round();
+			assert.equal((await runOf(failing)).length, i, `run ${i} of a task whose runs fail`);
+			assert.equal(askedFor(failing), i, `control received one request for run ${i}`);
+		}
+		await runner.round();
+		await runner.round();
+		assert.equal(askedFor(failing), 3, "after the third run, control receives no request for a task at loop.max_runs_per_task runs");
+		assert.equal((await runOf(failing)).length, 3);
+		// A run that succeeded waits for its verdict, passed over with no log line; its rejection is redone, and an
+		// accepted run never is.
+		const judgedTask = await openTask();
+		await runner.round();
+		const [first] = await runOf(judgedTask);
+		await reported(first.id, judgedTask);
+		await runner.round();
+		assert.equal((await runOf(judgedTask)).length, 1, "a run waiting for its verdict is not redone");
+		assert.deepEqual(lines.filter((l) => l.includes(judgedTask) && l.includes("refused")), [], "control's not_due is passed over quietly");
+		await verdict(first.id, judgedTask, false);
+		await runner.round();
+		const runs = await runOf(judgedTask);
+		assert.equal(runs.length, 2, "a rejected result is redone");
+		await verdict(runs.find((r) => r.id !== first.id).id, judgedTask, true);
+		await runner.round();
+		assert.equal((await runOf(judgedTask)).length, 2, "a task with an accepted run is not redone");
 	} finally {
 		await runner.stop();
 	}
@@ -139,6 +191,33 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 		ticks[0]?.();
 		await runner.round();
 		assert.equal(asked, 4, "one poll interval later, one tick starts a round again");
+	} finally {
+		await runner.stop();
+		await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);
+	}
+});
+
+// Night r3h-n2 (L65): one round was a deadlock's victim, and every round after it failed with the same error and asked
+// control for nothing, so no run started for the rest of the night.
+test("R3i: a round that fails, as a deadlock's victim does, ends only itself, and the next tick's round runs", async () => {
+	const task = await openTask();
+	let t = Date.parse("2027-01-09T07:30:00.000Z");
+	const ticks: (() => void)[] = [];
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => (ticks.push(f), () => undefined) };
+	let asked = 0;
+	const request = async (x: string) => {
+		if (x === task && asked++ === 0) throw new Error("deadlock detected");
+		return { ok: false as const, reason: "unknown_task", message: "refused in the test" };
+	};
+	const lines: string[] = [];
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: setup([], { pollMs: 2_000, request: request as never }), log: (l) => lines.push(l) });
+	try {
+		await assert.rejects(runner.round(), /deadlock detected/);
+		t += 2_000;
+		ticks[0]?.();
+		await runner.round();
+		assert.equal(asked, 3, "the failed round, the tick's round and the explicit round each asked control for the task");
+		assert.deepEqual(lines.filter((l) => l.startsWith("runner round failed")), [], "no round after the failed one failed");
 	} finally {
 		await runner.stop();
 		await s.admin.query("update task set state = 'cancelled' where id = $1", [task]);

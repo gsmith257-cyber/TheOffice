@@ -1,6 +1,7 @@
 // Build plan PR-09, Live: Playwright drives the console in Chromium through sign-in, passkey enrollment with
 // Chromium's virtual authenticator, approve, the weekly batch's owner minutes, each stop scope and its resume, a
-// passkey-signed policy change, and recovery from a lost passkey with the owner key. It checks each step in the
+// passkey-signed policy change, recovery from a lost passkey with the owner key, and the owner accepting a result on
+// the Results page. It checks each step in the
 // database and writes the screenshots in live/screenshots/. It runs on a throwaway database with the fake Entra
 // tenant, so no real tenant or credential is involved.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/live/console.live.ts
@@ -8,6 +9,7 @@
 // `npx playwright install chromium` once, or a runner image that has them.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -285,6 +287,23 @@ try {
 	assert.equal(await count("select count(*)::int as n from owner_passkey e where entity = $1 and act = 'enrolled' and not exists (select from owner_passkey r where r.entity = e.entity and r.credential_id = e.credential_id and r.act = 'removed')", [w.entity]), 2);
 	assert.deepEqual(await w.a.startRefusals("production", today), [], "adding a passkey keeps the decision record in force");
 	await shot("20-passkey-added", "a second passkey, signed by the first; each enrolled passkey has its own Remove");
+
+	// A result the owner accepts: a mail.inbound run finished, and the owner accepts it on the Results page. Control
+	// records a person's acceptance with the owner's session on task.judged. results.db.test.ts covers the contact
+	// change that accepting can open.
+	const mail = await w.tasks.open({ type: "mail.inbound", entity: w.entity, business: w.businesses[0] as string, owner: w.role.gm, creator: null, input: {}, deadline: new Date(Date.now() + 86_400_000).toISOString() });
+	assert.ok(mail.ok);
+	const run = newId("agent_run");
+	await w.s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, mail.task, w.role.gm, w.entity]);
+	const handled = JSON.stringify({ lead: "AAMkADM3NjQ1-change-of-address", requests: [], summary: "The customer asks to move receipts to a new address." });
+	await w.s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'mail.handled', $3, $4)", [run, mail.task, handled, createHash("sha256").update(handled).digest("hex")]);
+	await page.goto(`${w.base}/results`);
+	await shot("24-result-waiting", "a mail.inbound result waits on the owner: its fields, the summary withheld by class, and what accepting runs");
+	await page.locator(`li[data-task="${mail.task}"] button[value="accepted"]`).click();
+	await banner(/^Accepted the mail\.inbound result/);
+	assert.equal(await count("select count(*)::int as n from task_acceptance where task = $1 and via = 'person' and accepted", [mail.task]), 1);
+	assert.equal(await count("select count(*)::int as n from event where type = 'task.judged' and correlation = $1 and payload->'session' ? 'oid'", [mail.task]), 1);
+	await shot("25-result-accepted", "accepted: control recorded the owner's acceptance, with the owner's session, and the result left the page");
 
 	const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage();
 	await phone.goto(`${w.base}/signin`);

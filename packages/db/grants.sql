@@ -103,8 +103,10 @@ grant select (id, business, provider, state) on table connector to office_audit;
 grant select on table connector to office_console;
 grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;
+grant select, insert (business, customer, address, recorded_at) on table contact_request to office_control;
 grant select on table customer_contact to office_console;
 grant select, insert (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256), update (state, confirmed_at) on table customer_contact to office_control;
+grant select (business, customer, seq, address) on table customer_contact to office_executor;
 grant select on table customer_contact to office_runner;
 grant select on table cycle_run to office_console;
 grant select, insert on table cycle_run to office_control;
@@ -508,6 +510,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),
 	('reservation.settled', 'office_control', true, false),
+	('result.viewed', 'office_control', false, false),
 	('simulation.finished', 'office_runner', false, false),
 	('simulation.reported', 'office_control', false, false),
 	('simulation.submitted', 'office_control', false, false),

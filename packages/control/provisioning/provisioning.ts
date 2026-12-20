@@ -6,15 +6,16 @@
 //
 // Lock order: every transaction calls lock_chain_heads() before it locks or writes a row, as authority and treasury do.
 // A call into another module that opens its own transaction (infra.submit, treasury's release) runs outside ours.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { above } from "../../core/accountability/followups.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
-import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
+import { NEW_MESSAGE_PROVIDER, parseManifest } from "../../core/connector/manifest.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
 import { planDigest } from "../../core/infra/plan.ts";
-import { type ActionRequestId, type BusinessId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type ReservationId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
 import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, parsePlan, type ProvisioningPlan, type ProvisioningStep, type StepState, teardownOrder, totals } from "../../core/provisioning/plan.ts";
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -33,6 +34,23 @@ const UNDECIDED = (sub: string) => `coalesce((select d.payload ->> 'by' is null 
 const WEEK_MS = 7 * 86_400_000;
 // A sender address as mail_identity stores it (migration 0049): lower case, on a domain with a real top level.
 const SENDER = /^[a-z0-9._%+-]+@([a-z0-9-]+\.)+([a-z]{2,}|xn--[a-z0-9-]+)$/;
+// The vault secrets each provider's manifest in the connector registry names (`auth.secrets`), read once. A provider
+// with no manifest, such as azure-containerapps, names none.
+const REGISTRY = new URL("../../connectors/", import.meta.url);
+let vaultSecrets: ReadonlyMap<string, readonly string[]> | undefined;
+function secretsOf(provider: string): readonly string[] {
+	vaultSecrets ??= new Map(
+		readdirSync(REGISTRY)
+			.map((d) => new URL(`${d}/manifest.json`, REGISTRY))
+			.filter((f) => existsSync(f))
+			.map((f) => {
+				const m = parseManifest(JSON.parse(readFileSync(f, "utf8")));
+				if (!m.ok) throw new Error(`${f.pathname}: ${m.errors.join("; ")}`);
+				return [m.value.provider, m.value.auth.secrets] as const;
+			}),
+	);
+	return vaultSecrets.get(provider) ?? [];
+}
 
 export type Config = {
 	pool: pg.Pool;
@@ -247,18 +265,32 @@ export function provisioning(cfg: Config) {
 		else await c.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'approved')", [id, business, provider]);
 		await append(c, "connector.transitioned", business, { connector: id, provider, from: "proposed", to: "approved", evidence });
 		await move(c, { id, business, provider, state: "approved" }, false, evidence);
+		// The executor loads the connector only once the vault holds every secret its manifest names, and only the owner
+		// puts them there, so one owner exception asks for them by name, due a week after the step (L61 C).
+		const secrets = secretsOf(provider);
+		if (!secrets.length) return;
+		const ox = newId("owner_exception") as OwnerExceptionId;
+		const act = `${provider} connector ${id}: put its secrets in the vault under the connector's scope: ${secrets.join(", ")}.`;
+		await c.query("insert into owner_exception (id, business, deadline, act) select $1, $2, at + interval '7 days', $3 from event where id = $4", [ox, business, act, evidence]);
+		await append(c, "owner.exception_opened", business, { owner_exception: ox, act, connector: id, secrets });
 	}
 
-	// Each move the lifecycle allows from `landed`, one event each, naming the same evidence.
-	async function move(c: pg.ClientBase, k: { id: string; business: BusinessId; provider: string; state: ConnectorState }, landed: boolean, evidence: string): Promise<ConnectorState> {
+	// Each move the lifecycle allows from `landed`, one event each, naming the same evidence. `cleared`: the owner's clear
+	// of the connector's vault exception, the evidence of a bootstrap provider's move to live (L74).
+	async function move(c: pg.ClientBase, k: { id: string; business: BusinessId; provider: string; state: ConnectorState }, landed: boolean, evidence: string, cleared?: string): Promise<ConnectorState> {
 		let from = k.state;
-		for (let to = nextMove(k.provider, from, landed); to; to = nextMove(k.provider, from, landed)) {
+		for (let to = nextMove(k.provider, from, landed, cleared !== undefined); to; to = nextMove(k.provider, from, landed, cleared !== undefined)) {
 			await c.query("update connector set state = $2 where id = $1", [k.id, to]);
-			await append(c, "connector.transitioned", k.business, { connector: k.id, provider: k.provider, from, to, evidence });
+			const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;
+			await append(c, "connector.transitioned", k.business, { connector: k.id, provider: k.provider, from, to, evidence: why });
 			from = to;
 		}
 		return from;
 	}
+
+	// The owner's clear of the vault exception a connector's step opened (L61 C), which records its bootstrap (L74).
+	const CLEARED = `select x.id from event o join event x on x.entity = o.entity and x.type = 'owner.exception_cleared' and x.payload ->> 'owner_exception' = o.payload ->> 'owner_exception'
+		where o.entity = $1 and o.type = 'owner.exception_opened' and o.payload ->> 'connector' = $2 and not (x.payload ? 'withdrawn') order by x.at, x.chain, x.seq limit 1`;
 
 	// The first call at a connector that landed: a capability call whose request executed with its effect, or a preview
 	// call whose revision the executor recorded as previewed.
@@ -267,17 +299,26 @@ export function provisioning(cfg: Config) {
 			or exists (select from event v where v.entity = $1 and v.type = 'release.previewed' and v.business = p.business and v.payload ->> 'revision' = p.payload ->> 'preview'))
 		order by p.at, p.chain, p.seq limit 1`;
 
-	// Moves each approved or tested connector a provisioning step made on from its first call that landed: approved to
-	// tested, then to live unless its provider needs the owner's bootstrap. Safe to run again: it moves only what a
-	// landed call allows, and the loop runs it each minute. Returns each connector it moved and where to.
-	async function connectors(_r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
+	// The loop's minute pass (18's connectors). First it advances each running plan with a started change plan step, so
+	// a step whose plan control's apply driver applied is done and writes its connector approved (L52). Then it moves
+	// each approved or tested connector a provisioning step made on from its first call that landed: approved to tested,
+	// then to live unless its provider needs the owner's bootstrap. Safe to run again: advance changes only what its
+	// records say changed, and a connector moves only as a landed call allows. Returns each connector it moved from a
+	// landed call and where to.
+	async function connectors(r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
+		const changing = await pool.query(
+			"select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id where p.entity = $1 and p.state = 'running' and s.kind = 'change_plan' and s.state = 'started' order by p.id",
+			[entity],
+		);
+		for (const { id } of changing.rows) await advance({ plan: id, at: r.at });
 		return tx(async (c) => {
 			const rows = (await c.query("select k.id, k.business, k.provider, k.state from connector k join business b on b.id = k.business where b.entity = $1 and k.provider = any($2) and k.state in ('approved', 'tested') order by k.id for update of k", [entity, Object.keys(STEP_CONNECTORS)])).rows;
 			const moved: { connector: string; provider: string; to: ConnectorState }[] = [];
 			for (const k of rows) {
 				const call = (await c.query(LANDED, [entity, k.id])).rows[0]?.id as string | undefined;
 				if (!call) continue;
-				const to = await move(c, k, true, call);
+				const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;
+				const to = await move(c, k, true, call, cleared);
 				if (to !== k.state) moved.push({ connector: k.id, provider: k.provider, to });
 			}
 			return moved;
@@ -311,7 +352,7 @@ export function provisioning(cfg: Config) {
 					const sub = s.subscription ?? (await subscriptionOf(c, s));
 					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
 					if (sub) await finish(c, p, s, "done", null);
-					else if (["rejected", "expired", "returned"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
+					else if (["rejected", "expired", "returned", "failed"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
 				} else if (s.kind === "owner_exception" && verified.has(s.step)) await finish(c, p, s, "done", null);
 			}
 			const next = nextSteps(p.body, states(p));
@@ -360,9 +401,10 @@ export function provisioning(cfg: Config) {
 	const sameCost = (def: ProvisioningStep, t: { unit_cents: number; tax_cents: number; usage_cap_cents: number; fees_cents: number; min_term_months: number; period: string }) =>
 		monthlyCents(t as never) === def.monthly_cents && t.fees_cents === def.setup_cents && (t.period === "once" ? def.monthly_cents === 0 : t.min_term_months === def.min_term_months);
 
-	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted. The plan must
-	// cost what the step committed. A retry after a crash finds the plan it submitted by its digest and links it.
-	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
+	// A change plan step goes to the review board through infra (PR-09b), with the plan its role drafted and the ceilings
+	// its spend draws on, such as the venture's tranche, which treasury requires (G-12). The plan must cost what the step
+	// committed. A retry after a crash finds the plan it submitted by its digest and links it.
+	async function startChange(r: { plan: ProvisioningPlanId; step: string; by: RoleId; body: ChangePlanBody; task: TaskId; category: Category; ceilings?: readonly CeilingId[]; at: Instant }): Promise<Outcome<{ change_plan: ChangePlanId; approvers: readonly string[] }>> {
 		const got = await readyStep(r.plan, r.step, "change_plan", r.by);
 		if (!got.ok) return got;
 		const { p, s, def } = got.value;
@@ -371,7 +413,7 @@ export function provisioning(cfg: Config) {
 		let id = (await pool.query("select id from change_plan c where entity = $1 and digest = $2 and not exists (select from provisioning_step s where s.change_plan = c.id)", [entity, digest])).rows[0]?.id as ChangePlanId | undefined;
 		let approvers: readonly string[] = [];
 		if (!id) {
-			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, at: r.at });
+			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, ceilings: r.ceilings ?? [], at: r.at });
 			if (!sub.ok) return refuse(sub.reason);
 			({ plan: id, approvers } = sub.value);
 		}

@@ -16,6 +16,8 @@ const count = async (c: pg.ClientBase, sql: string, params: unknown[]) => Number
 
 // The task type whose mail.send is a wind-down notice (G-43's notice receipt).
 export const NOTICE_TASK = "gm.wind_down_notice";
+// The task type whose mail.send confirms a pending contact change (L65), which no launch gate stops: no campaign.
+export const CONFIRMATION_TASK = "compliance.contact_confirmation";
 // A mail.send that may still leave: approved and not yet sent.
 const SENDABLE = "('approved', 'ready', 'executing')";
 
@@ -31,14 +33,15 @@ export function closeSources(_db: pg.Pool): VentureSources {
 		liveCheckouts: (c, business: BusinessId) =>
 			count(c, "select count(*) as n from event where type = 'provider.called' and business = $1 and payload -> 'checkout' = 'true'::jsonb and at > now() - make_interval(secs => $2)", [business, CHECKOUT_LIVE_SECONDS]),
 		// Acquisition that may still reach someone new. The company acquires only by mail today (no ads connector exists):
-		// a new message (a mail.send that answers no thread) approved and unsent, other than a wind-down notice, and each
-		// standing authorization still live that lets mail.send reach someone without asking.
+		// a new message (a mail.send that answers no thread) approved and unsent, other than a wind-down notice, a contact
+		// change's confirmation (L68) or a transactional message, which names the sale it is about (L41), and each standing
+		// authorization still live that lets mail.send reach someone without asking.
 		liveCampaigns: async (c, business: BusinessId) =>
 			(await count(
 				c,
 				`select count(*) as n from action_request q join task k on k.id = q.task join task_type tt on tt.id = k.task_type where k.business = $1 and q.action ->> 'kind' = 'mail.send'
-				and q.state in ${SENDABLE} and q.action -> 'thread' = 'null'::jsonb and (q.action ->> 'expires_at')::timestamptz > now() and tt.name <> $2`,
-				[business, NOTICE_TASK],
+				and q.state in ${SENDABLE} and q.action -> 'thread' = 'null'::jsonb and not (q.action ? 'sale') and (q.action ->> 'expires_at')::timestamptz > now() and tt.name <> $3 and tt.name <> $2`,
+				[business, NOTICE_TASK, CONFIRMATION_TASK],
 			)) + (await count(c, "select count(*) as n from standing_authorization where business = $1 and kind = 'mail.send' and expires_at > now()", [business])),
 		// The business's subscriptions that still renew, `active` or `renewal_due`, in PR-12g's register. A cancelled one
 		// runs to its term's end with its renewal cancelled, which is what commercially_closed asks.

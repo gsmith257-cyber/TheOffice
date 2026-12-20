@@ -9,17 +9,24 @@ import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
 import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
-import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LOGGED_SQL, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
-import { LAUNCH_PLAN_ACT, launchPlan } from "./agents/launch.ts";
+import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, DOMAIN_TEMPLATE, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { LAUNCH_PLAN_ACT, launchPlan, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_SENDER } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
-import { readFileSync } from "node:fs";
+import { type Schema, validate } from "../packages/core/tasks/schema.ts";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { read, type Seen } from "../packages/runner/stream.ts";
 import { type Account, offPeakFrom } from "../packages/runner/usage.ts";
 import { weekReport } from "./agents/scripts.ts";
-import { SCRIPT } from "./customers.ts";
+import { CONTACT_CHANGE, SCRIPT } from "./customers.ts";
 import { DAY, HOUR } from "./night.ts";
 import { addDays, cycleNamed, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { type Day, deadlineOf } from "../packages/control/brain/claim.ts";
+import { BOOTSTRAP_MINUTES, clearVault } from "./venture.ts";
+import type { Query } from "./night.ts";
+import type { RoleId } from "../packages/core/ids.ts";
+import type { Instant } from "../packages/core/treasury/keys.ts";
 
 // Day 9.5 cites the day 2.5 claim's expire, the brain.reverify that ran it, and day 9's brain.bundle, day 4 the Research
 // lead's Monday review, and day 17 the month's close. The cycles run on their own schedule, so these steps hold only
@@ -91,6 +98,173 @@ test("agents: the Research lead's session gets its script after the briefing, ra
 	assert.equal(scripted(other, monday), other, "a task type with no script runs as control asked");
 });
 
+// The GM's mail.inbound session run through the runner's fake CLI against a stand-in for control's tools: query answers
+// the task's business, read_message the message with SUBJECT and the customer's one sale, and request_action a request id.
+const MAIL_SERVER = `
+let k = 0;
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+	const m = JSON.parse(l);
+	const out = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+	if (m.method === "initialize") return out({});
+	if (m.method === "tools/list") return out({ tools: ["query", "read_message", "request_action", "submit", "decide", "report"].map((name) => ({ name })) });
+	const r = m.params.name === "request_action" ? { request: "req_" + "0".repeat(25) + ++k } : { query: { task: { id: "task_a", business: "biz_a" } }, read_message: { message: { lead: "AAMk-a", label: "untrusted", subject: process.env.SUBJECT, body: process.env.BODY }, customer: "cust_a", charges: [{ charge: "ch_a", amount_cents: 2900 }] }, submit: { plan: "prv_" + "0".repeat(26), revision: "pilot-web--0123456789ab" }, decide: { preview_check: "17", tickets: [] }, report: { report: 1 } }[m.params.name];
+	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
+});`;
+// The GM's launch tests: control's launch_tests view with the checkout test's sale and no other candidate, and the areas
+// control answers on file once the record is in.
+const LAUNCH_SERVER = `
+require("node:readline").createInterface({ input: process.stdin }).on("line", (l) => {
+	const m = JSON.parse(l);
+	const out = (result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }) + "\\n");
+	if (m.method === "initialize") return out({});
+	if (m.method === "tools/list") return out({ tools: ["query", "submit", "report"].map((name) => ({ name })) });
+	const r = { query: { tested: [], sale: "evt_a", candidates: { checkout: [], refund: [], fulfillment: [], support: [] } }, submit: { tested: [{ area: "checkout", evidence: "evt_a" }] }, report: { report: 1 } }[m.params.name];
+	out({ content: [{ type: "text", text: JSON.stringify({ ok: true, result: r }) }], isError: false });
+});`;
+// The same view once the refund and support areas have candidates (L64), newest first, and the three areas control
+// answers on file once the record is in, in its order.
+const LAUNCH_SERVER_AREAS = LAUNCH_SERVER.replace('refund: [], fulfillment: [], support: []', 'refund: ["evt_r2", "evt_r1"], fulfillment: [], support: ["evt_s"]').replace(
+	'tested: [{ area: "checkout", evidence: "evt_a" }]',
+	'tested: [{ area: "checkout", evidence: "evt_a" }, { area: "refund", evidence: "evt_r2" }, { area: "support", evidence: "evt_s" }]',
+);
+function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}, server = MAIL_SERVER, body = ""): { name: string; input: Record<string, unknown> }[] {
+	const dir = mkdtempSync(join(tmpdir(), "mail-inbound-"));
+	try {
+		const config = join(dir, "mcp.json");
+		writeFileSync(config, JSON.stringify({ mcpServers: { office: { command: process.execPath, args: ["-e", server], env: { SUBJECT: subject, BODY: body } } } }));
+		const r = scripted({ task: "task_a", task_type, prompt: `playbook\n\n## Task task_a\n\n${JSON.stringify(input)}` }, Date.parse("2027-01-01T08:30:00Z"), "ent_a");
+		const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CLAUDE_CONFIG_DIR" && k !== "NODE_TEST_CONTEXT"));
+		const out = spawnSync(process.execPath, [join(ROOT, "packages/runner/fake-cli.ts"), "-p", r.prompt, "--mcp-config", config], { encoding: "utf8", env, cwd: dir, timeout: 30_000 });
+		assert.equal(out.status, 0, out.stderr);
+		const events = out.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { type: string; message?: { content: { type: string; name: string; input: Record<string, unknown> }[] } });
+		return events.filter((e) => e.type === "assistant").flatMap((e) => e.message!.content.filter((b) => b.type === "tool_use").map((b) => ({ name: b.name.replace("mcp__office__", ""), input: b.input })));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+test("L34: the GM's mail.inbound session replies to the lead read_message names, refunds the listed charge only when the message asks, and reports each request id in the task type's output", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("mail.inbound")!.output;
+	const requestId = /^req_[0-9A-HJKMNP-TV-Z]{26}$/;
+	const expires_at = "2027-01-08T08:30:00.000Z";
+	const refund = mailSession("Refund, please");
+	assert.deepEqual(refund.map((c) => c.name), ["query", "read_message", "request_action", "request_action", "report"]);
+	assert.deepEqual((refund[2]!.input as { draft: unknown }).draft, { kind: "mail.send", entity: "ent_a", business: "biz_a", to: { lead: "AAMk-a" }, data: ["business_internal"], expires_at }, "the reply goes on the message's own thread");
+	assert.deepEqual(refund[3]!.input, { draft: { kind: "refund", entity: "ent_a", business: "biz_a", charge: "ch_a", amount_cents: 2900, expires_at } }, "the refund names the original charge read_message lists");
+	const report = refund[4]!.input as { kind: string; body: { lead: string; requests: string[]; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual([report.body.lead, report.body.requests], ["AAMk-a", ["req_00000000000000000000000001", "req_00000000000000000000000002"]]);
+	assert.ok(report.body.requests.every((r) => requestId.test(r)), "each request id matches the output schema");
+	const question = mailSession("Where is my download?");
+	assert.deepEqual(question.map((c) => c.name), ["query", "read_message", "request_action", "report"], "a question is answered with no refund");
+	assert.deepEqual((question[3]!.input as { body: { requests: string[] } }).body.requests, ["req_00000000000000000000000001"]);
+});
+
+test("L32: the GM's launch tests session records the checkout test's sale its launch_tests view names, and reports the areas control answers in the task type's output", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.launch_tests")!.output;
+	const calls = mailSession("", "gm.launch_tests", { business: "biz_a", evidence: "evt_a" }, LAUNCH_SERVER);
+	assert.deepEqual(calls.map((c) => c.name), ["query", "submit", "report"]);
+	assert.deepEqual(calls[0]!.input, { view: "launch_tests" });
+	assert.deepEqual(calls[1]!.input, { record: { kind: "launch.tests", checkout: "evt_a" } }, "the record names the sale the view pairs the other areas with");
+	const report = calls[2]!.input as { kind: string; body: { tested: string[]; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.tested, ["checkout"], "the report names the area control answered, by name, as the output's schema takes it");
+	const areas = (output.schema as unknown as { properties: { tested: { items: { enum: string[] } } } }).properties.tested.items.enum;
+	assert.ok(report.body.tested.every((a) => areas.includes(a)), "each reported area is one the schema allows");
+	assert.ok(report.body.summary.length > 0 && report.body.summary.length <= 2000);
+});
+
+test("L76: the GM's launch plan session and each release session act once, then report their type's output kind with a body its schema accepts, naming what control answered the act", () => {
+	const types = loadTaskTypes(undefined, join(ROOT, "roles")).types;
+	const [commit, revision, request] = ["0123456789abcdef0123456789abcdef01234567", "pilot-web--0123456789ab", `req_${"0".repeat(26)}`];
+	const sessions: [string, Record<string, unknown>, string, Record<string, unknown>][] = [
+		["gm.launch_plan", { business: "biz_a" }, "submit", { plan: `prv_${"0".repeat(26)}` }],
+		["qa.release_check", { business: "biz_a", commit, revision }, "decide", { revision, decision: "pass", preview_check: "17", tickets: [] }],
+		["developer.release", { business: "biz_a", commit }, "submit", { commit, step: "previewed", ref: revision }],
+		["developer.release", { business: "biz_a", commit, preview_check: "17" }, "request_action", { commit, step: "requested", ref: `req_${"0".repeat(25)}1` }],
+		["gm.release_approval", { request }, "decide", { request, outcome: "approved" }],
+	];
+	for (const [type, input, act, named] of sessions) {
+		const output = types.get(type)!.output;
+		const calls = mailSession("", type, input);
+		assert.deepEqual(calls.map((c) => c.name), [act, "report"], type);
+		const report = calls[1]!.input as { kind: string; body: Record<string, unknown> };
+		assert.equal(report.kind, output.kind, type);
+		assert.deepEqual(validate(output.schema as Schema, report.body), [], `${type}'s report body`);
+		assert.deepEqual(Object.fromEntries(Object.keys(named).map((k) => [k, report.body[k]])), named, `${type}'s report names what control answered`);
+	}
+});
+
+test("L63: the GM's mail.inbound session hands a contact change to Compliance with the order the customer names and requests nothing, and Compliance's session requests the change naming its input's customer and the lead", () => {
+	const inbound = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("mail.inbound")!.output;
+	// The order is the one control minted at the customer's checkout (L61 B), so the session reads it from the message.
+	const order = "ord_01MA7HYPNTRX470YRWRNKTEHY5";
+	const handed = mailSession(CONTACT_CHANGE.subject, "mail.inbound", {}, MAIL_SERVER, `Hello. Please move the receipts for my order ${order} to this address.`);
+	assert.deepEqual(handed.map((c) => c.name), ["query", "read_message", "report"], "a contact change gets no reply and no refund");
+	const report = handed[2]!.input as { kind: string; body: Record<string, unknown> };
+	assert.equal(report.kind, inbound.kind);
+	assert.deepEqual(report.body, { lead: "AAMk-a", requests: [], summary: report.body.summary, contact_change: { order } }, "the hand-off names the order the message names");
+	const change = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("compliance.contact_change")!.output;
+	const calls = mailSession(CONTACT_CHANGE.subject, "compliance.contact_change", { customer: "cust_a", lead: "AAMk-a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "read_message", "request_action", "report"]);
+	assert.deepEqual(calls[2]!.input, { draft: { kind: "customer.change_contact", entity: "ent_a", business: "biz_a", customer: "cust_a", lead: "AAMk-a", expires_at: "2027-01-08T08:30:00.000Z" } }, "the draft names the customer and the lead, never an address");
+	const requested = calls[3]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(requested.kind, change.kind);
+	assert.deepEqual(requested.body.requests, ["req_00000000000000000000000001"]);
+	// The night's other messages keep their branches: no subject of theirs carries the contact change's marker.
+	for (const s of SCRIPT) if (s.act.kind === "ask") assert.ok(!s.act.subject.includes(CONTACT_CHANGE.marker));
+});
+
+test("L65: Compliance's confirmation session requests a mail.send with no body to its input's customer, and reports the request", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("compliance.contact_confirmation")!.output;
+	const calls = mailSession("", "compliance.contact_confirmation", { customer: "cust_a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "report"]);
+	assert.deepEqual(calls[1]!.input, { draft: { kind: "mail.send", entity: "ent_a", business: "biz_a", to: { customer: "cust_a" }, data: ["customer_personal"], expires_at: "2027-01-08T08:30:00.000Z" } }, "no body, so control names the pending contact's confirmation");
+	const report = calls[2]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.requests, ["req_00000000000000000000000001"]);
+});
+
+test("L64: the GM's launch tests session names the newest candidate of each area its view lists, leaves out an area with none, and reports every area control answers on file", () => {
+	assert.notEqual(LAUNCH_SERVER_AREAS, LAUNCH_SERVER, "the server's view lists the refund and support candidates");
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.launch_tests")!.output;
+	const calls = mailSession("", "gm.launch_tests", { business: "biz_a", evidence: "evt_s" }, LAUNCH_SERVER_AREAS);
+	assert.deepEqual(calls.map((c) => c.name), ["query", "submit", "report"], "one report, the one for the number of areas on file");
+	assert.deepEqual(calls[1]!.input, { record: { kind: "launch.tests", checkout: "evt_a", refund: "evt_r2", support: "evt_s" } }, "fulfillment lists no candidate, so the record leaves it out");
+	const report = calls[2]!.input as { kind: string; body: { tested: string[]; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.tested, ["checkout", "refund", "support"]);
+	assert.ok(report.body.summary.startsWith("3 of 4 areas are on file") && report.body.summary.length <= 2000);
+});
+
+test("L35: the GM's wind-down notice session sends one notice per listed customer, transactional on the customer's order or else a campaign, and reports each request id in the input's order", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("gm.wind_down_notice")!.output;
+	const calls = mailSession("", "gm.wind_down_notice", { business: "biz_a", customers: ["cust_a", "cust_b"], orders: [{ customer: "cust_a", order: "ord-a" }] });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "request_action", "report"]);
+	const drafts = calls.slice(1, 3).map((c) => c.input as { draft: { to: unknown; purpose: unknown; business: unknown; data: unknown }; body: string });
+	assert.deepEqual(drafts.map((d) => [d.draft.business, d.draft.to, d.draft.purpose, d.draft.data]), [
+		["biz_a", { customer: "cust_a" }, { transactional: { order: "ord-a" } }, ["business_internal"]],
+		["biz_a", { customer: "cust_b" }, "campaign", ["business_internal"]],
+	]);
+	assert.ok(drafts.every((d) => /^[^\n]+\n\n/.test(d.body)), "a new message's body starts with its subject line, then a blank line");
+	const report = calls[3]!.input as { kind: string; body: { requests: string[] } };
+	assert.equal(report.kind, output.kind);
+	assert.deepEqual(report.body.requests, ["req_00000000000000000000000001", "req_00000000000000000000000002"]);
+});
+
+test("L66: the GM's fulfillment session requests one transactional mail.send to the customer its task names, by id and naming the order, holds no address, and reports the request", () => {
+	const output = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("venture.fulfill_order")!.output;
+	const calls = mailSession("", "venture.fulfill_order", { business: "biz_a", customer: "cust_a", order: "ord-a" });
+	assert.deepEqual(calls.map((c) => c.name), ["query", "request_action", "report"]);
+	const { draft, body } = calls[1]!.input as { draft: Record<string, unknown>; body: string };
+	assert.deepEqual([draft.kind, draft.business, draft.to, draft.purpose, draft.data], ["mail.send", "biz_a", { customer: "cust_a" }, { transactional: { order: "ord-a" } }, ["business_internal"]]);
+	assert.ok(!JSON.stringify(calls).includes("@"), "the session holds no address: the executor binds the customer's contact row (L47)");
+	assert.ok(/^[^\n]*ord-a[^\n]*\n\n/.test(body), "the body's subject line names the order");
+	const report = calls[2]!.input as { kind: string; body: { request: string; summary: string } };
+	assert.equal(report.kind, output.kind);
+	assert.equal(report.body.request, "req_00000000000000000000000001");
+});
+
 test("agents: the Controller's unexplained-effect session reports the cause, then releases the treasury hold its task names, as the playbook's last step says", () => {
 	const hold = "hold_01MA3Q30Q5MNYKNAA270PZ7K2G";
 	const prompt = `playbook\n\n## Task tsk_c\n\n${JSON.stringify({ ref: "stripe:ch_dash", connector: "processor", kind: "charge", hold })}`;
@@ -144,7 +318,7 @@ test("venture: the release's dispatch order reads the business's events from the
 });
 
 test("venture: the S1 that moves the venture to watch is filed after the night's last sale, and a daily evaluation runs before the turnaround judges the move (G-42)", () => {
-	const world = { q: async () => [], control: null, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const world = { q: async () => [], control: null, auth: { onDecision: () => undefined }, entity: "ent_a", roles: {}, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
 	const at = (name: string) => steps.find((s) => s.name.includes(name))?.at ?? assert.fail(`no step ${name}`);
 	const lastSale = Math.max(...SCRIPT.filter((s) => s.act.kind === "pay").map((s) => s.day)) * DAY;
@@ -167,9 +341,30 @@ test("venture: the GM's launch plan answers to the pitch's stack budget, carries
 	}
 });
 
+test("L64: the pilot's plan buys its sending domain by change plan on a pinned domain template, its SendGrid step waits for it, and its support mailbox's m365-mail connector comes from a configure step", () => {
+	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning };
+	const plan = launchPlan({ business: "biz_a", app: "pilot-web", pitch: { ...PILOT_PITCH, packets: {} } });
+	const step = (id: string) => plan.steps.find((s) => s.id === id) ?? assert.fail(`no ${id} step`);
+	const domain = step("domain");
+	assert.deepEqual([domain.kind, domain.creates?.kind, domain.monthly_cents, domain.min_term_months, domain.on_no_decision, domain.connector], ["change_plan", "domain", 109, 12, "renew", undefined]);
+	assert.deepEqual([step("mailbox").kind, step("mailbox").connector], ["configure", "m365-mail"]);
+	assert.deepEqual(step("sendgrid").needs, ["domain"], "the sender is named on the domain the domain step bought");
+	assert.equal(totals(plan, limits).committed_cents, 300 * 3 + 109 * 12);
+	// Spec 03 and STEP_CONNECTORS: an owner exception makes no connector, so the mailbox's connector cannot ride on one.
+	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
+	const exception = { ...example.steps.find((s) => s.id === "mailbox")!, connector: "m365-mail" };
+	assert.deepEqual(check({ ...plan, steps: plan.steps.map((s) => (s.id === "mailbox" ? exception : s)) }, limits).map((p) => [p.step, p.code]), [["mailbox", "connector_not_allowed"]]);
+	// The domain's infra template: one App Service domain, tagged for its business, privacy and auto-renew on, every value
+	// a string parameter the plan fills.
+	const r = DOMAIN_TEMPLATE.resources[0]!;
+	assert.deepEqual([r.type, r.tags["office-business"], r.properties.privacy, r.properties.autoRenew], ["Microsoft.DomainRegistration/domains", "[parameters('business')]", true, true]);
+	assert.ok(Object.values(DOMAIN_TEMPLATE.parameters).every((p) => p.type === "string"));
+	assert.ok(PILOT_SENDER.email.endsWith(`@${PILOT_DOMAIN}`) && PILOT_MAILBOX.endsWith(`@${PILOT_DOMAIN}`));
+});
+
 test("venture: a step that cannot act without an earlier one fails quoting that step's failure, so its row names the same owner question", async () => {
 	const q = async (sql: string) => (sql.startsWith("select state from business") ? [{ state: "turnaround" }] : []);
-	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+	const world = { q, admin: { query: async () => ({ rows: [] }) }, control: null, auth: { onDecision: () => undefined }, entity: "ent_a", roles: { ceo: "role_ceo" }, operating: "biz_a", now: () => "2027-01-01T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
 	const steps = ventureSteps(world);
 	const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
 	const question = "the GM of biz_a holds no task in its venture to request the wind-down from";
@@ -181,6 +376,34 @@ test("venture: the commercial close passes only on its move, and record_missing 
 	assert.deepEqual(closeOutcome({ ok: true, from: "winding_down", to: "commercially_closed" }), ["moved winding_down -> commercially_closed"]);
 	assert.throws(() => closeOutcome({ ok: false, reason: "record_missing" }), (e: Error) => e.message === OWNER_RECORDS);
 	assert.throws(() => closeOutcome({ ok: false, reason: "live_checkout" }), /refused live_checkout, before the records/);
+});
+
+test("venture: the launch's launch_untested names each area with no launch test on file and those on file, and any other refusal is a defect on its path (L32)", () => {
+	assert.throws(() => launchRefused("launch_untested", ["checkout"]), (e: Error) => e.message === `the launch was refused launch_untested: refund, fulfillment, support untested, checkout on file; ${LAUNCH_TESTS}`);
+	assert.throws(() => launchRefused("launch_untested", []), (e: Error) => e.message.startsWith("the launch was refused launch_untested: checkout, refund, fulfillment, support untested, none on file;"));
+	assert.throws(() => launchRefused("record_missing", []), (e: Error) => e.message === "the launch was refused record_missing");
+});
+
+test("L74: the operator's clear of a connector's vault exception clears the one its step opened, with the bootstrap's owner minutes, and fails while it stays open", async () => {
+	const at = "2026-12-27T17:30:00.000Z" as Instant;
+	const open = new Set<string>();
+	const q: Query = async (sql, args) => {
+		if (sql.includes("'owner.exception_opened'")) return args[1] === "con_mail" ? [{ id: "oex_mail" }] : [];
+		if (sql.includes("from owner_exception")) return [{ n: open.has(String(args[0])) ? 1 : 0 }];
+		throw new Error(`unexpected query: ${sql}`);
+	};
+	const calls: unknown[] = [];
+	const clears = { clearException: async (r: { exception: string }) => (calls.push(r), open.delete(r.exception), { ok: true as const, value: null }) };
+	const x = { q, auth: clears as never, entity: "ent_a", owner: "role_owner" as RoleId, connector: "con_mail", minutes: BOOTSTRAP_MINUTES, at };
+	open.add("oex_mail");
+	assert.equal(await clearVault(x), "oex_mail");
+	assert.deepEqual(calls, [{ exception: "oex_mail", owner: "role_owner", minutes: BOOTSTRAP_MINUTES, at }]);
+	assert.equal(open.size, 0);
+	// The step fails on a refused clear, on a clear that leaves the exception open, and with no exception to clear.
+	open.add("oex_mail");
+	await assert.rejects(clearVault({ ...x, auth: { clearException: async () => ({ ok: false as const, reason: "not_owner" }) } as never }), /refused: not_owner/);
+	await assert.rejects(clearVault({ ...x, auth: { clearException: async () => ({ ok: true as const, value: null }) } as never }), /still open after the operator cleared it/);
+	await assert.rejects(clearVault({ ...x, connector: "con_other" }), /no owner exception asks for the vault secrets of con_other/);
 });
 
 test("venture: the office replay fails when its map and table disagree", () => {

@@ -21,6 +21,12 @@ const SUITES = {
 	main: ["packages/control/loop/main.db.test.ts"],
 	mail: ["packages/control/loop/mail.unit.test.ts"],
 	console: ["packages/console/audit/audit.db.test.ts"],
+	// L42: control's minute dispatch and the executor's /execute, which control's tick wires to each other.
+	dispatch: ["packages/connectors/processor/dispatch.db.test.ts"],
+	// L41: the launch source control's authority asks for a campaign, on the offer registry.
+	compliance: ["packages/control/compliance/compliance.db.test.ts"],
+	// L46: the request lifecycle past ready, which control's tick drives through authority's advance.
+	lifecycle: ["packages/control/authority/lifecycle.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -28,9 +34,12 @@ type Suite = keyof typeof SUITES;
 type Mutation = { name: string; file: string; from: string; to: string; suites: Suite[]; only: string };
 const MAIN = "packages/control/loop/main.ts";
 const STORE = "packages/control/loop/store.ts";
+const CHECKOUT = "packages/control/compliance/checkout.ts";
 const WATCH = "packages/control/loop/watchdog.ts";
 const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
+const AUTH = "packages/control/authority/authority.ts";
+const MAIL = "packages/control/loop/mail.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
@@ -56,6 +65,7 @@ const all: Mutation[] = [
 	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
 	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "{ clock, keys, ports, ...brainDep, ", "{ clock, keys, ports, ", "BRAIN_DIR", "main"),
 	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
+	m("L43: control's settled() ignores an in-flight mint", MAIN, "answer = await track(mintFor(body.task));", "answer = await mintFor(body.task);", "waits on an in-flight", "main"),
 	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
 	// Stage B1: the cycles whose output lands from elsewhere.
 	m("PR-17: a business cycle plans no run here", MAIN, 'plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz,', "plan(c, tz,", "daily review task", "main"),
@@ -64,7 +74,7 @@ const all: Mutation[] = [
 	m("PR-17: a cadence override reaches the tick but not the watchdog", MAIN, "registry: cycles,", "registry: CYCLES,", "cadence override", "main"),
 	m("PR-17: control's brain worker client sends no token", MAIN, "e.BRAIN_WORKER_APP_ID ? managedIdentityToken(e.BRAIN_WORKER_APP_ID, e) : undefined", "undefined", "BRAIN_WORKER_APP_ID", "main"),
 	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
-	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "for (const f of await inbound.folders())", "for (const f of [] as Folder[])", "first subscription", "mail"),
+	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "\tfor (const f of folders)\n", "\tfor (const f of [] as Folder[])\n", "first subscription", "mail"),
 	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
 	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
@@ -96,7 +106,7 @@ const all: Mutation[] = [
 	m("A11: control's tool server serves no preview", MAIN, "delivery: { checkPreview: rel.checkPreview, preview }", "delivery: { checkPreview: rel.checkPreview }", "A11", "main"),
 	m("A11: an executor that fails a preview fails the call unrecorded", MAIN, '.catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }))', "", "A11", "main"),
 	m("A1: control's port serves no /signup", MAIN, 'path !== "/signup" && ', "", "A1:", "main"),
-	m("A1: control forwards a signup without its form's body", MAIN, "{ method: body.method, url: body.url, body: body.body }", '{ method: body.method, url: body.url, body: "" }', "A1:", "main"),
+	m("A1: control forwards a signup without its form's body", MAIN, "signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }", 'signupEndpoint(pool, { method: body.method, url: body.url, body: "" }', "A1:", "main"),
 	m("G-43: the wind-down notice lists an unconfirmed contact too", MAIN, "and state = 'confirmed' order by 1", "order by 1", "G-43", "main"),
 	m("G-43: the wind-down notice opens outside the move's transaction", MAIN, "deadline: iso(Date.parse(x.at) + 86_400_000) }, c);", "deadline: iso(Date.parse(x.at) + 86_400_000) });", "G-43", "main"),
 	// Item 4: 17's platform.deployed at control's start.
@@ -107,6 +117,66 @@ const all: Mutation[] = [
 	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
 	m("PR-17: control's port reads an agent tool's call with the 16 KiB limit", MAIN, "const raw = await read(TOOL_BODY_LIMIT);", "const raw = await read(BODY_LIMIT);", "serves the agent tools", "main"),
+	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
+	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
+	m("L33: an accepted monthly close closes no month", MAIN, 'return { "controller.monthly_close": closeMonth, ', "return { ", "^L33: ", "main"),
+	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
+	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
+	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
+	// L41: a campaign asks the launch gate about the business's latest registered offer, which control's authority wires.
+	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV) });", " });", "^L41: ", "main"),
+	m("L41: the offer registry keeps only each document's template", "packages/control/compliance/offers.ts", "const terms = { renewal: o.renewal, documents: o.documents };", "const terms = { renewal: o.renewal, documents: Object.fromEntries(Object.entries(o.documents).map(([k, d]) => [k, d.template])) };", "^L41: ", "compliance"),
+	m("L41: the launch source answers for the business's first registered offer", "packages/control/compliance/gate.ts", "order by registered_at desc, id desc limit 1", "order by registered_at, id limit 1", "^L41: ", "compliance"),
+	// L41: the wind-down notice task names each customer's latest order, so the notice to that customer is transactional.
+	m("L41: the wind-down notice task names no order", MAIN, "input: { business: x.business, customers, orders },", "input: { business: x.business, customers, orders: [] },", "G-43", "main"),
+	m("L41: the wind-down notice task names each customer's first order", MAIN, "order by customer, occurred_at desc, id desc) latest", "order by customer, occurred_at, id) latest", "G-43", "main"),
+	m("L41: the wind-down notice task names a sale with no order", MAIN, "and order_ref is not null and customer = any($3)", "and customer = any($3)", "G-43", "main"),
+	m("L41: a business with no registered offer may send a campaign", "packages/control/compliance/gate.ts", ': ["no_offer"];', ": [];", "^L41: ", "compliance"),
+	// L61 B: a customer's checkout runs the gate's openCheckout on the business's latest offer at control's /checkout.
+	m("L61 B: the checkout opens in development whatever the receiver's environment", CHECKOUT, "environment: x.environment, now:", 'environment: "development", now:', "^L61 B: ", "compliance"),
+	m("L61 B: a return page answers any method", CHECKOUT, 'return req.method === "GET" ? text(200, RETURNED[returned]) : text(405, "method not allowed");', "return text(200, RETURNED[returned]);", "^L61 B: ", "compliance"),
+	m("L61 B: an unknown business's return page answers", CHECKOUT, 'if (!known) return text(404, "no such business");', 'if (!known && !m[2]) return text(404, "no such business");', "^L61 B: ", "compliance"),
+	m("L61 B: the checkout path takes anything after the business", CHECKOUT, "(?:\\/(paid|cancelled))?$/;", "(?:\\/(paid|cancelled))?/;", "^L61 B: ", "compliance"),
+	m("L61 B: the form's address names its customer only in lower case", CHECKOUT, "and address = lower($2) order by seq desc", "and address = $2 order by seq desc", "^L61 B: ", "compliance"),
+	m("L61 B: every checkout is the same order", CHECKOUT, "order: `ord_${ulid(Date.parse(x.now()))}`", 'order: "ord_0000000000000000000000000A"', "^L61 B: ", "compliance"),
+	m("L61 B: the return pages are not on the public host", CHECKOUT, "const back = `${url.origin}/checkout/${business}`;", "const back = `/checkout/${business}`;", "^L61 B: ", "compliance"),
+	m("L61 B: control's /checkout answers without its endpoint", MAIN, "answer = await checkout({ method: body.method, url: body.url, body: body.body });", 'answer = { status: 404, contentType: "text/plain; charset=utf-8", body: "nothing is for sale here" };', "^L61 B: ", "main"),
+	m("L61 B: control's port has no /checkout", MAIN, ' && path !== "/checkout" && ', " && ", "^L61 B: ", "main"),
+	// L63: the owner's acceptance of a mail.inbound task that hands a contact change to Compliance opens Compliance's task
+	// for the customer whose sale of the business names the order, once.
+	m("L63: an accepted mail.inbound opens no contact change task", MAIN, ', "mail.inbound": contactChangeTask(open, now) }', " }", "^L63: ", "main"),
+	m("L63: any order names the business's first sale", MAIN, "and type = 'charge.succeeded' and order_ref = $3 and customer is not null", "and type = 'charge.succeeded' and $3::text is not null and customer is not null", "^L63: ", "main"),
+	m("L63: an order names another business's sale", MAIN, "where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref = $3", "where entity = $1 and $2::text is not null and type = 'charge.succeeded' and order_ref = $3", "^L63: ", "main"),
+	m("L63: a second acceptance opens a second task", MAIN, "if (opened.rowCount) return;", "", "^L63: ", "main"),
+	m("L63: the contact change task goes to the owner", MAIN, `select min(id) as id from role where business is null and name = 'compliance'`, `select min(id) as id from role where business is null and name = 'owner'`, "^L63: ", "main"),
+	m("L63: the contact change task is due at once", MAIN, "input: { customer, lead: m.graph_id }, deadline: iso(now() + 86_400_000) }", "input: { customer, lead: m.graph_id }, deadline: iso(now()) }", "^L63: ", "main"),
+	// L65: control's authority applies the GM's approval of a contact change.
+	m("L65: control registers no contact-change apply", MAIN, "contactChange({ pool, authority: a, linkKey: keys.unsubscribe, open: tasks.open });", "", "^L65: ", "main"),
+	// L65: the approval opens Compliance's confirmation task in its own transaction, and its run's mail reaches dispatch.
+	m("L65: the approval opens no confirmation task", "packages/control/tools/contact.ts", "const opened = await cfg.open(", "const opened = { ok: true } || await cfg.open(", "^L65: ", "main"),
+	m("L65: the confirmation task is due at once", "packages/control/tools/contact.ts", "deadline: new Date(Date.parse(d.at) + DAY_MS).toISOString() }, c);", "deadline: new Date(Date.parse(d.at)).toISOString() }, c);", "^L65: ", "main"),
+	m("L65: the confirmation task goes to the CEO", "packages/control/tools/contact.ts", `name = 'compliance'")).rows[0]?.id;`, `name = 'ceo'")).rows[0]?.id;`, "^L65: ", "main"),
+	// L46: control's tick moves each request past ready from the executor's claim and outcome events.
+	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
+	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),
+	m("L46: finish reads no action.executed", AUTH, "where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1", "where type = 'action.ambiguous' and payload ->> 'action_request' = $1", "^L46: ", "lifecycle"),
+	m("L46: a failed purchase keeps its reservation", AUTH, 'const reservation = state === "failed" ?', "const reservation = false ?", "^L46: ", "lifecycle"),
+	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
+	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
+	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
+	// L56: the stuck-action check, on the snapshot's query and the pure check.
+	m("L56: a claimed action whose outcome control has not applied raises no alert", STORE, "and (q.state in ('ready', 'executing', 'ambiguous') or not exists", "and (not exists", "^L56: ", "loop"),
+	m("L56: a stuck action alerts before the landing bound has passed", WATCH, ".filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)", ".filter((x) => s.now > x.expires)", "^L56: ", "unit", "loop"),
+	m("L56: a stuck action's alert is keyed by the pass's time", WATCH, "key: `actions/${x.kind}/${x.request}`,", "key: `actions/${x.kind}/${x.request}/${iso(s.now)}`,", "^L56: ", "unit", "loop"),
+	// L74: a due subscription of a connector the executor no longer serves is skipped and recorded, and a served failure
+	// still fails the run, after the other folders.
+	m("L74: a subscription of an unserved connector is renewed anyway", MAIL, "if (!served.has(s.connector)) {", "if (false) {", "^L74: ", "mail"),
+	m("L74: a skipped subscription is not recorded", MAIL, "if (!skipped.has(s.connector)) skipped.set(s.connector, { connector: s.connector, business: s.business ?? null });", "", "^L74: ", "mail"),
+	m("L74: a skip records no business", MAIL, "business: s.business ?? null });", "business: null });", "^L74: ", "mail"),
+	m("L74: a served failure stops the other folders", MAIL, "work().catch((e: unknown) => void failed.push(e));", "work();", "^L74: ", "mail"),
+	m("L74: a served failure completes the run", MAIL, "if (failed.length === 1) throw failed[0];", "if (failed.length === 1) return { renewed, created };", "^L74: ", "mail"),
+	m("L64: a failed isolation test holds only live mail connectors", MAIN, "and c.provider = 'm365-mail' and ${SERVES} order by c.id`", "and c.provider = 'm365-mail' and c.state = 'live' order by c.id`", "L64: a failed weekly isolation", "main"),
+	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 ];
 
 function copy(): string {

@@ -4,10 +4,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import pg from "pg";
 import { type ActionRequestId, type BusinessId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { VenturePolicy } from "../../core/ventures/triggers.ts";
 import { after, before, test } from "../../db/db-test.ts";
+import { dbLedger } from "../../runner/ledger.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { ventures, type VentureSources } from "./ventures.ts";
 
@@ -38,9 +40,9 @@ after(async () => {
 });
 
 let charge = 0;
-async function connector(business: BusinessId, state = "live"): Promise<string> {
+async function connector(business: BusinessId, state = "live", provider = "stripe"): Promise<string> {
 	const id = newId("connector");
-	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', $3)", [id, business, state]);
+	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, $4)", [id, business, provider, state]);
 	return id;
 }
 // A paid order at a time, and a refund of it when asked.
@@ -146,6 +148,70 @@ test("G-42: the database moves a venture to watch only on a watch evaluation of 
 	// control cannot stamp an evaluation's transaction itself.
 	await assert.rejects(s.control.query("insert into venture_evaluation (business, evaluated_at, verdict, reason, windows, tx) values ($1, $2, 'none', null, '[]', txid_current())", [biz, ago(3)]), { code: "42501" });
 	assert.equal(await state(biz), "operating");
+});
+
+const emit = async (b: BusinessId, type: string, payload: object) => {
+	const id = newId("event");
+	await s.control.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [id, type, w.entity, b, payload]);
+	return id;
+};
+// A connector a launch plan's step made: approved, with its step's done event as the evidence.
+const planned = async (b: BusinessId, provider: string, st: string) => {
+	const id = await connector(b, st, provider);
+	const done = await emit(b, "provisioning.step_done", { plan: "launch", step: provider });
+	await emit(b, "connector.transitioned", { connector: id, provider, from: "proposed", to: "approved", evidence: done });
+	return id;
+};
+// An incubating venture with a sale, ready to launch but for its planned connectors.
+const launchable = async () => {
+	const biz = await venture("incubating");
+	const [dir, by] = [await director(biz), await gm(biz)];
+	await sale(await connector(biz), biz, ago(70.5));
+	return { biz, launch: () => v.move({ entity: w.entity, business: biz, event: "launched", by, verifiedBy: dir, at: ago(70) }) };
+};
+
+test("L74: launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
+	const biz = await venture("incubating");
+	const dir = await director(biz);
+	const by = await gm(biz);
+	const con = await connector(biz);
+	await sale(con, biz, ago(70.5));
+	// Two connectors the launch plan's steps made, each approved with its step's done event as the evidence. A tested
+	// connector no plan made, and another venture's planned connector, do not hold the launch.
+	const made = [await planned(biz, "m365-mail", "tested"), await planned(biz, "sendgrid", "approved")];
+	await connector(biz, "tested", "slack");
+	await planned(await venture("incubating"), "m365-mail", "tested");
+	const launch = () => v.move({ entity: w.entity, business: biz, event: "launched", by, verifiedBy: dir, at: ago(70) });
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [...made].sort() });
+	assert.equal(await state(biz), "incubating");
+	await s.admin.query("update connector set state = 'live' where id = $1", [made[0]]);
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [made[1]] });
+	await s.admin.query("update connector set state = 'live' where id = $1", [made[1]]);
+	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
+});
+
+// L80 (V7's F2): a revoked planned connector stops holding the launch once the business has a live connector of its
+// provider, the replacement L75 asks for.
+test("L80: a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
+	const { biz, launch } = await launchable();
+	const old = await planned(biz, "sendgrid", "revoked");
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old] });
+	const replacement = await planned(biz, "sendgrid", "approved");
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old, replacement].sort() }, "a replacement that is not live replaces nothing");
+	await s.admin.query("update connector set state = 'live' where id = $1", [replacement]);
+	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
+	assert.equal(await state(biz), "operating");
+});
+
+// L75 still holds: with no live connector of its provider in the business, a revoked planned connector refuses the launch.
+test("L80: a revoked planned connector with no live connector of its provider in its business still refuses the launch", async () => {
+	const { biz, launch } = await launchable();
+	const old = await planned(biz, "sendgrid", "revoked");
+	// A live connector of another provider, and another business's live connector of the same provider, replace nothing.
+	await connector(biz, "live", "m365-mail");
+	await connector(await venture("operating"), "live", "sendgrid");
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old] });
+	assert.equal(await state(biz), "incubating");
 });
 
 test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and no transition", async () => {
@@ -375,6 +441,45 @@ test("03: the GM moves a venture to operating and to commercially_closed, and it
 	}
 	const t = (await s.admin.query("select event, decided_by, verified_by from venture_transition where business = $1 and event <> 'thesis_falsified' order by id", [biz])).rows;
 	assert.deepEqual(t, ["launched", "commercially_closed"].map((event) => ({ event, decided_by: manager, verified_by: dir })));
+});
+
+// Night r3h-n2's deadlock (L65): the day 14 close held its venture's row `for update` and waited for the chain heads,
+// while the runner's run start for that venture held the heads and waited on the row in its event's foreign-key check.
+test("R3i: a venture's move and a run start that names the venture both commit, with no deadlock", async () => {
+	const biz = await venture("incubating");
+	const [dir, manager] = [await director(biz), await gm(biz)];
+	await sale(await connector(biz, "revoked"), biz, ago(2));
+	const task = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, (select id from task_type limit 1), $3, now() + interval '1 day')", [task, biz, manager]);
+	const u = new URL(s.url);
+	u.username = "office_runner";
+	const runner = new pg.Pool({ connectionString: u.toString(), max: 2, options: "-c lock_timeout=10s" });
+	const ledger = await dbLedger(runner, [{ id: "claude-r3i", tool: "claude-code", order: 9900, home: "/nonexistent" }]);
+	const waiting = async (query: string) => (await s.admin.query("select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like $1", [query])).rowCount! > 0;
+	const until = async (done: () => Promise<boolean>, what: string) => {
+		for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await done()) return;
+		assert.fail(`timed out waiting for ${what}`);
+	};
+	// The director's role row, locked here, stops the move after it locked its venture and before it appends its event.
+	const gate = await s.admin.connect();
+	try {
+		await gate.query("begin");
+		await gate.query("select from role where id = $1 for update", [dir]);
+		const move = v.move({ entity: w.entity, business: biz, event: "launched", by: manager, verifiedBy: dir, at: ago(1) });
+		await until(() => waiting("insert into venture_transition%"), "the move to wait on the director's row");
+		let settled = false;
+		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
+		start.then(() => (settled = true), () => (settled = true));
+		await until(async () => settled || (await waiting("select append_event%")), "the run start to finish or wait");
+		await gate.query("commit");
+		const [moved, started] = await Promise.allSettled([move, start]);
+		assert.deepEqual(moved.status === "fulfilled" ? moved.value : String(moved.reason), { ok: true, from: "incubating", to: "operating" });
+		assert.equal(started.status === "fulfilled" ? started.value : String(started.reason), true);
+	} finally {
+		await gate.query("rollback").catch(() => {});
+		gate.release();
+		await runner.end();
+	}
 });
 
 test("03: control inserts a business only in incubating, the lifecycle's first state, and only through the funded row", async () => {

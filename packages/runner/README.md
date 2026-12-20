@@ -8,6 +8,7 @@
 | `ledger.ts` | the ledger on Postgres as `office_runner`: `plan_account`, `plan_usage`, the `agent_run` row and the `agent_run.started` and `agent_run.finished` events, and the evaluation check |
 | `registry.ts` | the model registry: each tier bound to a model per tool, with prices, context and data terms. The API-key route is in the shape and refused when on (G-32). pstack's model settings come from it. |
 | `skills.ts` | loads a role skill and stages a session's working directory: `COMMON.md`, the one skill, and the plain third-party skills it uses; a plugin loads with `--plugin-dir` (G-67) |
+| `third-party.ts` | the image's pinned third-party copies (L29): `--install <root>` fetches each pin of `roles/third-party.json` at its commit with git into `<root>/<name>/<commit>/` and refuses a checkout that is not that commit or lacks the pin's path; `--check <root>` names each pin with no copy. The image build runs `--install` into the folder `RUNNER_SETUP`'s `thirdPartyRoot` names |
 | `launch.ts` | the command line of a session, and the start check every command line passes |
 | `stream.ts` | the usage and limit signals and the outcome in a session's stream |
 | `transcript.ts` | the transcript-store interface and the local write-once store, until PR-09c adds Azure's (G-72) |

@@ -10,8 +10,15 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
+// A step can use what an earlier tool call answered, as an agent reads one result before it writes its next call. In a
+// tool step's input, { "$answer": n, "path": [...] } stands for the value at that path in the n-th tool step's answer
+// (0-based, counting the script's tool steps), which is the call's MCP text parsed as JSON. With `match`, it stands for
+// the first match of that regular expression in the value as text, as an agent reads an id out of a message. A tool
+// step with `when` runs only when that value, as text, includes `includes` and does not include `excludes`; a step that
+// does not run makes no call, and its answer is null.
+type Ref = { $answer: number; path?: (string | number)[]; match?: string };
 type Step =
-	| { tool: string; input: Record<string, unknown> }
+	| { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } }
 	| { builtin: string; input: Record<string, unknown> }
 	| { subagent: string }
 	| { rate_limit: Record<string, unknown> }
@@ -106,14 +113,37 @@ if (!codex && prompt.startsWith("/")) {
 let failed = false;
 // The bytes of each tool result, for FAKE_USAGE_MODEL below.
 const results: number[] = [];
+// Each tool step's answer, for the references above.
+const answers: unknown[] = [];
+const at = (ref: Ref): unknown => {
+	const v = (ref.path ?? []).reduce<unknown>((v, k) => (v as Record<string | number, unknown> | null | undefined)?.[k], answers[ref.$answer]);
+	return ref.match === undefined ? v : (String(v ?? "").match(new RegExp(ref.match))?.[0] ?? null);
+};
+const parsed = (text: string): unknown => {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return text;
+	}
+};
+const filled = (v: unknown): unknown =>
+	Array.isArray(v) ? v.map(filled) : v !== null && typeof v === "object" ? ("$answer" in v ? at(v as Ref) : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, filled(x)]))) : v;
 let n = 0;
 for (const s of steps) {
 	const id = `toolu_${++n}`;
 	if ("tool" in s) {
+		const seen = s.when ? String(at(s.when)) : "";
+		if (s.when && ((s.when.includes !== undefined && !seen.includes(s.when.includes)) || (s.when.excludes !== undefined && seen.includes(s.when.excludes)))) {
+			answers.push(null);
+			continue;
+		}
 		const name = codex ? s.tool : `mcp__office__${s.tool}`;
-		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input: s.input }] } });
-		const r = await office.ask("tools/call", { name: s.tool, arguments: s.input });
+		const input = filled(s.input);
+		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name, input }] } });
+		const r = await office.ask("tools/call", { name: s.tool, arguments: input });
 		results.push(Buffer.byteLength(JSON.stringify(r.result ?? r.error), "utf8"));
+		const text = (r.result as { content?: { text?: string }[] } | undefined)?.content?.[0]?.text;
+		answers.push(text === undefined ? null : parsed(text));
 		emit({ type: "user", parent_tool_use_id: null, message: { content: [{ type: "tool_result", tool_use_id: id, content: r.result ?? r.error, is_error: !!r.error || (r.result as { isError?: boolean })?.isError === true }] } });
 	} else if ("builtin" in s) {
 		emit({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: s.builtin, input: s.input }] } });

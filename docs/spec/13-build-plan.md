@@ -175,6 +175,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Files: `packages/core/authority/`, `packages/control/authority/`.
 - [ ] Change: typed action requests with registry-resolved destinations, canonical digests, decisions, routing, holds, the owner stop flag and Ed25519 capabilities.
 - [ ] Result: a request moves through `pending_approval`, `approved`, `ready` and `executing` in a test, with an event at each step.
+- [x] Result (L46): `control`'s minute tick moves each request past `ready` from the executor's claim and outcome events, through authority's `advance`, and releases a failed one-off purchase's reservation once. `packages/control/authority/lifecycle.db.test.ts` proves it, and the loop suite's eight L46 plants are caught.
 - [ ] Unit: changing any field of an approved request changes its digest, and the old approval does not cover it. A GM's own request routes to the next approver. A role cannot change a delegation or policy. The triggering role cannot release a hold. A request bounced twice for the same field escalates, and one of a kind with fixed approvers, which never escalates, is rejected back to its requester. A request at the hop cap becomes an owner exception.
 - [ ] Live: none until PR-08.
 - [ ] Perf: none.
@@ -208,6 +209,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a policy version with shares that do not sum to 10,000 is refused. Each preview number matches `derive` for the same state.
 - [ ] Live: drive the console with Playwright through approve, stop and policy change, with screenshots in the PR.
 - [ ] Perf: the approvals inbox loads in under 1 second with 500 open requests.
+- Note (L65, L70, L73): the console's Results page lists the results that wait on the owner's acceptance and records Accept or Reject through `acceptByPerson`, naming the run, with the owner's session on `task.judged`. Its Show reads a waiting result's customer personal and payment reference fields through `control`'s `showResult`, which records `result.viewed` with the owner's session. `office_console` still holds SELECT on `task_report.body`, unbuilt for batch 8.
+- Note (L70): unbuilt, for batch 8: there is no production console main. `ConsoleConfig` is built only in `packages/console/harness.ts`, so PR-18's runbook cannot start the owner's console; batch 8 serves the console from `control`'s process on its own public listener, reading through an `office_console` pool.
 
 ## PR-09b: Infrastructure change plans
 
@@ -260,6 +263,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a reply to a recipient outside the data-flow table is rejected before the provider call.
 - [ ] Live: in the real tenant, business A's app reads A's mailbox, and is denied B's mailbox, the owner mailbox and the recovery mailbox. Record the commands and outputs. Run it at least 2 hours after the last scope change, because app permission changes take up to 2 hours to apply.
 - [ ] Perf: none.
+- Note (L47): a mail.send stores no address. It binds its row and recipient_sha256, and the executor reads the row at send time (`recipient_missing`, `recipient_mismatch`). Batch 7's r3d-night1 passed the canary drill.
 
 ## PR-11a: SendGrid new-message sender
 
@@ -270,6 +274,10 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a send that sets any suppression bypass flag is refused before the provider call. A message to a `pending` contact other than its confirmation link is refused. A body without the footer or the unsubscribe link is refused.
 - [ ] Live: in SendGrid's sandbox mode, send one message and one confirmation link, and record the request and the answer.
 - [ ] Perf: none.
+- Note (L47): a mail.send stores no address. It binds its row and recipient_sha256, and the executor reads the row at send time (`recipient_missing`, `recipient_mismatch`). Batch 7's r3d-night1 passed the canary drill.
+- Note (L53): a customer.change_contact stores no address. control writes the requested address to an insert-only contact_request row (migration 0056). The action binds that row and the confirmed contact's row, each by its seq and its address's SHA-256. The approval reads and checks the row before it records the pending contact (`not_filed`, `digest_mismatch`). R3e's r3e-n1 at b3cd106: 61/1/2 of 64, 6/6 drills, canary green.
+- Note (L58): control writes the contact_request row in the transaction that records its request, so a refused or failed submit leaves no row. The confirmation body names the new address only masked, as `j***@g***.com`, so neither `mail_body.body` nor the sent message holds it.
+- Note (L69): the `no_sender` refusal in `packages/control/authority/` takes the connector the executor serves. Control stops refusing customer mail with `no_sender` for a business once the executor serves its SendGrid connector: live, or approved or tested while the venture incubates. Since L74, `control`'s minute pass moves the connector `live` on its first landed call.
 
 The GM's approval of a `customer.change_contact` records the pending contact. The executor reads each business's footer and sender from `mail_footer` (B2), and production sends only confirmation links until the authority's `launch` source is wired from the venture's declared offer. A `mail.send` cannot say whether it is a campaign, and `launchBlockers` takes an offer that no registry maps to a business yet, so every other new message is refused with `launch_gate`, as [legal and compliance](11-legal-compliance.md#what-is-not-wired-yet) says. The recommended follow-up entry adds a `purpose` to `mail.send`, `transactional` or `campaign`, under the digest. A transactional message names an order or charge of that customer, which the authority resolves as it resolves a refund's original charge, and only a campaign asks the gate.
 
@@ -282,6 +290,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. Outside a developer, designer or QA sandbox, a session started with a built-in shell tool on fails to start. In a sandbox, every file and shell call and every subagent start has its `agent.tool_called` row before it runs, and a call is denied when `control` cannot record it. The stream carries subagent text. pstack loads through `--plugin-dir`, and a development session's first prompt is `/pstack:poteto-mode`. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
 - [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run. The operator's steps are the runner's [live runbook](../../packages/runner/README.md#live-runbook).
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
+- Note (L70, L72): the runner's queue takes idle open tasks under `loop.max_runs_per_task` and asks `control`, whose `not_due` decides the rest, and the runner passes over it quietly. Its test counts every request `control` receives. A runner round that fails ends only itself.
 
 ## PR-12a: Task-type registry and the automation ladder
 
@@ -292,6 +301,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: a result that fails its output schema is rejected without a reviewer call. Registry load rejects a task type that names no skill, or a skill missing from `roles/`, and a developer task type whose `opens_with` is not `/pstack:poteto-mode`. A hire whose task types name different skills is refused. A task type reaches L2 only after 20 runs at 95% accepted with no incident, and an incident moves it back one level. A third repeat of the same `adhoc` work files an improvement item. A task type that touches money starts at L1.
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
+- Note (L70, L72, L76): a task reaches `done` in the transaction that records its first accepted result (check, sample, reviewer, `reviewer.acceptance` verdict or person), with `task.done`. A result is a report of the task type's output kind. `acceptByPerson` takes the run, locks the task, and refuses `already_judged`, `stale_result`, `not_open` and `entity_mismatch`. A task whose newest run failed, finished with no result of its type's result kind, or had its result rejected is redone up to `loop.max_runs_per_task` (3), and at the cap `control`'s judging pass moves it to `failed` with `task.failed` in the same transaction. One due rule decides both `control`'s run request and the sandbox mint. The night's owner accepts and the console's acceptance name the run they judge, which a console plant checks, and the night's launch plan and release sessions report their type's output kind.
 
 ## PR-12b: Scheduler and cost levers
 
@@ -332,6 +342,8 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: a sandbox token for one project cannot read another project. Creating a public project, or changing a project's visibility, is refused by the executor. A runner job refuses to start for another venture's project. A start request while the VM is deallocated starts it, and the waiting work resumes.
 - [ ] Live: in `dev`, the VM deallocates after `provisioning.self_hosted_idle_minutes_before_stop` idle minutes, and the next merge request starts it. Record the start time, and clone, merge request and pipeline times on the D2as_v5. A restore from the latest backup and the Key Vault secrets file gives a working instance. A port scan from outside the company network finds nothing. Record the trigger the runner jobs use.
 - [ ] Perf: from a deallocated VM, the first pipeline starts within 10 minutes.
+- Note (batch 7): the apply driver (L45) and template pin (L48) are built: control/infra `drive`, executor `/infra/apply` and `/infra/reconcile`.
+- Note (L49, L56): `gitlab.create_project` and `library.publish` end a cut-off run with a receipt and converge under a new approval. A project is reused only when the office made it, CI variables are updated in place, and an orphan office runner is deleted before a new one. The watchdog's stuck-action check alerts the Platform lead. Live check pending: an Owner group token deleting a project runner, an operator Live step in [the GitLab runbook](../runbooks/gitlab.md).
 
 ## PR-12g: Provisioning plans and the subscription register
 
@@ -342,6 +354,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: each broken plan in `spec/provisioning/check.ts` is refused with the same code. A card charge that matches no active subscription opens a suspense item. A renewal review left undecided becomes a follow-up, and at the notice deadline the subscription follows its `on_no_decision`. A subscription idle for `provisioning.idle_days_before_cancel` opens a cancel task.
 - [ ] Live: none until PR-18.
 - [ ] Perf: none.
+- Note (L61 C, L74): a done step that writes a connector `approved` whose provider's manifest names vault secrets opens one owner exception asking for them by name. The owner's clear of an m365-mail connector's vault exception records the bootstrap, so the connector goes `live` once a landed call makes it `tested`.
 
 ## PR-12e: Venture delivery
 
@@ -352,6 +365,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: a release with red CI, no QA pass, an open S1 or no rollback is refused. A developer sandbox cannot read another venture's repository. A dependency under a license outside `provisioning.open_source_allowed` fails CI until a compliance case allows it. A runner job refuses a public repository, holds no production secret, and exits after one CI job. Only the executor's identity can start or change it. A failed synthetic check after a release rolls it back and opens an S1.
 - [ ] Live: one release of a fixture site to a preview environment and then to production, and one rollback.
 - [ ] Perf: none.
+- Note (L76, L78): a sandboxed task gets a project token for each run that `control`'s due rule allows, minted once per run, so a redone developer, designer or QA run gets its token as the first run did. The memo lives in `control`'s memory, so a restart between a mint and its run's start mints one more token for that run.
 
 ## PR-12f: Accountability
 
@@ -422,6 +436,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: a stale feed with a low window gives `data_incident` and no transition. Closing with a 119-day-old sale is refused with `dispute_window_open`. The API and the console return the same value for every registered metric.
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
+- Note (L66, L69, L74): `control` opens `venture.fulfill_order` once per recorded, unrefunded digital sale as soon as the executor records its verified `charge.succeeded`, and the move to `launched` refuses `connector_not_live` while a connector the launch plan made is not `live`.
 
 ## PR-15c: Research team
 
@@ -452,7 +467,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: none beyond the PRs it uses.
 - [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume, and the events lost to the restore are rebuilt from the audit segments first. A tamper drill edits an anchored event as the table's owner, and the next verification records `audit.chain_broken` and places an entity hold. A charge created directly in the processor's test dashboard is reported as `effect.unexplained` within a day. The rehearsal uses a local write-once store with the same interface. PR-09c tests Azure's own immutability. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.
 - [ ] Perf: rehearsal wall time, with the first passing night as the baseline.
-- [ ] Status: the clock, the cluster with point-in-time recovery, the audit job's `restore`, the fake provider network, the synthetic customers, the three process mains, the scripted agent sessions, the night's script, the drills, the report, the deploy gate, the Postgres image and `.github/workflows/nightly.yml` are in [`rehearsal/`](../../rehearsal/README.md), with [the runbook](../runbooks/rehearsal.md). The night runs every provider as a fake and every agent session as a script. No night has passed yet. Night 5, at commit `8bc7830` on 18 December 2026, ran locally in 249.9 seconds of wall time. Of its steps, 28 passed, 6 were seeded and 17 failed, 51 in all, and of its 6 drills, the write-once, restore, unexplained-effect, tamper and stop drills passed and the canary drill failed. Each seeded or failed row names the owner question it waits on, and the runbook lists them. The Perf baseline waits for the first passing night.
+- [ ] Status: the clock, the cluster with point-in-time recovery, the audit job's `restore`, the fake provider network, the synthetic customers, the three process mains, the scripted agent sessions, the night's script, the drills, the report, the deploy gate, the Postgres image and `.github/workflows/nightly.yml` are in [`rehearsal/`](../../rehearsal/README.md), with [the runbook](../runbooks/rehearsal.md). The night runs every provider as a fake and every agent session as a script. Night 5, at commit `8bc7830` on 18 December 2026, ran locally in 249.9 seconds of wall time. Of its steps, 28 passed, 6 were seeded and 17 failed, 51 in all, and of its 6 drills, the write-once, restore, unexplained-effect, tamper and stop drills passed and the canary drill failed. Each seeded or failed row names the owner question it waits on, and the runbook lists them. In batch 7 the deploy path runs on production paths from the launch plan to the release (R3a4). The night answers customer mail through mail.inbound, the owner's acceptance, routed approval and control's dispatch, and sends the wind-down notices through approval and dispatch (R3b3). Control's tick moves each executed request past `ready` (L46), so day 14's close finds the notices. Batch 7's final combined night, `c7b2-n2`, at commit `3045654` on 19 December 2026, ran locally in 375 seconds of wall time. All 91 of its steps passed, none seeded or failed, and all 6 drills passed, the canary drill included, as R5f's night at `7109c11` did. Its verdicts match `c7b2-n1`, at commit `e14ddc0`, row for row. The pilot records its four launch tests on the real path and launches on day 2.21, and the hourly synthetic checks pass on day 2.25. 89 tasks finished `task.done` and none `task.failed`. The operating venture's `developer.fix_s1_ticket` task is refused `no_sandbox` each minute, because the night seeds that venture with no GitLab project, and no step checks it (L79, for batch 8).
 
 ## PR-18: First live pilot
 

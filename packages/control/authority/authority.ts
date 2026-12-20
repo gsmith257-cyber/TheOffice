@@ -6,7 +6,7 @@
 // transactions with the same order, so reserve() calls it between two of ours, never inside one.
 import { type KeyObject, randomBytes } from "node:crypto";
 import type pg from "pg";
-import { type Action, type ActionOf, type Draft, type DraftOf, type LedgerAccount, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
+import { type Action, type ActionOf, type Draft, type DraftOf, type LedgerAccount, PAYMENT_DETAILS_DELAY_HOURS, parseDraft, recipientSha256, RETURNABLE_FIELDS, type ReturnableField, type StoredRestore } from "../../core/authority/action.ts";
 import { CAPABILITY_MAX_MINUTES, type CapabilityPayload, signCapability } from "../../core/authority/capability.ts";
 import { type Challenge, type ChallengePolicy, challengeRefusal, requiresChallenge } from "../../core/authority/challenge.ts";
 import { type Claim, isCurrentClaim } from "../../core/authority/citation.ts";
@@ -15,6 +15,7 @@ import { canonical, digestOf } from "../../core/authority/digest.ts";
 import { type ReleaseFacts, type ReleaseRefusal, releaseGate, revisionOf } from "../../core/authority/release.ts";
 import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop, releaseRefusal, type Scope, type StopScope } from "../../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUESTERS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { exceptionsOf } from "../../core/provisioning/license.ts";
@@ -46,6 +47,8 @@ export type Refusal =
 	| "refund_above_charge"
 	| "unknown_connector"
 	| "unknown_lead"
+	| "purpose_on_reply"
+	| "unknown_sale"
 	| "unknown_customer"
 	| "data_flow"
 	| "contact_pending"
@@ -105,6 +108,8 @@ export type Refusal =
 	| "controller_input_missing"
 	| ReleaseRefusal
 	| "apply_missing"
+	// A contact change's apply could not open Compliance's confirmation task (packages/control/tools/contact.ts, L68).
+	| "confirmation_refused"
 	| ApplyRefusal
 	| StandingRefusal;
 
@@ -172,6 +177,14 @@ const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 // How long the owner has to approve the billing.resume that owner.resume opens. One that runs out before it runs is
 // replaced by a fresh one (openResumes, issue).
 const RESUME_HOURS = 7 * 24;
+// L69: the connectors `c` of business `b` that the executor serves, its SERVES clause (packages/executor/executor.ts),
+// which a test holds equal to this one: a live connector, or a launch plan's configure-step connector, approved or
+// tested, while its venture incubates. Written out from core's table, not imported, so authority.ts loads without the
+// executor package, as the infra and staffing suites' copies of core, db and control need.
+export const SERVED = `(c.state = 'live' or (c.state in ('approved', 'tested') and b.state = 'incubating' and c.provider in (${Object.entries(STEP_CONNECTORS)
+	.filter(([, r]) => r.step === "configure")
+	.map(([p]) => `'${p}'`)
+	.join(", ")})))`;
 // The triggers of the receipt a runbook's run ends with.
 const ENDED = "'effect_confirmed', 'effect_found', 'no_effect_confirmed', 'no_effect_found'";
 // A billing.resume that may still run: not dead, and its run has not ended. resolveResume holds one per pause.
@@ -313,7 +326,7 @@ export function authority(cfg: Config) {
 			case "mail.send":
 				return resolveMail(d);
 			case "customer.change_contact":
-				return resolveContactChange(d);
+				return resolveContactChange(d, at, null);
 			case "infra.change":
 				return resolveInfra(d, at, plan);
 			case "staffing.request":
@@ -450,41 +463,70 @@ export function authority(cfg: Config) {
 	// the sender chose. It may receive public and business-internal data only (docs/spec/07-security.md). A customer
 	// resolves to the latest contact on file. While that contact is pending, the only message is its confirmation link,
 	// the body recordContact stored for it, which goes to the latest confirmed contact, the old address (G-23). A new
-	// message needs the business's live SendGrid connector (no_sender), and every one but the confirmation link needs the
-	// launch gate's pass for the business's offer (launch_gate), since a mail.send cannot say it is no campaign.
+	// message needs a SendGrid connector of the business that the executor serves (no_sender, L69): a live one, or, while
+	// the venture incubates, its approved or tested one, whose first call is a launch test. L41: a transactional one names an order or
+	// charge of that customer, resolved as a refund's original charge is, to the sale's charge (unknown_sale), and only a
+	// campaign, or a message that names no purpose, asks the launch gate's pass for the business's offer (launch_gate).
+	// A reply answers its lead's own message, so it names no purpose (purpose_on_reply). L47 (G-25): the action stores no
+	// address. It binds the row the recipient was read from, the lead's message or the chosen contact's seq, and the
+	// SHA-256 of that row's address, which the executor checks against the same row at send time.
 	async function resolveMail(d: DraftOf<"mail.send">): Promise<ActionOf<"mail.send">> {
 		const open: readonly DataClass[] = ["public", "business_internal"];
 		if ("lead" in d.to) {
+			if (d.purpose !== undefined) return refuse("purpose_on_reply");
 			const m = await one(pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.to.lead]);
 			if (!m) return refuse("unknown_lead");
 			if (!d.data.every((x) => open.includes(x))) return refuse("data_flow");
-			return { ...d, recipients: [String(m.from_address)], in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) } };
+			return { ...d, recipient_sha256: recipientSha256(String(m.from_address)), in_pattern: true, thread: { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) }, contact: null };
 		}
 		// Latest first, as contact.ts orders them (migration 0028). Written out, not imported, so authority.ts loads without
 		// a connector package, as infra's mutation copy of core, db and control needs.
 		const first = "order by recorded_at desc, seq desc";
-		const latest = "select address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2";
+		const latest = "select seq::text as seq, address, state, confirmation_sha256 from customer_contact where business = $1 and customer = $2";
 		const c = await one(pool, `${latest} ${first} limit 1`, [d.business, d.to.customer]);
 		if (!c) return refuse("unknown_customer");
 		if (!d.data.every((x) => x === "customer_personal" || open.includes(x))) return refuse("data_flow");
 		const confirmation = c.state !== "confirmed";
 		const to = confirmation ? await one(pool, `${latest} and state = 'confirmed' ${first} limit 1`, [d.business, d.to.customer]) : c;
 		if (confirmation && (d.body_sha256 !== c.confirmation_sha256 || !to)) return refuse("contact_pending");
-		if (!(await one(pool, "select from connector where business = $1 and provider = $2 and state = 'live'", [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
-		if (!confirmation && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");
-		return { ...d, recipients: [String(to?.address)], in_pattern: true, thread: null };
+		if (!(await one(pool, `select from connector c join business b on b.id = c.business where c.business = $1 and c.provider = $2 and ${SERVED}`, [d.business, NEW_MESSAGE_PROVIDER]))) return refuse("no_sender");
+		const about = typeof d.purpose === "object" ? d.purpose.transactional : null;
+		const sale = about
+			? await one(
+					pool,
+					`select charge from processor_event where entity = $1 and business = $2 and customer = $3 and type = 'charge.succeeded' and ${"order" in about ? "order_ref" : "charge"} = $4 order by occurred_at, id limit 1`,
+					[entity, d.business, d.to.customer, "order" in about ? about.order : about.charge],
+				)
+			: null;
+		if (about && !sale) return refuse("unknown_sale");
+		if (!confirmation && !sale && (!cfg.launch || (await cfg.launch(d.business)).length)) return refuse("launch_gate");
+		return { ...d, recipient_sha256: recipientSha256(String(to?.address)), in_pattern: true, thread: null, contact: String(to?.seq), ...(sale ? { sale: String(sale.charge) } : {}) };
 	}
 
-	// G-23: a contact change names a customer on file and an address other than the customer's latest contact, which
-	// would change nothing. Its link goes to the latest confirmed contact, the old address. Read in contact.ts's order.
-	async function resolveContactChange(d: DraftOf<"customer.change_contact">): Promise<ActionOf<"customer.change_contact">> {
-		const latest = "select address from customer_contact where business = $1 and customer = $2";
+	// G-23: a contact change names a customer on file and the lead the customer sent from the new address (L60): an
+	// inbound message of this business with a sender, read as a reply reads its lead (unknown_lead). Its sender is the new
+	// address, so no draft, and no session's transcript, holds one (G-25). An address that is the customer's latest
+	// contact would change nothing. The link goes to the latest confirmed contact, the old address. Read in contact.ts's
+	// order. L47 and L53: the action stores no address. It binds the lead's message as a reply does, that contact by its
+	// row's seq and its address's SHA-256, and the new address by the contact_request row written here, as
+	// office_control, by its seq and SHA-256. The approval's apply reads that row (packages/control/tools/contact.ts).
+	// L58: the row is written only `into` the transaction that records the request, prepare's `again`, which checks the
+	// draft again under the chain heads, so a submit refused after resolve, or one that fails before its request, leaves
+	// no row. resolve() checks the draft for routing alone: it writes no row and binds none, and its action is never
+	// recorded.
+	async function resolveContactChange(d: DraftOf<"customer.change_contact">, at: Instant, into: Db | null): Promise<ActionOf<"customer.change_contact">> {
+		const latest = "select seq::text as seq, address from customer_contact where business = $1 and customer = $2";
 		const first = "order by recorded_at desc, seq desc limit 1";
-		const now = await one(pool, `${latest} ${first}`, [d.business, d.customer]);
-		const confirmed = await one(pool, `${latest} and state = 'confirmed' ${first}`, [d.business, d.customer]);
+		const now = await one(into ?? pool, `${latest} ${first}`, [d.business, d.customer]);
+		const confirmed = await one(into ?? pool, `${latest} and state = 'confirmed' ${first}`, [d.business, d.customer]);
 		if (!now || !confirmed) return refuse("unknown_customer");
-		if (now.address === d.address) return refuse("no_change");
-		return { ...d, previous: String(confirmed.address), in_pattern: true };
+		const m = await one(into ?? pool, "select connector, mailbox, graph_id, from_address from mail_message where business = $1 and graph_id = $2 and from_address is not null", [d.business, d.lead]);
+		if (!m) return refuse("unknown_lead");
+		const address = String(m.from_address);
+		if (now.address === address) return refuse("no_change");
+		const asked = into ? await one(into, "insert into contact_request (business, customer, address, recorded_at) values ($1, $2, $3, $4) returning seq::text as seq", [d.business, d.customer, address, at]) : null;
+		const thread = { connector: m.connector as ConnectorId, mailbox: String(m.mailbox), message: String(m.graph_id) };
+		return { ...d, thread, requested: { seq: String(asked?.seq ?? ""), sha256: recipientSha256(address) }, previous: { contact: String(confirmed.seq), sha256: recipientSha256(String(confirmed.address)) }, in_pattern: true };
 	}
 
 	// A14 and A12 (docs/spec/18-venture-infrastructure.md#the-internal-gitlab): the venture's project is named by its
@@ -635,10 +677,12 @@ export function authority(cfg: Config) {
 		// A billing.resume and a refund resolve again in the transaction that records them, which lock_chain_heads() runs
 		// one at a time with every other authority transaction, so two resumes of one pause never open at once and two
 		// refunds of one charge never commit more than it has left. A refund that resolves at all resolves to the same
-		// action, so its routing stands. Only the fields a submitter may set reach record(): a caller's object can carry
-		// others, such as `supersedes`, which only owner.resume sets.
+		// action, so its routing stands. A contact change resolves again there too, and writes its contact_request row in
+		// that transaction (L58). Only the fields a submitter may set reach record(): a caller's object can carry others,
+		// such as `supersedes`, which only owner.resume sets.
 		const asked = { requester: r.requester, task: r.task, at: r.at, ...(r.resubmits ? { resubmits: r.resubmits } : {}) };
-		const again = async (c: Db): Promise<Action> => (d.kind === "billing.resume" ? resolveResume(c, d, asked) : d.kind === "refund" ? resolveRefund(c, d) : action);
+		const again = async (c: Db): Promise<Action> =>
+			d.kind === "billing.resume" ? resolveResume(c, d, asked) : d.kind === "refund" ? resolveRefund(c, d) : d.kind === "customer.change_contact" ? resolveContactChange(d, r.at, c) : action;
 		return {
 			ok: true,
 			value: (db?: Db) =>
@@ -1090,8 +1134,40 @@ export function authority(cfg: Config) {
 			return { state, reservation };
 		});
 		if (!done.ok) return done;
-		if (done.value.reservation) await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });
+		if (done.value.reservation) {
+			const o = await t.release({ key: `${r.request}/release`, reservation: done.value.reservation, at: r.at });
+			if (o.kind === "rejected") return { ok: false, reason: "treasury_rejected", treasury: o.reason };
+		}
 		return { ok: true, value: { state: done.value.state } };
+	}
+
+	// The lifecycle past ready, which control's minute tick drives (L46): `claimed` for each ready request whose
+	// capability the executor claimed, then `finish` for each executing or ambiguous request with outcome events, and
+	// for each failed one whose release a crash cut off. The executor writes events only. Each pass reads the state that
+	// exists, so a rerun applies nothing new, and a request cut off after its claim stays executing until the executor's
+	// recovery records its outcome. A request another pass moved first answers wrong_state, which is no fault. Any other
+	// refusal is reported after the pass has tried every request.
+	async function advance(at: Instant): Promise<void> {
+		const claimedNow = await pool.query(
+			`select q.id from action_request q join capability k on k.action_request = q.id
+			where q.action ->> 'entity' = $1 and q.state = 'ready' and k.claimed_at is not null order by q.id`,
+			[entity],
+		);
+		const outcomes = async () =>
+			(
+				await pool.query(
+					`select q.id from action_request q where q.action ->> 'entity' = $1
+					and (q.state in ('executing', 'ambiguous') and exists (select from event e where e.type in ('action.executed', 'action.ambiguous') and e.payload ->> 'action_request' = q.id)
+						or q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))
+					order by q.id`,
+					[entity],
+				)
+			).rows;
+		const refused: string[] = [];
+		const note = (id: string, r: Result<unknown>) => void (!r.ok && r.reason !== "wrong_state" && refused.push(`${id}: ${r.reason}`));
+		for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));
+		for (const { id } of await outcomes()) note(id, await finish({ request: id, at }));
+		if (refused.length) throw new Error(`the request lifecycle refused ${refused.join(", ")}`);
 	}
 
 	const scopeRef = (s: Scope): string | null => (s.scope === "action_class" || s.scope === "business" ? s.business : s.scope === "connector" ? s.connector : s.scope === "entity" ? s.entity : null);
@@ -1254,7 +1330,19 @@ export function authority(cfg: Config) {
 			if (!x) return refuse("wrong_state");
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
-			await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
+			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
+			// The clear of a connector's vault exception (L61 C) records the owner's bootstrap (L74): a tested connector whose
+			// provider needs it goes live in this transaction. An approved one goes live once its landed call makes it
+			// tested (provisioning's connectors pass). Any other exception, or provider, moves nothing.
+			const k = await one(
+				c,
+				"select k.id, k.business, k.provider from event o join connector k on k.id = o.payload ->> 'connector' where o.entity = $1 and o.type = 'owner.exception_opened' and o.payload ->> 'owner_exception' = $2 and k.state = 'tested' for update of k",
+				[entity, r.exception],
+			);
+			if (k && STEP_CONNECTORS[String(k.provider)]?.bootstrap) {
+				await c.query("update connector set state = 'live' where id = $1", [k.id]);
+				await append(c, "connector.transitioned", k.business as BusinessId, { connector: k.id, provider: k.provider, from: "tested", to: "live", evidence: cleared });
+			}
 			return null;
 		});
 	}
@@ -1419,6 +1507,7 @@ export function authority(cfg: Config) {
 		blockers,
 		claimed,
 		finish,
+		advance,
 		placeHold,
 		releaseHold,
 		stop,

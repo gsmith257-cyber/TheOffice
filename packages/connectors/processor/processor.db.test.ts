@@ -1733,7 +1733,8 @@ test("Live: the fake run passes, and with a balance transaction no payout carrie
 
 // The writes each adapter sends without a capability. A connector missing here has none, so each of its writes needs a
 // row, and a row the database lacks fails this test rather than letting the write record without its action request.
-const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability, "m365-mail": MAIL_FREE_WRITES };
+// 0055 (L30): the executor mints a sandboxed task's project token as a GitLab tool operation, with no capability.
+const FREE_WRITES: Record<string, readonly string[]> = { stripe: new Stripe().writesWithoutCapability, "m365-mail": MAIL_FREE_WRITES, gitlab: ["tokens.create"] };
 
 test("17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability", async () => {
 	const connectors = new URL("../", import.meta.url);

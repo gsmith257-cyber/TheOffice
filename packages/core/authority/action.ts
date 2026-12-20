@@ -1,6 +1,7 @@
 // Typed action requests (docs/spec/04-authority.md#approval-binds-the-whole-action). An agent submits a Draft, which
 // names registry ids. control resolves it into an Action, which carries the resolved destination, and the digest
-// covers the Action. The executor uses only the Action's fields.
+// covers the Action. The executor uses only the Action's fields, and for a mail.send the one row it binds (L47).
+import { createHash } from "node:crypto";
 import { type Cents, parseCents } from "../cents.ts";
 import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type ConnectorId, type ExperimentId, type HoldId, type JournalEntryId, type LegalEntityId, type LibraryItemId, parseId, type ProvisioningPlanId, type StaffingRequestId } from "../ids.ts";
 import type { StaffingTerms } from "../staffing/staffing.ts";
@@ -33,10 +34,15 @@ export type LedgerDraftLeg = { account: LedgerAccount; business: BusinessId | nu
 // Only that step registers its subscription; a purchase without one is bought outside a plan.
 export type ProvisioningRef = { plan: ProvisioningPlanId; step: string };
 
+// L41: why a new message to a customer is sent. A transactional message names an order or charge of that customer,
+// which authority resolves to the sale's charge, and never asks the launch gate. A campaign asks it, and so does a
+// message that names no purpose. A reply to a lead answers that lead's message and names none.
+export type MailPurpose = "campaign" | { transactional: { order: string } | { charge: string } };
+
 export type Drafts = {
 	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; provisioning?: ProvisioningRef };
 	refund: InBusiness<"refund"> & { charge: string; amount_cents: Cents };
-	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[] };
+	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[]; purpose?: MailPurpose };
 	"connector.grant_scope": InBusiness<"connector.grant_scope"> & { connector: ConnectorId; scopes: readonly string[] };
 	"connector.set_data_classes": InBusiness<"connector.set_data_classes"> & { connector: ConnectorId; data: readonly DataClass[] };
 	"vendor.update_payment_details": EntityWide<"vendor.update_payment_details"> & { vendor: VendorKey; checkout_domain: string; payment_ref: string; confirmed_via: string };
@@ -57,8 +63,9 @@ export type Drafts = {
 	// back to (docs/spec/16-objectives-and-delivery.md#releases). A null rollback is refused by control, not the parser.
 	// `fixes`: the venture's tickets whose fix this release ships, each in review; they do not block it.
 	"deploy.release": InBusiness<"deploy.release"> & { commit: string; app: string; image: string; rollback: string | null; fixes: readonly string[] };
-	// G-23: the customer's new address, the one raw value a request names, since no registry holds it yet.
-	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; address: string };
+	// G-23 and L60: the customer, and the lead the customer sent from the new address, by its Graph id as a reply names
+	// its lead. No draft names an address: control reads the lead's sender (G-25).
+	"customer.change_contact": InBusiness<"customer.change_contact"> & { customer: string; lead: string };
 	// The venture's project is named for its business, so the GM names nothing else.
 	"gitlab.create_project": InBusiness<"gitlab.create_project">;
 	// A library version to publish: a company item names no business, a venture's private item its own.
@@ -84,8 +91,12 @@ export type Resolved = {
 	// action.merchant and action.account are what the ledger matches a bank line on (docs/spec/05-treasury.md).
 	purchase: { merchant: string; checkout_domain: string; payment_details: string; quoted_at: Instant; amount_cents: Cents; currency: "USD" };
 	refund: { original_charge: string; currency: "USD" };
-	// A reply names the inbound message it answers and the connector it came in through. Null for a new message.
-	"mail.send": { recipients: readonly string[]; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null };
+	// L47 (G-25): a mail.send stores no address. It binds its one recipient by an immutable row and that row address's
+	// SHA-256, `recipient_sha256`, which the digest covers. A reply binds its lead's mail_message, `thread`: the connector
+	// it came in through, the mailbox and its graph_id. A new message binds the customer_contact row control chose,
+	// `contact`, by its seq as the database's decimal text; null for a reply. A transactional message carries the charge
+	// of the sale it is about.
+	"mail.send": { recipient_sha256: string; in_pattern: boolean; thread: { connector: ConnectorId; mailbox: string; message: string } | null; contact: string | null; sale?: string };
 	"connector.grant_scope": { provider: string; in_pattern: boolean };
 	"connector.set_data_classes": { provider: string; in_pattern: boolean };
 	"vendor.update_payment_details": { merchant: string; usable_after_hours: 72 };
@@ -109,9 +120,12 @@ export type Resolved = {
 	"staffing.request": { terms: StaffingTerms };
 	// The revision the release makes, and the evidence control found: the commit's green pipeline and QA's preview pass.
 	"deploy.release": { revision: string; pipeline: number; preview_check: string };
-	// The latest confirmed contact, where the change's confirmation link goes. The change sends nothing itself, so it
-	// stays in pattern and the venture's GM approves it.
-	"customer.change_contact": { previous: string; in_pattern: true };
+	// L53 (G-25): the change stores no address. `thread` binds the lead's mail_message as a reply's does (L60), and
+	// `requested` binds its sender, the new address, by the contact_request row control wrote from it, its seq as decimal
+	// text, and the address's SHA-256. `previous` binds the latest confirmed contact, where the confirmation link goes,
+	// as L47 binds a recipient: its customer_contact row's seq and its address's SHA-256. The change sends nothing
+	// itself, so it stays in pattern and the venture's GM approves it.
+	"customer.change_contact": { thread: { connector: ConnectorId; mailbox: string; message: string }; requested: { seq: string; sha256: string }; previous: { contact: string; sha256: string }; in_pattern: true };
 	// The project's name and path in the ventures group, the business id in lower case as the GitLab connector names it,
 	// and the name@version dependencies the business's decided license_exception cases allow, sorted: what installCi
 	// writes to the project at execution (A12). control reads both at submit, so the GM's approval covers them.
@@ -122,6 +136,12 @@ export type Resolved = {
 
 export type DraftOf<K extends ActionKind> = Drafts[K];
 export type ActionOf<K extends ActionKind> = Drafts[K] & Resolved[K];
+
+// L47: what the executor hands a mail adapter: the stored mail.send and the address it read at send time from the row
+// the action binds, only once that address hashed to recipient_sha256. Only the executor's memory holds it.
+export type Addressed = ActionOf<"mail.send"> & { address: string };
+// The SHA-256 a mail.send binds: of the address exactly as its row stores it, in lowercase hex.
+export const recipientSha256 = (address: string): string => createHash("sha256").update(address, "utf8").digest("hex");
 export type Draft = { [K in ActionKind]: DraftOf<K> }[ActionKind];
 export type Action = { [K in ActionKind]: ActionOf<K> }[ActionKind];
 
@@ -133,7 +153,7 @@ export const PAYMENT_DETAILS_DELAY_HOURS = 72;
 export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity" | "business">[] } = {
 	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
 	refund: ["charge", "amount_cents", "expires_at"],
-	"mail.send": ["to", "body_sha256", "data", "expires_at"],
+	"mail.send": ["to", "body_sha256", "data", "purpose", "expires_at"],
 	"connector.grant_scope": ["connector", "scopes", "expires_at"],
 	"connector.set_data_classes": ["connector", "data", "expires_at"],
 	"vendor.update_payment_details": ["vendor", "checkout_domain", "payment_ref", "confirmed_via", "expires_at"],
@@ -149,7 +169,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 	"staffing.request": ["staffing", "expires_at"],
 	"deploy.release": ["commit", "app", "image", "rollback", "fixes", "expires_at"],
-	"customer.change_contact": ["customer", "address", "expires_at"],
+	"customer.change_contact": ["customer", "lead", "expires_at"],
 	"gitlab.create_project": ["expires_at"],
 	"library.publish": ["item", "version", "expires_at"],
 };
@@ -172,10 +192,6 @@ const cents: Parser<unknown> = (raw, path) => {
 const sha256: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9a-f]{64}$/.test(raw) ? ok(raw) : fail(path, "a SHA-256 in lowercase hex"));
 const account: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^[0-9]{4}$/.test(raw) ? ok(raw) : fail(path, "a four-digit ledger account"));
 const domain: Parser<unknown> = (raw, path) => (typeof raw === "string" && /^([a-z0-9-]+\.)+[a-z]{2,}$/.test(raw) ? ok(raw) : fail(path, "a lowercase domain name"));
-// One mail address in lowercase ASCII, as the digest covers it and as recordContact stores it, whatever the locale's
-// lower(). It is within what m365-mail's ADDRESS takes, which recordContact checks again.
-const address: Parser<unknown> = (raw, path) =>
-	typeof raw === "string" && raw.length <= 254 && /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.([a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])$/.test(raw) ? ok(raw) : fail(path, "one mail address in lowercase");
 export const object = (spec: Spec): Parser<unknown> => (raw, path) => {
 	if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fail(path, "an object");
 	const r = raw as Record<string, unknown>;
@@ -204,7 +220,13 @@ const entityWide = { business: (raw: unknown, path: string) => (raw === null ? o
 const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
 	refund: { ...business, charge: text, amount_cents: cents },
-	"mail.send": { ...business, to: either(object({ customer: text }), object({ lead: text })), body_sha256: sha256, data: dataClasses },
+	"mail.send": {
+		...business,
+		to: either(object({ customer: text }), object({ lead: text })),
+		body_sha256: sha256,
+		data: dataClasses,
+		purpose: optional(either(oneOf(["campaign"]), object({ transactional: either(object({ order: text }), object({ charge: text })) }))),
+	},
 	"connector.grant_scope": { ...business, connector: id("connector"), scopes: listOf(text) },
 	"connector.set_data_classes": { ...business, connector: id("connector"), data: dataClasses },
 	"vendor.update_payment_details": { ...entityWide, vendor: text, checkout_domain: domain, payment_ref: text, confirmed_via: text },
@@ -220,7 +242,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },
 	"deploy.release": { ...business, commit: (raw, path) => (typeof raw === "string" && /^[0-9a-f]{40}$/.test(raw) ? ok(raw) : fail(path, "a 40-digit commit id")), app: (raw, path) => (typeof raw === "string" && /^[a-z][a-z0-9-]{0,30}[a-z0-9]$/.test(raw) ? ok(raw) : fail(path, "a Container Apps app name")), image: text, rollback: nullable(text), fixes: listOf(id("ticket")) },
-	"customer.change_contact": { ...business, customer: text, address },
+	"customer.change_contact": { ...business, customer: text, lead: text },
 	"gitlab.create_project": { ...business },
 	// A version as migration 0039's library_version holds it.
 	"library.publish": { business: nullable(id("business")), item: id("library_item"), version: (raw, path) => (typeof raw === "string" && /^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$/.test(raw) ? ok(raw) : fail(path, "a version major.minor.patch")) },

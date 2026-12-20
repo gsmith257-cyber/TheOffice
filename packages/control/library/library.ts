@@ -7,6 +7,7 @@ import type pg from "pg";
 import { isTitle, mayRead, scan } from "../brain/claim.ts";
 import { loadLibrary, sha256 as templateSha } from "../compliance/library.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import { templateSha as infraSha } from "../../core/infra/plan.ts";
 import { allowedLicense } from "../../core/provisioning/license.ts";
 import {
 	acceptResult,
@@ -52,6 +53,9 @@ export type Submission = {
 	// Required for a code item, and may be empty: each dependency with its licence, and the decided terms case that
 	// allows a licence outside `provisioning.open_source_allowed`.
 	dependencies?: { name: string; version: string; license: string; terms_case?: string }[];
+	// Required for an infra item, and only there: its JSON template (L48). Its one file is the template, pinned by the
+	// SHA-256 of the template's canonical JSON, and its variables are the template's parameters.
+	template?: Readonly<Record<string, unknown>>;
 	at: Instant;
 };
 // The update task's port: control/tasks' `open`, which joins the caller's transaction.
@@ -252,6 +256,19 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		if (CONTROL.test(s.title) || CONTROL.test(s.license)) refuse("invalid_item", ["the title and the license hold no control character"]);
 		if ((s.kind === "support") !== (typeof s.states_policy === "boolean")) refuse("invalid_item", ["a support item says whether it states a policy"]);
 		if (s.kind !== "code" && s.dependencies !== undefined) refuse("invalid_item", ["only a code item lists dependencies"]);
+		if (s.kind === "infra") {
+			const t = s.template;
+			const params = typeof t === "object" && t !== null && !Array.isArray(t) ? t.parameters : undefined;
+			const names = typeof params === "object" && params !== null && !Array.isArray(params) ? Object.keys(params).sort() : null;
+			let sha: string | null = null;
+			try {
+				sha = names ? infraSha(t) : null;
+			} catch {
+				// A number that is not a safe integer has no canonical JSON.
+			}
+			if (!sha || s.files.length !== 1 || s.files[0]!.sha256 !== sha) refuse("invalid_item", ["an infra item holds one JSON template with its parameters, and its one file is pinned to the template's SHA-256"]);
+			if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables", [`the template takes ${names!.join(", ")}`]);
+		} else if (s.template !== undefined) refuse("invalid_item", ["only an infra item holds a template"]);
 		if (s.kind === "code") {
 			const field = (x: unknown) => typeof x === "string" && x.length > 0 && x.length <= 200 && !CONTROL.test(x);
 			if (!Array.isArray(s.dependencies) || !s.dependencies.every((d) => typeof d === "object" && d !== null && field(d.name) && field(d.version) && field(d.license) && (d.terms_case === undefined || typeof d.terms_case === "string")))
@@ -281,9 +298,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (versions.some((v) => compareVersions(v, s.version) >= 0)) refuse("version_not_newer");
 			const nearest = near.map((h) => h.item as string).filter((i) => i !== item).slice(0, 3);
 			await c.query(
-				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies, nearest)
-				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null, nearest],
+				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies, nearest, template)
+				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null, nearest, s.template ? JSON.stringify(s.template) : null],
 			);
 			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug, nearest }, s.role);
 			return { item, version: s.version, nearest };
@@ -472,6 +489,19 @@ export async function legalInstances(q: Q, business: string): Promise<LegalInsta
 			[business],
 		)
 	).rows;
+}
+
+// An infra version of the entity with its JSON template (L48), which control's change-plan submit and apply read for
+// a resource that names it: its status, its item's business, its one file's SHA-256, its parameters and the template.
+export type InfraVersion = { status: string; business: string | null; sha256: string; variables: string[]; template: Readonly<Record<string, unknown>> };
+export async function infraVersion(q: Q, entity: string, item: string, version: string): Promise<InfraVersion | undefined> {
+	return (
+		await q.query(
+			`select v.status, i.business, v.files -> 0 ->> 'sha256' as sha256, v.variables, v.template from library_version v join library_item i on i.id = v.item
+			where v.item = $1 and v.version = $2 and i.entity = $3 and i.kind = 'infra' and v.template is not null`,
+			[item, version, entity],
+		)
+	).rows[0];
 }
 
 // Of a business's legal instances, those on a withdrawn version, as `item@version`: each holds the offer's checkout and

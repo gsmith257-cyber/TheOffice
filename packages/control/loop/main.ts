@@ -28,6 +28,7 @@ import { unsubscribeEndpoint } from "../../connectors/m365-mail/unsubscribe.ts";
 import { PARSED } from "../../connectors/processor/stripe.ts";
 import { confirmEndpoint, signupEndpoint } from "../../connectors/sendgrid/contact.ts";
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
+import { sandboxTokens } from "../delivery/sandbox.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { openReleaseTasks } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
@@ -37,6 +38,8 @@ import { type Brain as Publisher, brain } from "../brain/brain.ts";
 import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
+import { checkoutEndpoint } from "../compliance/checkout.ts";
+import { launchOf } from "../compliance/gate.ts";
 import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
@@ -45,10 +48,13 @@ import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
-import { taskControl } from "../tasks/tasks.ts";
+import { type OnAccept, taskControl } from "../tasks/tasks.ts";
+import { contactChange } from "../tools/contact.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
+import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
+import { SERVES } from "../../executor/executor.ts";
 import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
@@ -127,17 +133,57 @@ export function bundleDir(dir: string, now: () => Date): BundleStore {
 }
 
 // G-43's notice receipts (10's intervention and shutdown): the move to winding_down opens the venture GM's
-// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact, due a day after
-// the move. A venture with no GM, or a task the registry refuses, refuses the move. Every process that builds ventures()
-// passes this, so a move opens the task wherever it is made.
+// gm.wind_down_notice task on the move's own connection, listing each customer with a confirmed contact and the order
+// of each one's latest sale, due a day after the move. A venture with no GM, or a task the registry refuses, refuses
+// the move. Every process that builds ventures() passes this, so a move opens the task wherever it is made.
 export function windDownNotice(open: ReturnType<typeof taskControl>["open"]): NonNullable<Parameters<typeof ventures>[0]["onWindingDown"]> {
 	return async (c, x) => {
 		const gm = (await c.query("select min(id) as id from role where business = $1 and name = 'gm'", [x.business])).rows[0]?.id;
 		if (!gm) throw new Error(`venture ${x.business} has no GM to send its wind-down notices`);
 		const customers = (await c.query(`select distinct customer collate "C" as customer from customer_contact where business = $1 and state = 'confirmed' order by 1`, [x.business])).rows.map((r) => String(r.customer));
-		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
+		// L41: the order of each such customer's latest sale of the venture, so its notice is transactional and names that
+		// order. A customer with no sale that names an order gets a campaign, which asks the launch gate.
+		const orders = (
+			await c.query(
+				`select customer, order_ref from (select distinct on (customer) customer, order_ref from processor_event
+				where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref is not null and customer = any($3)
+				order by customer, occurred_at desc, id desc) latest order by customer collate "C"`,
+				[x.entity, x.business, customers],
+			)
+		).rows.map((r) => ({ customer: String(r.customer), order: String(r.order_ref) }));
+		const r = await open({ type: "gm.wind_down_notice", entity: x.entity, business: x.business, owner: gm, creator: null, input: { business: x.business, customers, orders }, deadline: iso(Date.parse(x.at) + 86_400_000) }, c);
 		if (!r.ok) throw new Error(`venture ${x.business}'s wind-down notice task was refused: ${r.reason}: ${r.message}`);
 	};
+}
+
+// L63's contact change (04's data-flow table): the owner's acceptance of a mail.inbound task whose mail.handled report
+// names `contact_change: { order }` opens Compliance's compliance.contact_change task on the acceptance's own
+// connection, for the customer whose sale of the message's business names that order (L41's lookup) and the lead of
+// the message the task answers, due a day later. An order no sale of the business names opens none, and a lead that
+// already has its task opens no second one: task.judged's chain-head lock orders two acceptances. A task the registry
+// refuses refuses the acceptance.
+function contactChangeTask(open: ReturnType<typeof taskControl>["open"], now: () => number): OnAccept {
+	return async (c, x) => {
+		const order = (await c.query(`select body -> 'contact_change' ->> 'order' as "order" from task_report where task = $1 and kind = 'mail.handled' order by run collate "C" desc, n desc limit 1`, [x.task])).rows[0]?.order;
+		if (typeof order !== "string") return;
+		const m = (await c.query("select b.entity, m.business, m.graph_id from task t join business b on b.id = t.business join mail_message m on m.task = t.id and m.business = t.business where t.id = $1 and m.from_address is not null", [x.task])).rows[0];
+		if (!m) return;
+		const customer = (await c.query("select customer from processor_event where entity = $1 and business = $2 and type = 'charge.succeeded' and order_ref = $3 and customer is not null order by occurred_at, id limit 1", [m.entity, m.business, order])).rows[0]?.customer;
+		if (!customer) return;
+		const opened = await c.query("select from task t join task_type y on y.id = t.task_type where y.name = 'compliance.contact_change' and t.business = $1 and t.input ->> 'lead' = $2", [m.business, m.graph_id]);
+		if (opened.rowCount) return;
+		const compliance = (await c.query("select min(id) as id from role where business is null and name = 'compliance'")).rows[0]?.id;
+		if (!compliance) throw new Error("the company has no compliance role to open a contact change");
+		const r = await open({ type: "compliance.contact_change", entity: m.entity, business: m.business, owner: compliance, creator: null, input: { customer, lead: m.graph_id }, deadline: iso(now() + 86_400_000) }, c);
+		if (!r.ok) throw new Error(`the contact change task of task ${x.task} was refused: ${r.reason}: ${r.message}`);
+	};
+}
+
+// What an accepted result does, in the transaction that records its acceptance: the monthly close's acceptance closes
+// its month (packages/control/tasks/close.ts), and the owner's acceptance of a mail.inbound task that hands a contact
+// change to Compliance opens Compliance's task (L63). Every process that builds taskControl passes this.
+export function accepting(open: ReturnType<typeof taskControl>["open"], now: () => number): Record<string, OnAccept> {
+	return { "controller.monthly_close": closeMonth, "mail.inbound": contactChangeTask(open, now) };
 }
 
 export type ControlDeps = {
@@ -214,7 +260,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	});
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
-		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map() });
+		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
 		if (refusals.length) throw new StartRefused(refusals);
@@ -236,23 +283,23 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 
 		const registry = loadTaskTypes();
 		staffing({ pool, entity, authority: a, registry, policy: staffingPolicy.value });
-		const tasks = taskControl({
+		const tasks: ReturnType<typeof taskControl> = taskControl({
 			pool,
 			registry,
 			policy: OPERATING.loop.ladder,
 			briefingCap: OPERATING.loop.briefing_max_tokens,
-			// control's process opens tasks and accepts no run, so it reviews none.
-			review: async () => {
-				throw new Error("control's process reviews no run");
-			},
+			// No reviewer port: control's judging pass parks a run a reviewer accepts on a reviewer.acceptance task, and the
+			// reviewer run's accepted verdict records it (docs/spec/14-operating-loop.md#task-types).
 			tz,
 			caps: { tasks_per_role_per_day: OPERATING.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role },
 			now: () => Date.parse(clock.now()),
-			// The monthly close's acceptance closes its month (packages/control/tasks/close.ts). control's process accepts
-			// no run today, so this waits for the process that does.
-			onAccept: { "controller.monthly_close": closeMonth },
+			onAccept: accepting((o, c) => tasks.open(o, c), () => Date.parse(clock.now())),
 		});
 		await tasks.sync();
+		// G-23: the GM's approval of a customer.change_contact records the new address pending, in the decision's
+		// transaction (L65), and opens Compliance's compliance.contact_confirmation task there. control's port serves the
+		// link's /confirm below.
+		contactChange({ pool, authority: a, linkKey: keys.unsubscribe, open: tasks.open });
 		const inf = infra({ pool, entity, authority: a, board: board.value, tz });
 		const prov = provisioning({
 			pool,
@@ -411,7 +458,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
 			// PR-09a's mail cycles, through the executor entry, which makes and records every Graph call (G-70): the hourly
-			// renewals, and the weekly isolation test, whose failed check holds every live mail connector for Compliance (G-27).
+			// renewals, and the weekly isolation test, whose failed check holds for Compliance every mail connector the executor
+			// serves (SERVES), an incubating venture's approved or tested one as well as a live one (G-27, L64).
 			"mail.subscriptions": (p) => l.run("mail.subscriptions", null, p, () => deps.ports.mailSubscriptions(now()), now),
 			"mail.isolation_test": (p) =>
 				l.run(
@@ -419,7 +467,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 					null,
 					p,
 					async () => {
-						const mail = (await pool.query("select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and c.state = 'live' order by c.id", [entity])).rows.map((x) => x.id as ConnectorId);
+						const mail = (await pool.query(`select c.id from connector c join business b on b.id = c.business where b.entity = $1 and c.provider = 'm365-mail' and ${SERVES} order by c.id`, [entity])).rows.map((x) => x.id as ConnectorId);
 						const held = async (connector: ConnectorId) => {
 							const h = await a.placeHold({ scope: { scope: "connector", connector }, class: "compliance", by: r.compliance, at: now() });
 							if (!h.ok) throw new Error(`the hold on ${connector} was refused: ${JSON.stringify(h)}`);
@@ -528,17 +576,33 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// The launch plan's and each release's tasks, from the records each waits on (16's releases), and each connector a
 			// provisioning step made moved on from its first call that landed (18's connectors).
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
+			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
+			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
+			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
+			// changes whose answer was lost (L45, L48).
+			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
+			void track(a.advance(clock.now()).catch(failed));
+			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
+			// accepted verdict accepts it, onAccept included.
+			judging ??= track(tasks.judgeFinished(entity).then(logRefused).catch(failed)).finally(() => (judging = null));
 		}
+		let judging: Promise<unknown> | null = null;
+		const logRefused = (j: { refused: readonly { run: string; reason: string }[] }) => j.refused.forEach((r) => log(`control: judging ${r.run} was refused ${r.reason}`));
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
 		let opening: Promise<unknown> | null = null;
+		let fulfilling: Promise<unknown> | null = null;
 		let moving: Promise<unknown> | null = null;
-		// Every minute: each approved deploy.release is reserved and issued, and the executor runs its capability
-		// (docs/spec/03-domain-model.md, the ready row). A pass that finds the last one running waits.
+		let applying: Promise<unknown> | null = null;
+		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
+		// reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row, and L42).
+		// A pass that finds the last one running waits.
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
-		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: deploy.release ${d.request}: ${JSON.stringify(d.outcome)}`));
+		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
+		const checkout = checkoutEndpoint(pool, { entity, environment: env.OFFICE_ENV, open: deps.ports.checkout ?? null, now: () => clock.now() });
+		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: ${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));
 		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.
@@ -568,7 +632,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
 			}
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
-			if ((!handler && path !== "/signup" && path !== "/runner/request" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
+			if ((!handler && path !== "/signup" && path !== "/checkout" && path !== "/runner/request" && path !== "/runner/mint" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
 			const raw = await read(BODY_LIMIT);
 			if (raw === null) return void res.writeHead(413).end();
@@ -581,11 +645,21 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				// A venture's signup form, which the executor's public host forwards with the form's body (A1).
 				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
 				answer = await signupEndpoint(pool, { method: body.method, url: body.url, body: body.body }, clock.now());
+			} else if (path === "/checkout") {
+				// A customer's checkout, which the executor's public host forwards with its absolute URL and body: the launch gate
+				// and the checkout hold run before the executor opens any session (L61 B).
+				if (typeof body.method !== "string" || typeof body.url !== "string" || typeof body.body !== "string") return void res.writeHead(400).end();
+				answer = await checkout({ method: body.method, url: body.url, body: body.body });
 			} else if (path === "/releases/recheck") {
 				// G-60 at the switch, for the executor's deployer: the database's release_refusal() of the signed action for its
 				// request (holds, the owner stop and G-60's facts), or null when the release may go.
 				if (typeof body.action !== "object" || body.action === null || typeof body.release !== "string") return void res.writeHead(400).end();
 				answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };
+			} else if (path === "/runner/mint") {
+				// The runner's ask for a sandboxed task's project token, which the executor mints once control checked the task (L30).
+				if (typeof body.task !== "string") return void res.writeHead(400).end();
+				// In flight until the executor answers, which may wait on its start of the GitLab VM, so settled() counts it.
+				answer = await track(mintFor(body.task));
 			} else {
 				// The runner's request for a task's run, with control's briefing, or the refusal.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();

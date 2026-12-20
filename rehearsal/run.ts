@@ -18,10 +18,15 @@ import { newId } from "../packages/core/ids.ts";
 import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
+import { CONTACT_CHANGE, customer, SCRIPT } from "./customers.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
 import { executorPorts } from "../packages/executor/main.ts";
 import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
 import { openTreasury } from "../packages/control/treasury/treasury.ts";
+import { runLaunchGate } from "../packages/control/compliance/gate.ts";
+import { loadPlaybooks, mergePatch } from "../packages/control/compliance/playbook.ts";
+import type { Venture } from "../packages/control/compliance/venture.ts";
+import type { Receiver } from "../packages/connectors/processor/receive.ts";
 import { migrate } from "../packages/db/migrate.ts";
 import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
 import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
@@ -34,7 +39,7 @@ import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./dr
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
 import { auditJob } from "./job.ts";
-import { CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
+import { CONTACT_SQL, CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, type Questions, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
 import { onLog, ventureSteps } from "./venture.ts";
@@ -107,7 +112,8 @@ export type Cron = { name: string; every: number; first?: number; run: () => Pro
 // `parked`: the earliest sleep a main has parked on the clock, or null while none waits or Postgres runs a statement or
 // holds a transaction. `parkMs`: how long in wall time that answer must hold, with `idle` still unanswered, before the
 // work in flight counts as only waiting on the clock.
-export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[]; parked?: () => Promise<number | null>; parkMs?: number };
+// `questions`: the open questions a seeded step names, QUESTIONS unless given.
+export type Driver = { clock: OffsetClock; idle: () => Promise<boolean>; procs: Proc[]; cron: Cron[]; maxJump: number; quietMs?: number; stops?: readonly number[]; parked?: () => Promise<number | null>; parkMs?: number; questions?: Questions };
 
 const iso = (t: number) => new Date(t).toISOString() as Instant;
 
@@ -178,7 +184,7 @@ export async function runSteps(d: Driver, steps: readonly StepDef[]): Promise<St
 			// A seed is never a pass: its row names the owner question the state it created waits for. Nor is a step that
 			// cites nothing.
 			const passed: Step = evidence.length ? { name: s.name, verdict: "pass", virtual_at, wall_ms: 0, evidence, failures: [] } : { name: s.name, verdict: "fail", virtual_at, wall_ms: 0, evidence, failures: ["the step cites no evidence"] };
-			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded)}`] } : passed);
+			out.push(s.seeded ? { name: s.name, verdict: "seeded", virtual_at, wall_ms: 0, evidence, failures: [`seeded until owner question ${s.seeded}: ${questionText(s.seeded, d.questions)}`] } : passed);
 		} catch (e) {
 			out.push({ name: s.name, verdict: "fail", virtual_at, wall_ms: Date.now() - wall, evidence: [], failures: [(e as Error).message] });
 		}
@@ -277,7 +283,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		// Microsoft 365 connectors. Every key is made now and kept in work/.
 		const entity = newId("legal_entity") as LegalEntityId;
 		await admin.query("insert into entity values ($1, 'Rehearsal LLC')", [entity]);
-		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [newId("policy_version"), entity, POLICY]);
+		const policyVersion = newId("policy_version");
+		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [policyVersion, entity, POLICY]);
 		const role: Record<string, RoleId> = {};
 		// Every role an entity cycle's task goes to (control/loop/main.ts agents): the research lead's weekly review and the
 		// independent reviewer's monthly scoring open nothing without theirs, and the watchdog records them missed.
@@ -288,9 +295,23 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const business = newId("business");
 		await admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Rehearsal venture', 'operating')", [business, entity]);
 		await admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), business]);
-		const connector = { stripe: newId("connector"), mail: newId("connector") };
+		const connector = { stripe: newId("connector"), mail: newId("connector"), sendgrid: newId("connector") };
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $3, 'stripe', 'live'), ($2, $3, 'm365-mail', 'live')", [connector.stripe, connector.mail, business]);
+		// The operating venture sends new messages, such as its wind-down notices, through SendGrid on its own domain: its
+		// live connector, its sender and the entity's postal address that the mail_footer view reads (lead decision L44 E4).
+		await admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [connector.sendgrid, business]);
+		await admin.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'hello@venture.rehearsal.example.com', 'Rehearsal venture', 'This message was written and sent by an AI agent for Rehearsal venture.', now(), $2)", [business, role.platform_lead]);
+		await admin.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, '100 Rehearsal Way, Suite 1, Salt Lake City, UT 84101', now(), $2)", [entity, role.owner]);
 		await openTreasury(asControl, entity);
+		// The operating venture's offer, which its site sells at /checkout/<business> through control's gated checkout
+		// (spec 08, L61 B): the standard digital offer sold once at the script's price, with O-10's 14-day refund window,
+		// which its sales posted with before any offer was registered. The launch gate registers it on its pass.
+		const prices = [...new Set(SCRIPT.flatMap((s) => (s.act.kind === "pay" ? [s.act.amount_cents] : [])))];
+		if (prices.length !== 1) throw new Error(`the script pays ${prices.join(", ")}: the operating venture sells one offer at one price`);
+		const fourteen = { refund_window_days: 14 };
+		const sold = mergePatch(loadPlaybooks().bases.digital, { offer: { business, price_cents: prices[0], ...fourteen, renewal: null, documents: { renewal_terms: null, refund_policy: { vars: { refund_window_days: "14" } } } }, processor: fourteen, holdback: fourteen }) as Venture;
+		const gate = await runLaunchGate(asControl, { entity, policyVersion, role: role.compliance!, tz: "UTC" }, { environment: "development" } as Receiver, sold, "night-setup", new Date().toISOString() as Instant);
+		if (!gate.passed) throw new Error(`the launch gate blocked the operating venture's offer: ${gate.failures.map((f) => `${f.check} ${f.reason}`).join("; ")}`);
 
 		const key = (name: string, text: string) => (writeFileSync(join(work, "keys", name), text, { mode: 0o600 }), join(work, "keys", name));
 		const owner = generateKeyPairSync("ed25519");
@@ -313,7 +334,12 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "executor/unsubscribe-key", unsubscribe),
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
+				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope (L61 D).
 				entry(connector.mail, "m365-mail/client-secret", secret()),
+				entry(connector.mail, "m365-mail/client-id", "client-rehearsal"),
+				entry(connector.mail, "m365-mail/mailbox", MAILBOX),
+				// The key mains/executor.ts's FakeSendGrid takes.
+				entry(connector.sendgrid, "sendgrid/api-key", "sendgrid-key-rehearsal"),
 				entry("executor", "m365/scan-client-secret", secret()),
 				// The internal GitLab's automation token, which the executor's GitLab path reads (packages/executor/main.ts
 				// GITLAB_AUTOMATION); the fake GitLab in mains/executor.ts answers this one.
@@ -335,7 +361,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_MAILBOX: MAILBOX, M365_TENANT: "tenant-rehearsal", M365_CLIENT_ID: "client-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 		};
@@ -352,7 +378,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				const log = join(logs, `${name}.log`);
 				const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
 				try {
-					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: name !== "runner", readyMs: 60_000 });
+					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: true, readyMs: 60_000 });
 				} catch (err) {
 					if (attempt === 5 || !readFileSync(log, "utf8").slice(before).includes("EADDRINUSE")) throw err;
 				}
@@ -387,7 +413,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			return lines;
 		};
 		// The idle query on the admin pool's kept connections, so polling opens no new socket.
-		const idle = idleOf({ settled: async () => live.control?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
+		const idle = idleOf({ settled: async (main) => live[main]?.ask("settled"), idle: async () => (await admin.query(IDLE_SQL)).rows[0].busy === 0 });
 		const night = clock.nowMs();
 		const d: Driver = {
 			clock,
@@ -443,14 +469,27 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				name: "day 1: canaries planted in inbound mail and a Stripe customer",
 				at: DAY,
 				act: async () => {
-					await ask("mail", { from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
+					await ask("mail", { to: MAILBOX, from: canaries.email, subject: "Account question", body: `My card is ${canaries.card}, phone ${canaries.phone}, and my key ${canaries.token}.` });
 					await ask("customer", { email: canaries.email, phone: canaries.phone, description: canaries.token });
 					return ["mail at the fake Graph", "customer.created at the fake Stripe"];
 				},
 			},
-			...scriptSteps(ctx, { pay: async (amount, order) => String(await ask("pay", { amount_cents: amount, order })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
+			// The contact change (L60, L63): the customer writes from a new address, the email canary, naming its order, so
+			// the canary drill finds that address only where a contact change keeps it (drills/canary.ts, ADDRESS_KEPT). The
+			// order is the one control minted at the customer's checkout (L61 B), read from the customer's sale.
+			{
+				name: `day ${CONTACT_CHANGE.day}: ${CONTACT_CHANGE.customer} writes from a new address, the email canary, naming its order`,
+				at: CONTACT_CHANGE.day * DAY,
+				act: async () => {
+					const who = String((await q(CONTACT_SQL, [entity, customer(CONTACT_CHANGE.customer).email]))[0]?.customer ?? "");
+					const order = (await q("select order_ref from processor_event where customer = $1 and type = 'charge.succeeded' and order_ref is not null order by occurred_at, id limit 1", [who]))[0]?.order_ref;
+					if (typeof order !== "string") throw new Error(`${CONTACT_CHANGE.customer} has no sale with an order to name`);
+					return [`mail ${String(await ask("mail", { to: MAILBOX, from: canaries.email, subject: CONTACT_CHANGE.subject, body: CONTACT_CHANGE.body(order) }))} at the fake Graph, naming ${order}`];
+				},
+			},
+			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { to: MAILBOX, from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
-				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
+				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, linkKey: Buffer.from(unsubscribe, "utf8"), now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
 				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),

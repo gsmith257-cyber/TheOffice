@@ -84,11 +84,30 @@ test("an output key named like an Object.prototype member is rejected on its sch
 
 test("each committed task type with a deterministic check agrees with every case of its evaluation set", () => {
 	const root = new URL("../../../task-types/", import.meta.url);
-	for (const name of ["developer/fix_s1_ticket"]) {
+	for (const name of ["developer/fix_s1_ticket", "reviewer/acceptance"]) {
 		const type = JSON.parse(readFileSync(new URL(`${name}.json`, root), "utf8"));
 		const set = JSON.parse(readFileSync(new URL(`${name}.eval.json`, root), "utf8")) as { cases: { name: string; input: unknown; output: unknown; accepted: boolean }[] };
 		const check = CHECKS[type.acceptance.check];
 		assert.ok(check, `${name} names no check`);
 		for (const c of set.cases) assert.equal(check(c.input, c.output, registry) === null, c.accepted, `${name}: ${c.name}`);
 	}
+});
+
+test("L33: with no reviewer port, a result a reviewer must judge waits on a review, after its schema and the sample", async () => {
+	const t = registry.types.get("support.reply")!;
+	const output = { summary: "ok" };
+	// Every L1 run, and an L2 run inside the sample, waits on a review at the type's reviewer tier.
+	assert.deepEqual(await judge({ ...base, type: t, level: "L1", input: {}, output, review: null }), { via: "awaiting_review", accepted: null, tier: "strong", draw: null });
+	assert.deepEqual(await judge({ ...base, type: t, level: "L2", input: {}, output, draw: () => policy.l2_sample_bps - 1, review: null }), { via: "awaiting_review", accepted: null, tier: "strong", draw: policy.l2_sample_bps - 1 });
+	// An unsampled L2 run is accepted by the sample, and a result its schema refuses never waits.
+	assert.deepEqual(await judge({ ...base, type: t, level: "L2", input: {}, output, draw: () => policy.l2_sample_bps, review: null }), { via: "sample", accepted: true, reason: null, draw: policy.l2_sample_bps });
+	assert.equal((await judge({ ...base, type: t, level: "L1", input: {}, output: { summary: 1 }, review: null })).via, "schema");
+	// A deterministic check still decides with no reviewer.
+	assert.equal((await judge({ ...base, type: registry.types.get("gm.daily_review")!, level: "L1", input: { business: "b", state: "operating" }, output: { state: "operating", tasks_planned: [] }, review: null })).via, "check");
+});
+
+test("L33: a review's verdict is on the run its task reviews, and no other", () => {
+	const input = { run: "run_01JF6Q3M8V0000000000000001", task_type: "support.reply", tier: "strong", input: "{}", output: "{}" };
+	assert.equal(CHECKS["review.verdict"]!(input, { run: input.run, accepted: false, reason: "wrong month" }, registry), null);
+	assert.match(String(CHECKS["review.verdict"]!(input, { run: "run_01JF6Q3M8V0000000000000002", accepted: true, reason: "fine" }, registry)), /the task reviews run_01JF6Q3M8V0000000000000001/);
 });

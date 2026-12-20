@@ -5,11 +5,11 @@
 // referCase refuse a launch case. control opens a checkout only while the launch case of the offer's current digest
 // stands decided allow, with a record of that digest that shows no failure and names every playbook that applies at
 // its current version; in production, counsel must also have confirmed every source and template the passing
-// playbooks rest on. The environment is the processor connector's own. Campaigns are meant to ask launchBlockers too;
-// no sender does yet (spec 11, "What is not wired").
+// playbooks rest on. The environment is the processor connector's own. A campaign asks launchBlockers too, on the
+// business's latest registered offer, through launchOf (L41).
 import type pg from "pg";
 import { type Receiver, openCheckout as stripeCheckout, Unsent } from "../../connectors/processor/receive.ts";
-import type { CustomerId } from "../../core/ids.ts";
+import type { BusinessId, CustomerId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { registerOffer } from "./offers.ts";
 import { type LegalInstance, legalInstances, withdrawnLegal } from "../library/library.ts";
@@ -96,6 +96,23 @@ export async function launchBlockers(pool: pg.Pool, o: Offer, environment: Recei
 		for (const id of [...new Set(Object.values(o.documents).map((d) => d.template))].sort()) if (!templateConfirmed(LIB.templates.get(id)!)) out.push(`unconfirmed_template:${id}`);
 	}
 	return out;
+}
+
+// L41: the authority's launch source, which a campaign asks before it sends (spec 11, "How the gate runs"). It is
+// launchBlockers on the business's offer: the one its latest passing gate run registered, rebuilt from the row. A
+// business with no registered offer has nothing a campaign may send under.
+export function launchOf(pool: pg.Pool, environment: Receiver["environment"]): (business: BusinessId) => Promise<string[]> {
+	return async (business) => {
+		const o = await latestOffer(pool, business);
+		return o ? launchBlockers(pool, o, environment) : ["no_offer"];
+	};
+}
+
+// The business's latest registered offer, rebuilt whole from its row, or null when no gate run passed one.
+export async function latestOffer(pool: pg.Pool, business: BusinessId): Promise<Offer | null> {
+	const r = (await pool.query("select kind, name, price_cents, refund_window_days, delivery_days, terms from offer where business = $1 order by registered_at desc, id desc limit 1", [business])).rows[0];
+	// The terms hold the renewal only when the offer named one, as the digest covered it.
+	return r ? ({ business, kind: r.kind, name: r.name, price_cents: Number(r.price_cents), refund_window_days: r.refund_window_days, shipping_days: r.delivery_days, ...r.terms } as Offer) : null;
 }
 
 export type Checkout =

@@ -3,16 +3,18 @@
 // judges each finished run's result, and moves the task type on the automation ladder per business. Each change
 // commits with its event in one transaction (G-70). The rules themselves are in packages/core/tasks.
 import { type KeyObject, randomInt } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type pg from "pg";
 import { type AgentRunId, type LegalEntityId, newId, type TaskId } from "../../core/ids.ts";
-import { judge, type Reviewer, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
+import { judge, REVIEW_TYPE, type ReviewInput, type Reviewer, type ReviewVerdict, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
-import { type Priority, type Registry, type TaskType, taskClass } from "../../core/tasks/registry.ts";
+import { type Priority, type Registry, type TaskType, taskClass, type Tier } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
+import type { OwnerSession } from "../authority/authority.ts";
 import { compose, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
@@ -40,6 +42,28 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 		c.release();
 	}
 }
+
+// The runs one task gets, `loop.max_runs_per_task` in the owner's operating policy (14's redo rule).
+export const MAX_RUNS: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.max_runs_per_task;
+
+// 14's redo rule over a task `t`, with $2 the cap. A task is due a run while it is open, none of its runs is going, none
+// was accepted, and it has no run yet or, under the cap, a newest run that finished failed, that finished with no result
+// of its type's result kind (L72: any report but a library search for a type with none), or whose result a check, a
+// reviewer or a person rejected. A person's verdict names no run, so it covers the newest run once recorded after that
+// run finished. The same task at the cap is spent, and control's judging pass fails it.
+const RUNS = "(select count(*) from agent_run r where r.task = t.id)";
+const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and not exists (select from task_acceptance x where x.task = t.id and x.accepted)";
+const REDO = `exists (select from (select r.id, r.finished_at from agent_run r where r.task = t.id order by r.started_at desc, r.id desc limit 1) n
+	where exists (select from event e where e.correlation = t.id and e.type = 'agent_run.finished' and e.payload ->> 'run' = n.id and e.payload ->> 'outcome' = 'failed')
+	or not exists (select from task_report p where p.run = n.id and p.kind <> 'library.search' and p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))
+	or exists (select from task_acceptance x where x.run = n.id and not x.accepted)
+	or exists (select from task_acceptance x where x.task = t.id and x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))`;
+const DUE = `${IDLE} and (${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))`;
+const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;
+// The task's runs so far when it is due its next run now, or null when it is not: the one due rule, which control's
+// request answers the runner with and the sandbox mint checks (L76).
+export const dueRuns = async (q: pg.Pool | pg.ClientBase, task: string): Promise<number | null> => (await q.query(`select ${RUNS}::int as runs from task t where t.id = $1 and ${DUE}`, [task, MAX_RUNS])).rows[0]?.runs ?? null;
+export const isDue = async (q: pg.Pool | pg.ClientBase, task: string): Promise<boolean> => (await dueRuns(q, task)) !== null;
 
 // A task type's state row in one business: $1 the task type's name, $2 the entity, $3 the business or null.
 const STATE = "task_type = (select id from task_type where name = $1) and entity = $2 and coalesce(business, '') = coalesce($3, '')";
@@ -137,15 +161,19 @@ type Hit = { cap: keyof RoleCaps; role: string; day: string };
 // null for a person's acceptance with no run.
 export type OnAccept = (c: pg.ClientBase, x: { task: TaskId; task_type: string; input: unknown; run: AgentRunId | null }) => Promise<void>;
 
+const DAY_MS = 86_400_000;
+
 // tz: the control plane's time zone, an IANA name, whose day the daily cap and G-33 count: the entity's, the same as the
 // loop's LoopConfig.tz. now: the clock, for tests. ownerKey: the owner's public key, which a research run's
-// constraints read G-18's owner settings under; without it they say the limits are not recorded.
+// constraints read G-18's owner settings under; without it they say the limits are not recorded. review: a reviewer
+// model as a port, which tests give. Production gives none: a result a reviewer must judge then waits for a reviewer
+// run on a REVIEW_TYPE task, and that run's accepted verdict records it.
 export function taskControl(cfg: {
 	pool: pg.Pool;
 	registry: Registry;
 	policy: LadderPolicy;
 	briefingCap: number;
-	review: Reviewer;
+	review?: Reviewer;
 	tz: string;
 	caps: RoleCaps;
 	draw?: () => number;
@@ -375,6 +403,9 @@ export function taskControl(cfg: {
 		const wrong = await scoped(pool, x.entity, { task });
 		if (wrong) return wrong;
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
+		// The runner reads no verdicts, so it asks here whether the task is due a run, before any briefing is built.
+		if (!(await isDue(pool, task)))
+			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its ${MAX_RUNS} runs`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
 		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
@@ -406,18 +437,89 @@ export function taskControl(cfg: {
 	// that fails its output schema is rejected before any reviewer is asked. The verdict is recorded only at the level
 	// the rung holds when it is written: a level that changed since the read drops the verdict, and the run is judged
 	// again, once. A run already judged, also by a concurrent call that recorded first, returns its recorded verdict.
-	async function judgeRun(run: string): Promise<{ ok: true; verdict: Verdict; level: Level; effects: Effect[] } | Refusal> {
-		const judged = async () => {
-			const x = (await pool.query("select row_to_json(x) as v from task_acceptance x where x.run = $1", [run])).rows[0]?.v;
-			return x && { ok: true as const, verdict: recorded(x), level: x.level as Level, effects: [] };
-		};
-		const r = (
-			await pool.query(
+	// One verdict, written with its rung under the level it was judged at: task_acceptance, the ladder's count,
+	// task.judged, then for an accepted result the type's onAccept, and for an accepted review the reviewed run's own
+	// verdict; for a rejected one the improvement item; then the ladder's effects. Null when a concurrent call recorded
+	// the run first.
+	type Judged = { run: string; task: string; claimant: string; input: unknown; output: unknown; usage_bps: number };
+	async function record(c: pg.ClientBase, s: Scope, t: TaskType, before: Rung, j: Judged, v: Exclude<Verdict, { via: "person" } | { via: "awaiting_review" }>, level: Level): Promise<Effect[] | null> {
+		const draw_bps = v.via === "sample" || v.via === "reviewer" ? v.draw : null;
+		const inserted = await c.query(
+			`insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, reviewer, draw_bps, level, usage_bps)
+			select $1, $2, id, $4, $5, $6, $7, $8, $9, $10, $11 from task_type where name = $3 on conflict (run) do nothing`,
+			[j.run, j.task, s.task_type, j.claimant, v.via, v.accepted, v.reason, v.via === "reviewer" ? v.reviewer : null, draw_bps, level, j.usage_bps],
+		);
+		if (!inserted.rowCount) return null;
+		const w = { entity: s.entity, business: s.business, task: j.task, role: j.claimant };
+		const closed = v.accepted && (await close(c, j.task));
+		// adhoc never steps the ladder: a reviewer accepts every adhoc result, whatever its stats.
+		const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
+		await save(c, s, next.rung, { accepted: v.accepted, usage_bps: j.usage_bps });
+		await event(c, "task.judged", w, { run: j.run, task: j.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
+		if (closed) await event(c, "task.done", w, { task: j.task, run: j.run });
+		if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(c, { reviewer: j.claimant, input: j.input as ReviewInput, verdict: j.output as ReviewVerdict });
+		if (v.accepted) await cfg.onAccept?.[s.task_type]?.(c, { task: j.task as TaskId, task_type: s.task_type, input: j.input, run: j.run as AgentRunId });
+		if (!v.accepted) await file(c, rejection(s, j.run, `its ${v.via}`, v.reason, j.usage_bps, stamp()));
+		await apply(c, s, next.effects, next.rung);
+		return next.effects;
+	}
+
+	// A task reaches done on its first accepted result (14's acceptance): an open, claimed or waiting task moves, before
+	// the acceptance's events take the chain heads, so the row lock comes first as on every path that locks both. True
+	// when it moved; the caller then records task.done after task.judged (G-70). A rejection never calls it.
+	const close = async (c: pg.ClientBase, task: string) => ((await c.query("update task set state = 'done' where id = $1 and state in ('open', 'claimed', 'waiting')", [task])).rowCount ?? 0) > 0;
+
+	// A run and its task, as judging reads them.
+	const runRow = async (q: Q, run: string) =>
+		(
+			await q.query(
 				`select a.role as claimant, a.finished_at, a.entity as run_entity, ${ENTITY} as entity, t.id as task, t.business, t.input, tt.name, w.role, w.skill, coalesce(u.used_bps, u.estimate_bps, 0) as usage_bps
 				from agent_run a join task t on t.id = a.task join task_type tt on tt.id = t.task_type left join business b on b.id = t.business left join adhoc_work w on w.task = t.id left join plan_usage u on u.run = a.id where a.id = $1`,
 				[run],
 			)
 		).rows[0];
+
+	// An accepted review's verdict, recorded as the reviewed run's acceptance in the review's own transaction: via
+	// reviewer, by the review run's role, at the level the reviewed type holds now, with the draw that sent it to
+	// review. A reviewer who is the claimant is refused, and a run already judged records nothing again.
+	async function reviewed(c: pg.ClientBase, x: { reviewer: string; input: ReviewInput; verdict: ReviewVerdict }) {
+		const r = await runRow(c, x.input.run);
+		const t = r && typeOf(r.name, r.role ? { role: r.role, skill: r.skill } : null);
+		if (!r || !t) throw new Error(`the review names ${x.input.run}, which is no run of a registered task type`);
+		if (r.claimant === x.reviewer) throw new SelfReview(`${x.reviewer} may not accept its own result`);
+		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
+		const before = await rung(c, s, t);
+		const v = { via: "reviewer" as const, accepted: x.verdict.accepted, reason: x.verdict.reason, reviewer: x.reviewer, draw: x.input.draw_bps ?? null };
+		await record(c, s, t, before, { run: x.input.run, task: r.task, claimant: r.claimant, input: r.input, output: null, usage_bps: Number(r.usage_bps) }, v, before.level);
+	}
+
+	// A run a reviewer must judge, where no reviewer port is given: one REVIEW_TYPE task per run, opened in the reviewed
+	// task's business for an independent reviewer that is not the claimant, with the reviewed input and result. A second
+	// call finds the first. The run stays unjudged until the review run's verdict is accepted, or the review fails (L80).
+	async function park(s: Scope, t: TaskType, x: { run: string; claimant: string; input: unknown; output: unknown; tier: Tier; draw: number | null }): Promise<{ ok: true; review: string } | Refusal> {
+		const rt = registry.types.get(REVIEW_TYPE);
+		if (!rt) return refuse("no_review_type", `${REVIEW_TYPE} is not a registered task type`);
+		if (rt.tier !== x.tier) return refuse("no_review_tier", `${t.name} is reviewed at ${x.tier}, and ${REVIEW_TYPE} runs at ${rt.tier}`);
+		const wider = t.touches.data_classes.filter((d) => !rt.touches.data_classes.includes(d));
+		if (wider.length) return refuse("review_data_class", `${t.name} touches ${wider.join(", ")}, which ${REVIEW_TYPE} does not`);
+		return tx(pool, async (c) => {
+			await c.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`review:${x.run}`]);
+			const had = (await c.query("select t.id from task t join task_type y on y.id = t.task_type where y.name = $1 and t.input ->> 'run' = $2", [REVIEW_TYPE, x.run])).rows[0];
+			if (had) return { ok: true as const, review: String(had.id) };
+			const owner = (await c.query("select id from role where business is null and name = 'independent_reviewer' and id <> $1 order by id limit 1", [x.claimant])).rows[0]?.id;
+			if (!owner) return refuse("no_reviewer", `no independent reviewer but ${x.claimant}, whose run it is, can review run ${x.run}`);
+			const input: ReviewInput = { run: x.run, task_type: t.name, tier: x.tier, ...(x.draw === null ? {} : { draw_bps: x.draw }), input: JSON.stringify(x.input), output: JSON.stringify(x.output) };
+			const o = await open({ type: REVIEW_TYPE, entity: s.entity, business: s.business, owner: String(owner), creator: null, input, deadline: new Date(now() + DAY_MS).toISOString() }, c);
+			return o.ok ? { ok: true as const, review: o.task } : o;
+		});
+	}
+
+	async function judgeRun(run: string): Promise<{ ok: true; verdict: Verdict; level: Level; effects: Effect[]; review?: string } | Refusal> {
+		const judged = async () => {
+			const x = (await pool.query("select row_to_json(x) as v from task_acceptance x where x.run = $1", [run])).rows[0]?.v;
+			return x && { ok: true as const, verdict: recorded(x), level: x.level as Level, effects: [] };
+		};
+		const r = await runRow(pool, run);
 		if (!r) return refuse("unknown_run", `no run ${run} with a task`);
 		const t = typeOf(r.name, r.role ? { role: r.role, skill: r.skill } : null);
 		if (!t) return refuse("unknown_task_type", `${r.name} is not a registered task type`);
@@ -445,43 +547,104 @@ export function taskControl(cfg: {
 						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
 						: held
 							? { via: "library", accepted: false, reason: held }
-							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review });
+							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;
 			}
 			if (verdict.via === "person") return refuse("waiting_on_person", `${t.name} is accepted by ${verdict.waiting_on}`);
+			if (verdict.via === "awaiting_review") {
+				const p = await park(s, t, { run, claimant: r.claimant, input: r.input, output, tier: verdict.tier, draw: verdict.draw });
+				return p.ok ? { ok: true, verdict, level, effects: [], review: p.review } : p;
+			}
 			const v = verdict;
-			const out = await tx(pool, async (c) => {
-				const before = await rung(c, s, t);
-				if (before.level !== level) return "level_changed" as const;
-				if (v.via === "reviewer" && !(await c.query("select from role where id = $1", [v.reviewer])).rowCount) return refuse("unknown_reviewer", `the reviewer ${v.reviewer} is not a role id`);
-				const draw_bps = v.via === "sample" || v.via === "reviewer" ? v.draw : null;
-				const inserted = await c.query(
-					`insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, reviewer, draw_bps, level, usage_bps)
-					select $1, $2, id, $4, $5, $6, $7, $8, $9, $10, $11 from task_type where name = $3 on conflict (run) do nothing`,
-					[run, r.task, s.task_type, r.claimant, v.via, v.accepted, v.reason, v.via === "reviewer" ? v.reviewer : null, draw_bps, level, r.usage_bps],
-				);
-				if (!inserted.rowCount) return "lost" as const;
-				// adhoc never steps the ladder: a reviewer accepts every adhoc result, whatever its stats.
-				const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
-				await save(c, s, next.rung, { accepted: v.accepted, usage_bps: Number(r.usage_bps) });
-				await event(c, "task.judged", { entity: s.entity, business: s.business, task: r.task, role: r.claimant }, { run, task: r.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
-				if (v.accepted) await cfg.onAccept?.[s.task_type]?.(c, { task: r.task, task_type: s.task_type, input: r.input, run: run as AgentRunId });
-				if (!v.accepted) await file(c, rejection(s, run, `its ${v.via}`, v.reason, Number(r.usage_bps), stamp()));
-				await apply(c, s, next.effects, next.rung);
-				return { ok: true as const, verdict: v, level, effects: next.effects };
-			});
+			let out: { ok: true; verdict: Verdict; level: Level; effects: Effect[] } | Refusal | "level_changed" | "lost";
+			try {
+				out = await tx(pool, async (c) => {
+					const before = await rung(c, s, t);
+					if (before.level !== level) return "level_changed" as const;
+					if (v.via === "reviewer" && !(await c.query("select from role where id = $1", [v.reviewer])).rowCount) return refuse("unknown_reviewer", `the reviewer ${v.reviewer} is not a role id`);
+					const effects = await record(c, s, t, before, { run, task: r.task, claimant: r.claimant, input: r.input, output, usage_bps: Number(r.usage_bps) }, v, level);
+					return effects ? { ok: true as const, verdict: v, level, effects } : ("lost" as const);
+				});
+			} catch (e) {
+				// A review run whose role is the reviewed run's claimant: nothing of the review is recorded.
+				if (e instanceof SelfReview) return refuse("self_review", e.message);
+				throw e;
+			}
 			if (out === "lost") return (await judged())!;
 			if (out !== "level_changed") return out;
 		}
 		return refuse("level_changed", `${t.name} changed level twice while run ${run} was judged; judge it again`);
 	}
 
+	// control's judging pass (G-34): each finished run of the entity that attached its type's result, with no verdict and
+	// no review task yet, judged once, oldest first. A person accepts the types whose file names one, so their runs wait
+	// for that person. Each refusal comes back for the caller to log, and its run is judged again on the next pass.
+	async function judgeFinished(entity: string, limit = 50): Promise<{ judged: string[]; awaiting: string[]; refused: { run: string; reason: string }[]; failed: string[] }> {
+		const person = [...registry.types.values()].filter((t) => t.acceptance.kind === "person").map((t) => t.name);
+		const runs = (
+			await pool.query(
+				`select a.id from agent_run a join task t on t.id = a.task join task_type y on y.id = t.task_type
+				where a.entity = $1 and a.finished_at is not null and y.name <> all($2::text[])
+				and exists (select from task_report p where p.run = a.id and p.kind = y.result_kind)
+				and not exists (select from task_acceptance x where x.run = a.id)
+				and not exists (select from task v join task_type vy on vy.id = v.task_type where vy.name = $3 and v.input ->> 'run' = a.id)
+				order by a.finished_at, a.id limit $4`,
+				[entity, person, REVIEW_TYPE, limit],
+			)
+		).rows.map((r) => String(r.id));
+		const out = { judged: [] as string[], awaiting: [] as string[], refused: [] as { run: string; reason: string }[], failed: [] as string[] };
+		for (const run of runs) {
+			const j = await judgeRun(run);
+			if (!j.ok) out.refused.push({ run, reason: j.reason });
+			else (j.verdict.via === "awaiting_review" ? out.awaiting : out.judged).push(run);
+		}
+		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. The task's
+		// `failed` state and task.failed commit together, once (L72); the rejection's improvement item was filed when it was
+		// judged. A spent review rejects the run it reviews as it fails (L80), so no run waits on a failed review.
+		const spent = (await pool.query(`select t.id from task t left join business b on b.id = t.business where ${ENTITY} = $1 and ${SPENT}`, [entity, MAX_RUNS])).rows.map((r) => String(r.id));
+		for (const task of spent) out.failed.push(...(await fail(task)));
+		return out;
+	}
+
+	// A spent task fails, under its row's lock, taken alone so the check after it reads what committed meanwhile. A spent
+	// review also rejects the run it reviews, `review_failed` by the review's owner, in the same transaction (L80), so 14's
+	// redo rule runs that run's task again, or fails it here once the rejection spends it. Both rows lock before any event.
+	// The tasks it failed.
+	async function fail(task: string): Promise<string[]> {
+		return tx(pool, async (c) => {
+			const lock = (id: string) => c.query("select from task where id = $1 for no key update", [id]);
+			const spent = async (id: string) =>
+				(await c.query(`select t.business, t.owner_role, t.input, tt.name, ${ENTITY} as entity, ${RUNS}::int as runs from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1 and ${SPENT}`, [id, MAX_RUNS])).rows[0];
+			const end = async (id: string, t: { business: string | null; owner_role: string; name: string; entity: string; runs: number }) => {
+				await c.query("update task set state = 'failed' where id = $1", [id]);
+				await event(c, "task.failed", { entity: t.entity, business: t.business, task: id, role: t.owner_role }, { task: id, task_type: t.name, runs: t.runs });
+			};
+			await lock(task);
+			const t = await spent(task);
+			if (!t) return [];
+			const review: ReviewInput | null = t.name === REVIEW_TYPE ? t.input : null;
+			const of: string | undefined = review ? (await c.query("select task from agent_run where id = $1", [review.run])).rows[0]?.task : undefined;
+			if (of) await lock(of);
+			await end(task, t);
+			if (!review || !of) return [task];
+			await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } });
+			const u = await spent(of);
+			if (!u) return [task];
+			await end(of, u);
+			return [task, of];
+		});
+	}
+
 	// A person's acceptance of a task (G-34): for a task type whose file says a person accepts it, and for a task of a
 	// type outside the registry, which the owner accepts. It names no run and moves no ladder. The person is never the
-	// task's owner role, and belongs to the entity or to the task's business.
-	async function acceptByPerson(x: { task: string; by: string; accepted: boolean; reason: string | null }): Promise<{ ok: true } | Refusal> {
+	// task's owner role, and belongs to the entity or to the task's business. The owner's console session, when the owner
+	// decides in the console, goes on task.judged as on every console command's event (docs/spec/17-audit-and-transcripts.md).
+	// `run` names the run whose result the person judged, as the console's form does; without it, the task's newest
+	// result is judged. The task row is locked for the decision, so of two decisions on one result the second is refused
+	// `already_judged`, and a decision on a result a newer run replaced is refused `stale_result`.
+	async function acceptByPerson(x: { task: string; run?: string; by: string; accepted: boolean; reason: string | null; session?: OwnerSession }): Promise<{ ok: true } | Refusal> {
 		const r = (
 			await pool.query(
 				`select t.owner_role, t.business, t.input, tt.name, ${ENTITY} as entity, exists (select from adhoc_work w where w.task = t.id) as adhoc
@@ -494,21 +657,44 @@ export function taskControl(cfg: {
 		if (r.adhoc || (t && t.acceptance.kind !== "person")) return refuse("not_person_accepted", `a person does not accept ${r.name} results`);
 		if (!r.entity) return refuse("no_entity", `task ${x.task} has no business and no task.created event`);
 		const person = t && t.acceptance.kind === "person" ? t.acceptance.role : "owner";
-		const by = (await pool.query("select name, business from role where id = $1", [x.by])).rows[0];
+		const by = (await pool.query("select r.name, r.business, b.entity from role r left join business b on b.id = r.business where r.id = $1", [x.by])).rows[0];
 		if (!by) return refuse("unknown_reviewer", `${x.by} is not a role id`);
 		if (x.by === r.owner_role) return refuse("self_review", `${x.by} owns task ${x.task} and may not accept it`);
+		// A role over a business is its business's entity's, as rolesIn reads it; a role over none has no entity of record.
+		if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch", `role ${x.by} belongs to ${by.entity}, not ${r.entity}`);
 		if (by.name !== person || (by.business !== null && by.business !== r.business)) return refuse("wrong_person", `${r.name} is accepted by the ${person}`);
 		// G-81: a person accepts a result the library holds only with the task's search record.
 		const reuse = x.accepted && t?.reusable_kind ? await reuseProblem(pool, r.entity, { run: null, task: x.task, result: t.output.kind }) : null;
 		if (reuse) return refuse(reuse, `a ${t!.reusable_kind} result is accepted only with a library search record (G-81)`);
-		await tx(pool, async (c) => {
+		return tx(pool, async (c): Promise<{ ok: true } | Refusal> => {
+			// The task's row first, alone: a read in the locking statement keeps the snapshot it took before the wait, and would
+			// miss a decision that committed meanwhile. Then the task's newest result, the run that reported it, and whether
+			// an acceptance was recorded since it: a result of the type's kind, or for a type outside the registry any report
+			// but a library search record.
+			await c.query("select from task where id = $1 for no key update", [x.task]);
+			const now = (
+				await c.query(
+					`select t.state, n.run, exists (select from task_acceptance a where a.task = t.id and a.recorded_at >= n.recorded_at) as judged
+					from task t join task_type y on y.id = t.task_type
+					left join lateral (select p.run, p.recorded_at from task_report p where p.task = t.id and p.kind <> 'library.search' and p.kind = coalesce(y.result_kind, p.kind) order by p.recorded_at desc, p.run desc, p.n desc limit 1) n on true
+					where t.id = $1`,
+					[x.task],
+				)
+			).rows[0];
+			if (now.state === "done") return refuse("already_judged", `task ${x.task} is done: an acceptance already covers its result`);
+			if (!["open", "claimed", "waiting"].includes(now.state)) return refuse("not_open", `task ${x.task} is ${now.state}`);
+			if (x.run !== undefined && x.run !== now.run) return refuse("stale_result", now.run ? `task ${x.task}'s newest result is run ${now.run}'s, not ${x.run}'s` : `task ${x.task} has no result of run ${x.run}`);
+			if (now.run && now.judged) return refuse("already_judged", `an acceptance of task ${x.task} already covers run ${now.run}'s result`);
 			await c.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reason, reviewer, usage_bps) select $1, id, $3, 'person', $4, $5, $6, 0 from task_type where name = $2", [x.task, r.name, r.owner_role, x.accepted, x.reason, x.by]);
-			await event(c, "task.judged", { entity: r.entity, business: r.business, task: x.task, role: x.by }, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}) });
+			const closed = x.accepted && (await close(c, x.task));
+			const w = { entity: r.entity, business: r.business, task: x.task, role: x.by };
+			await event(c, "task.judged", w, { task: x.task, task_type: r.name, via: "person", accepted: x.accepted, by: x.by, ...(x.reason ? { reason: x.reason.slice(0, 500) } : {}), ...(x.session ? { session: x.session } : {}) });
+			if (closed) await event(c, "task.done", w, { task: x.task });
 			if (x.accepted) await cfg.onAccept?.[r.name]?.(c, { task: x.task as TaskId, task_type: r.name, input: r.input, run: null });
 			// A person's rejection, the owner's included, is an owner correction of the work, and saves what the task's runs cost.
 			if (!x.accepted) await file(c, rejection({ task_type: r.name, entity: r.entity, business: r.business }, x.task, `the ${by.name}`, x.reason, await runsUsage(c, r.entity, [x.task]), stamp()));
+			return { ok: true };
 		});
-		return { ok: true };
 	}
 
 	// An incident, the incident review's decision, or a replay of the code built for an L2 task type. Only a review of the
@@ -553,5 +739,5 @@ export function taskControl(cfg: {
 		});
 	}
 
-	return { sync, open, openAdhoc, request, judgeRun, acceptByPerson, ladder };
+	return { sync, open, openAdhoc, request, judgeRun, judgeFinished, acceptByPerson, ladder };
 }

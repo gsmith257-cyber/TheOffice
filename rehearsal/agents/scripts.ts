@@ -1,9 +1,13 @@
 // The night's agents: what packages/runner/fake-cli.ts acts out for a task type the night's steps need. The night's
 // runner appends a task's script to the briefing control built, after the `FAKE:` marker the fake CLI reads, so the
 // session calls control's tools as a role's agent would. A task type with no script runs a session that does nothing.
+import { CONTACT_CHANGE, ORDER } from "../customers.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts";
 
-type Step = { tool: string; input: Record<string, unknown> };
+// A tool step's input may name what an earlier tool step answered, and `when` runs a step only on a matching answer
+// (packages/runner/fake-cli.ts), as an agent reads one result before it writes its next call.
+type Ref = { $answer: number; path: (string | number)[] };
+type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } };
 type Request = { task_type: string; prompt: string };
 // What a session knows besides its briefing: the virtual time it starts at and its entity, as the runner holds them.
 type Session = { now: number; entity: string };
@@ -19,26 +23,166 @@ export function taskInput(prompt: string): Record<string, unknown> {
 }
 
 const ideas = (prompt: string) => [...new Set(prompt.match(/\bidea_[0-9A-HJKMNP-TV-Z]{26}\b/g) ?? [])].slice(0, 50);
+// The value at `path` in what control answered the n-th tool step, and a `when` that runs a step only after control took
+// the first step's call.
+const answer = (n: number, ...path: (string | number)[]): Ref => ({ $answer: n, path: ["result", ...path] });
+const TAKEN = { $answer: 0, path: ["ok"], includes: "true" };
 
 export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]>> = {
+	// Each of these sessions acts once, then reports its type's output kind (G-34, spec 14: a run's result is that report),
+	// naming what control answered the act, and only when control took it.
 	// The GM's Incubate run (gm.launch_plan, A15): the launch plan built from the pitch's bill of materials, submitted.
-	// The session cannot name the plan id control answers, so it files no report, and its step checks the log instead.
-	"gm.launch_plan": (r) => LAUNCH_PLAN_ACT(launchPlan({ business: String(taskInput(r.prompt).business), app: PILOT_APP, pitch: { ...PILOT_PITCH, packets: {} } })),
+	"gm.launch_plan": (r) => [
+		...LAUNCH_PLAN_ACT(launchPlan({ business: String(taskInput(r.prompt).business), app: PILOT_APP, pitch: { ...PILOT_PITCH, packets: {} } })),
+		{ tool: "report", input: { kind: "launch_plan.filed", body: { plan: answer(0, "plan"), summary: "The pilot's launch plan, built from the pitch's bill of materials and within its stack budget." } }, when: TAKEN },
+	],
 	// QA's release check of a preview revision (qa.release_check): it passes the revision control previewed.
 	"qa.release_check": (r) => {
 		const i = taskInput(r.prompt);
-		return [{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } }];
+		return [
+			{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } },
+			{ tool: "report", input: { kind: "release_check.signed", body: { revision: i.revision, decision: "pass", preview_check: answer(0, "preview_check"), tickets: answer(0, "tickets") } }, when: TAKEN },
+		];
 	},
-	// The developer's release (developer.release): once QA passed the commit's preview, it requests deploy.release of the
-	// launch image, rolling back to the base revision. A task with no passed check yet has nothing to request.
+	// The developer's release (developer.release): a green commit with no preview gets one of the launch image (spec 16,
+	// L39), and once QA passed the commit's preview, it requests deploy.release of the launch image, rolling back to the
+	// base revision.
 	"developer.release": (r, s) => {
 		const i = taskInput(r.prompt);
-		if (typeof i.preview_check !== "string") return [{ tool: "query", input: { view: "task" } }];
+		if (typeof i.preview_check !== "string")
+			return [
+				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch } } },
+				{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "previewed", ref: answer(0, "revision") } }, when: TAKEN },
+			];
 		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, image: PILOT_IMAGES.launch, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
-		return [{ tool: "request_action", input: { draft } }];
+		return [
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "requested", ref: answer(0, "request") } }, when: TAKEN },
+		];
 	},
 	// The GM's approval of a release that waits on it (gm.release_approval): approved within the venture (spec 16).
-	"gm.release_approval": (r, s) => [{ tool: "decide", input: { request: taskInput(r.prompt).request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } }],
+	"gm.release_approval": (r, s) => {
+		const request = taskInput(r.prompt).request;
+		return [
+			{ tool: "decide", input: { request, decision: { outcome: "approved", expires_at: new Date(s.now + 7 * DAY_MS).toISOString() } } },
+			{ tool: "report", input: { kind: "release.decided", body: { request, outcome: "approved", reason: "The release's preview passed QA's check and its commit's pipeline is green." } }, when: TAKEN },
+		];
+	},
+	// The GM's launch tests (gm.launch_tests, L24, L64), as its playbook says: it reads its venture's launch_tests view,
+	// records the checkout test's sale the view pairs the other areas with and the newest candidate of each other area
+	// the view lists (an area with none is left out of the record), and reports every area control answers on file by
+	// its name, as the output's schema takes it (control answers each with its event). The report is the one for the
+	// number of areas on file, since a script cannot map control's answer.
+	"gm.launch_tests": () => {
+		const [view, record] = [0, 1];
+		const areas = ["refund", "fulfillment", "support"] as const;
+		const report = (n: number): Step => ({
+			tool: "report",
+			input: {
+				kind: "launch_tests.recorded",
+				body: {
+					tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),
+					summary: `${n} of 4 areas are on file, each by the event the launch_tests view listed for it. Each area not on file has no event on the log yet that its check accepts against the checkout test's sale.`,
+				},
+			},
+			when: { ...answer(record, "tested", "length"), includes: String(n) },
+		});
+		return [
+			{ tool: "query", input: { view: "launch_tests" } },
+			{ tool: "submit", input: { record: { kind: "launch.tests", checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)])) } } },
+			...[1, 2, 3, 4].map(report),
+		];
+	},
+	// The GM's answer to a customer's mail (mail.inbound, L34), as its playbook says: it reads its task for the business
+	// and the message its task answers, replies on the message's thread, refunds the original charge read_message lists
+	// only when the message asks for a refund, and reports the lead and each request id it made. A message that asks to
+	// change the customer's address (L63) gets no reply and no refund, even when it mentions refunds: it goes to
+	// Compliance, with the order the message names, in a report with no request.
+	"mail.inbound": (_r, s) => {
+		const [task, message, reply, refund] = [0, 1, 2, 3];
+		const business = answer(task, "task", "business");
+		const lead = answer(message, "message", "lead");
+		const subject = answer(message, "message", "subject");
+		const asks = { ...subject, includes: "Refund", excludes: CONTACT_CHANGE.marker };
+		const expires_at = new Date(s.now + 7 * DAY_MS).toISOString();
+		const handled = (requests: Ref[], summary: string): Record<string, unknown> => ({ kind: "mail.handled", body: { lead, requests, summary } });
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "read_message", input: {} },
+			{
+				tool: "request_action",
+				input: {
+					draft: { kind: "mail.send", entity: s.entity, business, to: { lead }, data: ["business_internal"], expires_at },
+					body: "Thank you for writing. This answer comes from the venture's AI agent: we have your message, and here is what we did about it.",
+				},
+				when: { ...subject, excludes: CONTACT_CHANGE.marker },
+			},
+			{ tool: "request_action", input: { draft: { kind: "refund", entity: s.entity, business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
+			{ tool: "report", input: handled([answer(reply, "request"), answer(refund, "request")], "The customer asked for a refund: the reply and a refund of the original charge are requested."), when: asks },
+			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...subject, excludes: "Refund" } },
+			// The night's contact change names its order in the message, as control minted it at the checkout (L61 B), and
+			// the session reads it out of the message's text (customers.ts's ORDER).
+			{ tool: "report", input: { kind: "mail.handled", body: { lead, requests: [], summary: "The customer asks, from a new address, to change their contact: handed to Compliance.", contact_change: { order: { ...answer(message, "message", "body"), match: ORDER } } } }, when: { ...subject, includes: CONTACT_CHANGE.marker } },
+		];
+	},
+	// Compliance's contact change (compliance.contact_change, L63), as its playbook says: it reads its task for the
+	// business and the lead its input names, requests customer.change_contact naming the input's customer and that lead,
+	// never an address, and reports the request.
+	"compliance.contact_change": (r, s) => {
+		const i = taskInput(r.prompt);
+		const draft = { kind: "customer.change_contact", entity: s.entity, business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "read_message", input: {} },
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "contact_change.requested", body: { requests: [answer(2, "request")], summary: "The customer asks to change their contact: the change is requested, naming the customer and the lead." } } },
+		];
+	},
+	// Compliance's confirmation (compliance.contact_confirmation, L65), as its playbook says: it reads its task for the
+	// business, requests a mail.send with no body to the input's customer, which control sends as the pending contact's
+	// confirmation to the old address, and reports the request.
+	"compliance.contact_confirmation": (r, s) => {
+		const i = taskInput(r.prompt);
+		const draft = { kind: "mail.send", entity: s.entity, business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "request_action", input: { draft } },
+			{ tool: "report", input: { kind: "contact_confirmation.requested", body: { requests: [{ $answer: 1, path: ["result", "request"] }], summary: "The GM approved the customer's contact change: its confirmation is requested as a mail.send with no body." } } },
+		];
+	},
+	// The GM's wind-down notice (gm.wind_down_notice, L35), as its playbook says: one notice to each customer its input
+	// lists, transactional and naming the customer's order where the input gives one and a campaign otherwise, then the
+	// report of each request id in the input's order.
+	"gm.wind_down_notice": (r, s) => {
+		const i = taskInput(r.prompt) as { business?: string; customers?: string[]; orders?: { customer: string; order: string }[] };
+		const customers = i.customers ?? [];
+		const expires_at = new Date(s.now + 7 * DAY_MS).toISOString();
+		const body = "Rehearsal venture is closing\n\nWe are winding the venture down: sales and renewals have stopped, and the service ends in 30 days. Until then, reply to this message for support or a refund under our published terms. Your data is deleted when the service ends.";
+		const notice = (customer: string): Step => {
+			const order = i.orders?.find((o) => o.customer === customer)?.order;
+			const purpose = order === undefined ? "campaign" : { transactional: { order } };
+			return { tool: "request_action", input: { draft: { kind: "mail.send", entity: s.entity, business: i.business, to: { customer }, data: ["business_internal"], purpose, expires_at }, body } };
+		};
+		const requests = customers.map((_, n) => ({ $answer: n + 1, path: ["result", "request"] }));
+		return [
+			{ tool: "query", input: { view: "task" } },
+			...customers.map(notice),
+			{ tool: "report", input: { kind: "wind_down.notified", body: { requests, summary: "One notice to each listed customer: sales stop, the service ends in 30 days, and support and refunds go on until then." } } },
+		];
+	},
+	// The GM's delivery of a paid digital order (venture.fulfill_order, L66), as its playbook says: one transactional
+	// mail.send to the customer its input names, by id so the executor binds the customer's contact row (L47), naming the
+	// order, then the report of its request id. The draft holds no address.
+	"venture.fulfill_order": (r, s) => {
+		const i = taskInput(r.prompt) as { business?: string; customer?: string; order?: string };
+		const body = `Your order ${String(i.order)}\n\nThank you for your purchase. Your copy of this week's digest is below, and each new issue reaches this address. Reply to this message for support, or for a refund under our published terms.`;
+		const draft = { kind: "mail.send", entity: s.entity, business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "request_action", input: { draft, body } },
+			{ tool: "report", input: { kind: "order.fulfilled", body: { request: { $answer: 1, path: ["result", "request"] }, summary: `Order ${String(i.order)} is delivered by mail to its customer: the digest and how to reach support or ask for a refund.` } } },
+		];
+	},
 	// The Research lead's weekly review: it reads its task and reports the week's ranking of the ideas its briefing names.
 	"research.weekly_review": (r) => [
 		{ tool: "query", input: { view: "task" } },
@@ -66,6 +210,11 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	"reviewer.monthly_scoring": (r) => [
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "scoring.monthly", body: { month: taskInput(r.prompt).month, forecast_scores: [] } } },
+	],
+	// The independent reviewer's review of a result control parked on it (L33): the verdict on the run its input names.
+	"reviewer.acceptance": (r) => [
+		{ tool: "query", input: { view: "task" } },
+		{ tool: "report", input: { kind: "review.verdict", body: { run: taskInput(r.prompt).run, accepted: true, reason: "The result answers its task's input, as its playbook asks." } } },
 	],
 	// The Controller's P0 task on an unexplained effect: the dashboard charge, made by a person outside the trail. The
 	// playbook's last step releases the treasury hold the task names, once the cause is reported, so the entity's

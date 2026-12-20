@@ -17,7 +17,7 @@ export type Act =
 	| { act: "controller_task"; effect: { ref: string; connector: string; kind: string } }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
@@ -56,6 +56,9 @@ export type Snapshot = {
 	// The audit job's open findings (store.ts auditOpen): each chain whose latest verdict is a break, and each
 	// unexplained provider effect no released treasury hold has answered.
 	audit?: AuditOpen;
+	// Each action whose capability the executor claimed and that has not ended (store.ts stuckActions): it has no receipt,
+	// or control has not yet moved it past `ready`, `executing` or `ambiguous`. outcome: whether it has a receipt.
+	actions?: readonly { request: string; kind: string; state: string; expires: number; outcome: boolean }[];
 };
 export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
@@ -252,6 +255,27 @@ function audit(s: Snapshot): Alert[] {
 	];
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit };
+// The longest a call may take to land after it is sent: the largest `retry.max_landing_seconds` of any connector's
+// manifest, m365-mail's and SendGrid's 3600. A unit test reads every manifest and holds this at or above each.
+export const LANDING_SECONDS = 3600;
+
+// A stuck action (L49, L56): the executor claimed its capability, and the request has no outcome, or has one that
+// control has not applied, once the capability expired and the landing bound passed. No run of it can still be
+// waiting on an answer then, so the executor was cut off before its receipt, as a crash cuts it off, or control's tick
+// stopped moving it. Keyed by the request, so a later pass raises nothing new while it stays, and the alert clears once
+// the request ends.
+function actions(s: Snapshot): Alert[] {
+	return (s.actions ?? [])
+		.filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)
+		.map((x) => ({
+			check: "actions",
+			key: `actions/${x.kind}/${x.request}`,
+			to: [at("platform_lead")],
+			subject: x.outcome ? `${x.kind} request ${x.request} has an outcome but is still ${x.state} since its capability expired at ${when(x.expires)}` : `${x.kind} request ${x.request} has no outcome since its capability expired at ${when(x.expires)}`,
+			acts: [],
+		}));
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

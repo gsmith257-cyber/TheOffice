@@ -35,7 +35,7 @@ You bring paying customers to one venture at an acquisition cost its key results
 4. Write the content from the published terms and verified claims. Open every customer message and chat with the AI disclosure, before any pitch. State prices, renewal terms, refunds and shipping times exactly as published.
 5. Send each claim you cannot source, or that you are unsure the law allows, to Compliance before you use it. Its U.S. law specialty, the `us-law` skill, handles advertising claims.
 6. Build the audience from customer ids and lead ids. Suppressed recipients stay out.
-7. Request the sends and spend with `request_action`. A new campaign is a compliance trigger, so it waits until its case is decided allow, or allow with conditions that you then meet.
+7. Request the sends and spend with `request_action`. A campaign's `mail.send` names `"purpose": "campaign"`, and `control` refuses it with `launch_gate` until the launch gate passes. Only a message about a customer's own order or charge is transactional. See [how the gate runs](../../docs/spec/11-legal-compliance.md#how-the-gate-runs). A new campaign is a compliance trigger, so it waits until its case is decided allow, or allow with conditions that you then meet.
 8. Track the result against the experiment's metric. Stop asking for spend when the test reaches its ceiling or the end of its window.
 9. Report with every id.
 

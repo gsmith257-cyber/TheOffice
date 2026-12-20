@@ -17,9 +17,20 @@ import { mac } from "../m365-mail/unsubscribe.ts";
 // Where the adapter puts the signed link in a confirmation body.
 export const CONFIRM_MARKER = "{{confirm}}";
 
+// L58 (G-25): the body goes to the old address, so it hints at the new one, for its owner to spot a change they did not
+// ask for, and never names it: the local part's first character, "***@", the domain's first character, "***" and the
+// domain's last dot-label, as j***@g***.com. A domain with no dot is "***" whole.
+function masked(address: string): string {
+	const at = address.lastIndexOf("@");
+	const [local, domain] = [address.slice(0, at), address.slice(at + 1)];
+	const first = (s: string) => Array.from(s)[0] ?? "";
+	const dot = domain.lastIndexOf(".");
+	return `${first(local)}***@${dot < 0 ? "***" : `${first(domain)}***${domain.slice(dot)}`}`;
+}
+
 // A pending contact's confirmation body. Its reference is random, so no two contacts share a body, a hash or a link.
 export const confirmationBody = (address: string, reference: string): string =>
-	`Confirm your new email address\n\nWe were asked to send your mail to ${address} from now on. If you asked for this, confirm it here:\n${CONFIRM_MARKER}\nIf you did not, ignore this message, and your mail keeps coming to this address.\n\nReference: ${reference}`;
+	`Confirm your new email address\n\nWe were asked to send your mail to ${masked(address)} from now on. If you asked for this, confirm it here:\n${CONFIRM_MARKER}\nIf you did not, ignore this message, and your mail keeps coming to this address.\n\nReference: ${reference}`;
 
 export type Confirm = { business: BusinessId; customer: string; sha256: string };
 
