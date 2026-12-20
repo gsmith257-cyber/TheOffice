@@ -22,7 +22,22 @@ export type Item = {
 	license: string; // "company-owned", an SPDX id, or a third-party license name
 	terms_case?: string; // a decided compliance case, required for a license outside the open-source list
 	files: { path: string; sha256: string }[];
+	template?: Readonly<Record<string, unknown>>; // an infra item's JSON template, which control holds
 };
+
+// The Azure tag that names the business a venture's app serves, which the executor's deployer reads before it previews
+// or releases an app (VENTURE_TAG, packages/executor/deploy/deploy.ts), and the value an app template gives it.
+export const VENTURE_TAG = "office-business";
+export const BUSINESS_PARAMETER = "[parameters('business')]";
+const APP = "microsoft.app/containerapps";
+
+// Each Container Apps app of an infra template whose office-business tag is not the template's `business` parameter,
+// by name: the deployer would refuse every preview and release of an app made from it (PR-13a).
+export function untaggedApps(template: Readonly<Record<string, unknown>> | undefined): string[] {
+	const resources = Array.isArray(template?.resources) ? (template.resources as { type?: unknown; name?: unknown; tags?: Record<string, unknown> }[]) : [];
+	const takes = typeof template?.parameters === "object" && template.parameters !== null && "business" in template.parameters;
+	return resources.filter((r) => String(r?.type).toLowerCase() === APP && !(takes && r.tags?.[VENTURE_TAG] === BUSINESS_PARAMETER)).map((r) => String(r.name));
+}
 export type Instance = { business: string; item: string; version: string };
 export type Decision = { kind: "reuse" | "adapt"; item: string; version: string } | { kind: "new"; reason: string };
 // `search` is the id of control's log of the search the record cites (19, reuse before you create).
@@ -56,6 +71,7 @@ export function checkItem(item: Item, allowedLicenses: readonly string[]): Probl
 	if (item.license !== "company-owned" && !allowedLicense(item.license, allowedLicenses) && !item.terms_case) out.push({ code: "license_not_allowed" });
 	for (const f of item.files) if (!SHA256.test(f.sha256)) out.push({ code: "file_unpinned", detail: f.path });
 	for (const f of item.files) if (!isFilePath(f.path)) out.push({ code: "file_path", detail: f.path });
+	if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });
 	return out;
 }
 

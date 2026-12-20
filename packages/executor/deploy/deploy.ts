@@ -36,8 +36,10 @@ import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
 export const PREVIEW_LABEL = "preview";
 // The Azure tag that names the business a venture's app serves (A10). Every venture's app lives in one resource group,
-// so the deployer previews and releases only an app whose tag names the business the call is for.
-export const VENTURE_TAG = "office-business";
+// so the deployer previews and releases only an app whose tag names the business the call is for. The library's item
+// check refuses an infra app template without it (PR-13a), from the same constant.
+import { VENTURE_TAG } from "../../core/library/library.ts";
+export { VENTURE_TAG };
 
 type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
