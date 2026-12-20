@@ -580,28 +580,34 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			const t = Date.parse(clock.now());
 			if (Math.floor(t / 60_000) === minute) return;
 			minute = Math.floor(t / 60_000);
+			// This tick's cycle runs and its dispatch, which write the evidence the task openers below read.
+			const writers: Promise<unknown>[] = [];
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
 				// A business cycle is planned once a period here; its producer starts the run of each business.
 				const all = plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
 				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
-				if (due.length) void track(runDue(c, due, t));
+				if (due.length) writers.push(track(runDue(c, due, t)));
 				else next.set(c.name, t + 1);
 			}
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
-			// The launch plan's and each release's tasks, from the records each waits on (16's releases), and each connector a
-			// provisioning step made moved on from its first call that landed (18's connectors).
-			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
-			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
-			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
+			// Each connector a provisioning step made moves on from its first call that landed (18's connectors).
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
 			// changes whose answer was lost (L45, L48).
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
+			writers.push(releasing);
+			// The task openers run once this tick's cycles and dispatch have settled, so the evidence those write, a posted sale
+			// or an executed mail.send, opens its task in this tick and not the next (14's scheduler, L104).
+			const written = Promise.allSettled(writers);
+			// The launch plan's and each release's tasks, from the records each waits on (16's releases).
+			opening ??= track(written.then(() => openReleaseTasks(pool, tasks, clock.now())).catch(failed)).finally(() => (opening = null));
+			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
+			fulfilling ??= track(written.then(() => openFulfillment(pool, tasks, entity, clock.now())).catch(failed)).finally(() => (fulfilling = null));
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
