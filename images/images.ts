@@ -39,16 +39,11 @@ export const RUNNER_MAINS = {
 	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
 } as const;
 // The brain worker's image (images/brain.Dockerfile): one Python main, which its app runs as `python /app/server.py` with
-// infra/brain/main.json's flags. The worker reads flags, never env: with none it refuses, naming the two it needs, and with
-// a repository that is not there it stops at its own git error, which proves git runs in the image.
+// infra/brain/main.json's flags. The worker reads flags, never env. With none it refuses, naming the two it always needs,
+// after it has imported its modules, Faiss and NumPy. Only that refusal is checked, because the other flags it requires
+// change as the worker gains its model loader (I36).
 export const BRAIN_MAINS = {
 	worker: { main: "packages/brain/server.py", command: ["python", "/app/server.py"], args: [], refusal: /^server\.py: error: the following arguments are required: --repo, --index$/m },
-	git: {
-		main: "packages/brain/server.py",
-		command: ["python", "/app/server.py"],
-		args: ["--repo", "/nonexistent", "--index", "/tmp/index", "--no-auth"],
-		refusal: /^RuntimeError: git rev-parse exited 128: fatal: not a git repository/m,
-	},
 } as const;
 // `command` is what `starts` runs in the image, `node <main>` unless given.
 type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp; command?: readonly string[] }>>;
@@ -343,10 +338,12 @@ function exported(image: string): { names: string[]; bytes: Buffer } {
 	}
 }
 
-// An embedding model's weights, in the formats an open-weight model ships in and a loader would read: safetensors, GGUF,
-// ONNX, and PyTorch's pickles and checkpoints, with the weight files transformers names. No image holds one: the operator
-// binds the embedding tier's model (O-15), so an image's digest never depends on that choice.
-export const MODEL = /(\.(safetensors|gguf|ggml|onnx|pt|pth|ckpt)|(^|\/)(pytorch_model|tf_model|flax_model)\.[\w.]+)$/;
+// An embedding model's files, matched by how weights are stored, never by a name that holds "model" (the worker's
+// model.py is code): the formats an open-weight model ships in and a loader would read (safetensors, GGUF, ONNX, and
+// PyTorch's pickles and checkpoints), transformers' weight files and their shards, and a .bin or a manifest.json under a
+// models folder. No image holds one: the operator binds the embedding tier's model (O-15), so an image's digest never
+// depends on that choice.
+export const MODEL = /(\.(safetensors|gguf|ggml|onnx|pt|pth|ckpt)|(^|\/)(pytorch_model|tf_model|flax_model)[\w.-]*\.\w+|(^|\/)models?\/(.+\/)?([^/]+\.bin|manifest\.json))$/;
 
 function inspect(image: string, ca: string | undefined, proxy: string | undefined): string[] {
 	const i = docker(["inspect", image]);
@@ -463,8 +460,10 @@ function selfTest(): string[] {
 		["a test copied in", copyLine.replace(" /app/", " packages/brain/test_brain.py /app/")],
 	];
 	for (const [name, line] of copies) if (!copiedProblems(brain.replace(copyLine, line), worker).length) failures.push(`list missed: images/brain.Dockerfile with ${name}`);
-	for (const n of ["models/e5/model.safetensors", "app/model.gguf", "opt/m/model.onnx", "root/.cache/huggingface/hub/m/pytorch_model.bin", "app/m.pt"]) if (!MODEL.test(n)) failures.push(`MODEL missed ${n}`);
-	for (const n of ["opt/python/3.13.18/lib/python3.13/site-packages/faiss/swigfaiss.py", "index/portfolio/vectors.faiss", "usr/share/locale/pt/", "usr/share/perl/5.36/Pod/Text.pm"]) if (MODEL.test(n)) failures.push(`MODEL took ${n} for a model's weights`);
+	const weights = ["models/e5/model.safetensors", "app/model.gguf", "opt/m/model.onnx", "root/.cache/huggingface/hub/m/pytorch_model-00001-of-00002.bin", "app/m.pt", "models/e5/weights.bin", "models/e5/manifest.json"];
+	for (const n of weights) if (!MODEL.test(n)) failures.push(`MODEL missed ${n}`);
+	const code = ["app/model.py", "app/models.py", "opt/python/3.13.18/lib/python3.13/site-packages/faiss/swigfaiss.py", "index/portfolio/vectors.faiss", "usr/share/locale/pt/", "app/node_modules/.bin/", "usr/lib/firmware/x.bin", "app/manifest.json"];
+	for (const n of code) if (MODEL.test(n)) failures.push(`MODEL took ${n} for a model's weights`);
 	// The runner's CLIs: the real package.json passes, each exact version made a range fails, and so does a lockfile
 	// that locks other versions.
 	const pkg = readFileSync(join(ROOT, "images/runner/package.json"), "utf8");
