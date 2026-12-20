@@ -23,13 +23,13 @@ function slug(heading: string): string {
 function prose(md: string): string[] {
 	let fence = "";
 	return md.split("\n").map((line) => {
-		const m = line.match(/^\s{0,3}(`{3,}|~{3,})/);
+		const m = line.match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
 		if (fence) {
-			if (m && m[1][0] === fence[0] && m[1].length >= fence.length) fence = "";
+			if (m && m[0] === fence[0] && m.length >= fence.length) fence = "";
 			return "";
 		}
 		if (m) {
-			fence = m[1];
+			fence = m;
 			return "";
 		}
 		return line;
@@ -42,12 +42,12 @@ function anchors(md: string): Set<string> {
 	for (const line of prose(md)) {
 		const h = line.match(/^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$/);
 		if (h) {
-			const base = slug(h[1]);
+			const base = slug(h[1]!);
 			const n = seen.get(base) ?? 0;
 			seen.set(base, n + 1);
 			out.add(n ? `${base}-${n}` : base);
 		}
-		for (const m of line.matchAll(/\b(?:id|name)\s*=\s*["']([^"']+)["']/g)) out.add(m[1]);
+		for (const m of line.matchAll(/\b(?:id|name)\s*=\s*["']([^"']+)["']/g)) out.add(m[1]!);
 	}
 	return out;
 }
@@ -56,7 +56,7 @@ function links(md: string): { line: number; target: string }[] {
 	const out: { line: number; target: string }[] = [];
 	prose(md).forEach((raw, i) => {
 		const line = raw.replace(/`[^`]*`/g, "");
-		const add = (t: string) => out.push({ line: i + 1, target: t.trim().replace(/^<(.*)>$/, "$1") });
+		const add = (t: string | undefined) => t !== undefined && out.push({ line: i + 1, target: t.trim().replace(/^<(.*)>$/, "$1") });
 		for (const m of line.matchAll(/\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+["'(][^)]*)?\)/g)) add(m[1]);
 		const ref = line.match(/^\s{0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/);
 		if (ref) add(ref[1]);

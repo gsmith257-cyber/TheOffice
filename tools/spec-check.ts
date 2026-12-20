@@ -50,7 +50,7 @@ function checkFacts(facts: Fact[], root: string): string[] {
 			const [bin, ...args] = command.split(" ");
 			let out: string;
 			try {
-				out = execFileSync(bin, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+				out = execFileSync(bin!, args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 			} catch (e) {
 				out = `${(e as { stdout?: string }).stdout ?? ""}`;
 				errors.push(`${command} exited with an error`);
@@ -67,7 +67,7 @@ function checkFacts(facts: Fact[], root: string): string[] {
 			else errors.push(`fact "${f.name}": ${f.source.file} has no number at ${f.source.path}`);
 		} else {
 			const found = numbers(run(f.source.command), f.source.text);
-			if (found.length) value = units[f.unit](found[0]);
+			if (found.length) value = units[f.unit](found[0]!);
 			else errors.push(`fact "${f.name}": the output of ${f.source.command} does not match ${f.source.text}`);
 		}
 		if (value === undefined) continue;
@@ -79,7 +79,7 @@ function checkFacts(facts: Fact[], root: string): string[] {
 }
 
 function checkDiff(m: SpecMap, files: string[], body: string): string[] {
-	const reason = /^Spec-unchanged:(.*)$/m.exec(body)?.[1].trim();
+	const reason = /^Spec-unchanged:(.*)$/m.exec(body)?.[1]!.trim();
 	if (reason) return [];
 	return m.folders
 		.filter((f) => files.some((x) => x.startsWith(f.path)) && !f.docs.some((d) => files.includes(d)))
@@ -124,7 +124,7 @@ function selfTest(): string[] {
 	const doc = join(dir, "docs/spec/05-treasury.md");
 	writeFileSync(doc, readFileSync(doc, "utf8").replace("The launch window is 168 hours", "The launch window is a week"));
 	expect("a doc that drops a fact's sentence fails", checkFacts(fileFacts, dir), /"related-spend window": .* no longer matches/);
-	const broken: SpecMap = { folders: [{ path: "spec/nowhere/", docs: ["docs/spec/99.md"] }], facts: [{ ...map.facts[0], text: "no group" }, map.facts[0]] };
+	const broken: SpecMap = { folders: [{ path: "spec/nowhere/", docs: ["docs/spec/99.md"] }], facts: [{ ...map.facts[0]!, text: "no group" }, map.facts[0]!] };
 	const errors = validateMap(broken, repo);
 	for (const want of [/spec\/nowhere\/ must be an existing folder/, /docs\/spec\/99\.md does not exist/, /has no capture group/, /listed twice/]) expect(`a broken map is refused for ${want}`, errors, want);
 	return failures;

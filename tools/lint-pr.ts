@@ -21,7 +21,7 @@ export function lint(title: string, body: string): string[] {
 	for (const line of lines) {
 		if (/^\s{0,3}(```|~~~)/.test(line)) fence = !fence;
 		const h = !fence && line.match(/^##\s+(.+?)\s*#*\s*$/);
-		if (h) sections.push({ name: h[1], text: [] });
+		if (h) sections.push({ name: h[1]!, text: [] });
 		else sections.at(-1)?.text.push(line);
 	}
 	let last = -1;

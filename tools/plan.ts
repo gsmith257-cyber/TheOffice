@@ -99,7 +99,7 @@ function ownersOf(codeowners: string, file: string): string[] {
 	for (const line of codeowners.split("\n")) {
 		if (!line.trim() || line.startsWith("#")) continue;
 		const [pattern, ...who] = line.trim().split(/\s+/);
-		if (inPath(file, pattern.replace(/^\//, ""))) owners = who;
+		if (inPath(file, pattern!.replace(/^\//, ""))) owners = who;
 	}
 	return owners;
 }
@@ -109,7 +109,7 @@ async function checkPr(plan: Plan, body: string, diff: Diff, isLanded: IsLanded)
 	const notes: string[] = [];
 	const lines = body.split(/\r?\n/).filter((l) => /^Plan:/.test(l.trim()));
 	if (lines.length !== 1) return { errors: [lines.length ? "PR body has more than one Plan: line" : "PR body has no Plan: line, such as Plan: PR-03"], notes };
-	const ids = lines[0].trim().slice("Plan:".length).split(",").map((s) => s.trim()).filter(Boolean);
+	const ids = lines[0]!.trim().slice("Plan:".length).split(",").map((s) => s.trim()).filter(Boolean);
 	if (!ids.length) errors.push("the Plan: line names no PR");
 	const byId = new Map(plan.prs.map((pr) => [pr.id, pr]));
 	const named = ids.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : (errors.push(`Plan: names unknown ${id}`), [])));
@@ -222,10 +222,11 @@ async function selfTest(plan: Plan, markdown: string): Promise<string[]> {
 	expect("an edited table cell fails", checkTable(plan, readFileSync(join(dir, "13-build-plan.md"), "utf8")), /PR-04\) "Review-gated" is "no"/);
 	expect("a stale CODEOWNERS fails", staticErrors(plan, markdown, codeowners.replace(`/spec/ ${plan.operator}\n`, "")), /CODEOWNERS is stale/);
 	const broken = structuredClone(plan);
-	broken.prs[1].id = "PR-00";
-	broken.prs[2].depends_on.push("PR-77");
-	broken.prs[3].may_touch.push("../outside/");
-	broken.prs[0].depends_on.push("PR-02");
+	const [first, second, third, fourth] = broken.prs as [Pr, Pr, Pr, Pr];
+	second.id = "PR-00";
+	third.depends_on.push("PR-77");
+	fourth.may_touch.push("../outside/");
+	first.depends_on.push("PR-02");
 	const errors = validatePlan(broken);
 	for (const want of [/duplicate id/, /unknown PR-77/, /malformed path \.\.\/outside\//, /dependency cycle/]) expect(`a broken plan is refused for ${want}`, errors, want);
 	failures.push(...(await landedSelfTest()));
