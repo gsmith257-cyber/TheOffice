@@ -145,8 +145,9 @@ after(async () => {
 const report = (state = "operating") => ({ state, feed_as_of: `${day}T06:40:00Z`, metric_changes: [], exceptions: [], tasks_planned: [], hires: [], retirements: [], staffing_requests: [], decisions_requested: [], key_results: [] });
 const deadline = () => new Date(Date.now() + 86_400_000).toISOString();
 // G-53: a task a role creates cites the key result it serves, of an objective of its own entity and business. A real
-// one, through 0025's triggers: the objective is proposed as a draft, given its key result, then approved, a venture's
-// by its director and the company's by the owner's batch. One per entity and business, made on first use.
+// one, through 0025's triggers: the objective is proposed as a draft, given its key result, then approved by the role
+// given, else by its owner role, since the triggers check its key results and not its approver. One per entity and
+// business, made on first use.
 const krs = new Map<string, Promise<string>>();
 const keyResult = (entity: string, business: string | null, owner: string, approver = owner) => {
 	const at = `${entity}/${business ?? "company"}`;
