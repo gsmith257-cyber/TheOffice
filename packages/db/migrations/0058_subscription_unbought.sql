@@ -13,3 +13,8 @@ begin
 	end if;
 	return new;
 end $$;
+
+-- L82 D1 (a): the executor reads the company subscription with infra/subscription.json's account read, under its
+-- managed identity, to verify the owner's Azure account. It is a company tool's read with no connector and no business,
+-- so 0047's event_chain records its provider.called row only once tool_operation lists it.
+insert into tool_operation (provider, operation) values ('azure', 'account.read');

@@ -159,10 +159,14 @@ const RUNNER_ORPHAN = "L56: a runner a crashed run registered before its keeper 
 
 const VERIFY = "packages/executor/verify.ts";
 const VERIFIED = "each provider's account read is sent once, and its answer names the account and the merchant";
+const SUBSCRIPTION_READ = "L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled";
 const all: Mutation[] = [
 	// L82 D1 a: the account verify reads the provider before it names an account.
 	m("L82: verify answers true with no provider read", VERIFY, "answer = await src.send({ operation: ACCOUNT_READ, params: src.params, query: {}, body: null, key: null });", 'answer = { value: [{ subscriptionId: x.provider, state: "Enabled" }], id: `acct_${x.provider}`, user_id: 1 };', "verify", VERIFIED),
 	m("L82: verify counts a provider's refusal as the account", VERIFY, "if (absent(e)) return { ok: false, reason: \"not_found\" };", "if (absent(e)) return { ok: true, account: { provider: x.provider, id: \"refused\" } };", "verify", "an answer that names no account, an absent account and no source are not_found, and a provider with no reader reads nothing"),
+	// L82 D1 a, through the executor's main: the company subscription's read is a listed tool operation, recorded first.
+	m("L82: the company subscription's read is not a listed tool operation", "packages/db/migrations/0058_subscription_unbought.sql", "insert into tool_operation (provider, operation) values ('azure', 'account.read');", "", "maindb", SUBSCRIPTION_READ),
+	m("L82: the company subscription's read is sent unrecorded", MAIN, "const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: SUBSCRIPTION.provider }) });", "const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped });", "maindb", SUBSCRIPTION_READ),
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
 	m("Key Vault accepts another environment's credential", VAULT, "return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);", "return { ref, environment: environment as Environment, secret: body.value };", "vault", "Key Vault refuses another environment's credential and an untagged secret"),
 	m("the file vault reads another scope's secret", VAULT, "x?.connector === connector && x.ref === ref", "x?.ref === ref", "vault", "the file vault returns a scope's secret with its environment tag"),
