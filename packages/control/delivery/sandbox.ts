@@ -9,6 +9,7 @@
 import { join } from "node:path";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
+import { noProjects, recordNoProject } from "../loop/store.ts";
 import { REPO, taskTypeFiles } from "../tasks/load.ts";
 import { dueRuns } from "../tasks/tasks.ts";
 
@@ -39,6 +40,10 @@ export function sandboxTokens(cfg: { pool: pg.Pool; entity: LegalEntityId; mint:
 			return refuse("not_due", `${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its runs`);
 		}
 		if (!cfg.mint) return refuse("no_mint", "no executor port mints a sandbox token here");
+		// L79: a venture the executor found no GitLab project for is recorded once, and control asks the executor for none of
+		// its tokens until a gitlab.create_project makes the project.
+		const none = () => refuse("no_project", `${t.business} has no GitLab project yet, so ${task}'s sandbox waits until a gitlab.create_project makes it`);
+		if ((await noProjects(cfg.pool, cfg.entity, t.business)).length) return none();
 		let next = minted.get(task);
 		if (next?.runs !== runs) {
 			const made = { runs, token: cfg.mint({ business: t.business, task }) };
@@ -49,6 +54,7 @@ export function sandboxTokens(cfg: { pool: pg.Pool; entity: LegalEntityId; mint:
 		const token = await next.token;
 		if (!("ok" in token)) return token;
 		if (minted.get(task) === next) minted.delete(task);
-		return refuse("no_project", `${t.business} has no GitLab project yet, so ${task}'s sandbox cannot open`);
+		await recordNoProject(cfg.pool, cfg.entity, t.business);
+		return none();
 	};
 }

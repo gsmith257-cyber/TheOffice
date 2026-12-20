@@ -164,6 +164,15 @@ const all: Mutation[] = [
 	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
 	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
 	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
+	// L75: a skipped mail subscription with nothing to explain it.
+	m("L75: a skipped subscription is silent", WATCH, "return (s.skipped ?? []).map((k) => ({", "return [].map((k: { connector: string; business: string | null }) => ({", "^L75: ", "loop"),
+	m("L75: a held connector's skip still alerts", STORE, "and not exists (select from hold h where h.released_at is null and (h.scope = 'connector' and h.scope_ref = k ->> 'connector'", "and not exists (select from hold h where false and (h.scope = 'connector' and h.scope_ref = k ->> 'connector'", "^L75: ", "loop"),
+	m("L75: a revoked connector's skip still alerts", STORE, "where not exists (select from connector c where c.id = k ->> 'connector' and c.state = 'revoked')", "where true", "^L75: ", "loop"),
+	m("L75: the check reads the oldest run", STORE, "and loop = 'mail.subscriptions' and state = 'completed' order by planned_at desc limit 1", "and loop = 'mail.subscriptions' and state = 'completed' order by planned_at limit 1", "^L75: ", "loop"),
+	// L79: the sandbox check keeps a venture's no_project record until a gitlab.create_project made its project.
+	m("L79: the pass clears the no_project record at once", WATCH, "return (s.noProject ?? []).map(noProjectAlert);", "return [];", "^L79: ", "loop"),
+	m("L79: a create_project that confirmed no effect clears the record", STORE, "and x.payload ->> 'trigger' = 'effect_confirmed'", "", "^L79: ", "loop"),
+	m("L79: the record is raised twice", STORE, "if ((await noProjects(c, entity, business)).length) return false;", "", "^L79: ", "loop"),
 	// L56: the stuck-action check, on the snapshot's query and the pure check.
 	m("L56: a claimed action whose outcome control has not applied raises no alert", STORE, "and (q.state in ('ready', 'executing', 'ambiguous') or not exists", "and (not exists", "^L56: ", "loop"),
 	m("L56: a stuck action alerts before the landing bound has passed", WATCH, ".filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)", ".filter((x) => s.now > x.expires)", "^L56: ", "unit", "loop"),
