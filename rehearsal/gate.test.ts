@@ -2,11 +2,12 @@
 // tested exactly the commit, and refuses everything else, an API error included.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { graph, IMPORTED_FOREIGN, lint, MAINS, problemsOf } from "../images/images.ts";
 import { decide, RUNS_PATH } from "./gate.ts";
 
 const A = "a".repeat(40);
@@ -187,6 +188,28 @@ test("deploy.yml signs in with azure/login pinned by commit, then updates each a
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+// The images the deploy builds (images/README.md). images.yml builds each one on every pull request and runs
+// `images.ts inspect` and `starts` on it; these checks read the definitions and the import graph without Docker.
+test("every image definition pins an mcr.microsoft.com base by digest, runs its final stage as a user other than root, names its commit, and keeps no proxy or CA", () => {
+	const dir = join(ROOT, "images");
+	const files = readdirSync(dir).filter((f) => f.endsWith(".Dockerfile"));
+	assert.ok(files.includes("office.Dockerfile"), "the office image is defined");
+	for (const f of files) assert.deepEqual(lint(readFileSync(join(dir, f), "utf8")), [], f);
+	const env = { ...process.env };
+	delete env.NODE_TEST_CONTEXT;
+	const self = spawnSync(process.execPath, [join(dir, "images.ts"), "--self-test"], { encoding: "utf8", env });
+	assert.equal(self.status, 0, self.stdout + self.stderr);
+});
+
+test("the office image holds its mains' import graph, every import resolved, and no test, fake or rehearsal file but those a main imports", () => {
+	const mains = Object.values(MAINS).map((m) => m.main);
+	const g = graph(ROOT, mains);
+	assert.deepEqual(problemsOf(g), []);
+	for (const m of mains) assert.ok(g.files.includes(m), m);
+	assert.deepEqual(g.foreign, IMPORTED_FOREIGN, "control's main imports rehearsal/checks/run.ts and rehearsal/clock.ts, and the executor's imports the clock");
+	assert.deepEqual(g.files.filter((f) => /\.(test|fake)\.ts$/.test(f)), []);
 });
 
 test("nightly.yml: only the notify job writes, only issues, after every scheduled night, with the workflow's own token", () => {
