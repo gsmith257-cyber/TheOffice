@@ -34,8 +34,8 @@
 ```sh
 pnpm --filter @theoffice/control-tasks test                                   # tsc
 DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-tasks test:db
-node packages/core/tasks/mutations.ts                                         # 38 broken rules, each must fail the core task tests
-DATABASE_URL=... node packages/control/tasks/mutations.ts                     # 28 reviewer, done, decision, entity, redo and failed-review defects, each must fail tasks.db.test.ts
+node packages/core/tasks/mutations.ts                                         # 40 broken rules, each must fail the core task tests
+DATABASE_URL=... node packages/control/tasks/mutations.ts                     # 31 reviewer, done, decision, entity, redo and failed-review defects, each must fail tasks.db.test.ts
 ```
 
 ## Not yet
