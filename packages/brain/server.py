@@ -2,13 +2,14 @@
 
     python packages/brain/server.py --repo <bare repository> --index <local directory> [--port 0] [--host 127.0.0.1]
         (--auth-tenant <tenant id> --auth-audience <worker's client id> --auth-caller <control's principal id> | --no-auth)
-        (--model-dir <read-only model directory> | --hash-embedder <dim>)
+        (--model-dir <read-only model directory> --model-sha256 <its manifest.json's SHA-256> | --hash-embedder <dim>)
 
 POST /sync {commit}, POST /search {scopes, query, limit, current_at, proposed, author}, POST /rebuild {}, GET /health.
 A body with a field missing or one more is answered 400. Each request needs an Entra token from control's managed
 identity (auth.py), else it is answered 401. --no-auth is for tests and binds only
-to loopback. --model-dir names the bound model's directory, whose files model.py checks by SHA-256 before the worker
-starts; --hash-embedder is for tests and the night only. On start it deletes the index directory and rebuilds every
+to loopback. --model-dir names the bound model's directory, and --model-sha256 its manifest.json's SHA-256 from the
+deploy-time registry's binding; model.py checks the manifest, then its files, by SHA-256 before the worker starts.
+--hash-embedder is for tests and the night only. On start it deletes the index directory and rebuilds every
 scope, then prints "listening <port>".
 """
 
@@ -115,6 +116,7 @@ def main(argv: list[str]) -> None:
     embedding = p.add_mutually_exclusive_group()
     embedding.add_argument("--model-dir")
     embedding.add_argument("--hash-embedder", type=int, metavar="DIM")
+    p.add_argument("--model-sha256")
     a = p.parse_args(argv)
     if a.no_auth:
         if a.host not in LOOPBACK:
@@ -128,8 +130,10 @@ def main(argv: list[str]) -> None:
     else:
         p.error("give --auth-tenant, --auth-audience and --auth-caller, or --no-auth on loopback")
     if a.model_dir:
+        if not a.model_sha256:
+            p.error("--model-dir needs --model-sha256, its manifest.json's SHA-256 from the deploy")
         try:
-            embedder: Embedder = ModelEmbedder(a.model_dir)
+            embedder: Embedder = ModelEmbedder(a.model_dir, a.model_sha256)
         except ModelDirError as e:
             p.error(f"--model-dir: {e}")
     elif a.hash_embedder:

@@ -6,8 +6,10 @@ The directory holds manifest.json and exactly the files it lists, model.onnx and
     {"model": "<name>", "dim": 384, "pooling": "mean", "normalize": "l2", "max_tokens": 512,
      "files": {"model.onnx": "<sha256>", "tokenizer.json": "<sha256>"}}
 
-A file missing, a file whose SHA-256 differs, a file the manifest does not list, or a model whose output is not `dim`
-wide raises ModelDirError naming the file, and server.py refuses to start with it.
+The deploy passes manifest.json's own SHA-256, from the deploy-time registry's binding, as --model-sha256. A manifest
+whose SHA-256 differs is refused before any of its fields is read, so whoever can write the share cannot replace the
+manifest and its files together. Then a file missing, a file whose SHA-256 differs, a file the manifest does not list,
+or a model whose output is not `dim` wide raises ModelDirError naming the file, and server.py refuses to start with it.
 """
 
 from __future__ import annotations
@@ -43,11 +45,17 @@ class Manifest:
     files: dict[str, str]
 
 
-def read_manifest(directory: str) -> Manifest:
+def read_manifest(directory: str, sha256: str) -> Manifest:
     try:
         with open(os.path.join(directory, MANIFEST), "rb") as f:
-            m = json.load(f)
-    except (OSError, ValueError) as e:
+            data = f.read()
+    except OSError as e:
+        raise ModelDirError(f"{MANIFEST}: {e}") from None
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ModelDirError(f"{MANIFEST}: its SHA-256 is not the one --model-sha256 gives")
+    try:
+        m = json.loads(data)
+    except ValueError as e:
         raise ModelDirError(f"{MANIFEST}: {e}") from None
     if not (
         isinstance(m, dict)
@@ -92,8 +100,8 @@ class ModelEmbedder:
     """The Embedder port on the bound model: tokenize a batch, run the ONNX session, pool its token vectors by the
     manifest's rule, then L2-normalize, because the flat index is inner product over unit vectors."""
 
-    def __init__(self, directory: str):
-        manifest = read_manifest(directory)
+    def __init__(self, directory: str, manifest_sha256: str):
+        manifest = read_manifest(directory, manifest_sha256)
         check_files(directory, manifest)
         self.dim, self.pooling = manifest.dim, manifest.pooling
         self.tokenizer = Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))

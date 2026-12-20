@@ -66,16 +66,22 @@ def model_dir(where: str, dim: int = DIM) -> str:
     return where
 
 
+def manifest_sha256(where: str) -> str:
+    """What the deploy passes as --model-sha256: the SHA-256 of the directory's manifest.json."""
+    return hashlib.sha256(Path(where, "manifest.json").read_bytes()).hexdigest()
+
+
 class Temp(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="brain-model-")
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.dir = model_dir(os.path.join(self.tmp, "model"))
+        self.sha = manifest_sha256(self.dir)
 
 
 class Embedding(Temp):
     def test_vectors_are_mean_pooled_and_normalized(self) -> None:
-        vectors = ModelEmbedder(self.dir).embed(["Refund refund candle", "shipping", *["refunds"] * 40])
+        vectors = ModelEmbedder(self.dir, self.sha).embed(["Refund refund candle", "shipping", *["refunds"] * 40])
         self.assertEqual(vectors.shape, (42, DIM))
         # Two tokens on the refund axis and one on the candle axis: their mean is (2, 1, 0, 0), then unit length.
         np.testing.assert_allclose(vectors[0], np.array([2, 1, 0, 0]) / np.sqrt(5), atol=1e-6)
@@ -86,7 +92,7 @@ class Embedding(Temp):
 class Refusal(Temp):
     def refusal(self) -> str:
         with self.assertRaises(ModelDirError) as e:
-            ModelEmbedder(self.dir)
+            ModelEmbedder(self.dir, self.sha)
         return str(e.exception)
 
     def test_a_changed_byte_is_refused(self) -> None:
@@ -106,7 +112,16 @@ class Refusal(Temp):
 
     def test_a_dimension_other_than_the_model_s_is_refused(self) -> None:
         self.dir = model_dir(os.path.join(self.tmp, "wide"), dim=8)
+        self.sha = manifest_sha256(self.dir)
         self.assertIn("model.onnx", self.refusal())
+
+    def test_a_changed_manifest_is_refused_though_its_files_match(self) -> None:
+        # One byte changed gives another valid manifest whose files all match it. Only the hash the deploy passes tells
+        # them apart, so whoever can write the share cannot replace the manifest and the files together.
+        path = Path(self.dir, "manifest.json")
+        path.write_text(path.read_text().replace('"max_tokens": 64', '"max_tokens": 63'))
+        self.assertNotEqual(manifest_sha256(self.dir), self.sha)
+        self.assertRegex(self.refusal(), r"^manifest\.json: its SHA-256")
 
 
 class Server(Temp):
@@ -137,7 +152,7 @@ class Server(Temp):
         return p.stderr.read()
 
     def test_the_worker_starts_on_the_model_and_ranks_the_matching_claim_first(self) -> None:
-        _, line = self.serve("--model-dir", self.dir)
+        _, line = self.serve("--model-dir", self.dir, "--model-sha256", self.sha)
         self.assertRegex(line, r"^listening \d+$")
         query = {"scopes": ["portfolio"], "query": "chargeback", "limit": 3, "current_at": None, "proposed": [], "author": AUTHOR}
         request = urllib.request.Request(f"http://127.0.0.1:{line.split()[1]}/search", json.dumps(query).encode())
@@ -146,7 +161,10 @@ class Server(Temp):
 
     def test_a_damaged_model_directory_stops_the_start(self) -> None:
         Path(self.dir, "extra.bin").write_bytes(b"\0")
-        self.assertIn("extra.bin", self.refused("--model-dir", self.dir))
+        self.assertIn("extra.bin", self.refused("--model-dir", self.dir, "--model-sha256", self.sha))
+
+    def test_the_model_dir_needs_its_manifest_s_hash(self) -> None:
+        self.assertIn("--model-dir needs --model-sha256", self.refused("--model-dir", self.dir))
 
     def test_the_hash_embedder_needs_its_flag(self) -> None:
         self.assertIn("--hash-embedder", self.refused())

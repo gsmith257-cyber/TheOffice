@@ -5,7 +5,7 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 | File | Holds |
 |---|---|
 | `brain.py` | the repository reader, chunking, the embedding port, one scope's index pair, the store, reciprocal rank fusion, and `Worker` |
-| `server.py` | the HTTP interface: `POST /sync`, `POST /search`, `POST /rebuild`, `GET /health`, each answered 401 without control's token. A body with a field missing or an unknown one is answered 400, so a control built for another version of the request fails rather than is half understood. `--no-auth` is for tests and binds only to loopback. `--model-dir` names the model directory; `--hash-embedder <dim>` is for tests and the night only, and with neither the worker refuses to start. |
+| `server.py` | the HTTP interface: `POST /sync`, `POST /search`, `POST /rebuild`, `GET /health`, each answered 401 without control's token. A body with a field missing or an unknown one is answered 400, so a control built for another version of the request fails rather than is half understood. `--no-auth` is for tests and binds only to loopback. `--model-dir` names the model directory and `--model-sha256` its manifest's SHA-256; `--hash-embedder <dim>` is for tests and the night only, and with neither the worker refuses to start. |
 | `model.py` | `ModelEmbedder`, the production embedder: the model directory's manifest and start check, the ONNX session, pooling and normalization |
 | `auth.py` | the caller check: an RS256 Entra ID v2.0 token signed by one of the tenant's keys, for the worker's client id, app-only, whose `oid` is control's managed identity, inside its lifetime with five minutes of skew. It fetches the tenant's keys at start, again once they are a day old, at most every 30 seconds while that fails, and for an unknown kid at most every five minutes. So a token signed with a key Entra ID has just rotated in is answered 401 until the next fetch, up to 300 seconds after the last one, and a worker started while the keys URL is down serves anyway, answering 401 to every token until a fetch, at most every 30 seconds, succeeds. One fetch runs at a time, and no other request waits on it. Only the `Bearer` scheme is read. Standard library only. |
 | `auth.vectors.json` | a signature OpenSSL made, which `auth.py` must accept, so its verifier agrees with another implementation |
@@ -36,7 +36,8 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 
 - `files` maps each file in the directory to its SHA-256, and must list `model.onnx`, the model in ONNX form, and `tokenizer.json`, its Hugging Face tokenizer. A model with external weights lists those files too.
 - `dim` is the vector width, `pooling` is `mean` (over the attention mask) or `cls` (the first token), `max_tokens` is where the tokenizer truncates, and `normalize` is `l2`, the only value, because the flat index is inner product over unit vectors.
-- Before the worker starts, it hashes every listed file. It refuses to start, naming the file, when one is missing, when its SHA-256 differs, when the directory holds a file the manifest does not list, or when the model's output is not `dim` wide. The model's first output must be token vectors, `[batch, tokens, dim]`, and its inputs among `input_ids`, `attention_mask` and `token_type_ids`.
+- `--model-dir` needs `--model-sha256`, the SHA-256 of `manifest.json`, which the deploy takes from the deploy-time registry's binding. The worker hashes `manifest.json` before it reads any field, and refuses to start, naming it, when the SHA-256 differs. So whoever can write the share cannot replace the manifest and its files together.
+- Then, before the worker starts, it hashes every listed file. It refuses to start, naming the file, when one is missing, when its SHA-256 differs, when the directory holds a file the manifest does not list, or when the model's output is not `dim` wide. The model's first output must be token vectors, `[batch, tokens, dim]`, and its inputs among `input_ids`, `attention_mask` and `token_type_ids`.
 - Then each batch of texts is tokenized, run through the session, pooled and L2-normalized.
 
 `HashEmbedder`, a deterministic signed feature hash of words and word pairs, runs only with `--hash-embedder <dim>`, which is for the tests and the night. It needs no download and models word overlap, not meaning, so its recall says nothing about a real model's. With neither flag the worker refuses to start: `give --model-dir <directory>, or --hash-embedder <dim> for tests and the night`.
@@ -46,10 +47,10 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
 ```sh
 .venv/bin/python packages/brain/server.py --repo <bare repository> --index <local directory> \
   --auth-tenant <tenant id> --auth-audience <worker's client id> --auth-caller <control's principal id> \
-  --model-dir /models/<name>
+  --model-dir /models/<name> --model-sha256 <manifest.json's SHA-256>
 ```
 
-Write `manifest.json` from the files the retrieval evaluation chose: `sha256sum` each file into `files`, and take `dim`, `pooling` and `max_tokens` from the model's card. The worker prints `listening <port>` once every scope is built.
+Write `manifest.json` from the files the retrieval evaluation chose: `sha256sum` each file into `files`, and take `dim`, `pooling` and `max_tokens` from the model's card. Then `sha256sum manifest.json` gives `--model-sha256`, which the registry's binding records. The worker prints `listening <port>` once every scope is built.
 
 ## Run the tests
 

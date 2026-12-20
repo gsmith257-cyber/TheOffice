@@ -24,6 +24,13 @@ HERE = Path(__file__).resolve().parent
 # name, file, the text it replaces, the replacement, and the tests that must catch it
 PLANTS = [
     ("hash-check-skipped", "model.py", "if digest(path) != want:", "if False:", ["test_model.Refusal.test_a_changed_byte_is_refused"]),
+    (
+        "manifest-hash-unchecked",
+        "model.py",
+        "if hashlib.sha256(data).hexdigest() != sha256:",
+        "if False:",
+        ["test_model.Refusal.test_a_changed_manifest_is_refused_though_its_files_match"],
+    ),
     ("extra-file-allowed", "model.py", "    if extra:\n", "    if False:\n", ["test_model.Refusal.test_an_extra_file_is_refused", "test_model.Server.test_a_damaged_model_directory_stops_the_start"]),
     ("not-normalized", "model.py", "        faiss.normalize_L2(out)\n", "", ["test_model.Embedding.test_vectors_are_mean_pooled_and_normalized"]),
     (
