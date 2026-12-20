@@ -144,6 +144,25 @@ jobs:
           fi
       - run: pnpm test
 
+  # The brain worker (packages/brain) is Python with Faiss, which the workspace job does not have.
+  brain:
+    name: Brain worker tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Build the brain worker's venv
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+      - name: Run the brain worker's tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: .venv/bin/python -m unittest discover -s packages/brain -p 'test_*.py'
+
   db:
     name: Database schema
     runs-on: ubuntu-24.04

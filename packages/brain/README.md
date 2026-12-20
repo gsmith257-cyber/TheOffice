@@ -32,7 +32,7 @@ PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m unittest discover -s packages/brai
 BRAIN_PYTHON=.venv/bin/python DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/control-brain test:db
 ```
 
-CI's workspace job has no Faiss, so `pnpm test` does not run these. The second command runs control's database tests against this worker in place of the fake, started with `--no-auth` on loopback and with no bytecode cache. `__pycache__/` is in `.gitignore` for any other run.
+CI's workspace job has no Faiss, so `pnpm test` does not run these. CI's `brain` job runs the first two commands on Python 3.13. The third command runs control's database tests against this worker in place of the fake, started with `--no-auth` on loopback and with no bytecode cache. `__pycache__/` is in `.gitignore` for any other run.
 
 ## Benchmarks
 
