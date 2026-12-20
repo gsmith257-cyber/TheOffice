@@ -53,7 +53,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-16 | Office view and timeline | PR-09 | `packages/console/office/` | yes |
 | PR-17 | Nightly rehearsal in test systems, with stop and restore drills, a deploy gate, and the executor's vault binding and HTTPS transports, which throw a provider's error answer as `{status, code}` | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/`, `packages/executor/` | yes |
 | PR-18a | The deploy workflow's live steps: OpenID Connect sign-in to Azure and an update of each Container Apps app | PR-17 | `.github/workflows/deploy.yml` | yes |
-| PR-18 | First live pilot runbook | PR-17, after seven passing nights in a row | `docs/runbooks/` | yes |
+| PR-18 | First live pilot runbook | PR-17, after seven passing nights in a row, and PR-18a | `docs/runbooks/` | yes |
 
 PRs in the same wave can run in parallel. Each touches its own directories.
 
@@ -70,7 +70,8 @@ PRs in the same wave can run in parallel. Each touches its own directories.
 | 9 | PR-09c, PR-12f, PR-12g, PR-12h, PR-15a, PR-15b, PR-15c |
 | 10 | PR-12e, PR-13a |
 | 11 | PR-17 |
-| 12 | PR-18 |
+| 12 | PR-18a |
+| 13 | PR-18 |
 
 Database migrations land in wave order. Within a wave, the second PR to merge rebases its migration onto the first.
 
@@ -116,6 +117,7 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: each check fails on a planted defect. Plant a broken link, an edited `vectors.json` and a model id, then revert each.
 - [ ] Live: `check.sh` prints `ok` for all three configurations. The safe one passes, and each unsafe one breaks its named rule. Record the TLC state counts in the PR. The model has never run, so expect fixes beyond syntax. A change to what the model means, such as a new action or a changed rule, needs the operator's review even though this PR is otherwise not review-gated.
 - [ ] Perf: CI wall time under 5 minutes, baseline recorded on the first run.
+- Note (I27): CI type-checks `tools/*.ts` with `tools/tsconfig.json`.
 
 ## PR-02: Workspace setup
 
@@ -291,7 +293,8 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: new work moves to the next account when the current one passes 80% of its week. With every account past it, P2 work queues and P0 work runs. A limit-reached signal pauses the account until its reset. Outside a developer, designer or QA sandbox, a session started with a built-in shell tool on fails to start. In a sandbox, every file and shell call and every subagent start has its `agent.tool_called` row before it runs, and a call is denied when `control` cannot record it. The stream carries subagent text. pstack loads through `--plugin-dir`, and a development session's first prompt is `/pstack:poteto-mode`. Every tool call has an `agent.tool_called` row before `control` answers it. Each run's transcript streams through a transcript-store interface, to a local write-once store until PR-09c adds Azure's, and its SHA-256 is in `agent_run.finished`. A run whose transcript fails to store is failed. Claude Code sessions run with `--no-session-persistence`, so no transcript stays on the runner's disk. A run whose role is not in its skill's `runs_as` is refused before the session starts, and a session's working directory holds `roles/COMMON.md` and exactly one skill. The API-key route stays off.
 - [ ] Live: one run per account. Record which usage and limit signals each tool reports, and reconcile them with the ledger. Record the flags that make Claude Code and Codex emit a complete machine-readable transcript, and show that each transcript holds every tool call that `agent.tool_called` recorded for its run. The operator's steps are the runner's [live runbook](../../packages/runner/README.md#live-runbook).
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
-- Note (L70, L72): the runner's queue takes idle open tasks under `loop.max_runs_per_task` and asks `control`, whose `not_due` decides the rest, and the runner passes over it quietly. Its test counts every request `control` receives. A runner round that fails ends only itself.
+- Note (L70, L72): the runner's queue took idle open tasks under `loop.max_runs_per_task` and asked `control`, whose `not_due` decided the rest, and the runner passes over it quietly. Its test counts every request `control` receives. A runner round that fails ends only itself.
+- Note (L82, B1 and B1b): the runner's queue reads spec 14's due rule from `packages/control/tasks/due.ts`, so it asks `control` for no task that is not due. The runner writes `agent_run.outcome` (migration 0059). `startRunner` returns `settled()`, and rehearsal/rounds.ts is deleted. Two nights at `360ac83` passed 91 of 91 with identical verdicts and no `not_due` answer.
 
 ## PR-12a: Task-type registry and the automation ladder
 
@@ -303,6 +306,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
 - Note (L70, L72, L76): a task reaches `done` in the transaction that records its first accepted result (check, sample, reviewer, `reviewer.acceptance` verdict or person), with `task.done`. A result is a report of the task type's output kind. `acceptByPerson` takes the run, locks the task, and refuses `already_judged`, `stale_result`, `not_open` and `entity_mismatch`. A task whose newest run failed, finished with no result of its type's result kind, or had its result rejected is redone up to `loop.max_runs_per_task` (3), and at the cap `control`'s judging pass moves it to `failed` with `task.failed` in the same transaction. One due rule decides both `control`'s run request and the sandbox mint. The night's owner accepts and the console's acceptance name the run they judge, which a console plant checks, and the night's launch plan and release sessions report their type's output kind.
+- Note (L81, B1b): a failed review's `review_failed` rejection stays off the reviewed type's ladder and files its item against `reviewer.acceptance`. The suites plant 40 (core tasks) and 31 (control tasks) defects.
 
 ## PR-12b: Scheduler and cost levers
 
@@ -356,6 +360,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Live: none until PR-18.
 - [ ] Perf: none.
 - Note (L61 C, L74): a done step that writes a connector `approved` whose provider's manifest names vault secrets opens one owner exception asking for them by name. The owner's clear of an m365-mail connector's vault exception records the bootstrap, so the connector goes `live` once a landed call makes it `tested`.
+- Note (L82 D1 (a), A1 and A1b): an owner exception's step completes only once control verifies the account at its provider through the executor's `/verify/account`. The company subscription's read is a listed tool operation (0058), recorded before it is sent. The verified clear enters the vendor in the registry in the same transaction. A recurring purchase whose request bought nothing ends its subscription at the daily review (0058). The vault check (I17) is unbuilt.
 
 ## PR-12e: Venture delivery
 
@@ -468,7 +473,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Unit: none beyond the PRs it uses.
 - [ ] Live: the end-to-end sale, fee, payout and refund reconcile. Every cycle produces its output by its compressed deadline. The weekly owner stop drill shows zero provider calls after the stop, other than stop-runbook actions. A point-in-time restore followed by reconciliation passes before writes resume, and the events lost to the restore are rebuilt from the audit segments first. A tamper drill edits an anchored event as the table's owner, and the next verification records `audit.chain_broken` and places an entity hold. A charge created directly in the processor's test dashboard is reported as `effect.unexplained` within a day. The rehearsal uses a local write-once store with the same interface. PR-09c tests Azure's own immutability. A wind-down keeps refunds and records. A failed night blocks deploys. Plan usage stays under 5% of each route's week.
 - [ ] Perf: rehearsal wall time, with the first passing night as the baseline.
-- [ ] Status: the clock, the cluster with point-in-time recovery, the audit job's `restore`, the fake provider network, the synthetic customers, the three process mains, the scripted agent sessions, the night's script, the drills, the report, the deploy gate, the Postgres image and `.github/workflows/nightly.yml` are in [`rehearsal/`](../../rehearsal/README.md), with [the runbook](../runbooks/rehearsal.md). The night runs every provider as a fake and every agent session as a script. Night 5, at commit `8bc7830` on 18 December 2026, ran locally in 249.9 seconds of wall time. Of its steps, 28 passed, 6 were seeded and 17 failed, 51 in all, and of its 6 drills, the write-once, restore, unexplained-effect, tamper and stop drills passed and the canary drill failed. Each seeded or failed row names the owner question it waits on, and the runbook lists them. In batch 7 the deploy path runs on production paths from the launch plan to the release (R3a4). The night answers customer mail through mail.inbound, the owner's acceptance, routed approval and control's dispatch, and sends the wind-down notices through approval and dispatch (R3b3). Control's tick moves each executed request past `ready` (L46), so day 14's close finds the notices. Batch 7's final combined night, `c7b2-n2`, at commit `3045654` on 19 December 2026, ran locally in 375 seconds of wall time. All 91 of its steps passed, none seeded or failed, and all 6 drills passed, the canary drill included, as R5f's night at `7109c11` did. Its verdicts match `c7b2-n1`, at commit `e14ddc0`, row for row. The pilot records its four launch tests on the real path and launches on day 2.21, and the hourly synthetic checks pass on day 2.25. 89 tasks finished `task.done` and none `task.failed`. The operating venture's `developer.fix_s1_ticket` task is refused `no_sandbox` each minute, because the night seeds that venture with no GitLab project, and no step checks it (L79, for batch 8).
+- [ ] Status: the clock, the cluster with point-in-time recovery, the audit job's `restore`, the fake provider network, the synthetic customers, the three process mains, the scripted agent sessions, the night's script, the drills, the report, the deploy gate, the Postgres image and `.github/workflows/nightly.yml` are in [`rehearsal/`](../../rehearsal/README.md), with [the runbook](../runbooks/rehearsal.md). The night runs every provider as a fake and every agent session as a script. Night 5, at commit `8bc7830` on 18 December 2026, ran locally in 249.9 seconds of wall time. Of its steps, 28 passed, 6 were seeded and 17 failed, 51 in all, and of its 6 drills, the write-once, restore, unexplained-effect, tamper and stop drills passed and the canary drill failed. Each seeded or failed row names the owner question it waits on, and the runbook lists them. In batch 7 the deploy path runs on production paths from the launch plan to the release (R3a4). The night answers customer mail through mail.inbound, the owner's acceptance, routed approval and control's dispatch, and sends the wind-down notices through approval and dispatch (R3b3). Control's tick moves each executed request past `ready` (L46), so day 14's close finds the notices. Batch 7's final combined night, `c7b2-n2`, at commit `3045654` on 19 December 2026, ran locally in 375 seconds of wall time. All 91 of its steps passed, none seeded or failed, and all 6 drills passed, the canary drill included, as R5f's night at `7109c11` did. Its verdicts match `c7b2-n1`, at commit `e14ddc0`, row for row. The pilot records its four launch tests on the real path and launches on day 2.21, and the hourly synthetic checks pass on day 2.25. 89 tasks finished `task.done` and none `task.failed`. The operating venture's `developer.fix_s1_ticket` task is refused `no_sandbox` each minute, because the night seeds that venture with no GitLab project, and no step checks it (L79, for batch 8). The first pilot runbook, `docs/runbooks/first-pilot.md`, lands as a draft under PR-17 (L82, D4 a'), with each step batch 8 has not built marked `Unbuilt (batch 8, lane X)`.
 
 ## PR-18a: The deploy workflow's live steps
 
@@ -481,7 +486,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 
 ## PR-18: First live pilot
 
-- [ ] Depends on: PR-17 after seven passing nights in a row, and the owner decisions O-1 to O-22 recorded. `tools/pilot-gate.ts` passes.
+- [ ] Depends on: PR-17 after seven passing nights in a row, PR-18a, and the owner decisions O-1 to O-22 recorded. `tools/pilot-gate.ts` passes.
 - [ ] Files: `docs/runbooks/first-pilot.md`.
 - [ ] Change: the runbook the owner follows to provision production per [ADR 0003](adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers and launch one low-fixed-cost offer with a capped tranche. The runbook checks whether the company subscription can buy App Service domains. The owner creates the two audit storage accounts, turns on the Activity Log export, and locks the `accounting`, `general`, `insights-activity-logs` and transcript `runs` retention policies within 24 hours of the last test, per [audit](17-audit-and-transcripts.md).
 - [ ] Result: the first milestone in the [charter](01-charter.md).

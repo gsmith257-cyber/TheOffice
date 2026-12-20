@@ -623,9 +623,10 @@
 			"id": "PR-18",
 			"change": "First live pilot runbook",
 			"depends_on": [
-				"PR-17"
+				"PR-17",
+				"PR-18a"
 			],
-			"depends_text": "PR-17, after seven passing nights in a row",
+			"depends_text": "PR-17, after seven passing nights in a row, and PR-18a",
 			"may_touch": [
 				"docs/runbooks/"
 			],
