@@ -29,7 +29,7 @@ import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { closeMonth } from "./close.ts";
 import { BadRegistry, loadTaskTypes, REPO } from "./load.ts";
-import { MAX_RUNS, taskControl } from "./tasks.ts";
+import { dueRuns, MAX_RUNS, taskControl } from "./tasks.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -2017,4 +2017,50 @@ test("L72: a run that succeeded with no result of its type's kind is due again, 
 	const pass = await tc.judgeFinished(w.entity);
 	assert.ok(pass.failed.includes(empty) && !pass.failed.includes(full), JSON.stringify(pass.failed));
 	assert.deepEqual([await stateOf(empty), (await events("task.failed")).filter((e) => e.task === empty)], ["failed", [{ task: empty, task_type: "support.note", runs: 3 }]]);
+});
+
+// L80: a review that ends `failed` rejects the run it reviews in the transaction that fails it, `review_failed` by the
+// review's owner, so 14's redo rule runs the reviewed task again, or fails it at loop.max_runs_per_task in the same pass.
+// The pass neither strands that run nor parks it again on the failed review.
+test("L80: a failed reviewer.acceptance task rejects the run it reviews with review_failed, so its task is due again, and at loop.max_runs_per_task fails with task.failed", async () => {
+	const production = portless();
+	const [controller] = [await role(null, "controller"), await role(null, "independent_reviewer")];
+	const o = await production.open({ creator: null, type: "controller.monthly_close", entity: w.entity, business: null, owner: controller, input: { period: "2026-10" }, deadline: deadline() });
+	assert.ok(o.ok, JSON.stringify(o));
+	const due = async () => (await dueRuns(s.admin, o.task)) !== null;
+	const close = (n: number) => ran(o.task, controller, "close.package", { period: "2026-10", package: `Agrees, run ${n}.`, open_items: [] });
+	// The run parks on a review whose every verdict names another run, so the review's own check rejects each one until
+	// the review is spent and the pass fails it.
+	const reviewFails = async (run: string) => {
+		const j = await production.judgeRun(run);
+		assert.ok(j.ok && j.verdict.via === "awaiting_review" && j.review, JSON.stringify(j));
+		const owner = String((await s.admin.query("select owner_role from task where id = $1", [j.review])).rows[0].owner_role);
+		let failed: string[] = [];
+		for (let i = 0; i < MAX_RUNS; i++) {
+			await ran(j.review!, owner, "review.verdict", { run: `run_${"0".repeat(26)}`, accepted: true, reason: "Fine." });
+			failed = (await production.judgeFinished(w.entity)).failed;
+		}
+		return { review: j.review!, owner, failed };
+	};
+	const run1 = await close(1);
+	const first = await reviewFails(run1);
+	assert.ok(first.failed.includes(first.review) && !first.failed.includes(o.task), JSON.stringify(first.failed));
+	assert.equal(await stateOf(first.review), "failed");
+	assert.deepEqual((await s.admin.query("select via, accepted, reviewer, reason from task_acceptance where run = $1", [run1])).rows, [{ via: "reviewer", accepted: false, reviewer: first.owner, reason: "review_failed" }]);
+	const one = await s.admin.query("select x.xmin::text = e.xmin::text as one from task_acceptance x join event e on e.correlation = $2 and e.type = 'task.failed' where x.run = $1", [run1, first.review]);
+	assert.deepEqual(one.rows, [{ one: true }], "the rejection commits with the review's failure");
+	assert.deepEqual([await stateOf(o.task), await due()], ["open", true], "the close is due its second run");
+	// Judged again, the run returns its rejection: no second review opens, and the pass does not pick it up.
+	const again = await production.judgeRun(run1);
+	assert.ok(again.ok && again.verdict.via === "reviewer" && again.verdict.accepted === false && !again.review, JSON.stringify(again));
+	assert.equal((await s.admin.query("select from task t join task_type y on y.id = t.task_type where y.name = 'reviewer.acceptance' and t.input ->> 'run' = $1", [run1])).rowCount, 1);
+	// Two more runs whose reviews fail spend the close: the pass that fails the third review fails the close too, once.
+	await reviewFails(await close(2));
+	assert.equal(await due(), true, "two runs of three");
+	const third = await reviewFails(await close(3));
+	assert.ok(third.failed.includes(third.review) && third.failed.includes(o.task), JSON.stringify(third.failed));
+	assert.deepEqual([await stateOf(o.task), (await events("task.failed")).filter((e) => e.task === o.task)], ["failed", [{ task: o.task, task_type: "controller.monthly_close", runs: 3 }]]);
+	assert.equal(await due(), false);
+	assert.ok(!(await production.judgeFinished(w.entity)).failed.includes(o.task));
+	assert.equal((await events("task.failed")).filter((e) => e.task === o.task).length, 1, "a rerun of the pass changes nothing");
 });

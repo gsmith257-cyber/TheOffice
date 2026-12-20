@@ -495,7 +495,7 @@ export function taskControl(cfg: {
 
 	// A run a reviewer must judge, where no reviewer port is given: one REVIEW_TYPE task per run, opened in the reviewed
 	// task's business for an independent reviewer that is not the claimant, with the reviewed input and result. A second
-	// call finds the first. The run stays unjudged until the review run's verdict is accepted.
+	// call finds the first. The run stays unjudged until the review run's verdict is accepted, or the review fails (L80).
 	async function park(s: Scope, t: TaskType, x: { run: string; claimant: string; input: unknown; output: unknown; tier: Tier; draw: number | null }): Promise<{ ok: true; review: string } | Refusal> {
 		const rt = registry.types.get(REVIEW_TYPE);
 		if (!rt) return refuse("no_review_type", `${REVIEW_TYPE} is not a registered task type`);
@@ -601,21 +601,39 @@ export function taskControl(cfg: {
 			else (j.verdict.via === "awaiting_review" ? out.awaiting : out.judged).push(run);
 		}
 		// Then 14's redo rule ends each spent task: its runs used, none accepted, its newest failed or rejected. The task's
-		// `failed` state and task.failed commit together, once (L72); the rejection's improvement item was filed when it was judged.
+		// `failed` state and task.failed commit together, once (L72); the rejection's improvement item was filed when it was
+		// judged. A spent review rejects the run it reviews as it fails (L80), so no run waits on a failed review.
 		const spent = (await pool.query(`select t.id from task t left join business b on b.id = t.business where ${ENTITY} = $1 and ${SPENT}`, [entity, MAX_RUNS])).rows.map((r) => String(r.id));
-		for (const task of spent) if (await fail(task)) out.failed.push(task);
+		for (const task of spent) out.failed.push(...(await fail(task)));
 		return out;
 	}
 
-	// A spent task fails, under its row's lock, taken alone so the check after it reads what committed meanwhile.
-	async function fail(task: string): Promise<boolean> {
+	// A spent task fails, under its row's lock, taken alone so the check after it reads what committed meanwhile. A spent
+	// review also rejects the run it reviews, `review_failed` by the review's owner, in the same transaction (L80), so 14's
+	// redo rule runs that run's task again, or fails it here once the rejection spends it. Both rows lock before any event.
+	// The tasks it failed.
+	async function fail(task: string): Promise<string[]> {
 		return tx(pool, async (c) => {
-			await c.query("select from task where id = $1 for no key update", [task]);
-			const t = (await c.query(`select t.business, t.owner_role, tt.name, ${ENTITY} as entity, ${RUNS}::int as runs from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1 and ${SPENT}`, [task, MAX_RUNS])).rows[0];
-			if (!t) return false;
-			await c.query("update task set state = 'failed' where id = $1", [task]);
-			await event(c, "task.failed", { entity: t.entity, business: t.business, task, role: t.owner_role }, { task, task_type: t.name, runs: t.runs });
-			return true;
+			const lock = (id: string) => c.query("select from task where id = $1 for no key update", [id]);
+			const spent = async (id: string) =>
+				(await c.query(`select t.business, t.owner_role, t.input, tt.name, ${ENTITY} as entity, ${RUNS}::int as runs from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1 and ${SPENT}`, [id, MAX_RUNS])).rows[0];
+			const end = async (id: string, t: { business: string | null; owner_role: string; name: string; entity: string; runs: number }) => {
+				await c.query("update task set state = 'failed' where id = $1", [id]);
+				await event(c, "task.failed", { entity: t.entity, business: t.business, task: id, role: t.owner_role }, { task: id, task_type: t.name, runs: t.runs });
+			};
+			await lock(task);
+			const t = await spent(task);
+			if (!t) return [];
+			const review: ReviewInput | null = t.name === REVIEW_TYPE ? t.input : null;
+			const of: string | undefined = review ? (await c.query("select task from agent_run where id = $1", [review.run])).rows[0]?.task : undefined;
+			if (of) await lock(of);
+			await end(task, t);
+			if (!review || !of) return [task];
+			await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } });
+			const u = await spent(of);
+			if (!u) return [task];
+			await end(of, u);
+			return [task, of];
 		});
 	}
 
