@@ -678,6 +678,28 @@ export function provisioning(cfg: Config) {
 		return registered;
 	}
 
+	// A purchase's subscription starts when treasury reserves it, and its step is done then, so the step path never sees a
+	// request that ends afterwards with nothing bought (R4a gap 4). A subscription whose buying request, the request of its
+	// first month, ended failed, expired or returned was never bought: the review ends it on the day it runs, answers its
+	// open tasks, and releaseMonths releases its open months. A change plan's subscription is left to its plan's removal.
+	async function endUnbought(at: Instant, today: string): Promise<string[]> {
+		const UNBOUGHT = `exists (select from reservation r join action_request q on q.id = r.action_request where r.subscription = s.id and r.month = 1
+			and q.action ->> 'kind' <> 'infra.change' and q.state in ('failed', 'expired', 'returned'))`;
+		const found = await pool.query(`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.state in ('active', 'renewal_due') and ${UNBOUGHT} order by s.id`, [entity]);
+		const ended: string[] = [];
+		for (const { id } of found.rows)
+			await tx(async (c) => {
+				const s = await lockSub(c, id);
+				if (!s || !["active", "renewal_due"].includes(s.state)) return;
+				const q = (await c.query("select q.id, q.state from reservation r join action_request q on q.id = r.action_request where r.subscription = $1 and r.month = 1", [id])).rows[0];
+				await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);
+				await closeTasks(c, s, [s.review_task, s.cancel_task]);
+				await append(c, "subscription.ended", s.business, { subscription: id, at, request: q.id, reason: `purchase request ${q.id} is ${q.state}` });
+				ended.push(id);
+			});
+		return ended;
+	}
+
 	// The daily subscription review, the loop's subscription.daily_review cycle (G-76). On the run's local day: the
 	// register of subscriptions bought outside a plan, review tasks for renewals near their notice deadline,
 	// on_no_decision for reviews nobody decided by it, ends of cancelled terms, and a cancel task for each subscription
@@ -694,7 +716,7 @@ export function provisioning(cfg: Config) {
 		);
 		// A task open the task path refuses is recorded here and tried again on the next run; the review goes on.
 		const refused: { subscription: string; task: "renewal" | "idle"; reason: string }[] = [];
-		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[], refused };
+		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: await endUnbought(r.at, today), refused };
 		const subs = (await pool.query(SUB, [entity])).rows as (Sub & Registered)[];
 		for (const due of reviewDay(subs, today, cfg.limits)) {
 			await tx(async (c) => {

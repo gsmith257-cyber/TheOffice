@@ -1028,6 +1028,37 @@ test("L50: a one-off purchase step whose request the executor ends with no effec
 	assert.deepEqual(failed, [`purchase request ${req.request} is failed`]);
 });
 
+test("R4a gap 4: a recurring purchase whose request ends failed after its reservation was never bought, so the review ends its subscription and releases its months", async () => {
+	const l = await launched();
+	const sub = await subOf(l, "data_plan");
+	assert.equal((await l.stateOf(l.id)).data_plan, "done");
+	assert.equal((await subRow(sub)).state, "active");
+	// While the request may still run, the review leaves the subscription alone.
+	assert.deepEqual((await l.p.review({ at: hoursAfter(T1, 1) })).ended, []);
+	const cap = ok(await l.a.issue({ request: l.request, at: hoursAfter(T1, 2) }));
+	// The executor's claim, then its outcome, as office_executor writes them: the vendor refused, so nothing was bought.
+	const u = new URL(s.url);
+	u.username = "office_executor";
+	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
+	try {
+		const policy = "(select id from policy_version where entity = $2 order by version desc limit 1)";
+		await executor.query(`select append_event($1, 'provider.called', $2, $3, ${policy}, $4)`, [newId("event"), l.entity, l.business, { action_request: l.request, capability: cap.capability }]);
+		await executor.query("update capability set claimed_at = now() where id = $1", [cap.capability]);
+		await executor.query(`select append_event($1, 'action.executed', $2, $3, ${policy}, $4)`, [newId("event"), l.entity, l.business, { action_request: l.request, capability: cap.capability, receipt: newId("receipt"), trigger: "no_effect_confirmed" }]);
+	} finally {
+		await close(executor);
+	}
+	await l.a.advance(hoursAfter(T1, 3));
+	assert.equal((await s.admin.query("select state from action_request where id = $1", [l.request])).rows[0].state, "failed");
+	assert.deepEqual((await l.p.review({ at: hoursAfter(T1, 4) })).ended, [sub]);
+	assert.equal((await subRow(sub)).state, "ended");
+	assert.equal((await s.admin.query("select count(*)::int as n from reservation where subscription = $1 and state = 'open'", [sub])).rows[0].n, 0);
+	const ended = (await s.admin.query("select payload ->> 'request' as request, payload ->> 'reason' as reason from event where type = 'subscription.ended' and payload ->> 'subscription' = $1", [sub])).rows;
+	assert.deepEqual(ended, [{ request: l.request, reason: `purchase request ${l.request} is failed` }]);
+	// A second review ends nothing more.
+	assert.deepEqual((await l.p.review({ at: hoursAfter(T1, 5) })).ended, []);
+});
+
 test("Teardown: owner exceptions that were not ready when the venture wound down never open", async () => {
 	const w = await world();
 	for (const id of ["mailbox", "data_account"]) step(w.plan, id).needs = ["repo"];

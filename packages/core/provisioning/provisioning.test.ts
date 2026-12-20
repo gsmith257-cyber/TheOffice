@@ -86,8 +86,9 @@ test("teardown takes every step down after each step that needs it", () => {
 test("the lifecycle is the table of 18 and nothing more", () => {
 	assert.deepEqual(
 		LIFECYCLE.map((r) => `${r.from} ${r.trigger} ${r.to}`),
-		["active review_opened renewal_due", "renewal_due renew active", "renewal_due cancel cancelled", "renewal_due deadline_cancel cancelled", "renewal_due deadline_renew active", "active cancel cancelled", "cancelled term_ended ended"],
+		["active review_opened renewal_due", "renewal_due renew active", "renewal_due cancel cancelled", "renewal_due deadline_cancel cancelled", "renewal_due deadline_renew active", "active cancel cancelled", "cancelled term_ended ended", "active unbought ended", "renewal_due unbought ended"],
 	);
+	for (const s of SUBSCRIPTION_STATES) assert.equal(transition(s, "unbought") === "ended", s === "active" || s === "renewal_due");
 	for (const s of SUBSCRIPTION_STATES) assert.equal(transition(s, "term_ended") === null, s !== "cancelled");
 	assert.equal(transition("ended", "renew"), null);
 	assert.equal(transition("active", "deadline_cancel"), null);

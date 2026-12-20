@@ -5,9 +5,9 @@ import type { OnNoDecision } from "./plan.ts";
 export const SUBSCRIPTION_STATES = ["active", "renewal_due", "cancelled", "ended"] as const;
 export type SubscriptionState = (typeof SUBSCRIPTION_STATES)[number];
 
-export type Trigger = "review_opened" | "renew" | "cancel" | "deadline_renew" | "deadline_cancel" | "term_ended";
+export type Trigger = "review_opened" | "renew" | "cancel" | "deadline_renew" | "deadline_cancel" | "term_ended" | "unbought";
 
-// The lifecycle table of 18, row for row. Migration 0031's trigger allows the same moves.
+// The lifecycle table of 18, row for row. Migration 0031's trigger, as migration 0058 replaces it, allows the same moves.
 export const LIFECYCLE: readonly { from: SubscriptionState; trigger: Trigger; to: SubscriptionState }[] = [
 	{ from: "active", trigger: "review_opened", to: "renewal_due" },
 	{ from: "renewal_due", trigger: "renew", to: "active" },
@@ -16,6 +16,8 @@ export const LIFECYCLE: readonly { from: SubscriptionState; trigger: Trigger; to
 	{ from: "renewal_due", trigger: "deadline_renew", to: "active" },
 	{ from: "active", trigger: "cancel", to: "cancelled" },
 	{ from: "cancelled", trigger: "term_ended", to: "ended" },
+	{ from: "active", trigger: "unbought", to: "ended" },
+	{ from: "renewal_due", trigger: "unbought", to: "ended" },
 ];
 
 export function transition(from: SubscriptionState, trigger: Trigger): SubscriptionState | null {

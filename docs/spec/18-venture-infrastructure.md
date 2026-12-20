@@ -158,6 +158,7 @@ Every recurring charge and every license is a subscription (`sub_`). Each record
 | `renewal_due` | the role decides to cancel, or the notice deadline passes and `on_no_decision` is cancel | `cancelled`, ending at the term's end, or, when given after the notice deadline, at the next term's end, with that term reserved at once |
 | `renewal_due` | the notice deadline passes and `on_no_decision` is renew | `active`, with a follow-up to the role above |
 | `active` | the role cancels it | `cancelled`, ending as above |
+| `active` or `renewal_due` | the purchase request that bought its first month ends `failed`, `expired` or `returned`, so nothing was bought. A purchase step is done once treasury reserves it, so the step path never sees this; the daily review does | `ended` that day, with its open tasks answered and its open months released |
 | `cancelled` | the term ends | `ended` |
 
 The rules:

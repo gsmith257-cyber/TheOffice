@@ -214,6 +214,9 @@ const all: Mutation[] = [
 	{ name: "L82: the vendor entry is written outside the clear's transaction", file: CONTROL, from: 'if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"', to: 'if (!(await pool.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"' },
 	{ name: "L82: a verified account's step writes no vendor entry", file: CONTROL, from: "await recordVendor(c, p, s, account, r.at);", to: "" },
 	{ name: "L82: a verified account's first payment details are dropped", file: CONTROL, from: 'if (a.checkout_domain && a.payment_ref) await c.query("insert into payment_details', to: 'if (a.checkout_domain && a.payment_ref && !a) await c.query("insert into payment_details' },
+	// R4a gap 4: a recurring purchase whose request ends with nothing bought ends its subscription.
+	{ name: "R4a gap 4: a failed recurring purchase keeps its subscription", file: CONTROL, from: "ended: await endUnbought(r.at, today), refused };", to: "ended: [] as string[], refused };" },
+	{ name: "R4a gap 4: the unbought subscription's months stay reserved", file: CONTROL, from: `await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);`, to: `await c.query("update subscription set state = 'cancelled', ends_on = $2::date + 400 where id = $1", [id, today]);` },
 	{ name: "L82: a plan's owner exception at a provider with no account read is accepted", file: "spec/provisioning/plan.ts", from: 'else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");', to: "" },
 ];
 
