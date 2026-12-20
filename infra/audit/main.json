@@ -28,7 +28,7 @@
 		},
 		"jobImage": {
 			"type": "string",
-			"metadata": { "description": "The image the tasks run: the repository at its root, with pnpm install --frozen-lockfile done, on the Node version CI uses." }
+			"metadata": { "description": "The image the tasks run: the office image (images/office.Dockerfile), the audit job's import graph at /app with pnpm install --frozen-lockfile --prod done, on the Node version CI uses." }
 		},
 		"registryServer": {
 			"type": "string",

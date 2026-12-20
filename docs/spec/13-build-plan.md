@@ -212,8 +212,8 @@ The review-gated PRs change money, authority, security or an owner interaction. 
 - [ ] Unit: a policy version with shares that do not sum to 10,000 is refused. Each preview number matches `derive` for the same state.
 - [ ] Live: drive the console with Playwright through approve, stop and policy change, with screenshots in the PR.
 - [ ] Perf: the approvals inbox loads in under 1 second with 500 open requests.
-- Note (L65, L70, L73): the console's Results page lists the results that wait on the owner's acceptance and records Accept or Reject through `acceptByPerson`, naming the run, with the owner's session on `task.judged`. Its Show reads a waiting result's customer personal and payment reference fields through `control`'s `showResult`, which records `result.viewed` with the owner's session. `office_console` still holds SELECT on `task_report.body`, unbuilt for batch 8.
-- Note (L70): unbuilt, for batch 8: there is no production console main. `ConsoleConfig` is built only in `packages/console/harness.ts`, so PR-18's runbook cannot start the owner's console; batch 8 serves the console from `control`'s process on its own public listener, reading through an `office_console` pool.
+- Note (L65, L70, L73): the console's Results page lists the results that wait on the owner's acceptance and records Accept or Reject through `acceptByPerson`, naming the run, with the owner's session on `task.judged`. Its Show reads a waiting result's customer personal and payment reference fields through `control`'s `showResult`, which records `result.viewed` with the owner's session. `control` serves the waiting results to the console with each withheld field's value null (`results.waiting`), and `office_console` holds no SELECT on `task_report` (L73, batch 8 lane M2).
+- Note (L70, L82 D11 b, L88): the console runs as its own process, `packages/console/main.ts`, holding only the `office_console` pool, the Entra settings and the console key. It calls `control`'s `POST /console/<method>` routes for the 18 allowlisted methods ([processes](02-architecture.md#processes-and-data-flow)). The internal key opens none of them, and the console key opens no other route. Built in batch 8, lane M2.
 
 ## PR-09b: Infrastructure change plans
 
@@ -295,6 +295,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Perf: gateway overhead per call under 50 milliseconds, excluding the provider.
 - Note (L70, L72): the runner's queue took idle open tasks under `loop.max_runs_per_task` and asked `control`, whose `not_due` decided the rest, and the runner passes over it quietly. Its test counts every request `control` receives. A runner round that fails ends only itself.
 - Note (L82, B1 and B1b): the runner's queue reads spec 14's due rule from `packages/control/tasks/due.ts`, so it asks `control` for no task that is not due. The runner writes `agent_run.outcome` (migration 0059). `startRunner` returns `settled()`, and rehearsal/rounds.ts is deleted. Two nights at `360ac83` passed 91 of 91 with identical verdicts and no `not_due` answer.
+- Note (L88 D13, L94, batch 8 lane L2): G-36's CI replay check is built and inert until the operator sets the repository variable `REPLAY_GATE` to `on`: `tools/check-replay.ts --pr`, CI job G-36, fails each task type a PR changes with no committed passing replay result for its new hashes. G-53's planned-task key result is not built (S9 was dropped in batch 8 and goes to wave 3 under D16 (a)).
 
 ## PR-12a: Task-type registry and the automation ladder
 
@@ -349,6 +350,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Perf: from a deallocated VM, the first pipeline starts within 10 minutes.
 - Note (batch 7): the apply driver (L45) and template pin (L48) are built: control/infra `drive`, executor `/infra/apply` and `/infra/reconcile`.
 - Note (L49, L56): `gitlab.create_project` and `library.publish` end a cut-off run with a receipt and converge under a new approval. A project is reused only when the office made it, CI variables are updated in place, and an orphan office runner is deleted before a new one. The watchdog's stuck-action check alerts the Platform lead. Live check pending: an Owner group token deleting a project runner, an operator Live step in [the GitLab runbook](../runbooks/gitlab.md).
+- Note (L75, L79, batch 8 lane F2): L79 is built at `e49b94a`: the executor's mint answers 409 `no_project` for GitLab's 404 on the venture's project, `control` keeps one record and one Platform-lead alert per venture and asks for none of its tokens until a `gitlab.create_project` executes with its effect confirmed, and the runner refuses with `no_project`. L75: the watchdog's `subscriptions` check and the entry's business test are built. S10, the G-54 tickets check, is not built.
 
 ## PR-12g: Provisioning plans and the subscription register
 
@@ -361,6 +363,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Perf: none.
 - Note (L61 C, L74): a done step that writes a connector `approved` whose provider's manifest names vault secrets opens one owner exception asking for them by name. The owner's clear of an m365-mail connector's vault exception records the bootstrap, so the connector goes `live` once a landed call makes it `tested`.
 - Note (L82 D1 (a), A1 and A1b): an owner exception's step completes only once control verifies the account at its provider through the executor's `/verify/account`. The company subscription's read is a listed tool operation (0058), recorded before it is sent. The verified clear enters the vendor in the registry in the same transaction. A recurring purchase whose request bought nothing ends its subscription at the daily review (0058). The vault check (I17) is unbuilt.
+- Note (L87, L89, batch 8 lane L2): a new vendor's draft manifest is its account reader (G-40). A packet's draft `manifest` that parses, names its provider and declares `account.read` makes that provider a reader for the plan check, through `draftReaders` in `spec/provisioning/plan.ts`, and `control`'s move into Incubate reads the registry's readers. The step still completes only once `control` verifies the account through the executor.
 
 ## PR-12e: Venture delivery
 
