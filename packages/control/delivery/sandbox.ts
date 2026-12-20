@@ -5,7 +5,7 @@
 // entity that names a business, whose registered type runs in a sandbox, and that is open and due for its next run by
 // control's due rule, the one its `request` answers, so a redone run gets its token as the first run did. The mint is
 // keyed to the task and its run count: every ask for the same next run shares one executor call and its token, which
-// control holds in memory until that run starts and stores nowhere.
+// control keeps in memory until the task's next ask after that run starts, and stores nowhere (L80).
 import { join } from "node:path";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
