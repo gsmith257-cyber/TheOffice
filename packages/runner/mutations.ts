@@ -25,6 +25,9 @@ const PLANTS: readonly Plant[] = [
 	{ name: "L82: the queue takes a task waiting for its verdict", file: MAIN, from: QUEUE, to: "where t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and ${RUNS_SQL} < $2 and t.priority is not null", test: MAIN_TEST },
 	{ name: "L82: the queue redoes an accepted task", file: "packages/control/tasks/due.ts", from: " and not exists (select from task_acceptance x where x.task = t.id and x.accepted)\";", to: '";', test: MAIN_TEST },
 	{ name: "L82: the runner reads task_report.body", file: "packages/db/grants.sql", from: "grant select (run, kind) on table task_report to office_runner;", to: "grant select on table task_report to office_runner;", test: MAIN_TEST },
+	// L66, L82: settled() resolves only once no round is in flight, so the night's driver never jumps past a session.
+	{ name: "L66: settled() resolves before a round ends", file: MAIN, from: "\t\t\t\tawait p.catch(() => []);\n\t\t\t\tif (p === inFlight) return;", to: "\t\t\t\treturn;", test: MAIN_TEST },
+	{ name: "L66: settled() waits only for the round in flight when it is asked", file: MAIN, from: "\t\t\t\tif (p === inFlight) return;", to: "\t\t\t\treturn;", test: MAIN_TEST },
 	{ name: "L82: the runner writes no outcome", file: "packages/runner/ledger.ts", from: "transcript_sha256 = $2, outcome = $3 where id = $1", to: "transcript_sha256 = $2 where id = $1 and $3::text is not null", test: MAIN_TEST },
 ];
 

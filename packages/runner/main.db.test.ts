@@ -261,6 +261,48 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 
 // Night r3h-n2 (L65): one round was a deadlock's victim, and every round after it failed with the same error and asked
 // control for nothing, so no run started for the rest of the night.
+test("L66: settled() resolves only once every round in flight has ended, including one a tick started while a round ran", async () => {
+	let t = Date.parse("2027-01-04T10:00:00.000Z");
+	let tick = () => {};
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => ((tick = f), () => {}) };
+	await openTask();
+	// Each round's request for the queue's first task waits until the test opens its gate, as a session's CLI runs between
+	// Postgres statements; every other request answers at once.
+	const gates: (() => void)[] = [];
+	const asks = new Map<string, number>();
+	let first: string | null = null;
+	const request = (task: string) => {
+		first ??= task;
+		asks.set(task, (asks.get(task) ?? 0) + 1);
+		const answer = { ok: false, reason: "not_due", message: `${task} is due no run` } as never;
+		return task === first && asks.get(task)! <= 2 ? new Promise<never>((resolve) => gates.push(() => resolve(answer))) : Promise.resolve(answer);
+	};
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: setup([], { pollMs: 2_000, request: request as never }), log: () => {} });
+	const until = async (ok: () => boolean) => {
+		for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+		assert.ok(ok());
+	};
+	let settled = false;
+	try {
+		tick();
+		await until(() => gates.length === 1);
+		const waited = runner.settled().then(() => (settled = true));
+		// A tick one interval later, while the first round runs, starts a second round after it.
+		t += 2_000;
+		tick();
+		gates.shift()!();
+		await until(() => gates.length === 1);
+		await new Promise((r) => setTimeout(r, 200));
+		assert.equal(settled, false, "settled() resolved while the second round, which a tick started during the first, still ran");
+		gates.shift()!();
+		await waited;
+		assert.equal(asks.get(first!), 2, "two rounds ran");
+	} finally {
+		for (const g of gates) g();
+		await runner.stop();
+	}
+});
+
 test("R3i: a round that fails, as a deadlock's victim does, ends only itself, and the next tick's round runs", async () => {
 	const task = await openTask();
 	let t = Date.parse("2027-01-09T07:30:00.000Z");

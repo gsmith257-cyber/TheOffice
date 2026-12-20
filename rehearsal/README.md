@@ -12,7 +12,6 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `agents/` | the night's agent sessions: `scripts.ts`, what the runner's fake CLI acts out for each task type a step needs; `launch.ts`, the GM's launch plan; `release.ts`, the release acts of QA, the developer and the GM; and `evaluations.ts`, the passing evaluations each scripted task type needs (G-36) |
 | `mains/` | the night's executor, `control` and runner: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `ipc.ts` answers the driver's commands. |
 | `clock.ts` | the offset clock every process and Postgres share, below |
-| `rounds.ts` | the runner main's poll: it starts each runner round through the runner's `round()` on the runner's poll interval and answers the driver's `settled` once no round the clock started is still running (L66) |
 | `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
 | `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
 | `job.ts` | runs one task of the audit job against the night's database, file store and clock |

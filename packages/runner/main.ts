@@ -49,7 +49,9 @@ const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS_SQL}::int as runs fro
 	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
 const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
 
-export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<{ stop(): Promise<void>; round(): Promise<Ran[]> }> {
+export type Runner = { stop(): Promise<void>; round(): Promise<Ran[]>; settled(): Promise<void> };
+
+export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<Runner> {
 	const log = deps.log ?? ((l: string) => process.stderr.write(`${l}\n`));
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
 	const setup = deps.setup;
@@ -141,6 +143,14 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	});
 	return {
 		round,
+		// Resolves once no round is in flight, including one that a tick started while an earlier round ran, so a driver
+		// that waits on it never jumps its clock past a session the clock started (L66). It fires no tick itself.
+		async settled() {
+			for (let p = inFlight; ; p = inFlight) {
+				await p.catch(() => []);
+				if (p === inFlight) return;
+			}
+		},
 		// No new round starts; the one in flight finishes its session, so no child outlives the runner.
 		async stop() {
 			stopping = true;

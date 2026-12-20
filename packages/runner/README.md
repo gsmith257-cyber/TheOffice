@@ -20,7 +20,7 @@
 | `perf.ts` | the Perf item: overhead per tool call |
 | `scheduler/schedule.ts` | PR-12b's scheduler round: the queue by priority class and deadline, each item placed by `usage.ts`, P3 only late in an account's week |
 | `scheduler/perf.ts` | PR-12b's Perf item: usage per accepted GM daily review with and without the briefing cap, on the fake CLI's stated usage model |
-| `main.ts` | the runner process of [PR-17](../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal). Each round it reads the entity's tasks that spec 14's redo rule makes due a run (`control/tasks/due.ts`, the rule `control`'s request checks too), asks `control` for each one's run request, orders them with the scheduler's round, and runs each it may as one session. It writes each run's `outcome` on its `agent_run` row as the run finishes. An advisory lock and the task's `agent_run` row keep a second runner from starting the same task. It reads `plan_usage` and `p0_reserved_bps` from `spec/policy/operating.launch.json`, since a signed policy version holds only the treasury keys. `main.db.test.ts` runs it on Postgres with `fake-cli.ts` and `control`'s tool server. |
+| `main.ts` | the runner process of [PR-17](../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal). Each round it reads the entity's tasks that spec 14's redo rule makes due a run (`control/tasks/due.ts`, the rule `control`'s request checks too), asks `control` for each one's run request, orders them with the scheduler's round, and runs each it may as one session. It writes each run's `outcome` on its `agent_run` row as the run finishes. `startRunner` returns `stop()`, `round()` and `settled()`, which resolves once no round is in flight, including one a tick started while another ran (L66), so the night's runner main lets the runner poll on its own and answers the driver's `settled` from it. An advisory lock and the task's `agent_run` row keep a second runner from starting the same task. It reads `plan_usage` and `p0_reserved_bps` from `spec/policy/operating.launch.json`, since a signed policy version holds only the treasury keys. `main.db.test.ts` runs it on Postgres with `fake-cli.ts` and `control`'s tool server. |
 | `simulation/` | PR-15c's simulation runner: each research simulation in a sandbox with no network and no file writes, under its CPU cap. See its [README](simulation/README.md). |
 
 ## One run
@@ -43,7 +43,7 @@ Each run's MCP server is `packages/control/tools/mcp.ts`, started with the run's
 pnpm --filter @theoffice/runner test                                   # tsc and the unit tests
 DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/runner test:db
 DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/runner/perf.ts 500
-DATABASE_URL=... node packages/runner/mutations.ts                    # 13 runner main plants, each must fail main.db.test.ts; run it from a git archive snapshot
+DATABASE_URL=... node packages/runner/mutations.ts                    # 15 runner main plants, each must fail main.db.test.ts; run it from a git archive snapshot
 node packages/runner/sandbox.ts '<hook command>'                        # the sandbox image's managed-settings.json
 ```
 
