@@ -10,11 +10,15 @@ name: deploy
 # Repository variables, set by the owner (docs/runbooks/first-pilot.md):
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID   the deploy app's federated sign-in
 #   AZURE_RESOURCE_GROUP                                       the resource group that holds the apps
-#   IMAGE_REPOSITORY                                           the control plane's image, such as <registry>.azurecr.io/office
-#   CONTAINER_APPS                                             the Container Apps apps to update, separated by spaces
-#   IMAGE_DIGEST                                               sha256:<64 hex>, the image built from the commit to deploy
-# Each app gets that image by digest, and COMMIT and IMAGE_DIGEST, which a production control refuses to start without
-# (L27). Nothing here builds the image or checks that the digest was built from this commit: the owner sets it.
+#   IMAGE_REPOSITORY                                           the office image's repository, <registry>.azurecr.io/<name>
+#   CONTAINER_APPS                                             the Container Apps apps that run the office image, separated
+#                                                              by spaces: control, the executor and the console
+# After the gate and the sign-in, the job builds the office image (images/office.Dockerfile) from the checked-out commit,
+# the one the gate passed, with that commit in its revision label, and pushes it to IMAGE_REPOSITORY tagged with the
+# commit. The digest comes from that push's own output, so the image every app gets is the one built here from this
+# commit. Each app gets it by digest, and COMMIT and IMAGE_DIGEST, which a production control refuses to start without
+# and records in platform.deployed (L27). No variable holds a digest. The audit job and the brain worker take their
+# images through their infra templates' jobImage and workerImage, which this job does not change.
 
 on:
   workflow_dispatch:
@@ -69,27 +73,47 @@ jobs:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
-          IMAGE_DIGEST: ${{ vars.IMAGE_DIGEST }}
         run: |
           missing=""
-          for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP IMAGE_REPOSITORY CONTAINER_APPS IMAGE_DIGEST; do
+          for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP IMAGE_REPOSITORY CONTAINER_APPS; do
             if [ -z "${!name}" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
             echo "not configured: these repository variables are empty:$missing. Nothing was deployed."
             exit 1
           fi
-          if ! [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "refused: the repository variable IMAGE_DIGEST must be sha256:<64 hex>. Nothing was deployed."
+          if ! [[ "$IMAGE_REPOSITORY" =~ ^[a-z0-9]+\.azurecr\.io/[a-z0-9._/-]+$ ]]; then
+            echo "refused: the repository variable IMAGE_REPOSITORY must be <registry>.azurecr.io/<name>, in lower case. Nothing was deployed."
             exit 1
           fi
-          echo "configured: deploying $IMAGE_REPOSITORY@$IMAGE_DIGEST at $GITHUB_SHA to:$(printf ' %s' $CONTAINER_APPS)"
+          echo "configured: deploying $IMAGE_REPOSITORY at $GITHUB_SHA to:$(printf ' %s' $CONTAINER_APPS)"
       - name: Sign in to Azure with OpenID Connect
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # az acr login (Authenticate with Azure Container Registry, https://learn.microsoft.com/azure/container-registry/
+      # container-registry-authentication, read 20 December 2026): it uses the token of the Azure CLI's sign-in, here the
+      # OpenID Connect one above, and sets a Microsoft Entra token in Docker's config, valid for three hours. Pushing needs
+      # the AcrPush role on the registry. docker push prints "<tag>: digest: sha256:<64 hex> size: <bytes>" for the
+      # manifest it pushed, and that digest is the one each app gets.
+      - name: Build and push this commit's image
+        id: image
+        env:
+          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+        run: |
+          registry="${IMAGE_REPOSITORY:?is empty}"
+          az acr login --name "${registry%%.azurecr.io/*}"
+          docker build -f images/office.Dockerfile --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE_REPOSITORY:$GITHUB_SHA" .
+          docker push "$IMAGE_REPOSITORY:$GITHUB_SHA" | tee "$RUNNER_TEMP/push.log"
+          digest="$(sed -n "s/^$GITHUB_SHA: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9]*$/\1/p" "$RUNNER_TEMP/push.log")"
+          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "refused: the push of $IMAGE_REPOSITORY:$GITHUB_SHA printed no digest. Nothing was deployed."
+            exit 1
+          fi
+          echo "pushed $IMAGE_REPOSITORY:$GITHUB_SHA as $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       # az containerapp update (Azure CLI reference, https://learn.microsoft.com/cli/azure/containerapp, read 20 December
       # 2026): --image sets the container image, and --set-env-vars adds or updates the named variables and leaves the
       # others as they are. The command waits for the update unless --no-wait is given. Each update makes a new revision.
@@ -98,7 +122,7 @@ jobs:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
-          IMAGE_DIGEST: ${{ vars.IMAGE_DIGEST }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           for app in ${CONTAINER_APPS:?is empty}; do
             echo "updating $app"

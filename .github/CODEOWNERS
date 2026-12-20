@@ -97,3 +97,5 @@
 /.github/workflows/ @gsmith257-cyber
 /docs/runbooks/ @gsmith257-cyber
 /.github/workflows/deploy.yml @gsmith257-cyber
+/.github/workflows/images.yml @gsmith257-cyber
+/images/ @gsmith257-cyber
