@@ -6,7 +6,9 @@ Build plan [PR-18a](../docs/spec/13-build-plan.md#pr-18a-the-deploy-workflows-li
 |---|---|
 | `office.Dockerfile` | the office image: the workspace's Node code, from which `control`, the executor, the console and the audit job each run one main |
 | `office.Dockerfile.dockerignore` | what the build context leaves out: `.git` and every `node_modules` |
-| `images.ts` | which files the office image holds, and the checks every image definition and every built image must pass |
+| `runner.Dockerfile` | the runner's image: the runner main's and the sandbox hook's code, Claude Code and Codex, the third-party pins and the sandbox's managed settings |
+| `runner/package.json`, `runner/package-lock.json` | the two CLIs at exact versions, and the lockfile `npm ci` installs them from |
+| `images.ts` | which files each image holds, and the checks every image definition and every built image must pass |
 
 ## The office image
 
@@ -27,6 +29,22 @@ Each app runs one main from `/app`:
 | the executor | `node packages/executor/main.ts` | `OFFICE_ENV must be one of development, production` |
 | the console | `node packages/console/main.ts` | `console: unset: PORT, CONSOLE_HOST, ...` |
 | the audit job | `node packages/audit/job.ts <task>` (infra/audit's `jobImage`) | `audit: unset: DATABASE_URL, AUDIT_ENTITY, ...`, every variable of its `NEEDS` that is unset, before it connects anywhere. `starts` runs it with the task `segments`. |
+
+## The runner image
+
+- **Layout.** The office image's base, Node, pins, user and label. `/app` holds the import graph of `packages/runner/main.ts` and of the sandbox hook `packages/control/tools/hook.ts`, with the data `READS` names, `roles/` among it (`images.ts copy --kind runner`).
+- **The CLIs.** `npm ci` installs `runner/package-lock.json` into `/opt/clis`: `@anthropic-ai/claude-code` 2.1.353 and `@openai/codex` 0.179.0, each with its linux-x64 package. `lint` fails a version in `runner/package.json` that is not exact, and a lockfile that locks other versions. Claude Code's install script, `install.cjs`, only links its platform package's binary over `bin/claude.exe`; it spawns `sysctl` on macOS only and downloads nothing. Codex has no install script. The build runs neither CLI, and was proven by the installed `package.json` versions. The runner README's Live step 5 confirms the flags on these versions: `RUNNER_CLI` is `/opt/clis/@anthropic-ai/claude-code/bin/claude.exe` or `/opt/clis/@openai/codex/bin/codex.js`.
+- **Third-party pins.** `node packages/runner/third-party.ts --install /opt/third-party` fetches each pin of `roles/third-party.json` at its commit during the build. `RUNNER_SETUP`'s `thirdPartyRoot` is `/opt/third-party`.
+- **Sandbox hooks.** `node packages/runner/sandbox.ts 'node /app/packages/control/tools/hook.ts'` writes `/etc/claude-code/managed-settings.json`, as the runner README's Live step 6 says.
+- **Accounts.** Each plan account's folder is a volume mounted under `/var/lib/runner/accounts`. The image holds none: `inspect` fails any image with a file under that path, a `.credentials.json` or a `.codex/auth.json`.
+- **Size**, measured here on 20 December 2026: 1.52 GB, of which Claude Code's binary is 324 MB.
+
+| App | Command | With no env it refuses with |
+|---|---|---|
+| the runner | `node packages/runner/main.ts` | `main.ts needs OFFICE_ENV` |
+| the sandbox hook | `node packages/control/tools/hook.ts`, which Claude Code runs | `denied: ...` |
+
+`images.ts list`, `copy` and `starts` take `--kind runner` for this image; without it they read the office image.
 
 Each main's header lists its env. `packages/db/migrate.ts` is not in the image: it runs `psql`, which the image does not hold, and no app migrates the database.
 

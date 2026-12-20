@@ -32,6 +32,14 @@ export const MAINS = {
 	},
 } as const;
 
+// The runner's image (images/runner.Dockerfile): the runner's main, and the sandbox hook its managed settings run.
+export const RUNNER_MAINS = {
+	runner: { main: "packages/runner/main.ts", args: [], refusal: /^main\.ts needs [A-Z_]+$/m },
+	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
+} as const;
+type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp }>>;
+export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS };
+
 // The folders a module names and reads by a computed path, which no import shows: the files of each that the image
 // takes, and who reads them. A folder a module names that is in neither table fails `list`.
 export const READS: readonly (readonly [dir: string, take: RegExp, why: string])[] = [
@@ -143,8 +151,8 @@ function packageDirs(root: string, files: readonly string[]): string[] {
 
 // Copies the graph's files, READS's files, and each owning package's package.json and node_modules with its links kept,
 // into `out`. It copies nothing while the graph has a problem.
-export function copy(root: string, out: string): Graph {
-	const g = graph(root, Object.values(MAINS).map((m) => m.main));
+export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
+	const g = graph(root, Object.values(mains).map((m) => m.main));
 	const problems = problemsOf(g);
 	if (problems.length) throw new Error(problems.join("\n"));
 	const put = (rel: string) => {
@@ -266,15 +274,19 @@ function docker(args: string[]) {
 	return spawnSync("docker", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
-// The certificates of `pem` that the image's files hold, read from `docker export`.
-function certificatesIn(image: string, pem: string): string[] {
+// A plan account's folder or login in an image's files: anything under the accounts volume's mount point, Claude Code's
+// credentials file, or Codex's auth file. The accounts are a volume mounted at run time, never in an image.
+export const ACCOUNT = /(^|\/)(var\/lib\/runner\/accounts\/[^/]|.*\.credentials\.json$|.*\.codex\/auth\.json$)/;
+
+// An image's files from `docker export`: their names, and the archive's bytes, which can pass a string's length limit.
+function exported(image: string): { names: string[]; bytes: Buffer } {
 	const id = docker(["create", image]).stdout.trim();
 	const dir = mkdtempSync(join(tmpdir(), "image-export-"));
 	try {
 		const tar = join(dir, "fs.tar");
 		if (docker(["export", "-o", tar, id]).status !== 0) throw new Error(`docker export ${image} failed`);
-		const text = readFileSync(tar, "latin1");
-		return markers(pem).filter((m) => text.includes(m));
+		const names = spawnSync("tar", ["-tf", tar], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).stdout.split("\n");
+		return { names, bytes: readFileSync(tar) };
 	} finally {
 		docker(["rm", id]);
 		rmSync(dir, { recursive: true, force: true });
@@ -286,14 +298,26 @@ function inspect(image: string, ca: string | undefined, proxy: string | undefine
 	if (i.status !== 0) return [`docker inspect ${image}: ${i.stderr.trim()}`];
 	const h = docker(["history", "--no-trunc", "--format", "{{.CreatedBy}}", image]);
 	const problems = judge((JSON.parse(i.stdout) as Inspected[])[0]!, h.stdout.split("\n"), proxy ?? "");
-	if (ca) for (const m of certificatesIn(image, readFileSync(ca, "utf8"))) problems.push(`its files hold a certificate of ${ca}: ${m.slice(0, 32)}...`);
+	const files = exported(image);
+	for (const n of files.names.filter((n) => ACCOUNT.test(n))) problems.push(`its files hold a plan account's folder or login: ${n}`);
+	if (ca) for (const m of markers(readFileSync(ca, "utf8")).filter((m) => files.bytes.includes(m, 0, "latin1"))) problems.push(`its files hold a certificate of ${ca}: ${m.slice(0, 32)}...`);
 	return problems;
 }
 
+// The runner's CLIs: each at an exact version in images/runner/package.json, and the lockfile's root naming the same.
+export function lintClis(pkg: string, lock: string): string[] {
+	const deps = (JSON.parse(pkg) as { dependencies?: Record<string, string> }).dependencies ?? {};
+	const locked = (JSON.parse(lock) as { packages?: Record<string, { dependencies?: Record<string, string> }> }).packages?.[""]?.dependencies ?? {};
+	return [
+		...Object.entries(deps).filter(([, v]) => !/^\d+\.\d+\.\d+$/.test(v)).map(([n, v]) => `images/runner/package.json: ${n} is at ${v}, not an exact version`),
+		...(JSON.stringify(deps) === JSON.stringify(locked) ? [] : ["images/runner/package-lock.json does not lock package.json's dependencies"]),
+	];
+}
+
 // Each main, started in `image` with no env and no network: it must refuse with its own message, never a module error.
-function starts(image: string): string[] {
+function starts(image: string, mains: Mains): string[] {
 	const problems: string[] = [];
-	for (const [app, m] of Object.entries(MAINS)) {
+	for (const [app, m] of Object.entries(mains)) {
 		const r = docker(["run", "--rm", "--network", "none", image, "node", m.main, ...m.args]);
 		const out = `${r.stdout}${r.stderr}`;
 		const ok = r.status !== 0 && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)/.test(out);
@@ -344,6 +368,17 @@ function selfTest(): string[] {
 			if (!lint(planted).some((x) => x.includes(`installs ${p.name} without`))) failures.push(`lint missed: images/${f} installs ${p.name} unpinned`);
 		}
 	}
+	// The runner's CLIs: the real package.json passes, each exact version made a range fails, and so does a lockfile
+	// that locks other versions.
+	const pkg = readFileSync(join(ROOT, "images/runner/package.json"), "utf8");
+	const lock = readFileSync(join(ROOT, "images/runner/package-lock.json"), "utf8");
+	if (lintClis(pkg, lock).length) failures.push(`the runner's CLIs fail lint: ${lintClis(pkg, lock).join("; ")}`);
+	for (const [name, version] of Object.entries((JSON.parse(pkg) as { dependencies: Record<string, string> }).dependencies)) {
+		if (!lintClis(pkg.replace(`"${version}"`, `"^${version}"`), lock).some((x) => x.includes(`${name} is at ^`))) failures.push(`lint missed: ${name} at a range`);
+	}
+	if (!lintClis(pkg.replace(/"\d+\.\d+\.\d+"/, '"0.0.1"'), lock).length) failures.push("lint missed: a lockfile that does not lock package.json");
+	for (const n of ["var/lib/runner/accounts/claude-a/", "home/x/.claude/.credentials.json", "root/.codex/auth.json"]) if (!ACCOUNT.test(n)) failures.push(`ACCOUNT missed ${n}`);
+	for (const n of ["var/lib/runner/accounts/", "opt/third-party/impeccable/c/.claude/skills/x/SKILL.md"]) if (ACCOUNT.test(n)) failures.push(`ACCOUNT took ${n} for a plan account`);
 	const built: Inspected = { Config: { User: "65532:65532", Env: ["PATH=/usr/bin"], Labels: { [REVISION]: "c".repeat(40) } } };
 	if (judge(built, ["RUN /bin/sh -c install"], "http://127.0.0.1:3128").length) failures.push("a good image fails judge");
 	const images: [string, Inspected, string[]][] = [
@@ -390,29 +425,34 @@ function selfTest(): string[] {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const [cmd, ...rest] = process.argv.slice(2);
 	const flag = (name: string) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
+	// The image whose mains list, copy and starts read: office unless --kind names another.
+	const mains = KINDS[flag("--kind") ?? "office"];
 	let problems: string[];
-	if (cmd === "--self-test") {
+	if (!mains) {
+		problems = [`--kind is one of ${Object.keys(KINDS).join(", ")}`];
+	} else if (cmd === "--self-test") {
 		problems = selfTest();
 		if (!problems.length) console.log("self-test ok: every planted defect is caught");
 	} else if (cmd === "list") {
-		const g = graph(ROOT, Object.values(MAINS).map((m) => m.main));
+		const g = graph(ROOT, Object.values(mains).map((m) => m.main));
 		const data = readFiles(ROOT);
 		console.log([...g.files, ...data].join("\n"));
 		console.log(`${g.files.length} imported files and ${data.length} data files; packages: ${g.packages.join(", ")}; folders: ${g.dirs.join(", ")}; tests, fakes and rehearsal code a main imports: ${g.foreign.join(", ") || "none"}`);
 		problems = problemsOf(g);
 	} else if (cmd === "copy" && rest[0]) {
-		const g = copy(ROOT, rest[0]);
+		const g = copy(ROOT, rest[0], mains);
 		console.log(`copied ${g.files.length} imported files, READS's data files and their packages to ${rest[0]}`);
 		problems = [];
 	} else if (cmd === "lint") {
 		const files = readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile"));
 		problems = files.flatMap((f) => lint(readFileSync(join(ROOT, "images", f), "utf8")).map((p) => `images/${f}: ${p}`));
+		problems.push(...lintClis(readFileSync(join(ROOT, "images/runner/package.json"), "utf8"), readFileSync(join(ROOT, "images/runner/package-lock.json"), "utf8")));
 		if (!problems.length) console.log(`lint ok: ${files.join(", ")}`);
 	} else if (cmd === "inspect" && rest[0]) {
 		problems = inspect(rest[0], flag("--ca"), flag("--proxy"));
 		if (!problems.length) console.log(`inspect ok: ${rest[0]}`);
 	} else if (cmd === "starts" && rest[0]) {
-		problems = starts(rest[0]);
+		problems = starts(rest[0], mains);
 	} else {
 		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test"];
 	}

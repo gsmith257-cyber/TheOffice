@@ -1,0 +1,9 @@
+{
+	"name": "runner-clis",
+	"private": true,
+	"description": "The coding CLIs the runner's image holds, at exact versions from package-lock.json (images/README.md).",
+	"dependencies": {
+		"@anthropic-ai/claude-code": "2.1.353",
+		"@openai/codex": "0.179.0"
+	}
+}
