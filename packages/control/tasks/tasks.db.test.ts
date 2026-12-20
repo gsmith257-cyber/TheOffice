@@ -2044,10 +2044,18 @@ test("L80: a failed reviewer.acceptance task rejects the run it reviews with rev
 		return { review: j.review!, owner, failed };
 	};
 	const run1 = await close(1);
+	// L81: the reviewed type's ladder row, which a failed review leaves as it was.
+	const ladder = async () => (await s.admin.query(`select level, level_runs, level_accepted, runs, accepted, usage_bps from task_type_state where ${"task_type = (select id from task_type where name = $1) and entity = $2 and business is null"}`, ["controller.monthly_close", w.entity])).rows;
+	const before = await ladder();
 	const first = await reviewFails(run1);
 	assert.ok(first.failed.includes(first.review) && !first.failed.includes(o.task), JSON.stringify(first.failed));
 	assert.equal(await stateOf(first.review), "failed");
 	assert.deepEqual((await s.admin.query("select via, accepted, reviewer, reason from task_acceptance where run = $1", [run1])).rows, [{ via: "reviewer", accepted: false, reviewer: first.owner, reason: "review_failed" }]);
+	// The judgment makes the row if none was there, at the type's first level with nothing counted.
+	const unmoved = before.length ? before : [{ level: "L1", level_runs: 0, level_accepted: 0, runs: 0, accepted: 0, usage_bps: "0" }];
+	assert.deepEqual(await ladder(), unmoved, "L81: review_failed neither moves nor counts on the reviewed type's ladder");
+	const items = await s.admin.query("select g.ref, i.source_key from improvement_signal g join improvement_item i on i.id = g.item where g.ref = any($1) order by g.ref", [[run1, first.review]]);
+	assert.deepEqual(items.rows, [{ ref: first.review, source_key: "rejected/reviewer.acceptance/-" }], "L81: the failed review's improvement item is the review type's, against the review task, and the reviewed run files none");
 	const one = await s.admin.query("select x.xmin::text = e.xmin::text as one from task_acceptance x join event e on e.correlation = $2 and e.type = 'task.failed' where x.run = $1", [run1, first.review]);
 	assert.deepEqual(one.rows, [{ one: true }], "the rejection commits with the review's failure");
 	assert.deepEqual([await stateOf(o.task), await due()], ["open", true], "the close is due its second run");

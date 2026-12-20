@@ -428,9 +428,11 @@ export function taskControl(cfg: {
 	// One verdict, written with its rung under the level it was judged at: task_acceptance, the ladder's count,
 	// task.judged, then for an accepted result the type's onAccept, and for an accepted review the reviewed run's own
 	// verdict; for a rejected one the improvement item; then the ladder's effects. Null when a concurrent call recorded
-	// the run first.
+	// the run first. `failedReview` names the spent review task when the verdict is its `review_failed` rejection (L81).
+	// That is no verdict on the work, so the reviewed type's ladder neither moves nor counts it, and the improvement item
+	// goes to the review type, against the review task.
 	type Judged = { run: string; task: string; claimant: string; input: unknown; output: unknown; usage_bps: number };
-	async function record(c: pg.ClientBase, s: Scope, t: TaskType, before: Rung, j: Judged, v: Exclude<Verdict, { via: "person" } | { via: "awaiting_review" }>, level: Level): Promise<Effect[] | null> {
+	async function record(c: pg.ClientBase, s: Scope, t: TaskType, before: Rung, j: Judged, v: Exclude<Verdict, { via: "person" } | { via: "awaiting_review" }>, level: Level, failedReview?: string): Promise<Effect[] | null> {
 		const draw_bps = v.via === "sample" || v.via === "reviewer" ? v.draw : null;
 		const inserted = await c.query(
 			`insert into task_acceptance (run, task, task_type, claimant, via, accepted, reason, reviewer, draw_bps, level, usage_bps)
@@ -441,13 +443,14 @@ export function taskControl(cfg: {
 		const w = { entity: s.entity, business: s.business, task: j.task, role: j.claimant };
 		const closed = v.accepted && (await close(c, j.task));
 		// adhoc never steps the ladder: a reviewer accepts every adhoc result, whatever its stats.
-		const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
-		await save(c, s, next.rung, { accepted: v.accepted, usage_bps: j.usage_bps });
+		const next = t.adhoc || failedReview ? { rung: before, effects: [] } : step(before, { kind: "judged", accepted: v.accepted }, policy);
+		if (!failedReview) await save(c, s, next.rung, { accepted: v.accepted, usage_bps: j.usage_bps });
 		await event(c, "task.judged", w, { run: j.run, task: j.task, task_type: s.task_type, via: v.via, accepted: v.accepted, level, ...(draw_bps === null ? {} : { draw_bps }), ...(v.reason ? { reason: v.reason.slice(0, 500) } : {}) });
 		if (closed) await event(c, "task.done", w, { task: j.task, run: j.run });
 		if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(c, { reviewer: j.claimant, input: j.input as ReviewInput, verdict: j.output as ReviewVerdict });
 		if (v.accepted) await cfg.onAccept?.[s.task_type]?.(c, { task: j.task as TaskId, task_type: s.task_type, input: j.input, run: j.run as AgentRunId });
-		if (!v.accepted) await file(c, rejection(s, j.run, `its ${v.via}`, v.reason, j.usage_bps, stamp()));
+		if (failedReview) await file(c, rejection({ ...s, task_type: REVIEW_TYPE }, failedReview, "control's judging pass", v.reason, await runsUsage(c, s.entity, [failedReview]), stamp()));
+		else if (!v.accepted) await file(c, rejection(s, j.run, `its ${v.via}`, v.reason, j.usage_bps, stamp()));
 		await apply(c, s, next.effects, next.rung);
 		return next.effects;
 	}
@@ -470,7 +473,7 @@ export function taskControl(cfg: {
 	// An accepted review's verdict, recorded as the reviewed run's acceptance in the review's own transaction: via
 	// reviewer, by the review run's role, at the level the reviewed type holds now, with the draw that sent it to
 	// review. A reviewer who is the claimant is refused, and a run already judged records nothing again.
-	async function reviewed(c: pg.ClientBase, x: { reviewer: string; input: ReviewInput; verdict: ReviewVerdict }) {
+	async function reviewed(c: pg.ClientBase, x: { reviewer: string; input: ReviewInput; verdict: ReviewVerdict }, failedReview?: string) {
 		const r = await runRow(c, x.input.run);
 		const t = r && typeOf(r.name, r.role ? { role: r.role, skill: r.skill } : null);
 		if (!r || !t) throw new Error(`the review names ${x.input.run}, which is no run of a registered task type`);
@@ -478,7 +481,7 @@ export function taskControl(cfg: {
 		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
 		const before = await rung(c, s, t);
 		const v = { via: "reviewer" as const, accepted: x.verdict.accepted, reason: x.verdict.reason, reviewer: x.reviewer, draw: x.input.draw_bps ?? null };
-		await record(c, s, t, before, { run: x.input.run, task: r.task, claimant: r.claimant, input: r.input, output: null, usage_bps: Number(r.usage_bps) }, v, before.level);
+		await record(c, s, t, before, { run: x.input.run, task: r.task, claimant: r.claimant, input: r.input, output: null, usage_bps: Number(r.usage_bps) }, v, before.level, failedReview);
 	}
 
 	// A run a reviewer must judge, where no reviewer port is given: one REVIEW_TYPE task per run, opened in the reviewed
@@ -617,7 +620,7 @@ export function taskControl(cfg: {
 			if (of) await lock(of);
 			await end(task, t);
 			if (!review || !of) return [task];
-			await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } });
+			await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } }, task);
 			const u = await spent(of);
 			if (!u) return [task];
 			await end(of, u);
