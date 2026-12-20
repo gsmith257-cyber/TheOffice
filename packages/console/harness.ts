@@ -2,7 +2,7 @@
 // entity with two businesses, the roles, the owner key and the owner's passkey, control as office_control, the console
 // reading as office_console, and a fake Entra tenant. DATABASE_URL names a superuser, as in the other packages'
 // database tests. The console listens on localhost, the passkey's relying party.
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -15,6 +15,7 @@ import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
+import { consoleListener } from "../control/loop/console.ts";
 import { accepting } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
 import { showResult, waitingResults } from "../control/tasks/waiting.ts";
@@ -27,6 +28,7 @@ import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import { entra } from "./entra.ts";
 import { fakeEntra } from "./fake-entra.ts";
 import { reads } from "./read.ts";
+import { controlClient } from "./control.ts";
 import { consoleServer } from "./server.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -124,21 +126,31 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// The transcript store, a write-once fake under the policy's retention, which the owner reads through control.
 	const transcriptDir = mkdtempSync(join(tmpdir(), `console-${tag}-`));
 	const transcriptStore = fileStore(transcriptDir, retentionOf(operating.audit));
+	// Control's /console routes on their own listener with a console key, and the console calling them through its client,
+	// as the console's production main does (D11 b, L88).
+	const consoleKey = randomBytes(32).toString("base64url");
+	const serveConsole = consoleListener(consoleKey, {
+		authority: a,
+		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
+		capital: limits,
+		results: { waiting: () => waitingResults(s.control, entity, registry), accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
+		withheld: { read: (by, task, run) => showResult(s.control, registry, entity, { task, run, by: role.owner, session: by }) },
+	});
+	const controlHttp = await listening();
+	controlHttp.on("request", (req, res) => void serveConsole(new URL(req.url ?? "/", "http://control").pathname, req, res).catch((e) => (console.error("control:", e), res.headersSent || res.writeHead(500).end())));
+	const controlUrl = `http://127.0.0.1:${(controlHttp.address() as AddressInfo).port}`;
+	const ports = controlClient(controlUrl, consoleKey);
 	const server = consoleServer({
 		entity,
 		owner: role.owner,
 		reads: reads(consolePool, entity),
-		control: a,
+		...ports,
 		entra: entra({ authority: idp.authority, tenantId: idp.tenantId, clientId: idp.clientId, clientSecret: idp.clientSecret, redirectUri: `${base}/auth/callback`, ownerObjectId: OWNER.oid }),
 		rpId: "localhost",
 		secureCookies: false,
 		operating,
 		tz: "America/Denver",
 		now,
-		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
-		capital: limits,
-		results: { waiting: () => waitingResults(s.control, entity, registry), accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
-		withheld: { read: (by, task, run) => showResult(s.control, registry, entity, { task, run, by: role.owner, session: by }) },
 	});
 	http.on("request", (req, res) => server.emit("request", req, res));
 
@@ -198,11 +210,16 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		transcriptStore,
 		limits,
 		tasks,
+		consoleKey,
+		controlUrl,
+		ports,
 		// What the console's browser code puts in the signature field: the passkey's assertion over the body.
 		signBody: (body: string, over?: Over) => authenticator.sign(body, over),
 		async close() {
 			await new Promise<void>((done) => http.close(() => done()));
 			http.closeAllConnections();
+			controlHttp.closeAllConnections();
+			await new Promise<void>((done) => controlHttp.close(() => done()));
 			await idp.close();
 			await close(consolePool);
 			await s.drop();
