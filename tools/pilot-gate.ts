@@ -6,6 +6,8 @@
 // handles a credential:
 //   gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \
 //     | node tools/pilot-gate.ts --decisions record.json --owner-key owner.pem [--passkeys passkeys.json --entity <entity id>]
+//   ... | node tools/pilot-gate.ts --before-record   before the owner has signed a record: skip only the record check,
+//                                                    still check the nights and the charter, and never print `pass`
 //   node tools/pilot-gate.ts --self-test   plant defects and fail unless each is refused
 // record.json is the latest owner_decision_record's document for the entity, and passkeys.json, when the owner signed
 // it with a passkey, the entity's owner_passkey documents in order, as a JSON array of strings.
@@ -66,6 +68,13 @@ export function recordRefusals(text: string, owner: OwnerKeys, today: IsoDay): s
 	return startRefusals(decisions.value, today);
 }
 
+type SignedRecord = { text: string; owner: OwnerKeys; today: IsoDay };
+
+// The whole gate. `record` is null under --before-record, which skips the record check and nothing else.
+export function gateRefusals(answer: string, charter: string, record: SignedRecord | null): string[] {
+	return [...nightRefusals(answer), ...charterRefusals(charter), ...(record ? recordRefusals(record.text, record.owner, record.today) : [])];
+}
+
 // Fixtures with known answers: the good ones must pass and each planted defect must be refused for its reason.
 function selfTest(): string[] {
 	const run = (id: number, o: Partial<Run> = {}): Run => ({ id, head_branch: "main", event: "schedule", status: "completed", conclusion: "success", display_title: NIGHT_TITLE, run_attempt: 1, ...o });
@@ -82,6 +91,7 @@ function selfTest(): string[] {
 	const record = (d: object, key = owner.privateKey) => signDocument({ editor: "owner", effective_at: "2027-01-31T00:00:00.000Z", decisions: d }, key);
 	const { "O-6": _, ...without6 } = decisions;
 	const good = record(decisions);
+	const decided = charter(() => "decided");
 	const cases: [string, () => string[], RegExp | null][] = [
 		["seven green first attempts", () => nightRefusals(answer(...seven)), null],
 		["seven green after an older red", () => nightRefusals(answer(...seven, run(9, { conclusion: "failure" }))), null],
@@ -107,6 +117,12 @@ function selfTest(): string[] {
 		["a record edited after signing", () => recordRefusals(good.replace('"answer":"as the charter says"', '"answer":"as I say"'), keys, today), /does not verify/],
 		["a pretty-printed record", () => recordRefusals(JSON.stringify(JSON.parse(good), null, 1), keys, today), /not canonical JSON/],
 		["a decision with a bad date", () => recordRefusals(record({ ...decisions, "O-1": { ...decisions["O-1"], decided_on: "30 November" } }), keys, today), /O-1 must hold exactly/],
+		["the whole gate", () => gateRefusals(answer(...seven), decided, { text: good, owner: keys, today }), null],
+		["the whole gate with a record signed by another key", () => gateRefusals(answer(...seven), decided, { text: record(decisions, other.privateKey), owner: keys, today }), /does not verify under the owner key/],
+		["before the record, seven green nights and a decided charter", () => gateRefusals(answer(...seven), decided, null), null],
+		["before the record, a red night among the seven", () => gateRefusals(answer(...six, run(10, { conclusion: "failure" })), decided, null), /night 10 ended failure/],
+		["before the record, six nights", () => gateRefusals(answer(...six), decided, null), /6 completed scheduled nights on main/],
+		["before the record, O-22 open", () => gateRefusals(answer(...seven), charter((id) => (id === "O-22" ? "open" : "decided")), null), /O-22 is "open"/],
 	];
 	return cases.flatMap(([label, refusals, why]) => {
 		const r = refusals();
@@ -116,25 +132,33 @@ function selfTest(): string[] {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-	const { values } = parseArgs({ options: { "self-test": { type: "boolean" }, decisions: { type: "string" }, "owner-key": { type: "string" }, passkeys: { type: "string" }, entity: { type: "string" } } });
+	const { values } = parseArgs({ options: { "self-test": { type: "boolean" }, "before-record": { type: "boolean" }, decisions: { type: "string" }, "owner-key": { type: "string" }, passkeys: { type: "string" }, entity: { type: "string" } } });
 	if (values["self-test"]) {
 		const failures = selfTest();
 		for (const f of failures) console.log(f);
 		if (!failures.length) console.log("ok: self-test passed the good fixtures and refused every planted defect");
 		process.exit(failures.length ? 1 : 0);
 	}
-	if (!values.decisions || !values["owner-key"] || (values.passkeys && !values.entity)) {
+	const before = values["before-record"] === true;
+	const recordArgs = values.decisions || values["owner-key"] || values.passkeys || values.entity;
+	if (before ? recordArgs : !values.decisions || !values["owner-key"] || (values.passkeys && !values.entity)) {
 		console.error("usage: gh api <runs> | node tools/pilot-gate.ts --decisions <record.json> --owner-key <owner.pem> [--passkeys <passkeys.json> --entity <entity id>]");
+		console.error("       gh api <runs> | node tools/pilot-gate.ts --before-record   (with no record arguments)");
 		process.exit(2);
 	}
 	let answer = "";
 	try {
 		answer = readFileSync(0, "utf8");
 	} catch {}
-	const key = createPublicKey(readFileSync(values["owner-key"]));
-	const owner: OwnerKeys = { key, passkeys: values.passkeys ? passkeysOf(key, values.entity!, JSON.parse(readFileSync(values.passkeys, "utf8")) as string[]) : [] };
-	const refusals = [...nightRefusals(answer), ...charterRefusals(readFileSync(CHARTER, "utf8")), ...recordRefusals(readFileSync(values.decisions, "utf8"), owner, new Date().toISOString().slice(0, 10) as IsoDay)];
+	let record: SignedRecord | null = null;
+	if (!before) {
+		const key = createPublicKey(readFileSync(values["owner-key"]!));
+		const owner: OwnerKeys = { key, passkeys: values.passkeys ? passkeysOf(key, values.entity!, JSON.parse(readFileSync(values.passkeys, "utf8")) as string[]) : [] };
+		record = { text: readFileSync(values.decisions!, "utf8"), owner, today: new Date().toISOString().slice(0, 10) as IsoDay };
+	}
+	const refusals = gateRefusals(answer, readFileSync(CHARTER, "utf8"), record);
 	for (const r of refusals) console.log(`refused: ${r}`);
-	if (!refusals.length) console.log(`pass: the latest ${NIGHTS} scheduled nights passed on their first attempts, the charter's 22 owner decisions are decided, and the signed record holds all 22 in force`);
+	if (!refusals.length && before) console.log(`ready for the record: the latest ${NIGHTS} scheduled nights passed on their first attempts and the charter's 22 owner decisions are decided. The decision record was not checked, so this is not a pass: run the gate again with --decisions and --owner-key before the pilot starts`);
+	if (!refusals.length && !before) console.log(`pass: the latest ${NIGHTS} scheduled nights passed on their first attempts, the charter's 22 owner decisions are decided, and the signed record holds all 22 in force`);
 	process.exitCode = refusals.length ? 1 : 0;
 }
