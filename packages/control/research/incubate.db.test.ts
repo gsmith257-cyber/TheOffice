@@ -18,7 +18,7 @@ import { OPERABILITY } from "./memo.ts";
 import { type Ctx, latestModel, moveIdea, registerExperiment } from "./research.ts";
 import { afford, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
-import { accountReaders } from "../../core/connector/account.ts";
+import { ACCOUNT_READ, accountReaders } from "../../core/connector/account.ts";
 
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 30);
@@ -76,10 +76,11 @@ const pitchOf = (idea: IdeaId, change: object = {}) => ({ idea, name: "Receipt c
 // owner exception step of spec/provisioning/example.json with the parts of 18's packet and a draft manifest.
 const NEW = "acme-data";
 const DRAFT = { ...manifest("sendgrid"), provider: NEW };
-// L82 D1 (a): a plan's owner exception names the provider whose manifest has an account read. The new vendor's draft
-// manifest is sendgrid's, which names one, so the readers list carries the new vendor beside the registry's, as
-// provisioning.db.test.ts carries the example plan's data-api.
-const policy: IncubatePolicy = { ...(operating as IncubatePolicy), provisioning: { ...(operating as IncubatePolicy).provisioning, account_readers: [...accountReaders(), NEW] } };
+// L82 D1 (a): a plan's owner exception names the provider whose manifest has an account read. The registry holds no
+// manifest for the new vendor, so its packet's draft manifest is its reader when it declares the read (L87, L89): the
+// draft is sendgrid's, which declares one. The readers list is the registry's alone.
+const policy: IncubatePolicy = { ...(operating as IncubatePolicy), provisioning: { ...(operating as IncubatePolicy).provisioning, account_readers: accountReaders() } };
+const { [ACCOUNT_READ]: _read, ...UNREAD } = DRAFT.operations as Record<string, unknown>;
 const packetOf = (termsCase: string, change: object = {}, packet: object = {}) => ({
 	kind: "owner_exception",
 	title: "Account at the data provider",
@@ -409,6 +410,8 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	// L82 D1 (a): the exception names a provider with an account read, which control verifies once the owner makes it.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { provider: undefined }) } }, "no_account_reader", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { provider: "acme-unread" }) } }, "no_account_reader", NEW);
+	// L87, L89: a draft manifest is the new vendor's reader only when it declares the account read.
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, operations: UNREAD } }) } }, "no_account_reader", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, { owner_minutes: 0 }) } }, "owner_exception_without_minutes", NEW);
 	// The packets' owner minutes with the pitch's fit the launch cap, and their commitments the stack's share.
 	await refused({ owner_minutes: 46, packets: { [NEW]: packetOf(allowed) } }, "owner_minutes_over_cap", "packets");

@@ -1,5 +1,7 @@
 // Reference checker for venture provisioning plans in docs/spec/18-venture-infrastructure.md.
 // A plan is refused unless every rule below holds. Pure functions, integer cents.
+import { ACCOUNT_READ } from "../../packages/core/connector/account.ts";
+import { parseManifest } from "../../packages/core/connector/manifest.ts";
 
 export type StepKind = "change_plan" | "purchase" | "owner_exception" | "configure";
 export type CreatesKind = "account" | "resource" | "repository" | "domain" | "subscription" | "setting";
@@ -20,7 +22,8 @@ export type Step = {
 	licensed?: boolean;
 	license_case?: string; // `case_` id of the decided terms review
 	// owner exceptions only. `provider` names the connector manifest whose account read verifies the account the owner made.
-	packet?: { vendor: string; provider?: string; quote_cents: number; cancellation: string; terms_case: string; steps: string[] };
+	// A vendor the company has never used has no manifest in the registry yet, so its packet carries the draft `manifest`.
+	packet?: { vendor: string; provider?: string; manifest?: unknown; quote_cents: number; cancellation: string; terms_case: string; steps: string[] };
 	self_hosted?: SelfHosted; // a tool the company runs itself
 };
 
@@ -83,7 +86,19 @@ function dependents(plan: Plan, id: string): Set<string> {
 	return out;
 }
 
-export function checkPlan(plan: Plan, limits: Limits): Problem[] {
+// The providers an owner exception's draft manifest makes readers: a vendor the company has never used is a reader when
+// its packet's draft manifest parses, names the packet's provider, and declares an account read (lead decisions L87,
+// L89). Control still verifies the account through the executor's /verify/account before the step is done.
+export function draftReaders(plan: Plan): string[] {
+	return plan.steps.flatMap((s) => {
+		const p = s.kind === "owner_exception" ? s.packet : undefined;
+		const m = p?.manifest === undefined ? null : parseManifest(p.manifest);
+		return p?.provider && m?.ok && m.value.provider === p.provider && m.value.operations[ACCOUNT_READ] ? [p.provider] : [];
+	});
+}
+
+export function checkPlan(plan: Plan, registry: Limits): Problem[] {
+	const limits: Limits = { ...registry, account_readers: [...registry.account_readers, ...draftReaders(plan)] };
 	const problems: Problem[] = [];
 	const add = (step: string | null, code: string) => problems.push({ step, code });
 	const ids = new Set<string>();
