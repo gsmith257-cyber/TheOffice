@@ -146,6 +146,9 @@ const all: Mutation[] = [
 	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
 	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
 	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')", "q.action ->> 'kind' = 'deploy.release'", "authority"),
+	// I17 (L67, L82): the clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
+	m("i17a the clear skips the vault check", "packages/control/authority/authority.ts", "if (cfg.vaultAbsent) {", "if (false) {", "authority"),
+	m("i17b the clear passes when one named secret is absent", "packages/control/authority/authority.ts", 'if (absent.length) return { ok: false, reason: "vault_missing", missing: absent };', 'if (absent.length > 1) return { ok: false, reason: "vault_missing", missing: absent };', "authority"),
 	// L30 and L76: control asks the executor for a sandbox token only for an open sandboxed task of its entity that is
 	// due its next run, and once per run.
 	m("sb1 a sandbox token for a task type outside a sandbox", SBX, "if (!SANDBOXED.has(t.name)) return refuse(", "if (false) return refuse(", "release"),
