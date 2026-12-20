@@ -1091,6 +1091,23 @@ test("L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vau
 	}
 });
 
+test("L67: control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value", async () => {
+	const path = vaultFile();
+	const x = await startExecutor(envOf(await entity(), path), { clock: clock() });
+	try {
+		const shop = "con_vault_a" as ConnectorId;
+		const kept = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+		const held = { connector: shop, ref: "sendgrid/api-key", environment: "development", secret: "SG.fixture-held-a" };
+		writeFileSync(path, JSON.stringify([...kept, held, { ...held, ref: "sendgrid/webhook-key", environment: "production" }, { ...held, connector: "con_other_a", ref: "sendgrid/sender" }]));
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const names = ["sendgrid/api-key", "sendgrid/webhook-key", "sendgrid/sender"];
+		assert.deepEqual(await port.vaultAbsent({ connector: shop, names }), { absent: ["sendgrid/webhook-key", "sendgrid/sender"] });
+		assert.deepEqual(await port.vaultAbsent({ connector: shop, names: [] }), { absent: [] });
+	} finally {
+		await x.stop();
+	}
+});
+
 test("L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business", async () => {
 	const ent = await entity();
 	const { path, business, approved } = await gitlabWorld(ent);

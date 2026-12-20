@@ -59,7 +59,7 @@ import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
-import { fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
 
 // The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
 export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
@@ -248,7 +248,9 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	// provider's account with the provider's own credential. An executor that does not answer verifies nothing.
 	const verifyAccount = (x: { provider: string; business: BusinessId | null; packet: unknown }) =>
 		post<AccountVerified>("/verify/account", { provider: x.provider, business: x.business }).catch((): AccountVerified => ({ ok: false, reason: "executor_unavailable" }));
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount };
+	// The names among a connector's vault secrets that the executor's vault does not hold, never a value (L67, L82).
+	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -632,6 +634,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/mail/isolation": (b) => isolated(String(b.at) as Instant),
 				// Whether the account an owner exception asked for answers at its provider (L82 D1 a).
 				"/verify/account": (b) => verifyAccount({ provider: String(b.provider), business: typeof b.business === "string" ? (b.business as BusinessId) : null }),
+				// Which of a connector's vault secrets the vault does not hold, before the owner clears its vault exception (L67,
+				// L82). It answers names only, never a value.
+				"/vault/absent": async (b) => ({ absent: await absentOf(vault, String(b.connector) as ConnectorId, Array.isArray(b.names) ? b.names.map(String) : []) }),
 			},
 			failed,
 		);

@@ -77,6 +77,16 @@ export function keyVault(o: { url: string; token: () => Promise<string>; environ
 	};
 }
 
+// The names among `refs` that the vault does not hold as a secret the executor may use in the connector's scope, which
+// the owner's clear of the connector's vault exception asks first (L67, L82): missing, or refused, such as one tagged
+// for another environment. Each secret is read and only whether it came back is kept, so the answer names references,
+// never a value. A failure that is not the vault's refusal, such as a lost answer, throws.
+export async function absentOf(vault: Vault, connector: ConnectorId, refs: readonly string[]): Promise<string[]> {
+	const absent: string[] = [];
+	for (const ref of refs) if (!(await vault(connector, ref).then(() => true, (e: unknown) => (e instanceof VaultRefused ? false : Promise.reject(e))))) absent.push(ref);
+	return absent;
+}
+
 // The runner token's reference in its business's scope (L17, docs/spec/18-venture-infrastructure.md).
 export const RUNNER_TOKEN = "gitlab-runner-token";
 

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { BusinessId, ConnectorId } from "../core/ids.ts";
-import { fileVault, KeeperRefused, keyVault, keyVaultKeeper, RUNNER_TOKEN, secretName, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KeeperRefused, keyVault, keyVaultKeeper, RUNNER_TOKEN, secretName, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
 
 const SHOP = "con_shop_a" as ConnectorId;
 const OTHER = "con_other_a" as ConnectorId;
@@ -96,6 +96,13 @@ test("Key Vault answers a scope's secret by its name, with the identity's token"
 	} finally {
 		await kv.close();
 	}
+});
+
+test("L67: absentOf names each reference the vault lacks or refuses in the connector's scope, holds none it cannot return, and throws a failure that is not the vault's", async () => {
+	const v = fileVault(file([{ connector: SHOP, ref: "sendgrid/api-key", environment: "development", secret: "SG.fixture-held-a" }, { connector: SHOP, ref: "sendgrid/webhook-key", environment: "production", secret: "fixture-prod-a" }, { connector: OTHER, ref: "sendgrid/sender", environment: "development", secret: "fixture-other-a" }]), "development");
+	assert.deepEqual(await absentOf(v, SHOP, ["sendgrid/api-key", "sendgrid/webhook-key", "sendgrid/sender"]), ["sendgrid/webhook-key", "sendgrid/sender"]);
+	assert.deepEqual(await absentOf(v, OTHER, ["sendgrid/sender"]), []);
+	await assert.rejects(absentOf(async () => Promise.reject(new Error("lost answer")), SHOP, ["sendgrid/api-key"]), /lost answer/);
 });
 
 // Whatever the process logs to its console while `f` runs. The output streams stay the test runner's.

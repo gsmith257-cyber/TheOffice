@@ -158,6 +158,8 @@ const CI_UPDATED = "L56: a second approval updates each CI license input in plac
 const CI_VARIABLE_RULES = "L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted";
 const KEEPER = "L17: the keeper sets a venture runner's token in Key Vault under its business's scope, tagged with the environment, says whether it holds one, and never writes the token into a log or an error";
 const KEEPER_MAIN = "L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vault under its business's scope, with its managed identity, and no event or receipt holds it, and without it or any keeper a create_project is refused no_token_store";
+const VAULT_ABSENT = "L67: absentOf names each reference the vault lacks or refuses in the connector's scope, holds none it cannot return, and throws a failure that is not the vault's";
+const VAULT_ABSENT_ROUTE = "L67: control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value";
 const RUNNER_ORPHAN = "L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone";
 
 const VERIFY = "packages/executor/verify.ts";
@@ -331,6 +333,10 @@ const all: Mutation[] = [
 	m("L17: the keeper writes a secret value into a log", VAULT, 'if (!r.ok) throw await refused(r, business, "the set");', 'console.log(`keeper: ${business} ${token}`);\n\t\tif (!r.ok) throw await refused(r, business, "the set");', "vault", KEEPER),
 	m("L17: the keeper answers ok when Key Vault refuses", VAULT, 'if (!r.ok) throw await refused(r, business, "the set");', "", "vault", KEEPER),
 	m("L17: the keeper's refusal carries Key Vault's message", VAULT, '?.error?.code;', '?.error?.message;', "vault", KEEPER),
+	// L67: the vault check before the owner's clear, names only.
+	m("L67: a held check answers true with no secret", VAULT, "(e: unknown) => (e instanceof VaultRefused ? false : Promise.reject(e))", "(e: unknown) => (e instanceof VaultMissing ? true : e instanceof VaultRefused ? false : Promise.reject(e))", "vault", VAULT_ABSENT),
+	m("L67: /vault/absent returns a value", MAIN, '"/vault/absent": async (b) => ({ absent: await absentOf(', '"/vault/absent": async (b) => ({ values: await Promise.all((Array.isArray(b.names) ? b.names : []).map((n) => vault(String(b.connector) as ConnectorId, String(n)).then((c) => c.secret, () => null))), absent: await absentOf(', "maindb", VAULT_ABSENT_ROUTE),
+	m("L67: /vault/absent asks another connector's scope", MAIN, "absentOf(vault, String(b.connector) as ConnectorId,", "absentOf(vault, PROCESS_SCOPE,", "maindb", VAULT_ABSENT_ROUTE),
 	m("L17: the keeper's read takes Key Vault's 404 for a refusal", VAULT, "if (r.status === 404) return false;", "", "vault", KEEPER),
 	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
 	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? (", "const atPath = false ? (", "projectdb", PROJECT_CUT),

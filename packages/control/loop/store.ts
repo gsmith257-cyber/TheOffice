@@ -107,6 +107,9 @@ export type ExecutorPorts = {
 	// Whether the account an owner exception asked for answers at its provider, by the provider's manifest's account read
 	// (L82 D1 a). Provisioning's verify asks it; without it, no owner exception's step is done.
 	verifyAccount?(x: { provider: string; business: BusinessId | null; packet: unknown }): Promise<AccountVerified>;
+	// The names among a connector's vault secrets that the executor's vault does not hold, names only and never a value,
+	// which the owner's clear of the connector's vault exception asks first (L67, L82).
+	vaultAbsent?(x: { connector: ConnectorId; names: string[] }): Promise<{ absent: string[] }>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
