@@ -15,6 +15,35 @@ test("every case in spec/library/check.ts passes against the port, the same case
 	assert.equal(ported.cases, 41);
 });
 
+test("PR-13a: an infra template's Container Apps app carries the office-business tag set to the template's business parameter, or the item check refuses it app_untagged", () => {
+	const app = (tags?: Record<string, string>) => ({ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", ...(tags ? { tags } : {}), properties: {} });
+	const both = { appName: { type: "string" }, business: { type: "string" } };
+	const item = (resources: object[], parameters: object = both): port.Item => ({
+		id: "lib_app",
+		version: "1.0.0",
+		kind: "infra",
+		status: "draft",
+		owner_role: "rol_platform",
+		author: "rol_platform",
+		license: "company-owned",
+		files: [{ path: "template.json", sha256: "a".repeat(64) }],
+		template: { parameters, resources },
+	});
+	const codes = (i: port.Item) => port.checkItem(i, []).map((p) => `${p.code} ${p.detail ?? ""}`);
+	const tagged = { [port.VENTURE_TAG]: "[parameters('business')]" };
+	assert.equal(port.VENTURE_TAG, "office-business");
+	assert.deepEqual(codes(item([app(tagged)])), []);
+	const untagged = ["app_untagged [parameters('appName')]"];
+	assert.deepEqual(codes(item([app()])), untagged, "no tag");
+	assert.deepEqual(codes(item([app({ [port.VENTURE_TAG]: "biz_01jbbbbbbbbbbbbbbbbbbbbbbb" })])), untagged, "a fixed business, which another venture's app would carry too");
+	assert.deepEqual(codes(item([app({ "office-venture": "[parameters('business')]" })])), untagged, "another tag");
+	assert.deepEqual(codes(item([app(tagged)], { appName: { type: "string" } })), untagged, "a template with no business parameter");
+	assert.deepEqual(codes(item([{ ...app(), type: "microsoft.app/CONTAINERAPPS" }])), untagged, "Azure's resource types are case-insensitive");
+	// Every other resource needs no tag, and only an infra item's template is read.
+	assert.deepEqual(codes(item([{ type: "Microsoft.App/jobs", name: "job-a" }])), []);
+	assert.deepEqual(codes({ ...item([app()]), kind: "code" }), []);
+});
+
 test("a search record is parsed at the boundary, and anything else is no record", () => {
 	const decision = { kind: "reuse", item: "lib_x", version: "1.0.0" };
 	assert.deepEqual(port.parseRecord({ query: "q", considered: ["lib_x"], decision }), { query: "q", considered: ["lib_x"], decision });

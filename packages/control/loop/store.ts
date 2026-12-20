@@ -107,6 +107,9 @@ export type ExecutorPorts = {
 	// Whether the account an owner exception asked for answers at its provider, by the provider's manifest's account read
 	// (L82 D1 a). Provisioning's verify asks it; without it, no owner exception's step is done.
 	verifyAccount?(x: { provider: string; business: BusinessId | null; packet: unknown }): Promise<AccountVerified>;
+	// The names among a connector's vault secrets that the executor's vault does not hold, names only and never a value,
+	// which the owner's clear of the connector's vault exception asks first (L67, L82).
+	vaultAbsent?(x: { connector: ConnectorId; names: string[] }): Promise<{ absent: string[] }>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
@@ -165,6 +168,17 @@ export async function noProjects(db: pg.Pool | pg.ClientBase, entity: string, bu
 		)
 	).rows;
 	return rows.map((r) => String(r.business));
+}
+
+// G-54: each open ticket of the entity's ventures whose due time has come by `now` (watchdog.ts tickets). The open states
+// are the ones 0025's S1 hold counts.
+export async function dueTickets(db: pg.Pool | pg.ClientBase, entity: string, now: number): Promise<{ id: string; business: string; severity: string; due: number }[]> {
+	const r = await db.query(
+		`select t.id, t.business, t.severity, t.due_at from ticket t join business b on b.id = t.business
+			where b.entity = $1 and t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2 order by t.id`,
+		[entity, new Date(now).toISOString()],
+	);
+	return r.rows.map((t) => ({ id: String(t.id), business: String(t.business), severity: String(t.severity), due: new Date(t.due_at).getTime() }));
 }
 
 // L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
@@ -500,6 +514,7 @@ export function loop(cfg: LoopConfig) {
 			actions: await stuckActions(db, entity),
 			noProject: await noProjects(db, entity),
 			skipped: await skippedSubscriptions(db, entity),
+			tickets: await dueTickets(db, entity, now),
 		};
 	}
 

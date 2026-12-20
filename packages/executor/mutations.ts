@@ -156,6 +156,10 @@ const PROJECT_SWAPPED = "L56: a project at the path that is not the one an earli
 const PROJECT_UNRECORDED = "L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval";
 const CI_UPDATED = "L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing";
 const CI_VARIABLE_RULES = "L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted";
+const KEEPER = "L17: the keeper sets a venture runner's token in Key Vault under its business's scope, tagged with the environment, says whether it holds one, and never writes the token into a log or an error";
+const KEEPER_MAIN = "L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vault under its business's scope, with its managed identity, and no event or receipt holds it, and without it or any keeper a create_project is refused no_token_store";
+const VAULT_ABSENT = "L67: absentOf names each reference the vault lacks or refuses in the connector's scope, holds none it cannot return, and throws a failure that is not the vault's";
+const VAULT_ABSENT_ROUTE = "L67: control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value";
 const RUNNER_ORPHAN = "L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone";
 
 const VERIFY = "packages/executor/verify.ts";
@@ -171,7 +175,7 @@ const all: Mutation[] = [
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
 	m("Key Vault accepts another environment's credential", VAULT, "return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);", "return { ref, environment: environment as Environment, secret: body.value };", "vault", "Key Vault refuses another environment's credential and an untagged secret"),
 	m("the file vault reads another scope's secret", VAULT, "x?.connector === connector && x.ref === ref", "x?.ref === ref", "vault", "the file vault returns a scope's secret with its environment tag"),
-	m("a Key Vault name makes a run of other characters one dash", VAULT, "`${connector}--${ref}`.replace(/[^0-9A-Za-z-]/g, \"-\")", "`${connector}--${ref}`.replace(/[^0-9A-Za-z-]+/g, \"-\")", "vault", "Key Vault answers a scope's secret by its name, with the identity's token"),
+	m("a Key Vault name makes a run of other characters one dash", VAULT, "`${scope}--${ref}`.replace(/[^0-9A-Za-z-]/g, \"-\")", "`${scope}--${ref}`.replace(/[^0-9A-Za-z-]+/g, \"-\")", "vault", "Key Vault answers a scope's secret by its name, with the identity's token"),
 	m("an ARM error drops its code", ARM, 'throw new ArmError(res.status, typeof code === "string" ? code : "");', 'throw new ArmError(res.status, "");', "arm", "an ARM error answer throws its status and Resource Manager's code"),
 	m("an ARM token is never sent", ARM, "{ authorization: `Bearer ${r.credential}` }", "{}", "arm", "ARM receives the request with the identity's token, and its answer comes back"),
 	m("the identity's token is kept past its expiry", IDENTITY, "if (kept && o.now() < kept.until)", "if (kept)", "arm", "the managed identity's token is read with its header and client id, and kept until shortly before it expires"),
@@ -323,7 +327,17 @@ const all: Mutation[] = [
 	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
 	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") return', 'if (kind !== "deploy.release") return', "maindb", PROJECT_EXECUTED),
-	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: keeper?.keep ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	// L17: the Key Vault keeper behind KEY_VAULT_URL.
+	m("L17: KEY_VAULT_URL turns on no keeper", MAIN, "? keyVaultKeeper({ url: env.KEY_VAULT_URL, token: vaultToken, environment, fetchFn })", "? null", "maindb", KEEPER_MAIN),
+	m("L17: the keeper writes a secret value into a log", VAULT, 'if (!r.ok) throw await refused(r, business, "the set");', 'console.log(`keeper: ${business} ${token}`);\n\t\tif (!r.ok) throw await refused(r, business, "the set");', "vault", KEEPER),
+	m("L17: the keeper answers ok when Key Vault refuses", VAULT, 'if (!r.ok) throw await refused(r, business, "the set");', "", "vault", KEEPER),
+	m("L17: the keeper's refusal carries Key Vault's message", VAULT, '?.error?.code;', '?.error?.message;', "vault", KEEPER),
+	// L67: the vault check before the owner's clear, names only.
+	m("L67: a held check answers true with no secret", VAULT, "(e: unknown) => (e instanceof VaultRefused ? false : Promise.reject(e))", "(e: unknown) => (e instanceof VaultMissing ? true : e instanceof VaultRefused ? false : Promise.reject(e))", "vault", VAULT_ABSENT),
+	m("L67: /vault/absent returns a value", MAIN, '"/vault/absent": async (b) => ({ absent: await absentOf(', '"/vault/absent": async (b) => ({ values: await Promise.all((Array.isArray(b.names) ? b.names : []).map((n) => vault(String(b.connector) as ConnectorId, String(n)).then((c) => c.secret, () => null))), absent: await absentOf(', "maindb", VAULT_ABSENT_ROUTE),
+	m("L67: /vault/absent asks another connector's scope", MAIN, "absentOf(vault, String(b.connector) as ConnectorId,", "absentOf(vault, PROCESS_SCOPE,", "maindb", VAULT_ABSENT_ROUTE),
+	m("L17: the keeper's read takes Key Vault's 404 for a refusal", VAULT, "if (r.status === 404) return false;", "", "vault", KEEPER),
 	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
 	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? (", "const atPath = false ? (", "projectdb", PROJECT_CUT),
 	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;", "const found = (await send(calls.project(a.business)).catch(() => null)) as { id: number } | null;", "projectdb", PROJECT_OUTSIDE),
@@ -341,7 +355,7 @@ const all: Mutation[] = [
 	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
 	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),
-	m("L49: the executor hands its project maker no keeper read", MAIN, "held: deps.runnerTokenHeld,", "held: undefined,", "maindb", PROJECT_EXECUTED),
+	m("L49: the executor hands its project maker no keeper read", MAIN, "held: keeper?.held,", "held: undefined,", "maindb", PROJECT_EXECUTED),
 	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),

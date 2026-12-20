@@ -59,7 +59,7 @@ import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
-import { fileVault, KEY_VAULT_RESOURCE, keyVault, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
 
 // The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
 export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
@@ -97,6 +97,10 @@ export type ExecutorEnv = {
 	M365_DENY?: readonly string[];
 	M365_OUTSIDE?: readonly string[];
 	M365_SCOPE_CHANGED_AT?: string;
+	// The Key Vault where the keeper writes each venture runner's registration token under its business's scope, with the
+	// executor's managed identity (L17, vault.ts keyVaultKeeper). Without it, and with no keeper in deps, every
+	// gitlab.create_project is refused as no_token_store.
+	KEY_VAULT_URL?: string;
 };
 
 export type ExecutorDeps = {
@@ -108,7 +112,8 @@ export type ExecutorDeps = {
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
 	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
-	// rehearsal pass a fake keeper. Without one, every gitlab.create_project is refused as no_token_store.
+	// rehearsal may pass a fake keeper. Without one, KEY_VAULT_URL's keeper keeps it, and without that, every
+	// gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
 	// Whether that keeper holds a runner token for the business, so a gitlab.create_project under a new approval makes no
 	// second runner (L49). Without it, every run makes its runner.
@@ -243,7 +248,9 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	// provider's account with the provider's own credential. An executor that does not answer verifies nothing.
 	const verifyAccount = (x: { provider: string; business: BusinessId | null; packet: unknown }) =>
 		post<AccountVerified>("/verify/account", { provider: x.provider, business: x.business }).catch((): AccountVerified => ({ ok: false, reason: "executor_unavailable" }));
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount };
+	// The names among a connector's vault secrets that the executor's vault does not hold, never a value (L67, L82).
+	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -329,7 +336,14 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const environment = env.OFFICE_ENV;
 	const now = () => clock.now();
 	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
-	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn }), environment, fetchFn }) : fileVault(env.VAULT, environment);
+	const vaultToken = managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn });
+	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: vaultToken, environment, fetchFn }) : fileVault(env.VAULT, environment);
+	// The runner tokens' keeper (L17): a fake one from deps, else Key Vault's under KEY_VAULT_URL, else none.
+	const keeper = deps.runnerTokens
+		? { keep: deps.runnerTokens, held: deps.runnerTokenHeld }
+		: env.KEY_VAULT_URL
+			? keyVaultKeeper({ url: env.KEY_VAULT_URL, token: vaultToken, environment, fetchFn })
+			: null;
 	const own = async (ref: string) => (await vault(PROCESS_SCOPE, ref)).secret;
 	const refused = (e: unknown): never => {
 		throw e instanceof VaultRefused ? new StartRefused(`executor: ${e.message}`) : e;
@@ -494,8 +508,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					namespace: env.GITLAB_VENTURES_GROUP,
 					gitlab: (record, action) => direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: (r) => glAdapter.check?.(r, action), record }),
 					allowed: OPEN_SOURCE_ALLOWED,
-					keep: deps.runnerTokens ?? null,
-					held: deps.runnerTokenHeld,
+					keep: keeper?.keep ?? null,
+					held: keeper?.held,
 				})
 			: null;
 		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
@@ -620,6 +634,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/mail/isolation": (b) => isolated(String(b.at) as Instant),
 				// Whether the account an owner exception asked for answers at its provider (L82 D1 a).
 				"/verify/account": (b) => verifyAccount({ provider: String(b.provider), business: typeof b.business === "string" ? (b.business as BusinessId) : null }),
+				// Which of a connector's vault secrets the vault does not hold, before the owner clears its vault exception (L67,
+				// L82). It answers names only, never a value.
+				"/vault/absent": async (b) => ({ absent: await absentOf(vault, String(b.connector) as ConnectorId, Array.isArray(b.names) ? b.names.map(String) : []) }),
 			},
 			failed,
 		);
@@ -662,6 +679,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
 		...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
 		...(e.M365_OUTSIDE ? { M365_OUTSIDE: e.M365_OUTSIDE.split(",").filter(Boolean) } : {}),
+		...(e.KEY_VAULT_URL ? { KEY_VAULT_URL: e.KEY_VAULT_URL } : {}),
 	};
 	try {
 		const x = await startExecutor(env, { clock });
