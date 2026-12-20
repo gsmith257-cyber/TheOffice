@@ -34,7 +34,7 @@ You need Postgres 16's binaries in `/usr/lib/postgresql/16/bin` (or set `REHEARS
 
    ```sh
    python3.13 -m venv /tmp/night-venv
-   /tmp/night-venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+   /tmp/night-venv/bin/pip install --require-hashes --no-deps -r packages/brain/requirements.txt
    ```
 
    Without `BRAIN_PYTHON` the brain cycles do not run, and the memory steps fail.
