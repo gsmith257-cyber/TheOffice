@@ -377,7 +377,9 @@ try {
 		change: async (a) => {
 			const business = String(a.business) as BusinessId;
 			const path = projectPath(business);
-			const token = (await internal.sandboxToken({ business, task: String(a.branch) })).value;
+			const minted = await internal.sandboxToken({ business, task: String(a.branch) });
+			if ("ok" in minted) throw new Error(`venture ${business} has no GitLab project, so the change has nowhere to go`);
+			const token = minted.value;
 			gl.push(token, path, String(a.branch), { ...gl.clone(token, path).get("main"), ...(a.files as Record<string, string>) });
 			const mr = (await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) })) as { iid: number };
 			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
