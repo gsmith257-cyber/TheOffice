@@ -5,12 +5,13 @@ FROM postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential ca-certificates curl && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Debian's orig tarball, the same bytes as Ubuntu's (sha256 from its .dsc, checked 17 December 2026).
+# The built library's sha256 is pinned because CI runs 50469573928 (19 Dec 2026) and 50607299977 (20 Dec 2026) built the same bytes.
 RUN curl -fsSLo faketime.tar.gz https://deb.debian.org/debian/pool/main/f/faketime/faketime_0.9.10.orig.tar.gz \
 	&& echo "729ad33b9c750a50d9c68e97b90499680a74afd1568d859c574c0fe56fe7947f  faketime.tar.gz" | sha256sum -c - \
 	&& tar -xzf faketime.tar.gz \
 	&& make -C "$(ls -d /src/*/src)" FAKETIME_COMPILE_CFLAGS=-UFAKE_SLEEP \
 	&& cp "$(ls -d /src/*/src)/libfaketime.so.1" /src/libfaketime.so.1 \
-	&& sha256sum /src/libfaketime.so.1
+	&& echo "483dfc28d0b87718ce50b48d382f03b8615fe861c5f859c958ddfc934fa0b3c6  /src/libfaketime.so.1" | sha256sum -c -
 
 FROM postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
 COPY --from=build /src/libfaketime.so.1 /usr/local/lib/faketime/libfaketime.so.1
