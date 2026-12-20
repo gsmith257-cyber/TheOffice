@@ -482,3 +482,26 @@ test("I11: the operating venture's project rows pass only on the Platform lead's
 	await assert.rejects(seeded.project(), /recorded no confirmed gitlab\.create_project/, "a project at the fake GitLab with no executed request is a seed");
 	await assert.rejects(night({ alert: false, executed: true }).request(), /recorded no sandbox alert/, "the Platform lead acts on control's record of the missing project");
 });
+
+test("I4: the owner's acceptance of the GM's answer goes through the console, and the row cites task.judged with the console session, never a judgment the night makes on its own pool", async () => {
+	const night = (session: string | null) => {
+		const accepts: [string, string | undefined][] = [];
+		const q = async (sql: string) => {
+			if (sql.startsWith("select t.id from task t join task_type tt on tt.id = t.task_type where t.business = $1 and tt.name = 'mail.inbound'")) return [{ id: "task_a" }];
+			if (sql.startsWith("select run from task_report where task = $1 and kind = 'mail.handled'")) return [{ run: "run_a" }];
+			if (sql.startsWith("select chain || ':' || seq || ' ' || id as ev, payload -> 'session'")) return [{ ev: "general:4 evt_judged", session }];
+			return [];
+		};
+		const direct = async () => {
+			throw new Error("the night judged a task on its own pool, not through the console");
+		};
+		const owner = { accept: async (task: string, run?: string) => (accepts.push([task, run]), { task, run: run ?? "run_a", notice: "Accepted." }) };
+		const world = { q, control: { query: direct, connect: direct }, auth: { onDecision: () => undefined }, owner, entity: "ent_a", roles: { owner: "role_owner" }, operating: "biz_a", now: () => "2027-01-06T12:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString() } as unknown as VentureWorld;
+		const step = ventureSteps(world).find((s) => s.name.includes("customer mail: the owner accepts the GM's answer")) ?? assert.fail("no customer mail acceptance step");
+		return { accepts, act: () => step.act() };
+	};
+	const ok = night("ses_a");
+	assert.deepEqual(await ok.act(), ["task.judged general:4 evt_judged with console session ses_a"]);
+	assert.deepEqual(ok.accepts, [["task_a", "run_a"]], "the owner posts the answered task and its run at the console");
+	await assert.rejects(night(null).act(), /names no console session/, "a judgment with no console session did not come through the console");
+});

@@ -167,6 +167,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 8 (L79.3, I11): the operating venture's project is made on its real path, and the S1's fix runs.
 	["I11: fix_s1_ticket is skipped", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return Object.keys(SCRIPTS).filter((name) => name !== "developer.fix_s1_ticket").flatMap((name) => {', "venture.test.ts"],
 	["I11: the GitLab project is seeded rather than created", "venture.ts", 'await log("action.executed", [`"action_request": "${request}"`, \'"trigger": "effect_confirmed"\'], FIX.request * DAY, "the executor recorded no confirmed gitlab.create_project")', "[] as string[]", "venture.test.ts"],
+	["I4: the night calls acceptByPerson directly", "venture.ts", "judged.push(...(await accepted(task, run, day)));", 'const a = await night.acceptByPerson({ task, run, by: w.roles.owner!, accepted: true, reason: null }); if (!a.ok) throw new Error("refused"); judged.push(...(await log("task.judged", task, day * DAY, "the owner\'s acceptance recorded nothing")));', "venture.test.ts"],
+	["I4: the console's accept posts with no session", "owner.ts", 'await call("/results/judge", { method: "POST",', 'await get(new URL("/results/judge", o.url()), { redirect: "manual", method: "POST",', "owner.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

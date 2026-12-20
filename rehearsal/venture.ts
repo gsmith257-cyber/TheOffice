@@ -45,6 +45,7 @@ import { PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } fro
 import { PILOT_IMAGES } from "./agents/scripts.ts";
 import { CONTACT_CHANGE, customer } from "./customers.ts";
 import { CONTACT_SQL, DAY, HOUR, type Query, toSecond } from "./night.ts";
+import type { Owner } from "./owner.ts";
 import type { StepDef } from "./run.ts";
 
 const ROOT = new URL("..", import.meta.url);
@@ -259,6 +260,8 @@ export type VentureWorld = {
 	executor(cmd: string, args: Record<string, unknown>): Promise<unknown>;
 	ports: Pick<ReturnType<typeof executorPorts>, "preview">;
 	ownerSign(doc: Record<string, unknown>): string;
+	// The owner at the console's own process (rehearsal/owner.ts, L82 D7): every person's acceptance goes through it.
+	owner: Owner;
 };
 
 const one = async <T>(r: Promise<{ ok: true; value: T } | { ok: false; reason: string; field?: string | null }>, what: string): Promise<T> => {
@@ -268,9 +271,9 @@ const one = async <T>(r: Promise<{ ok: true; value: T } | { ok: false; reason: s
 };
 
 export function ventureSteps(w: VentureWorld): StepDef[] {
-	// The night's own task control, as control's main builds it: an accepted monthly close closes its month (A8), the
-	// owner's acceptance of a mail.inbound task that hands a contact change to Compliance opens Compliance's task (L63),
-	// and the move to winding_down that this process makes opens the GM's wind-down notice task (G-43).
+	// The night's own task control, as control's main builds it: an accepted monthly close closes its month (A8), and the
+	// move to winding_down that this process makes opens the GM's wind-down notice task (G-43). The owner's acceptances go
+	// through the console to control's own task control, whose onAccept opens Compliance's task on a contact change (L63).
 	const loop = (operating as unknown as { loop: { ladder: never; briefing_max_tokens: number; fan_out: { tasks_per_role_per_day: number }; wip: { open_tasks_per_role: number } } }).loop;
 	const night: ReturnType<typeof taskControl> = taskControl({
 		pool: w.control,
@@ -1086,19 +1089,30 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		}
 		return decided;
 	};
+	// The owner's acceptance (L82 D7): the owner signs in at the console's own process and posts the Results page's
+	// form, and control's acceptByPerson records task.judged with that console session. The row cites the event and the
+	// session; an acceptance with no session did not come through the console.
+	const JUDGED_SQL = `select chain || ':' || seq || ' ' || id as ev, payload -> 'session' ->> 'id' as session from event
+		where entity = $1 and type = 'task.judged' and payload ->> 'task' = $2 and payload ->> 'via' = 'person' and at >= $3::timestamptz order by chain, seq desc limit 1`;
+	const accepted = async (task: string, run: string | undefined, day: number): Promise<string[]> => {
+		await w.owner.accept(task, run);
+		const ev = (await w.q(JUDGED_SQL, [w.entity, task, toSecond(w.iso(day * DAY))]))[0];
+		if (!ev) throw new Error(`the owner's acceptance of ${task} recorded no task.judged`);
+		if (!ev.session) throw new Error(`task.judged ${String(ev.ev)} names no console session, so the acceptance of ${task} did not come through the console`);
+		return [`task.judged ${String(ev.ev)} with console session ${String(ev.session)}`];
+	};
 	for (const day of [5.5, 6.5])
 		step(day, "customer mail: the owner accepts the GM's answer, and each request's routed approver decides it", async () => {
 			const b = w.operating;
 			const tasks = (await w.q(ANSWERED_SQL, [b])).map((t) => String(t.id));
 			if (!tasks.length) throw new Error(`no mail.inbound task of ${b} reported mail.handled for the owner to accept: the GM's answer never ran`);
+			const judged: string[] = [];
 			const decided: string[] = [];
 			for (const task of tasks) {
 				const run = String((await w.q("select run from task_report where task = $1 and kind = 'mail.handled' order by recorded_at desc, run desc, n desc limit 1", [task]))[0]?.run);
-				const a = await night.acceptByPerson({ task, run, by: w.roles.owner!, accepted: true, reason: null });
-				if (!a.ok) throw new Error(`the owner's acceptance of ${task} was refused: ${JSON.stringify(a)}`);
+				judged.push(...(await accepted(task, run, day)));
 				decided.push(...(await decidePending(task, b, day)));
 			}
-			const judged = (await Promise.all(tasks.map((t) => log("task.judged", t, day * DAY, "the owner's acceptance recorded nothing")))).flat();
 			const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, day * DAY, "the approval recorded nothing")))).flat();
 			return [...judged, ...approved];
 		});
@@ -1119,16 +1133,16 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = w.operating;
 		const handed = await handedOff(b);
 		if (!handed.length) throw new Error(`no mail.inbound task of ${b} handed a contact change to Compliance: the GM's answer to ${CONTACT_CHANGE.customer}'s mail of day ${CONTACT_CHANGE.day} never ran`);
+		const judged: string[] = [];
 		for (const t of handed) {
 			const run = String((await w.q("select run from task_report where task = $1 and kind = 'mail.handled' order by recorded_at desc, run desc, n desc limit 1", [t.id]))[0]?.run);
-			const a = await night.acceptByPerson({ task: String(t.id), run, by: w.roles.owner!, accepted: true, reason: null });
-			if (!a.ok) throw new Error(`the owner's acceptance of ${String(t.id)} was refused: ${JSON.stringify(a)}`);
+			judged.push(...(await accepted(String(t.id), run, CONTACT_CHANGE.day)));
 		}
 		const opened = await changeTasks(b);
 		const want = { customer: await changeFor(), lead: String(handed[0]!.lead) };
 		const input = opened[0]?.input as Record<string, unknown> | undefined;
 		if (opened.length !== 1 || Object.keys(input ?? {}).length !== 2 || input?.customer !== want.customer || input?.lead !== want.lead) throw new Error(`control opened ${opened.length} compliance.contact_change tasks for ${b}, with ${JSON.stringify(opened.map((o) => o.input))}, not one with ${JSON.stringify(want)}`);
-		return [...(await log("task.judged", String(handed[0]!.id), CONTACT_CHANGE.day * DAY, "the owner's acceptance recorded nothing")), ...(await log("task.created", String(opened[0]!.id), CONTACT_CHANGE.day * DAY, "Compliance's task recorded no task.created"))];
+		return [...judged, ...(await log("task.created", String(opened[0]!.id), CONTACT_CHANGE.day * DAY, "Compliance's task recorded no task.created"))];
 	});
 	// The request waits on the GM. A pending contact refuses every new message to the customer (contact_pending), and
 	// the wind-down notice of day 13 goes to each confirmed customer, so the GM approves after day 13.5 decided them.
@@ -1222,14 +1236,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const b = need(pilot, "pilot venture");
 		const tasks = (await w.q(ANSWERED_SQL, [b])).map((t) => String(t.id));
 		if (!tasks.length) throw new Error(`no mail.inbound task of ${b} reported mail.handled for the owner to accept: the executor read nothing from the venture's mailbox, or the GM's answer never ran`);
+		const judged: string[] = [];
 		const decided: string[] = [];
 		for (const task of tasks) {
-			const a = await night.acceptByPerson({ task, by: w.roles.owner!, accepted: true, reason: null });
-			if (!a.ok) throw new Error(`the owner's acceptance of ${task} was refused: ${JSON.stringify(a)}`);
+			// The owner accepts the run the console's Results page shows.
+			judged.push(...(await accepted(task, undefined, PILOT_ANSWER_DAY)));
 			decided.push(...(await decidePending(task, b, PILOT_ANSWER_DAY)));
 		}
 		pilotMail.task = tasks[0]!;
-		const judged = (await Promise.all(tasks.map((t) => log("task.judged", t, PILOT_ANSWER_DAY * DAY, "the owner's acceptance recorded nothing")))).flat();
 		const approved = (await Promise.all(decided.map((r) => log("approval.decided", r, PILOT_ANSWER_DAY * DAY, "the approval recorded nothing")))).flat();
 		return [...judged, ...approved];
 	});

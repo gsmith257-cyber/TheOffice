@@ -42,12 +42,24 @@ import { auditJob } from "./job.ts";
 import { CONTACT_SQL, CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, type Questions, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
+import { consoleOwner } from "./owner.ts";
 import { onLog, ventureSteps } from "./venture.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 // The night's mains: thin wrappers that build the fakes and call each production start (lead decision L23).
-export const MAINS = { executor: "rehearsal/mains/executor.ts", control: "rehearsal/mains/control.ts", runner: "rehearsal/mains/runner.ts" } as const;
+// The console is its own process (L88), on control's /console routes, and the owner's acceptances go through it (L82 D7).
+export const MAINS = { executor: "rehearsal/mains/executor.ts", control: "rehearsal/mains/control.ts", runner: "rehearsal/mains/runner.ts", console: "rehearsal/mains/console.ts" } as const;
+// The console's host name: the passkeys' relying party and Entra's redirect host. The night's owner takes Entra's
+// redirect to https://<host>/auth/callback to the console's port, as the console's ingress does (rehearsal/owner.ts).
+export const CONSOLE_HOST = "console.rehearsal.example.com";
+// The owner's Entra object id, which the console's fake Entra signs in and the console's OWNER_OBJECT_ID names.
+const OWNER_OID = "00000000-0000-4000-8000-0000000000a1";
+// Where the night's console listens, from its ready line.
+function consoleUrl(p: Proc | undefined): string {
+	if (!p) throw new Error("the console is stopped");
+	return (JSON.parse(p.ready) as { url: string }).url;
+}
 
 export type Proc = { name: string; child: ChildProcess; ready: string; stop(): Promise<void>; ask(cmd: string, args?: Record<string, unknown>): Promise<unknown> };
 
@@ -319,11 +331,15 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const secret = () => randomBytes(24).toString("hex");
 		const internal = secret();
 		const unsubscribe = secret();
+		// The console key opens only control's /console routes, and the internal key none of them (L88).
+		const consoleKey = secret();
+		if (consoleKey === internal) throw new Error("the console key is the internal key");
 		const keys = {
 			OWNER_PUBLIC_KEY: key("owner.pem", owner.publicKey.export({ type: "spki", format: "pem" }).toString()),
 			SIGNING_KEY: key("signing.pem", signing.privateKey.export({ type: "pkcs8", format: "pem" }).toString()),
 			INTERNAL_KEY: key("internal", internal),
 			UNSUBSCRIBE_KEY: key("unsubscribe", unsubscribe),
+			CONSOLE_KEY: key("console", consoleKey),
 		};
 		const entry = (c: string, ref: string, s: string) => ({ connector: c, ref, environment: "development", secret: s });
 		const vault = key(
@@ -364,6 +380,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
+			// The console listens on a port the system picks: the night's slot holds three ports, which Postgres, the
+			// executor and control take. Its Entra settings come from the fake Entra its main makes.
+			console: { DATABASE_URL: pgc.url("office", "office_console"), ENTITY: entity, ENTITY_TZ: TZ, PORT: "0", CONSOLE_HOST, CONTROL_INTERNAL: `http://127.0.0.1:${ports.control}`, CONSOLE_KEY: keys.CONSOLE_KEY, OWNER_OBJECT_ID: OWNER_OID },
 		};
 		const live: Partial<Record<keyof typeof MAINS, Proc>> = {};
 		let findings: readonly string[] = [];
@@ -385,7 +404,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			}
 		};
 		const startMains = async () => {
-			for (const name of ["executor", "control", "runner"] as const) {
+			for (const name of ["executor", "control", "runner", "console"] as const) {
 				const p = await start(name);
 				live[name] = p;
 				procs.push(p);
@@ -393,7 +412,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			}
 		};
 		const stopMains = async () => {
-			for (const name of ["runner", "control", "executor"] as const) await live[name]?.stop();
+			for (const name of ["console", "runner", "control", "executor"] as const) await live[name]?.stop();
 			procs.splice(0);
 			for (const k of Object.keys(live)) delete live[k as keyof typeof MAINS];
 		};
@@ -493,6 +512,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				executor: ask,
 				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),
+				// The owner at the console's own process, whose address is read at each acceptance, since the restore drill
+				// restarts the console on a new port.
+				owner: consoleOwner({ url: () => consoleUrl(live.console), host: CONSOLE_HOST }),
 			}),
 			// Mid-afternoon, inside one daily effects read's window.
 			{
