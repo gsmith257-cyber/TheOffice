@@ -274,7 +274,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
 		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
-		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV) });
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
 		if (refusals.length) throw new StartRefused(refusals);
