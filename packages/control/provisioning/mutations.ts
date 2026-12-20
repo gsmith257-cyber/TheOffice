@@ -52,7 +52,7 @@ const all: Mutation[] = [
 	{ name: "the review opens a day late", file: SUBS, from: "daysBetween(today, deadline) <= limits.renewal_review_days)", to: "daysBetween(today, deadline) < limits.renewal_review_days)" },
 	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
 	{ name: "a cancellation leaves its review task open", file: CONTROL, from: 'decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]', to: 'decision === "cancel" ? [s.cancel_task] : [s.review_task]' },
-	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
+	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await cancelled(c, s, by, at, day(at));\n\t\tawait closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await cancelled(c, s, by, at, day(at));\n\t\tawait closeTasks(c, s, [s.review_task]);" },
 	// `open` is a plain arrow, so the plant makes it async for its await: without that, the copy fails to load.
 	{
 		name: "the review task goes to the role above",
@@ -83,7 +83,7 @@ const all: Mutation[] = [
 	{ name: "the role above the follow-up's holder cannot act on the subscription", file: CONTROL, from: "by === holder || by === above(holder, await orgOf(c, entity, cfg.roles))", to: "by === holder" },
 	{ name: "keeping a renewal the deadline gave starts another term", file: CONTROL, from: 'else if (r.decision === "renew") await append(c, "subscription.renewal_decided", s.business, { subscription: s.id, decision: "renew", by: r.by, renews_on: s.renews_on });', to: 'else if (r.decision === "renew") await decided(c, s, "renew", r.by, r.at, day(r.at));' },
 	{ name: "the latest renewal decision read is the first", file: "packages/control/accountability/accountability.ts", from: "order by e.seq desc limit 1`;", to: "order by e.seq limit 1`;" },
-	{ name: "V6 the register trigger lets an ended or cancelled subscription become active again", file: "packages/db/migrations/0031_provisioning.sql", from: "('active', 'cancelled'), ('cancelled', 'ended')) then", to: "('active', 'cancelled'), ('cancelled', 'ended'), ('ended', 'active'), ('cancelled', 'active')) then" },
+	{ name: "V6 the register trigger lets an ended or cancelled subscription become active again", file: "packages/db/migrations/0058_subscription_unbought.sql", from: "('active', 'ended'), ('renewal_due', 'ended')) then", to: "('active', 'ended'), ('renewal_due', 'ended'), ('ended', 'active'), ('cancelled', 'active')) then" },
 	{ name: "V7 a purchase step takes another business's purchase request", file: CONTROL, from: "|| (q.action.business ?? null) !== p.business || named?.plan", to: "|| named?.plan" },
 	{ name: "V8 a plan whose role does not exist is not refused by name", file: CONTROL, from: 'if (!role) return refuse("unknown_role");', to: "" },
 	{ name: "V10 an ended subscription's open months stay reserved", file: CONTROL, from: "(s.state = 'ended' or (s.state = 'cancelled' and", to: "((s.state = 'cancelled' and" },
