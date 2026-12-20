@@ -16,6 +16,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
 import { type ConnectorId, type LegalEntityId, type MemoryClaimId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
@@ -308,9 +309,13 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			infra: inf,
 			tasks,
 			roles: company,
-			limits: { forecast_horizon_months: treasuryPolicy.value.forecast_horizon_months, ...OPERATING.provisioning },
-			// The provider read that verifies an account the owner made goes through the executor, which has no port for it yet.
-			verify: async () => false,
+			limits: { forecast_horizon_months: treasuryPolicy.value.forecast_horizon_months, ...OPERATING.provisioning, account_readers: accountReaders() },
+			// The executor reads the account an owner exception asked for at its provider (L82 D1 a). Without its port, or
+			// while it does not answer, nothing verifies.
+			verify: async (r) => {
+				const v = (await deps.ports.verifyAccount?.({ provider: r.provider, business: r.business, packet: r.packet })) ?? { ok: false, reason: "executor_unavailable" };
+				return v.ok ? { verified: true, account: v.account } : { verified: false, reason: v.reason };
+			},
 		});
 		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open });
 		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });

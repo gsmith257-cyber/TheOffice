@@ -85,7 +85,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node spec/audit/check.ts` | checks the audit chain model against tampering cases, golden hashes and the transcript retention rule |
 | `node spec/audit/mutations.ts` | breaks one audit rule at a time in a temporary copy and checks that the audit check fails |
 | `node spec/library/check.ts` | checks the company library rules: item checks, reuse before create, and update tasks |
-| `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 28 broken copies |
+| `node spec/provisioning/check.ts` | checks the provisioning plan rules on the example launch plan, the internal GitLab plan, and 29 broken copies |
 | `node tools/check-links.ts` | checks every relative link and anchor in the tracked Markdown files |
 | `node tools/plan.ts` | checks `docs/spec/plan.json` against the build plan table and `.github/CODEOWNERS`. `--write` regenerates CODEOWNERS, and `--pr` checks a pull request's scope |
 | `node tools/spec-check.ts` | compares numbers quoted in the docs with their source files. `--pr` fails a change to a mapped folder without its spec document |

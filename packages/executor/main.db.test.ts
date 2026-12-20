@@ -291,10 +291,33 @@ test("G-70: a company tool's call records its provider.called row only for a too
 		await pool.end();
 	}
 	// Every listed operation is one its manifest names, and none is a write only a capability may make.
-	const manifests: Record<string, string> = { "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json" };
+	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json" };
 	const ops = async (provider: string) => Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations);
 	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
 	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
+});
+
+test("L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled", async () => {
+	const ent = await entity();
+	const virtual = virtualClock(new Date().toISOString());
+	const azure = new FakeAzure(virtual, "arm-token-a");
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(Math.floor(Date.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const x = await startExecutor(envOf(ent, vaultFile()), { clock: { ...virtual, every: () => () => {} }, fetchFn: identity, transports: { "management.azure.com": azure } });
+	try {
+		const verify = () => executorPorts(x.internal, async () => "internal-key-a").verifyAccount({ provider: "azure", business: null, packet: {} });
+		assert.deepEqual(await verify(), { ok: false, reason: "not_found" }, "a subscription list with none enabled names no account");
+		azure.addSubscription("00000000-0000-4000-8000-0000000000a1", "Office company");
+		assert.deepEqual(await verify(), { ok: true, account: { provider: "azure", id: "00000000-0000-4000-8000-0000000000a1", merchant: "Microsoft Azure" } });
+		const rows = (await s.admin.query("select payload from event where entity = $1 and type = 'provider.called' order by seq", [ent])).rows;
+		assert.deepEqual(rows.map((r) => [r.payload.tool, r.payload.operation, r.payload.connector ?? null]), [["azure", "account.read", null], ["azure", "account.read", null]]);
+		assert.equal(azure.received.filter((r) => r.method === "GET" && r.path === "/subscriptions").length, 2, "each read is sent once, after its row");
+	} finally {
+		await x.stop();
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
 });
 
 test("G-70: the executor with the company GitLab records each tool call's provider.called row before it sends it", async () => {

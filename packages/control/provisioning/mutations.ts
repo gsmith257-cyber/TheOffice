@@ -52,7 +52,7 @@ const all: Mutation[] = [
 	{ name: "the review opens a day late", file: SUBS, from: "daysBetween(today, deadline) <= limits.renewal_review_days)", to: "daysBetween(today, deadline) < limits.renewal_review_days)" },
 	{ name: "a decision leaves its review task open", file: CONTROL, from: 'await closeTasks(c, s, decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]);', to: "" },
 	{ name: "a cancellation leaves its review task open", file: CONTROL, from: 'decision === "cancel" ? [s.review_task, s.cancel_task] : [s.review_task]', to: 'decision === "cancel" ? [s.cancel_task] : [s.review_task]' },
-	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await closeTasks(c, s, [s.review_task]);" },
+	{ name: "a cancellation leaves its idle cancel task open", file: CONTROL, from: "await cancelled(c, s, by, at, day(at));\n\t\tawait closeTasks(c, s, [s.review_task, s.cancel_task]);", to: "await cancelled(c, s, by, at, day(at));\n\t\tawait closeTasks(c, s, [s.review_task]);" },
 	// `open` is a plain arrow, so the plant makes it async for its await: without that, the copy fails to load.
 	{
 		name: "the review task goes to the role above",
@@ -83,7 +83,7 @@ const all: Mutation[] = [
 	{ name: "the role above the follow-up's holder cannot act on the subscription", file: CONTROL, from: "by === holder || by === above(holder, await orgOf(c, entity, cfg.roles))", to: "by === holder" },
 	{ name: "keeping a renewal the deadline gave starts another term", file: CONTROL, from: 'else if (r.decision === "renew") await append(c, "subscription.renewal_decided", s.business, { subscription: s.id, decision: "renew", by: r.by, renews_on: s.renews_on });', to: 'else if (r.decision === "renew") await decided(c, s, "renew", r.by, r.at, day(r.at));' },
 	{ name: "the latest renewal decision read is the first", file: "packages/control/accountability/accountability.ts", from: "order by e.seq desc limit 1`;", to: "order by e.seq limit 1`;" },
-	{ name: "V6 the register trigger lets an ended or cancelled subscription become active again", file: "packages/db/migrations/0031_provisioning.sql", from: "('active', 'cancelled'), ('cancelled', 'ended')) then", to: "('active', 'cancelled'), ('cancelled', 'ended'), ('ended', 'active'), ('cancelled', 'active')) then" },
+	{ name: "V6 the register trigger lets an ended or cancelled subscription become active again", file: "packages/db/migrations/0058_subscription_unbought.sql", from: "('active', 'ended'), ('renewal_due', 'ended')) then", to: "('active', 'ended'), ('renewal_due', 'ended'), ('ended', 'active'), ('cancelled', 'active')) then" },
 	{ name: "V7 a purchase step takes another business's purchase request", file: CONTROL, from: "|| (q.action.business ?? null) !== p.business || named?.plan", to: "|| named?.plan" },
 	{ name: "V8 a plan whose role does not exist is not refused by name", file: CONTROL, from: 'if (!role) return refuse("unknown_role");', to: "" },
 	{ name: "V10 an ended subscription's open months stay reserved", file: CONTROL, from: "(s.state = 'ended' or (s.state = 'cancelled' and", to: "((s.state = 'cancelled' and" },
@@ -207,6 +207,17 @@ const all: Mutation[] = [
 	{ name: "L74: the connectors pass ignores the clear", file: CONTROL, from: "const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;", to: "const cleared = undefined as string | undefined;" },
 	{ name: "L74: a bootstrap provider's live move names its landed call", file: CONTROL, from: 'const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;', to: "const why = evidence;" },
 	{ name: "L74: the lifecycle ignores the bootstrap record", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return rule.bootstrap ? null : "live";' },
+	// L82 D1 a: an owner exception's step is done only once its provider names the account the owner made.
+	{ name: "L82: an exception clears with no verify", file: CONTROL, from: "if (v.verified) verified.set(s.step, v.account);", to: 'verified.set(s.step, v.verified ? v.account : { provider: "", id: "" });' },
+	{ name: "L82: the connectors pass skips a cleared owner exception", file: CONTROL, from: " or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)", to: "" },
+	{ name: "L82: the step's done event does not name the verify", file: CONTROL, from: 'await finish(c, p, s, "done", null, { verified: { provider: account.provider, account: account.id } });', to: 'await finish(c, p, s, "done", null);' },
+	{ name: "L82: the vendor entry is written outside the clear's transaction", file: CONTROL, from: 'if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"', to: 'if (!(await pool.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing"' },
+	{ name: "L82: a verified account's step writes no vendor entry", file: CONTROL, from: "await recordVendor(c, p, s, account, r.at);", to: "" },
+	{ name: "L82: a verified account's first payment details are dropped", file: CONTROL, from: 'if (a.checkout_domain && a.payment_ref) await c.query("insert into payment_details', to: 'if (a.checkout_domain && a.payment_ref && !a) await c.query("insert into payment_details' },
+	// R4a gap 4: a recurring purchase whose request ends with nothing bought ends its subscription.
+	{ name: "R4a gap 4: a failed recurring purchase keeps its subscription", file: CONTROL, from: "ended: await endUnbought(r.at, today), refused };", to: "ended: [] as string[], refused };" },
+	{ name: "R4a gap 4: the unbought subscription's months stay reserved", file: CONTROL, from: `await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);`, to: `await c.query("update subscription set state = 'cancelled', ends_on = $2::date + 400 where id = $1", [id, today]);` },
+	{ name: "L82: a plan's owner exception at a provider with no account read is accepted", file: "spec/provisioning/plan.ts", from: 'else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

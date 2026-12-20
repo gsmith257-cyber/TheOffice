@@ -67,6 +67,7 @@ export function parsePlan(raw: unknown): Parsed<ProvisioningPlan> {
 		need(s.creates === undefined || (obj(s.creates) && typeof s.creates.kind === "string" && typeof s.creates.name === "string"), `${at}.creates is not a kind and a name`);
 		const p = s.packet;
 		need(p === undefined || (obj(p) && ["vendor", "cancellation", "terms_case"].every((f) => typeof p[f] === "string") && typeof p.quote_cents === "number" && Array.isArray(p.steps) && p.steps.every((x) => typeof x === "string")), `${at}.packet is not a vendor, a quote, a cancellation, a terms case and sign-up steps`);
+		need(!obj(p) || p.provider === undefined || typeof p.provider === "string", `${at}.packet.provider is not a string`);
 		const h = s.self_hosted;
 		if (h !== undefined) {
 			const b = obj(h) ? h.backup : null;

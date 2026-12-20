@@ -38,6 +38,7 @@ import { infra } from "../packages/control/infra/infra.ts";
 import { importStatement } from "../packages/control/ledger/ledger.ts";
 import { library } from "../packages/control/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
+import { accountReaders } from "../packages/core/connector/account.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import type { VendorKey } from "../packages/core/treasury/keys.ts";
 import { PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } from "./agents/launch.ts";
@@ -61,6 +62,30 @@ const TRANCHE_CENTS = 8_000;
 // The owner minutes the operator records for the vault step: making a connector's restricted key and webhook endpoint at
 // the provider and putting both secrets in the vault (L67).
 const VAULT_STEP_MINUTES = 10;
+// The Platform lead's company plan for the owner's Azure account (L82 D1 a): one owner exception whose packet names
+// azure, the provider whose subscription read (packages/executor/infra/subscription.json) verifies it.
+const AZURE_PLAN = {
+	id: "prv_company_azure",
+	business: "company",
+	note: "The company's Azure subscription, which the owner opens with the company card and the infra changes bill to.",
+	stack_budget_cents: 0,
+	steps: [
+		{
+			id: "azure_account",
+			kind: "owner_exception",
+			title: "The owner opens the company's Azure subscription",
+			needs: [],
+			creates: { kind: "account", name: "company Azure subscription" },
+			setup_cents: 0,
+			monthly_cents: 0,
+			min_term_months: 0,
+			owner_minutes: 10,
+			owner_role: "platform-lead",
+			teardown: "cancel the subscription after every resource in it is gone",
+			packet: { vendor: "Microsoft Azure", provider: "azure", quote_cents: 0, cancellation: "cancel the subscription in the portal", terms_case: "case_azure_customer_agreement", steps: ["open a pay-as-you-go subscription with the company card", "grant the executor's managed identity Contributor on it", "confirm in the console"] },
+		},
+	],
+};
 // The owner minutes of the M365 bootstrap's step 1 for one business (docs/runbooks/m365-bootstrap.md): the shared
 // mailbox and its scope, 10 as spec 18's example mailbox step counts them (spec/provisioning/example.json), and the
 // business's own Entra app with its three vault entries, 10 as the vault step above.
@@ -282,8 +307,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		infra: changes,
 		tasks: night,
 		roles: { ceo: w.roles.ceo!, owner: w.roles.owner!, leads: {} },
-		limits: { forecast_horizon_months: HORIZON_MONTHS, ...OPERATING.provisioning },
-		verify: async () => false,
+		limits: { forecast_horizon_months: HORIZON_MONTHS, ...OPERATING.provisioning, account_readers: accountReaders() },
+		// The roles' calls never verify an account: control's own minute pass reads it through the executor (L82 D1 a).
+		verify: async () => ({ verified: false, reason: "executor_unavailable" }),
 	});
 	const shelf = library({ pool: w.control, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
 	// The research team and the independent reviewer: hired as the staffing tables hold them, as team-fixture.ts does,
@@ -485,13 +511,22 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return hires;
 	});
 	// An infra change's spend names its provider's vendor row (authority's resolveInfra). The company's Azure account is the
-	// owner's, which enters the vendor registry by the owner's exception and control's check at the provider (spec 07).
-	// That path is unbuilt, so the owner's record goes through authority's registerVendor, as the console's harness does.
+	// owner's, which enters the vendor registry by the owner's exception and control's check at the provider (spec 07,
+	// L82): the Platform lead's company plan asks the owner for it, and the owner makes it and clears the exception.
+	// control's next minute pass reads the subscription through the executor's /verify/account, on the fake Azure, and
+	// writes the vendor in the step's transaction (day 1.58).
 	step(1.5, "pilot: the owner records the company's Azure account in the vendor registry", async () => {
 		const at = w.now();
-		await one(w.auth.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.example.com", payment_ref: "company-card-on-file", at }), "the owner's Azure account");
-		return log("vendor.recorded", '"vendor": "azure"', 1.5 * DAY, "the vendor registry recorded no Azure account");
+		const accepted = await plans.accept({ by: w.roles.platform_lead!, plan: AZURE_PLAN, at });
+		if (!accepted.ok) throw new Error(`the company's Azure plan was refused: ${JSON.stringify(accepted)}`);
+		const exception = String((await w.q("select owner_exception from provisioning_step where plan = $1 and step = 'azure_account'", [accepted.value.plan]))[0]?.owner_exception ?? "") as OwnerExceptionId;
+		await one(w.auth.clearException({ exception, owner: w.roles.owner!, minutes: AZURE_PLAN.steps[0]!.owner_minutes, at }), "the owner's clear of the Azure account");
+		return [...(await log("provisioning.planned", `"plan": "${accepted.value.plan}"`, 1.5 * DAY, "the company's Azure plan recorded nothing")), ...(await log("owner.exception_cleared", `"owner_exception": "${exception}"`, 1.5 * DAY, "the owner's clear recorded nothing"))];
 	});
+	step(1.58, "pilot: control verifies the company's Azure account at Azure through the executor and records it in the vendor registry", async () => [
+		...(await log("provisioning.step_done", ['"step": "azure_account"', '"provider": "azure"'], 1.5 * DAY, "control's minute pass did not verify the Azure account")),
+		...(await log("vendor.recorded", ['"vendor": "azure"', '"verified"'], 1.5 * DAY, "the verified Azure account did not enter the vendor registry")),
+	]);
 	// The app's template takes the library's real path (L48): the Platform lead submits the company's first infra item,
 	// one JSON template pinned by its SHA-256, and the Controller, an infra reviewer who is not its author, approves it.
 	step(1.5, "pilot: the Platform lead submits the venture app's infra template to the company library, and the Controller approves it", async () => {

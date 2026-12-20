@@ -18,8 +18,8 @@ import { OPERABILITY } from "./memo.ts";
 import { type Ctx, latestModel, moveIdea, registerExperiment } from "./research.ts";
 import { afford, ok, operating, simulated, type Team, team } from "./team-fixture.ts";
 import { fileEvidencePack, fileIdeaCard, gradeExperiment } from "./team.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 
-const policy = operating as IncubatePolicy;
 const T0 = new Date(Math.ceil(Date.now() / 3_600_000) * 3_600_000).toISOString() as Instant;
 const T1 = hoursAfter(T0, 30);
 const T2 = hoursAfter(T0, 40);
@@ -76,6 +76,10 @@ const pitchOf = (idea: IdeaId, change: object = {}) => ({ idea, name: "Receipt c
 // owner exception step of spec/provisioning/example.json with the parts of 18's packet and a draft manifest.
 const NEW = "acme-data";
 const DRAFT = { ...manifest("sendgrid"), provider: NEW };
+// L82 D1 (a): a plan's owner exception names the provider whose manifest has an account read. The new vendor's draft
+// manifest is sendgrid's, which names one, so the readers list carries the new vendor beside the registry's, as
+// provisioning.db.test.ts carries the example plan's data-api.
+const policy: IncubatePolicy = { ...(operating as IncubatePolicy), provisioning: { ...(operating as IncubatePolicy).provisioning, account_readers: [...accountReaders(), NEW] } };
 const packetOf = (termsCase: string, change: object = {}, packet: object = {}) => ({
 	kind: "owner_exception",
 	title: "Account at the data provider",
@@ -90,6 +94,7 @@ const packetOf = (termsCase: string, change: object = {}, packet: object = {}) =
 	teardown: "close the account after the plan ends",
 	packet: {
 		vendor: "an example data API",
+		provider: NEW,
 		quote_cents: 100,
 		cancellation: "billing page, no notice period",
 		terms_case: termsCase,
@@ -401,6 +406,9 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	await refused({ packets: { [NEW]: packetOf(allowed, { kind: "configure" }) } }, "partner_no_packet", NEW);
 	for (const part of ["plan", "quoted_on", "why_new", "manifest", "verify"]) await refused({ packets: { [NEW]: packetOf(allowed, {}, { [part]: part === "quoted_on" ? "1 December" : undefined }) } }, "incomplete_packet", `${NEW}.${part}`);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { vendor: "" }) } }, "incomplete_packet", NEW);
+	// L82 D1 (a): the exception names a provider with an account read, which control verifies once the owner makes it.
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { provider: undefined }) } }, "no_account_reader", NEW);
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { provider: "acme-unread" }) } }, "no_account_reader", NEW);
 	await refused({ packets: { [NEW]: packetOf(allowed, { owner_minutes: 0 }) } }, "owner_exception_without_minutes", NEW);
 	// The packets' owner minutes with the pitch's fit the launch cap, and their commitments the stack's share.
 	await refused({ owner_minutes: 46, packets: { [NEW]: packetOf(allowed) } }, "owner_minutes_over_cap", "packets");

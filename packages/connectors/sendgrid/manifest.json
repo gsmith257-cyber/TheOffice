@@ -7,6 +7,7 @@
 	"sdk_version": "none: plain HTTPS against the v3 Web API",
 	"environment": "production",
 	"operations": {
+		"account.read": { "effect": "read", "method": "GET", "host": "api.sendgrid.com", "path": "/v3/user/username" },
 		"mail.send": { "effect": "write", "method": "POST", "host": "api.sendgrid.com", "path": "/v3/mail/send" },
 		"messages.lookup": { "effect": "read", "method": "GET", "host": "api.sendgrid.com", "path": "/v3/messages", "query": { "query": null, "limit": "10" } }
 	},
