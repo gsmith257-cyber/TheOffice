@@ -128,7 +128,7 @@ const all: Mutation[] = [
 	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
 	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
 	// L41: a campaign asks the launch gate about the business's latest registered offer, which control's authority wires.
-	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV) });", " });", "^L41: ", "main"),
+	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent", ", ...(deps.ports.vaultAbsent", "^L41: ", "main"),
 	m("L41: the offer registry keeps only each document's template", "packages/control/compliance/offers.ts", "const terms = { renewal: o.renewal, documents: o.documents };", "const terms = { renewal: o.renewal, documents: Object.fromEntries(Object.entries(o.documents).map(([k, d]) => [k, d.template])) };", "^L41: ", "compliance"),
 	m("L41: the launch source answers for the business's first registered offer", "packages/control/compliance/gate.ts", "order by registered_at desc, id desc limit 1", "order by registered_at, id limit 1", "^L41: ", "compliance"),
 	// L41: the wind-down notice task names each customer's latest order, so the notice to that customer is transactional.

@@ -594,6 +594,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
+			// Each stored sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
+			// It does not wait on this tick's cycles: the task opens on the stored sale, before reconcile.daily posts it (L69).
+			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
 			// Each connector a provisioning step made moves on from its first call that landed (18's connectors).
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
@@ -601,13 +604,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
 			writers.push(releasing);
-			// The task openers run once this tick's cycles and dispatch have settled, so the evidence those write, a posted sale
-			// or an executed mail.send, opens its task in this tick and not the next (14's scheduler, L104).
+			// The launch plan's and each release's tasks, from the records each waits on (16's releases), open once this tick's
+			// cycles and dispatch have settled, so the evidence those write, a posted sale or an executed mail.send, opens its
+			// task in this tick and not the next (14's scheduler, L104).
 			const written = Promise.allSettled(writers);
-			// The launch plan's and each release's tasks, from the records each waits on (16's releases).
 			opening ??= track(written.then(() => openReleaseTasks(pool, tasks, clock.now())).catch(failed)).finally(() => (opening = null));
-			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
-			fulfilling ??= track(written.then(() => openFulfillment(pool, tasks, entity, clock.now())).catch(failed)).finally(() => (fulfilling = null));
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
