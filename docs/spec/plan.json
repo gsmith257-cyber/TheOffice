@@ -609,6 +609,17 @@
 			"review_gated": true
 		},
 		{
+			"id": "PR-18a",
+			"change": "The deploy workflow's live steps: OpenID Connect sign-in to Azure and an update of each Container Apps app",
+			"depends_on": [
+				"PR-17"
+			],
+			"may_touch": [
+				".github/workflows/deploy.yml"
+			],
+			"review_gated": true
+		},
+		{
 			"id": "PR-18",
 			"change": "First live pilot runbook",
 			"depends_on": [

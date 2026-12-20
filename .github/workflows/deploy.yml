@@ -1,12 +1,20 @@
 name: deploy
 
-# A control-plane deploy (lead decision L11; docs/runbooks/rehearsal.md#the-deploy-gate). It runs only by hand, and its
-# first command is the deploy gate: rehearsal/gate.ts passes only when the latest completed night on main succeeded and
-# tested exactly the commit being deployed. The job waits on the production environment's required reviewers, which the
-# owner sets. It holds no secret: it reads the runs with the workflow's own token, and it will sign in to Azure only
-# through OpenID Connect, with the federated credential the owner creates and the repository variables
-# AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. Until the client id exists it stops as not configured,
-# and the deploy steps themselves stay a stub that fails until the PR-18 runbook fills them.
+# A control-plane deploy (lead decision L11; build plan PR-18a; docs/runbooks/rehearsal.md#the-deploy-gate). It runs only
+# by hand, and its first command is the deploy gate: rehearsal/gate.ts passes only when the latest completed night on
+# main succeeded and tested exactly the commit being deployed. The job waits on the production environment's required
+# reviewers, which the owner sets. It holds no secret: it reads the runs with the workflow's own token, and it signs in
+# to Azure only through OpenID Connect, with the federated credential the owner creates and repository variables. Until
+# the variable AZURE_CLIENT_ID exists it stops as not configured and deploys nothing.
+#
+# Repository variables, set by the owner (docs/runbooks/first-pilot.md):
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID   the deploy app's federated sign-in
+#   AZURE_RESOURCE_GROUP                                       the resource group that holds the apps
+#   IMAGE_REPOSITORY                                           the control plane's image, such as <registry>.azurecr.io/office
+#   CONTAINER_APPS                                             the Container Apps apps to update, separated by spaces
+#   IMAGE_DIGEST                                               sha256:<64 hex>, the image built from the commit to deploy
+# Each app gets that image by digest, and COMMIT and IMAGE_DIGEST, which a production control refuses to start without
+# (L27). Nothing here builds the image or checks that the digest was built from this commit: the owner sets it.
 
 on:
   workflow_dispatch:
@@ -50,13 +58,52 @@ jobs:
           AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
         run: |
           if [ -z "$AZURE_CLIENT_ID" ]; then
-            echo "not configured: the repository variable AZURE_CLIENT_ID is empty. The owner creates the federated credential and the AZURE_* variables first (docs/runbooks/first-pilot.md)."
+            echo "not configured: the repository variable AZURE_CLIENT_ID is empty. The owner creates the federated credential and the variables first (docs/runbooks/first-pilot.md). Nothing was deployed."
             exit 1
           fi
           echo "configured: AZURE_CLIENT_ID is set"
-      # The PR-18 runbook replaces this step with azure/login, pinned by commit, signing in with OpenID Connect from the
-      # AZURE_* variables, and the Container Apps updates for the executor, control and the runner.
-      - name: Deploy the control plane (not built)
+      - name: Stop unless the other variables are set
+        env:
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
+          IMAGE_DIGEST: ${{ vars.IMAGE_DIGEST }}
         run: |
-          echo "The deploy steps are not built: the PR-18 runbook (docs/runbooks/first-pilot.md) fills them. Nothing was deployed."
-          exit 1
+          missing=""
+          for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP IMAGE_REPOSITORY CONTAINER_APPS IMAGE_DIGEST; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "not configured: these repository variables are empty:$missing. Nothing was deployed."
+            exit 1
+          fi
+          if ! [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "refused: the repository variable IMAGE_DIGEST must be sha256:<64 hex>. Nothing was deployed."
+            exit 1
+          fi
+          echo "configured: deploying $IMAGE_REPOSITORY@$IMAGE_DIGEST at $GITHUB_SHA to:$(printf ' %s' $CONTAINER_APPS)"
+      - name: Sign in to Azure with OpenID Connect
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      # az containerapp update (Azure CLI reference, https://learn.microsoft.com/cli/azure/containerapp, read 20 December
+      # 2026): --image sets the container image, and --set-env-vars adds or updates the named variables and leaves the
+      # others as they are. The command waits for the update unless --no-wait is given. Each update makes a new revision.
+      - name: Update each app to this commit's image
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
+          IMAGE_DIGEST: ${{ vars.IMAGE_DIGEST }}
+        run: |
+          for app in ${CONTAINER_APPS:?is empty}; do
+            echo "updating $app"
+            az containerapp update --name "$app" --resource-group "${AZURE_RESOURCE_GROUP:?is empty}" \
+              --image "${IMAGE_REPOSITORY:?is empty}@${IMAGE_DIGEST:?is empty}" \
+              --set-env-vars "COMMIT=$GITHUB_SHA" "IMAGE_DIGEST=$IMAGE_DIGEST" \
+              --query "{name:name, revision:properties.latestRevisionName}" --output tsv
+          done
