@@ -19,7 +19,8 @@ export type Step = {
 	cancellation?: "api" | "billing_page" | "owner"; // required for any recurring charge
 	licensed?: boolean;
 	license_case?: string; // `case_` id of the decided terms review
-	packet?: { vendor: string; quote_cents: number; cancellation: string; terms_case: string; steps: string[] }; // owner exceptions only
+	// owner exceptions only. `provider` names the connector manifest whose account read verifies the account the owner made.
+	packet?: { vendor: string; provider?: string; quote_cents: number; cancellation: string; terms_case: string; steps: string[] };
 	self_hosted?: SelfHosted; // a tool the company runs itself
 };
 
@@ -41,6 +42,8 @@ export type Limits = {
 	max_owner_minutes_per_launch: number;
 	self_hosted_idle_minutes_before_stop: number;
 	self_hosted_security_patch_days: number;
+	// The providers whose connector manifest has an account read (`account.read`), the only accounts control can verify.
+	account_readers: readonly string[];
 };
 
 export type Problem = { step: string | null; code: string };
@@ -99,6 +102,9 @@ export function checkPlan(plan: Plan, limits: Limits): Problem[] {
 		if (s.kind === "owner_exception") {
 			const p = s.packet;
 			if (!p || !p.vendor || !p.cancellation || !p.terms_case || !p.steps?.length || !Number.isSafeInteger(p.quote_cents)) add(s.id, "incomplete_packet");
+			// Control verifies the account at the provider before the exception counts as done, which only a manifest's
+			// account read can do (lead decision L82, D1 a).
+			else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");
 			if (s.owner_minutes === 0) add(s.id, "owner_exception_without_minutes");
 		} else if (s.owner_minutes > 0) add(s.id, "owner_minutes_outside_exception");
 		if (s.creates && !s.teardown) add(s.id, "no_teardown");

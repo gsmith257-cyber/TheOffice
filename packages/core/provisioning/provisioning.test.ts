@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
+import { accountReaders } from "../connector/account.ts";
 import { exceptionsOf } from "./license.ts";
 import { check, itemKind, type Limits, nextSteps, parsePlan, type ProvisioningPlan, type StepState, teardownOrder } from "./plan.ts";
 import { addMonths, LIFECYCLE, noticeDeadline, type Registered, review, SUBSCRIPTION_STATES, transition } from "./subscription.ts";
@@ -14,6 +15,8 @@ const limits: Limits = {
 	max_owner_minutes_per_launch: operating.provisioning.max_owner_minutes_per_launch,
 	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
 	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
+	// The registry's account readers, and the example's data provider, whose connector the example plan assumes.
+	account_readers: [...accountReaders(), "data-api"],
 };
 const plans = { example: read("spec/provisioning/example.json") as ProvisioningPlan, gitlab: read("spec/provisioning/company-gitlab.json") as ProvisioningPlan };
 const parsed = (raw: unknown): ProvisioningPlan => {

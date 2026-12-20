@@ -38,6 +38,7 @@ import { infra } from "../packages/control/infra/infra.ts";
 import { importStatement } from "../packages/control/ledger/ledger.ts";
 import { library } from "../packages/control/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
+import { accountReaders } from "../packages/core/connector/account.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
 import type { VendorKey } from "../packages/core/treasury/keys.ts";
 import { PILOT_APP, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_PITCH, PILOT_SENDER } from "./agents/launch.ts";
@@ -282,8 +283,9 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		infra: changes,
 		tasks: night,
 		roles: { ceo: w.roles.ceo!, owner: w.roles.owner!, leads: {} },
-		limits: { forecast_horizon_months: HORIZON_MONTHS, ...OPERATING.provisioning },
-		verify: async () => false,
+		limits: { forecast_horizon_months: HORIZON_MONTHS, ...OPERATING.provisioning, account_readers: accountReaders() },
+		// The roles' calls never verify an account: control's own minute pass reads it through the executor (L82 D1 a).
+		verify: async () => ({ verified: false, reason: "executor_unavailable" }),
 	});
 	const shelf = library({ pool: w.control, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
 	// The research team and the independent reviewer: hired as the staffing tables hold them, as team-fixture.ts does,

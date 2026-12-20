@@ -20,6 +20,7 @@ const EXAMPLE: [string, (p: Plan) => void, string][] = [
 	["owner time on a step the owner does not do", (p) => { step(p, "repo").owner_minutes = 5; }, "owner_minutes_outside_exception"],
 	["an owner exception with no terms review in its packet", (p) => { step(p, "mailbox").packet!.terms_case = ""; }, "incomplete_packet"],
 	["an owner exception that takes no owner time", (p) => { step(p, "mailbox").owner_minutes = 0; }, "owner_exception_without_minutes"],
+	["an owner exception at a provider with no account read", (p) => { delete step(p, "data_account").packet!.provider; }, "no_account_reader"],
 	["a change plan for something that is not a resource", (p) => { step(p, "sending").kind = "change_plan"; }, "change_plan_for_non_resource"],
 	["a fractional amount", (p) => { step(p, "app").monthly_cents = 300.5; }, "invalid_amount"],
 	["a step with no accountable role", (p) => { step(p, "checks").owner_role = ""; }, "no_owner_role"],

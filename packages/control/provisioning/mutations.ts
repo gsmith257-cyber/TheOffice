@@ -207,6 +207,11 @@ const all: Mutation[] = [
 	{ name: "L74: the connectors pass ignores the clear", file: CONTROL, from: "const cleared = (await c.query(CLEARED, [entity, k.id])).rows[0]?.id as string | undefined;", to: "const cleared = undefined as string | undefined;" },
 	{ name: "L74: a bootstrap provider's live move names its landed call", file: CONTROL, from: 'const why = to === "live" && STEP_CONNECTORS[k.provider]?.bootstrap && cleared ? cleared : evidence;', to: "const why = evidence;" },
 	{ name: "L74: the lifecycle ignores the bootstrap record", file: LIFECYCLE, from: 'return rule.bootstrap && !bootstrapped ? null : "live";', to: 'return rule.bootstrap ? null : "live";' },
+	// L82 D1 a: an owner exception's step is done only once its provider names the account the owner made.
+	{ name: "L82: an exception clears with no verify", file: CONTROL, from: "if (v.verified) verified.set(s.step, v.account);", to: 'verified.set(s.step, v.verified ? v.account : { provider: "", id: "" });' },
+	{ name: "L82: the connectors pass skips a cleared owner exception", file: CONTROL, from: " or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)", to: "" },
+	{ name: "L82: the step's done event does not name the verify", file: CONTROL, from: 'await finish(c, p, s, "done", null, { verified: { provider: account.provider, account: account.id } });', to: 'await finish(c, p, s, "done", null);' },
+	{ name: "L82: a plan's owner exception at a provider with no account read is accepted", file: "spec/provisioning/plan.ts", from: 'else if (!p.provider || !limits.account_readers.includes(p.provider)) add(s.id, "no_account_reader");', to: "" },
 ];
 
 // The packages the tests import, with each package's node_modules linked to the original, and the files they read. The

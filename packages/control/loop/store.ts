@@ -4,7 +4,8 @@
 import pg from "pg";
 import type { SignedCapability } from "../../core/authority/capability.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
+import type { AccountVerified } from "../../core/connector/account.ts";
+import { type BusinessId, type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import type { CheckoutPort } from "../compliance/checkout.ts";
@@ -102,6 +103,9 @@ export type ExecutorPorts = {
 	infraApply?: InfraPort;
 	// A customer's hosted checkout session, which control's checkoutEndpoint asks for once the gate passed (L61 B).
 	checkout?: CheckoutPort;
+	// Whether the account an owner exception asked for answers at its provider, by the provider's manifest's account read
+	// (L82 D1 a). Provisioning's verify asks it; without it, no owner exception's step is done.
+	verifyAccount?(x: { provider: string; business: BusinessId | null; packet: unknown }): Promise<AccountVerified>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.

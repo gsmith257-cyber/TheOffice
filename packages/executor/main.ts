@@ -53,7 +53,9 @@ import { projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/pro
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
 import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
-import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
+import { COMPUTE, DEPLOYMENTS, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
+import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
+import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
@@ -222,7 +224,11 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 		apply: (call: ApplyCall) => post<Applied>("/infra/apply", { call }),
 		reconcile: (attempts: readonly { call: ApplyCall; started_at: number }[]) => post<Reconciled[]>("/infra/reconcile", { attempts }),
 	};
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout };
+	// provisioning's verify of an owner exception's account (L82 D1 a). The packet stays in control: the executor reads the
+	// provider's account with the provider's own credential. An executor that does not answer verifies nothing.
+	const verifyAccount = (x: { provider: string; business: BusinessId | null; packet: unknown }) =>
+		post<AccountVerified>("/verify/account", { provider: x.provider, business: x.business }).catch((): AccountVerified => ({ ok: false, reason: "executor_unavailable" }));
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -416,6 +422,20 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			stop: toolsStop({ pool, entity: env.ENTITY }),
 			now,
 		});
+		// The account verify behind control's provisioning (L82 D1 a): the company subscription under the managed identity,
+		// recorded as the executor's own call, and a business's account through the business's connector this executor
+		// serves, whose call the core records. The answer names the account, never a credential.
+		const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: SUBSCRIPTION.provider }) });
+		const verifyAccount = accountVerifier(async (provider, business) => {
+			if (provider === SUBSCRIPTION.provider) return { send: subscriptionRead, params: {} };
+			if (!manifestOf(provider)?.operations[ACCOUNT_READ]) return "no_reader";
+			const k = business
+				? ((await pool.query(`select c.id from connector c join business b on b.id = c.business where c.business = $1 and b.entity = $2 and c.provider = $3 and ${SERVES} order by c.id limit 1`, [business, env.ENTITY, provider])).rows[0]?.id as ConnectorId | undefined)
+				: undefined;
+			if (!k) return null;
+			const mailbox = provider === "m365-mail" ? ((await mail.load(), mail.mailboxOf(k)) ?? "") : null;
+			return { send: async (c) => ((a) => (a.ok ? a.answer : undefined))(await ex.call(k, c)), params: mailbox === null ? {} : { mailbox } };
+		});
 		const glAdapter = gitlab({ now });
 		const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
 		const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
@@ -579,6 +599,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
 				"/mail/isolation": (b) => isolated(String(b.at) as Instant),
+				// Whether the account an owner exception asked for answers at its provider (L82 D1 a).
+				"/verify/account": (b) => verifyAccount({ provider: String(b.provider), business: typeof b.business === "string" ? (b.business as BusinessId) : null }),
 			},
 			failed,
 		);

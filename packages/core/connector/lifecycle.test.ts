@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { check, type ProvisioningPlan } from "../provisioning/plan.ts";
+import { accountReaders } from "./account.ts";
 import { CONNECTOR_STATES, nextMove } from "./lifecycle.ts";
 
 const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
-const limits = read("spec/policy/operating.launch.json").provisioning;
+// The registry's account readers, and the example's data provider, whose connector the example plan assumes (L82 D1 a).
+const limits = { ...read("spec/policy/operating.launch.json").provisioning, account_readers: [...accountReaders(), "data-api"] };
 
 test("a landed call tests a step's connector, and only a provider with no owner bootstrap goes live from it", () => {
 	assert.equal(nextMove("azure-containerapps", "approved", false), null);

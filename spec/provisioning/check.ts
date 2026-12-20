@@ -3,8 +3,13 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { accountReaders } from "../../packages/core/connector/account.ts";
 import { BROKEN } from "./broken.ts";
 import { checkPlan, runOrder, totals, type Limits, type Plan } from "./plan.ts";
+
+// The example's data provider is a vendor the registry does not hold. The example assumes its connector manifest, with
+// an account read, joined the registry before the plan, as a new vendor's must (lead decision L82, D1 a).
+const EXAMPLE_READERS = ["data-api"];
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const read = (p: string) => JSON.parse(readFileSync(join(root, p), "utf8"));
@@ -15,6 +20,7 @@ const limits: Limits = {
 	max_owner_minutes_per_launch: operating.provisioning.max_owner_minutes_per_launch,
 	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
 	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
+	account_readers: [...accountReaders(), ...EXAMPLE_READERS],
 };
 const example: Plan = read("spec/provisioning/example.json");
 const gitlab: Plan = read("spec/provisioning/company-gitlab.json");

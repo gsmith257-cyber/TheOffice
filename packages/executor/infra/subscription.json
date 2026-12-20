@@ -1,0 +1,27 @@
+{
+	"provider": "azure",
+	"rail": "none",
+	"owner": "platform_lead",
+	"vendor": "Microsoft Azure, the company subscription, read under the executor's managed identity",
+	"endpoints": ["management.azure.com"],
+	"sdk_version": "none: plain HTTPS against the Resource Manager REST API",
+	"environment": "production",
+	"operations": {
+		"account.read": { "effect": "read", "method": "GET", "host": "management.azure.com", "path": "/subscriptions", "query": { "api-version": "2022-12-01" } }
+	},
+	"data_classes": ["business_internal"],
+	"auth": { "method": "the executor's managed identity: an Entra access token for Azure Resource Manager, from the identity endpoint", "secrets": [], "scopes": ["Reader on the company subscription, which lists it with its state"] },
+	"automated_access": { "allowed": true, "clause": "the company's own subscription, under the Azure Resource Manager REST API", "checked_on": "2026-12-20" },
+	"price": "no charge for the read",
+	"rate_limits": "Resource Manager's per-subscription limits on reads, answered 429 past them",
+	"retry": { "idempotency": false, "lookup": null, "max_landing_seconds": 60, "key_lifetime_seconds": 3600 },
+	"approvals": [],
+	"audit_fields": ["provider_ref"],
+	"usage_feed": { "none": "the subscription's charges come from its invoice, which the Controller's monthly review reads" },
+	"effects_feed": { "none": "the read changes nothing at the provider" },
+	"account": { "owner_login": "the owner's Azure account, which owns the subscription", "recovery_email": "the owner's Microsoft account recovery", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["the owner creates the company subscription and grants the executor's identity Reader on it"],
+	"expiry": "a managed identity's token lives about an hour and the identity endpoint renews it",
+	"revocation": "remove the identity's role assignment",
+	"recovery": "the owner's subscription access"
+}

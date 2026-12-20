@@ -7,6 +7,7 @@
 	"sdk_version": "none: plain HTTPS against Graph v1.0",
 	"environment": "production",
 	"operations": {
+		"account.read": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/inbox" },
 		"messages.delta": { "effect": "read", "method": "GET", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/mailFolders/{folder}/messages/delta", "query": { "$skiptoken": null, "$deltatoken": null } },
 		"message.createReply": { "effect": "write", "method": "POST", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}/createReply" },
 		"draft.update": { "effect": "write", "method": "PATCH", "host": "graph.microsoft.com", "path": "/v1.0/users/{mailbox}/messages/{message}" },

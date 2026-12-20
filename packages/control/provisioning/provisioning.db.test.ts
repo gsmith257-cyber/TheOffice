@@ -29,11 +29,13 @@ import { close, failingCommit, fund, hoursAfter, type Scratch, scratch, stallPoo
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { toolServer, Unrecorded } from "../tools/server.ts";
 import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 
 const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8"));
 const operating = read("spec/policy/operating.launch.json");
 const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
-const limits = { forecast_horizon_months: horizon, ...operating.provisioning };
+// The registry's account readers, and the example's data provider, whose connector the example plan assumes (L82 D1 a).
+const limits = { forecast_horizon_months: horizon, ...operating.provisioning, account_readers: [...accountReaders(), "data-api"] };
 const example = read("spec/provisioning/example.json");
 const gitlab = read("spec/provisioning/company-gitlab.json");
 const board = ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(parseBoardPolicy(operating.review_board));
@@ -140,8 +142,11 @@ async function world(minTerm = 1) {
 		caps: { tasks_per_role_per_day: operating.loop.fan_out.tasks_per_role_per_day, open_tasks_per_role: operating.loop.wip.open_tasks_per_role },
 	});
 	await tasks.sync();
-	// The provider check the owner's accounts pass: the data provider's account is verified and enters the registry.
+	// The provider check the owner's accounts pass: the data provider's account is verified and enters the registry. Each
+	// read is asked with the step's business and its packet's provider; a step in `absent` names no account.
 	const verified: string[] = [];
+	const asked: { step: string; business: BusinessId | null; provider: string }[] = [];
+	const absent = new Set<string>();
 	const cfg: Parameters<typeof provisioning>[0] = {
 		pool: s.control,
 		entity,
@@ -150,13 +155,15 @@ async function world(minTerm = 1) {
 		tasks,
 		roles: { ceo: role.ceo, owner: role.owner, leads: {} },
 		limits,
-		verify: async ({ step }) => {
+		verify: async ({ step, business: b, provider }) => {
+			asked.push({ step, business: b, provider });
+			if (absent.has(step)) return { verified: false, reason: "not_found" };
 			verified.push(step);
 			if (step === "data_account") {
 				ok(await a.registerVendor({ vendor: "data-api" as VendorKey, merchant: "Example Data", checkout_domain: "billing.example-data.com", payment_ref: "card-on-file-1", at: T1 }));
 				ok(await a.recordQuote({ vendor: "data-api" as VendorKey, quoted_at: T1, period: "month", unit_cents: 2900, min_term_months: minTerm, source: "billing page" }));
 			}
-			return true;
+			return { verified: true, account: { provider, id: `acct-${step}` } };
 		},
 	};
 	const p = provisioning(cfg);
@@ -193,7 +200,7 @@ async function world(minTerm = 1) {
 	// The role accountable for a step. A Platform lead step names a company role, and company roles name no entity, so in
 	// this shared database it may be another fixture's Platform lead.
 	const ownerOf = async (id: ProvisioningPlanId, step: string) => (await s.admin.query("select owner_role from provisioning_step where plan = $1 and step = $2", [id, step])).rows[0].owner_role as RoleId;
-	return { entity, business, role, worker, task, a, x, tasks, cfg, p, plan, body, verified, stateOf, ownerOf, terms, caseCx, reopen };
+	return { entity, business, role, worker, task, a, x, tasks, cfg, p, plan, body, verified, asked, absent, stateOf, ownerOf, terms, caseCx, reopen };
 }
 type W = Awaited<ReturnType<typeof world>>;
 
@@ -262,6 +269,30 @@ type L = Awaited<ReturnType<typeof launched>>;
 const subOf = async (l: L, step: string) => (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = $2", [l.id, step])).rows[0].subscription as SubscriptionId;
 // The subscription's accountable role reports its use on `on`.
 const use = async (l: L, sub: SubscriptionId, on: string) => l.p.used({ subscription: sub, by: (await s.admin.query("select owner_role from subscription where id = $1", [sub])).rows[0].owner_role, on });
+
+test("L82 D1 a: the connectors pass verifies each cleared owner exception at its provider, and only a named account completes its step", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	w.absent.add("mailbox");
+	// Nothing is read while the exceptions are open.
+	await w.p.connectors({ at: T1 });
+	assert.deepEqual(w.asked, []);
+	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, T1]);
+	await w.p.connectors({ at: T1 });
+	const asked = [...w.asked].sort((x, y) => x.step.localeCompare(y.step));
+	assert.deepEqual(asked, [
+		{ step: "data_account", business: w.business, provider: "data-api" },
+		{ step: "mailbox", business: w.business, provider: "m365-mail" },
+	]);
+	const st = await w.stateOf(plan);
+	assert.deepEqual([st.mailbox, st.data_account], ["started", "done"]);
+	const done = (await s.admin.query("select payload from event where entity = $1 and type = 'provisioning.step_done' and payload ->> 'plan' = $2", [w.entity, plan])).rows.map((r) => r.payload);
+	assert.deepEqual(done, [{ plan, step: "data_account", verified: { provider: "data-api", account: "acct-data_account" } }]);
+	// The mailbox's account answers on a later pass, which completes it.
+	w.absent.clear();
+	await w.p.connectors({ at: T1 });
+	assert.equal((await w.stateOf(plan)).mailbox, "done");
+});
 
 test("Result: the example plan runs in dev: change plans at the board, two owner exceptions in one batch, subscriptions in the register", async () => {
 	const w = await world();
@@ -878,7 +909,7 @@ test("Unit: the review records a task open the task path refused, and carries on
 	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2027-09-01");
 	// The task path refuses the app's review task, as a cap or an unsynced registry would.
 	const open: W["tasks"]["open"] = async (t, c) => ((t.input as { subscription: string }).subscription === app ? { ok: false, reason: "fixture_refused", message: "refused" } : l.tasks.open(t, c));
-	const p = provisioning({ pool: s.control, entity: l.entity, tz: "UTC", infra: l.x, tasks: { open }, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async () => true });
+	const p = provisioning({ pool: s.control, entity: l.entity, tz: "UTC", infra: l.x, tasks: { open }, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async ({ provider }) => ({ verified: true, account: { provider, id: "acct-a" } }) });
 	const out = await runReview({ entity: l.entity, p }, "2026-08-19");
 	assert.deepEqual(out.refused, [{ subscription: app, task: "renewal", reason: "fixture_refused" }]);
 	assert.deepEqual(sorted(out.renewal_due), sorted([dns, data]));
@@ -1137,7 +1168,7 @@ test("Unit: in the control plane's time zone, a decision late on the deadline da
 	});
 	const [app, dns, data] = [await subOf(l, "app"), await subOf(l, "dns"), await subOf(l, "data_plan")];
 	for (const st of ["app", "dns", "data_plan", "domain"]) await use(l, await subOf(l, st), "2031-01-01");
-	const la = provisioning({ pool: s.control, entity: l.entity, tz: "America/Los_Angeles", infra: l.x, tasks: l.tasks, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async () => true });
+	const la = provisioning({ pool: s.control, entity: l.entity, tz: "America/Los_Angeles", infra: l.x, tasks: l.tasks, roles: { ceo: l.role.ceo, owner: l.role.owner, leads: {} }, limits, verify: async ({ provider }) => ({ verified: true, account: { provider, id: "acct-a" } }) });
 	// 10 August 12:00 UTC is 10 August in Los Angeles. The deadline is 24 August, and the task is due as that day ends there.
 	assert.ok((await la.review({ at: "2026-08-10T12:00:00.000Z" as Instant })).renewal_due.includes(app));
 	const t = (await s.admin.query("select t.deadline, t.input ->> 'deadline' as day from subscription s join task t on t.id = s.review_task where s.id = $1", [app])).rows[0];
