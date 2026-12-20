@@ -576,35 +576,43 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// minute as the last plans nothing: a jump of the rehearsal's clock fires a tick for each minute it skips, all at
 		// one instant, and planning is the tick's whole cost.
 		let minute = Number.NaN;
-		function tick(): void {
-			const t = Date.parse(clock.now());
-			if (Math.floor(t / 60_000) === minute) return;
-			minute = Math.floor(t / 60_000);
+		// The tick's second step: the dispatch of approved actions and each cycle's runs planned up to `t`, settled together.
+		function write(t: number): Promise<unknown> {
+			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
+			const runs: Promise<unknown>[] = [releasing];
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
 				// A business cycle is planned once a period here; its producer starts the run of each business.
 				const all = plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
 				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
-				if (due.length) void track(runDue(c, due, t));
+				if (due.length) runs.push(track(runDue(c, due, t)));
 				else next.set(c.name, t + 1);
 			}
+			return Promise.allSettled(runs);
+		}
+		// The tick runs in three steps, each once the one before has settled, failed or not (14's scheduler):
+		// 1. each stored sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order
+		//    (L66), before any cycle acts on the sale: reconcile.daily posts it only after its task opened (L69);
+		// 2. the cycle runs and the dispatch of approved actions;
+		// 3. the launch plan's and each release's tasks, from the records each waits on (16's releases), so evidence a cycle
+		//    or the dispatch wrote in step 2 opens its task in this tick (L104, row 2.08).
+		// The tick's other steps read no record a cycle or the dispatch writes in the same tick, so they start at once.
+		function tick(): void {
+			const t = Date.parse(clock.now());
+			if (Math.floor(t / 60_000) === minute) return;
+			minute = Math.floor(t / 60_000);
+			const opened = (fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null)));
+			const written = track(opened.then(() => write(t)).catch(failed));
+			opening ??= track(written.then(() => openReleaseTasks(pool, tasks, clock.now())).catch(failed)).finally(() => (opening = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
-			// Each stored sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
-			// It does not wait on this tick's cycles: the task opens on the stored sale, before reconcile.daily posts it (L69).
-			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
 			// Each connector a provisioning step made moves on from its first call that landed (18's connectors).
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
 			// changes whose answer was lost (L45, L48).
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
-			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
-			// The launch plan's and each release's tasks, from the records each waits on (16's releases). The opener runs beside
-			// this tick's cycles and dispatch, so evidence those write opens its task at the next tick. Running it after them
-			// (L104 option B) failed L69's row in the night, so it is held (14's scheduler).
-			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
