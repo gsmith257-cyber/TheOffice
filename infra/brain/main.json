@@ -28,7 +28,7 @@
 		},
 		"workerImage": {
 			"type": "string",
-			"metadata": { "description": "The brain worker's image: packages/brain with its pinned requirements and the embedding tier's open-weight model." }
+			"metadata": { "description": "The brain worker's image (images/README.md): packages/brain's worker with its hash-pinned requirements and git, on an mcr Debian Python 3.13 base by digest. It holds no embedding model: the operator binds the embedding tier's model (O-15)." }
 		},
 		"location": {
 			"type": "string",
