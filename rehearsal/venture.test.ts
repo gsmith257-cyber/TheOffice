@@ -12,6 +12,7 @@ import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
 import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, DOMAIN_TEMPLATE, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_SENDER } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
+import { accountReaders } from "../packages/core/connector/account.ts";
 import { type Schema, validate } from "../packages/core/tasks/schema.ts";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -327,7 +328,9 @@ test("venture: the S1 that moves the venture to watch is filed after the night's
 });
 
 test("venture: the GM's launch plan answers to the pitch's stack budget, carries each partner once and each pitched packet unchanged but for its id, and passes spec 18's checks at the night's limits", () => {
-	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning };
+	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning, account_readers: accountReaders() };
+	// The example plan's data_account packet names `data-api`, whose account read the example assumes (spec/provisioning/check.ts).
+	limits.account_readers.push("data-api");
 	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
 	const { id: _, ...packet } = example.steps.find((s) => s.id === "data_account")!;
 	for (const pitch of [{ ...PILOT_PITCH, packets: {} }, { ...PILOT_PITCH, partners: [...PILOT_PITCH.partners, "dataco"], packets: { dataco: packet } }]) {
@@ -342,7 +345,7 @@ test("venture: the GM's launch plan answers to the pitch's stack budget, carries
 });
 
 test("L64: the pilot's plan buys its sending domain by change plan on a pinned domain template, its SendGrid step waits for it, and its support mailbox's m365-mail connector comes from a configure step", () => {
-	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning };
+	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning, account_readers: accountReaders() };
 	const plan = launchPlan({ business: "biz_a", app: "pilot-web", pitch: { ...PILOT_PITCH, packets: {} } });
 	const step = (id: string) => plan.steps.find((s) => s.id === id) ?? assert.fail(`no ${id} step`);
 	const domain = step("domain");
