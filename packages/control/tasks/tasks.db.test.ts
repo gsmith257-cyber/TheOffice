@@ -1952,9 +1952,10 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const going = newId("agent_run");
 	await runnerPool.query("insert into agent_run (id, task, role, entity) values ($1, $2, $3, $4)", [going, failed, w.worker, w.entity]);
 	assert.equal(await ask(failed), "not_due", "a run is going");
-	// It reported its result before it failed, so only its outcome makes it due.
+	// It reported its result before it failed, so only its outcome, which the runner writes as the run finishes (L82),
+	// makes it due.
 	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'note.result', $3, $4)", [going, failed, JSON.stringify({ summary: 0 }), sha256(JSON.stringify({ summary: 0 }))]);
-	await runnerPool.query("update agent_run set finished_at = now() where id = $1", [going]);
+	await runnerPool.query("update agent_run set finished_at = now(), outcome = 'failed' where id = $1", [going]);
 	await runnerPool.query("select append_event($1, 'agent_run.finished', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5, $6)", [newId("event"), w.entity, w.a, { run: going, outcome: "failed", reason: "timeout" }, w.worker, failed]);
 	assert.equal(await ask(failed), "due", "a failed run is redone");
 	// A result a check rejected, and one a person rejected, are redone; one that waits for its verdict is not.
