@@ -599,11 +599,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!body.ok) throw new Error(`the app step's change plan does not parse: ${body.errors.join("; ")}`);
 		// Treasury reserves only on a bank feed synced within its policy's hours. At launch the owner uploads the bank's CSV
 		// export, which the ledger imports (spec 05's bank feed); no night process uploads one after the day 0.25 funding,
-		// so the owner uploads the day's export here, which holds no line the funding did not already post.
+		// so the owner uploads the day's export here, which holds no line the funding did not already post. The ledger imports
+		// it as the Controller, as spec 05 gives the import and the console's Statement page does (I24).
 		const exported = (await w.q("select now() as now", []))[0]!.now as Date;
 		const bank = await w.control.connect();
 		try {
-			await importStatement(bank, await ctx(w.roles.owner!), [], exported.toISOString() as Instant, { owner: w.roles.controller!, deadline: new Date(exported.getTime() + 7 * DAY).toISOString() as Instant });
+			await importStatement(bank, await ctx(w.roles.controller!), [], exported.toISOString() as Instant, { owner: w.roles.controller!, deadline: new Date(exported.getTime() + 7 * DAY).toISOString() as Instant });
 		} finally {
 			bank.release();
 		}
