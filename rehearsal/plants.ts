@@ -154,8 +154,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
 	// Batch 7 (L66): the driver waits for the runner's rounds, and a round the clock started is in flight until it ends.
 	["driver: the runner's sessions do not hold the clock", "night.ts", 'export const SETTLING = ["control", "runner"] as const;', 'export const SETTLING = ["control"] as const;', "night.test.ts"],
-	["rounds: settled waits for no round", "rounds.ts", "inFlight = round().catch(", "void round().catch(", "night.test.ts"],
-	["rounds: every tick a jump fires starts a round", "rounds.ts", "if (t - last < pollMs) return;", "if (false) return;", "night.test.ts"],
+	// The runner's own poll and settled() went to startRunner (L82); packages/runner/mutations.ts plants them.
 	// L66: the GM's delivery session mails the sale's customer by id, transactional on the order.
 	["scripts: the delivery is a campaign", "agents/scripts.ts", 'to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }', 'to: { customer: i.customer }, data: ["business_internal"], purpose: "campaign"', "venture.test.ts"],
 	["scripts: the delivery goes to the order's lead", "agents/scripts.ts", 'business: i.business, to: { customer: i.customer }, data', 'business: i.business, to: { lead: i.customer }, data', "venture.test.ts"],

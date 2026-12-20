@@ -624,7 +624,7 @@ async function openRun(role: string, key: string, sandbox = false) {
 const now = () => new Date().toISOString() as Instant;
 const topSeq = async () => Number((await s.admin.query("select coalesce(max(seq), 0) as n from event where chain = 'general'")).rows[0].n);
 // The runner's end of a run that openRun opened.
-const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-a" as never, transcript_sha256: null, used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
+const finishRun = (run: string, by = ledger) => by.finish({ run, role: world.gm, entity: world.entity, business: world.business, task: world.task, account: "claude-a" as never, transcript_sha256: null, outcome: "succeeded", used_bps: 0, signals: [], payload: { run, outcome: "succeeded" } });
 // `pool`, whose transactions run each statement through `query`, given the client it would run on.
 const through = (pool: pg.Pool, query: (c: pg.PoolClient, sql: string, p?: unknown[]) => Promise<unknown>) =>
 	({

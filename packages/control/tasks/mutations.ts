@@ -14,6 +14,7 @@ const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 const TESTS = ["packages/control/tasks/tasks.db.test.ts"];
 const TASKS = "packages/control/tasks/tasks.ts";
+const DUE = "packages/control/tasks/due.ts";
 type Mutation = { name: string; file: string; from: string; to: string };
 
 const MUTATIONS: Mutation[] = [
@@ -31,19 +32,22 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L70 a decision on a replaced result is recorded", file: TASKS, from: "if (x.run !== undefined && x.run !== now.run) return", to: "if (false) return" },
 	{ name: "L70 a done task is decided again", file: TASKS, from: 'if (now.state === "done") return', to: "if (false) return" },
 	{ name: "L70 request answers a task that is not due", file: TASKS, from: "if (!(await isDue(pool, task)))", to: "if (false)" },
-	{ name: "L70 a failed run is not redone", file: TASKS, from: "e.payload ->> 'outcome' = 'failed')", to: "e.payload ->> 'outcome' = 'never')" },
-	{ name: "L70 a person's rejection is not redone", file: TASKS, from: "x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))", to: "false))" },
-	{ name: "L70 the redo ignores the cap", file: TASKS, from: "(${RUNS} = 0 or (${RUNS} < $2 and ${REDO}))", to: "(${RUNS} = 0 or ($2::int > 0 and ${REDO}))" },
+	{ name: "L70 a failed run is not redone", file: DUE, from: "where n.outcome = 'failed'", to: "where n.outcome = 'never'" },
+	{ name: "L70 a person's rejection is not redone", file: DUE, from: "x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))", to: "false))" },
+	{ name: "L70 the redo ignores the cap", file: DUE, from: "(${RUNS_SQL} = 0 or (${RUNS_SQL} < $2 and ${REDO}))", to: "(${RUNS_SQL} = 0 or ($2::int > 0 and ${REDO}))" },
 	{ name: "L70 the judging pass fails no spent task", file: TASKS, from: "for (const task of spent) out.failed.push(...(await fail(task)));", to: "" },
-	{ name: "L70 a spent task fails again on every pass", file: TASKS, from: "const SPENT = `${IDLE} and ${RUNS} >= $2 and ${REDO}`;", to: "const SPENT = `${RUNS} >= $2 and ${REDO}`;" },
+	{ name: "L70 a spent task fails again on every pass", file: DUE, from: "export const SPENT_SQL = `${IDLE} and ${RUNS_SQL} >= $2 and ${REDO}`;", to: "export const SPENT_SQL = `${RUNS_SQL} >= $2 and ${REDO}`;" },
 	{ name: "L70 a spent task fails without its failed state", file: TASKS, from: "await c.query(\"update task set state = 'failed' where id = $1\", [id]);", to: "" },
-	{ name: "L80 a failed review rejects nothing", file: TASKS, from: 'await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } });', to: "" },
+	{ name: "L80 a failed review rejects nothing", file: TASKS, from: 'await reviewed(c, { reviewer: t.owner_role, input: review, verdict: { run: review.run, accepted: false, reason: "review_failed" } }, task);', to: "" },
 	{ name: "L80 a failed review's rejection names another reason", file: TASKS, from: 'accepted: false, reason: "review_failed" }', to: 'accepted: false, reason: "failed" }' },
 	{ name: "L80 the rejection that spends the reviewed task leaves it open", file: TASKS, from: "await end(of, u);", to: "" },
+	{ name: "L81 review_failed counts on the reviewed type's ladder", file: TASKS, from: "const next = t.adhoc || failedReview ? { rung: before, effects: [] } : step(before, { kind: \"judged\", accepted: v.accepted }, policy);\n\t\tif (!failedReview) await save(", to: "const next = t.adhoc ? { rung: before, effects: [] } : step(before, { kind: \"judged\", accepted: v.accepted }, policy);\n\t\tawait save(" },
+	{ name: "L81 review_failed counts in the reviewed type's stats", file: TASKS, from: "if (!failedReview) await save(c, s, next.rung,", to: "await save(c, s, next.rung," },
+	{ name: "L81 review_failed files its item against the reviewed type", file: TASKS, from: "rejection({ ...s, task_type: REVIEW_TYPE }, failedReview,", to: "rejection(s, failedReview," },
 	{ name: "L72 a spent task ends cancelled", file: TASKS, from: "update task set state = 'failed' where id = $1", to: "update task set state = 'cancelled' where id = $1" },
 	{ name: "L72 task.failed commits apart from the failed state", file: TASKS, from: 'await event(c, "task.failed",', to: 'await event(pool, "task.failed",' },
-	{ name: "L72 a run that succeeded with no result is not redone", file: TASKS, from: "or not exists (select from task_report p where p.run = n.id", to: "or false and not exists (select from task_report p where p.run = n.id" },
-	{ name: "L72 a report of any kind is the run's result", file: TASKS, from: "p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))", to: "true)" },
+	{ name: "L72 a run that succeeded with no result is not redone", file: DUE, from: "or not exists (select from task_report p where p.run = n.id", to: "or false and not exists (select from task_report p where p.run = n.id" },
+	{ name: "L72 a report of any kind is the run's result", file: DUE, from: "p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))", to: "true)" },
 	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
 ];
 

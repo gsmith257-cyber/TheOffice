@@ -17,6 +17,7 @@ import { type Scratch, scratch } from "../control/treasury/fixture.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { controlRequest, type RunnerSetup, startRunner } from "./main.ts";
 import { createHmac } from "node:crypto";
+import pg from "pg";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { parseRegistry } from "./registry.ts";
@@ -105,7 +106,7 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 const cli = join(here, "fake-cli.ts");
 // control's request: not_due unless 14's redo rule makes the task due, then the scripted request.
 const asControl = (base: RunnerSetup): RunnerSetup => ({ ...base, request: async (t) => ((await isDue(s.control, t)) ? base.request(t) : { ok: false, reason: "not_due", message: `${t} is due no run` }) });
-const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256 from agent_run where task = $1", [task])).rows;
+const runOf = async (task: string) => (await s.admin.query("select id, finished_at, transcript_sha256, outcome from agent_run where task = $1 order by started_at", [task])).rows;
 // The run's result, as the session's report tool records it. Without one, a run that succeeded is due again (L72).
 const reported = (run: string, task: string) => s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'gm.review', '{}', $3)", [run, task, "0".repeat(64)]);
 const sessionsWith = (marker: string) => execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).split("\n").filter((l) => l.includes(marker) && !l.includes("ps -eo"));
@@ -173,6 +174,67 @@ test("L70: the runner redoes a task whose newest run failed or was rejected, und
 	}
 });
 
+// L82: the queue reads 14's redo rule itself (control/tasks/due.ts), with control's request still the authority.
+test("L82: the runner asks control only for a due task, so control answers it no not_due, and each run's row has its outcome", async () => {
+	const env = { OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity } as const;
+	const waiting = await openTask();
+	const accepted = await openTask();
+	const mine = (t: string) => t === waiting || t === accepted;
+	const asked: string[] = [];
+	const notDue: string[] = [];
+	const base = asControl(setup([], { request: async (t) => setup(t === accepted ? [{ fail: true }] : [{ print: "reviewed" }]).request(t) }));
+	const request: RunnerSetup["request"] = async (t) => {
+		const r = await base.request(t);
+		if (mine(t)) asked.push(t);
+		if (mine(t) && "ok" in r && r.reason === "not_due") notDue.push(t);
+		return r;
+	};
+	const runner = await startRunner(env, { clock: wall, cli, setup: { ...base, request }, log: () => {} });
+	try {
+		await runner.round();
+		const [w1] = await runOf(waiting);
+		const [a1] = await runOf(accepted);
+		assert.deepEqual([w1?.outcome, a1?.outcome], ["succeeded", "failed"], "the runner wrote each run's outcome as it finished");
+		// One result waits for its verdict. A person accepted the other task after its failed run: it stays open, as a task
+		// with open children does, and is due no run.
+		await reported(w1.id, waiting);
+		const owner = newId("role");
+		await s.admin.query("insert into role values ($1, null, 'owner')", [owner]);
+		await s.admin.query("insert into task_acceptance (task, task_type, claimant, via, accepted, reviewer, usage_bps) values ($1, $2, $3, 'person', true, $4, 0)", [accepted, w.type, w.gm, owner]);
+		await runner.round();
+		await runner.round();
+		assert.deepEqual(asked.sort(), [waiting, accepted].sort(), "the runner asked control once for each task, for its first run, and never for a result waiting for its verdict or an accepted task");
+		assert.deepEqual(notDue, [], "control answered not_due to none of the runner's requests");
+		assert.equal((await runOf(accepted)).length, 1, "the accepted task is not redone");
+	} finally {
+		await runner.stop();
+	}
+	// control's request stays the authority: it answers not_due a task that a verdict reached after the queue read it,
+	// and the runner passes over that quietly.
+	const raced = await openTask();
+	const lines: string[] = [];
+	const late = await startRunner(env, { clock: wall, cli, setup: { ...base, request: async (t) => ({ ok: false, reason: "not_due", message: `${t} is due no run` }) }, log: (l) => lines.push(l) });
+	try {
+		assert.ok(!(await late.round()).some((r) => r.task === raced), "a not_due answer is no refusal");
+		assert.deepEqual(lines.filter((l) => l.includes(raced)), [], "nor is it logged");
+	} finally {
+		await late.stop();
+	}
+});
+
+test("L82: office_runner reads a report's run and kind and an acceptance's verdict, and never a report's body", async () => {
+	const runner = new pg.Client({ connectionString: url });
+	await runner.connect();
+	try {
+		await runner.query("select run, kind from task_report limit 1");
+		await runner.query("select task, run, accepted, via, recorded_at from task_acceptance limit 1");
+		await assert.rejects(runner.query("select body from task_report limit 1"), /permission denied/, "office_runner may not read a report's body");
+		await assert.rejects(runner.query("select reason from task_acceptance limit 1"), /permission denied/, "office_runner reads only the verdict columns the due rule needs");
+	} finally {
+		await runner.end();
+	}
+});
+
 test("PR-17: a jump of the clock that fires a day of poll ticks at one instant starts one round, and the next interval one more", async () => {
 	const task = await openTask();
 	let t = Date.parse("2027-01-04T10:00:00.000Z");
@@ -199,6 +261,48 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 
 // Night r3h-n2 (L65): one round was a deadlock's victim, and every round after it failed with the same error and asked
 // control for nothing, so no run started for the rest of the night.
+test("L66: settled() resolves only once every round in flight has ended, including one a tick started while a round ran", async () => {
+	let t = Date.parse("2027-01-04T10:00:00.000Z");
+	let tick = () => {};
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => ((tick = f), () => {}) };
+	await openTask();
+	// Each round's request for the queue's first task waits until the test opens its gate, as a session's CLI runs between
+	// Postgres statements; every other request answers at once.
+	const gates: (() => void)[] = [];
+	const asks = new Map<string, number>();
+	let first: string | null = null;
+	const request = (task: string) => {
+		first ??= task;
+		asks.set(task, (asks.get(task) ?? 0) + 1);
+		const answer = { ok: false, reason: "not_due", message: `${task} is due no run` } as never;
+		return task === first && asks.get(task)! <= 2 ? new Promise<never>((resolve) => gates.push(() => resolve(answer))) : Promise.resolve(answer);
+	};
+	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: setup([], { pollMs: 2_000, request: request as never }), log: () => {} });
+	const until = async (ok: () => boolean) => {
+		for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 25));
+		assert.ok(ok());
+	};
+	let settled = false;
+	try {
+		tick();
+		await until(() => gates.length === 1);
+		const waited = runner.settled().then(() => (settled = true));
+		// A tick one interval later, while the first round runs, starts a second round after it.
+		t += 2_000;
+		tick();
+		gates.shift()!();
+		await until(() => gates.length === 1);
+		await new Promise((r) => setTimeout(r, 200));
+		assert.equal(settled, false, "settled() resolved while the second round, which a tick started during the first, still ran");
+		gates.shift()!();
+		await waited;
+		assert.equal(asks.get(first!), 2, "two rounds ran");
+	} finally {
+		for (const g of gates) g();
+		await runner.stop();
+	}
+});
+
 test("R3i: a round that fails, as a deadlock's victim does, ends only itself, and the next tick's round runs", async () => {
 	const task = await openTask();
 	let t = Date.parse("2027-01-09T07:30:00.000Z");
