@@ -22,15 +22,16 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt,mode=044
       perl=5.36.0-7+deb12u4 perl-modules-5.36=5.36.0-7+deb12u4 libperl5.36=5.36.0-7+deb12u4 \
       libgdbm6=1.23-3 libgdbm-compat4=1.23-3 && \
     rm -rf /var/lib/apt/lists/*
-# Faiss, NumPy and packaging from packages/brain/requirements.txt, each wheel checked against its SHA-256. The file pins
-# every one of them, so pip resolves nothing.
+# Faiss, NumPy, ONNX Runtime, tokenizers and the rest of their closure from packages/brain/requirements.txt, each wheel
+# checked against its SHA-256. The file pins every one of them and pip installs with --no-deps, so pip resolves nothing
+# (tokenizers declares huggingface-hub, which the worker never imports).
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     --mount=type=bind,source=packages/brain/requirements.txt,target=/tmp/requirements.txt \
     pip install --no-cache-dir --root-user-action=ignore --cert /etc/ssl/certs/ca-certificates.crt \
       --require-hashes --no-deps -r /tmp/requirements.txt
 # The worker's import graph from server.py, and nothing else of packages/brain: images/images.ts list --kind brain fails
 # when this list and the graph differ.
-COPY packages/brain/auth.py packages/brain/brain.py packages/brain/server.py /app/
+COPY packages/brain/auth.py packages/brain/brain.py packages/brain/model.py packages/brain/server.py /app/
 WORKDIR /app
 ARG REVISION
 LABEL org.opencontainers.image.revision=$REVISION
