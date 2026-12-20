@@ -580,14 +580,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			const t = Date.parse(clock.now());
 			if (Math.floor(t / 60_000) === minute) return;
 			minute = Math.floor(t / 60_000);
-			// This tick's cycle runs and its dispatch, which write the evidence the task openers below read.
-			const writers: Promise<unknown>[] = [];
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
 				// A business cycle is planned once a period here; its producer starts the run of each business.
 				const all = plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
 				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
-				if (due.length) writers.push(track(runDue(c, due, t)));
+				if (due.length) void track(runDue(c, due, t));
 				else next.set(c.name, t + 1);
 			}
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
@@ -603,12 +601,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// changes whose answer was lost (L45, L48).
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
 			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
-			writers.push(releasing);
-			// The launch plan's and each release's tasks, from the records each waits on (16's releases), open once this tick's
-			// cycles and dispatch have settled, so the evidence those write, a posted sale or an executed mail.send, opens its
-			// task in this tick and not the next (14's scheduler, L104).
-			const written = Promise.allSettled(writers);
-			opening ??= track(written.then(() => openReleaseTasks(pool, tasks, clock.now())).catch(failed)).finally(() => (opening = null));
+			// The launch plan's and each release's tasks, from the records each waits on (16's releases). The opener runs beside
+			// this tick's cycles and dispatch, so evidence those write opens its task at the next tick. Running it after them
+			// (L104 option B) failed L69's row in the night, so it is held (14's scheduler).
+			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
