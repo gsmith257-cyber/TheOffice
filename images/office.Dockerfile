@@ -11,8 +11,11 @@ FROM mcr.microsoft.com/azurelinux/base/core:3.0.20261207@sha256:3d80808f5246bec3
 # 20 December 2026).
 ARG NODE_VERSION=22.23.5
 ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+# Each OS package is pinned to its exact version-release in Azure Linux's repository, which keeps the old ones (read
+# 20 December 2026), and images/images.ts lint fails a package without one. Its dependencies come at the repository's
+# versions of the day.
 RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
-    tdnf install -y tar && \
+    tdnf install -y tar-1.35-3.azl3 && \
     curl -fsSL --cacert /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" && \
     echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - && \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && \
@@ -29,7 +32,7 @@ RUN node images/images.ts copy /out
 FROM mcr.microsoft.com/azurelinux/base/core:3.0.20261207@sha256:3d80808f5246bec33b0ba1c13c11ae5639fb322520b4781a8ca8e061e3817cf9
 # git, which control's brain publisher runs on the brain's bare repository (packages/control/brain/repo.ts).
 RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
-    tdnf install -y git && tdnf clean all
+    tdnf install -y git-2.45.4-4.azl3 && tdnf clean all
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /out /app
 WORKDIR /app

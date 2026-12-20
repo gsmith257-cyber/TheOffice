@@ -15,6 +15,7 @@ Build plan [PR-18a](../docs/spec/13-build-plan.md#pr-18a-the-deploy-workflows-li
 - **Dependencies.** `corepack pnpm install --frozen-lockfile --prod`, at `package.json`'s `packageManager` version, whose hash corepack checks.
 - **Files.** `node images/images.ts copy` copies the import graph of the four mains, the data files `READS` names, and the `package.json` and `node_modules` of each package that owns one of them. The graph follows every relative import, every import of a workspace package by name, every `import()` of a literal, and every file a module names with `new URL(..., import.meta.url)`. A folder a module names is read only if `READS` lists it, with the files it takes and who reads them; `BASES` lists the folders named only as a base for other paths. `node images/images.ts list` fails on an unresolved import, an unlisted folder, or a test, fake or rehearsal file that `IMPORTED_FOREIGN` does not list. So the image holds no test and no fake. It holds three rehearsal files, because a main imports them: `rehearsal/clock.ts`, which `control`'s main imports and the executor's imports when `OFFICE_CLOCK_FILE` is set, and `rehearsal/checks/run.ts` with its `checks.json`, which `control`'s main imports for the synthetic checks.
 - **git**, from Azure Linux's own repository, because `control`'s brain publisher runs it on the brain's bare repository (`packages/control/brain/repo.ts`).
+- **OS packages** at exact versions: `tar-1.35-3.azl3` in the build stage and `git-2.45.4-4.azl3` in the image, the newest in Azure Linux's repository on 20 December 2026. That repository keeps old versions, so a pin stays installable. `lint` fails a `tdnf install` or `apt-get install` of a package without its exact version, and a `pip install` without `--require-hashes`; `--self-test` takes each real pin off in turn and checks that `lint` fails. The packages' dependencies still come at the repository's versions of the day.
 - **User** 65532, never root. The label `org.opencontainers.image.revision` names the commit it was built from.
 - **Size**, measured here on 20 December 2026: 317 MB.
 
@@ -43,7 +44,8 @@ Behind a proxy that intercepts TLS, add `--secret id=ca,src=<the proxy's CA bund
 
 ```sh
 node images/images.ts --self-test                 # plants a defect in each check and fails unless each is caught
-node images/images.ts lint                        # every *.Dockerfile: FROM by digest, final USER not root, the revision label, no proxy or CA
+node images/images.ts lint                        # every *.Dockerfile: FROM by digest, each OS package at its exact version and
+                                                  # each pip install by hash, final USER not root, the revision label, no proxy or CA
 node images/images.ts list                        # the office image's files, and the problems above
 node images/images.ts inspect <image> [--ca <pem>] [--proxy <url>]
                                                   # the built image: not root, no proxy or CA in its env or history, the

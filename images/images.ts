@@ -164,9 +164,37 @@ const ROOT_USER = /^(|root|0)(:.*)?$/;
 const PINNED = /^mcr\.microsoft\.com\/[a-z0-9./_-]+(:[\w.-]+)?@sha256:[0-9a-f]{64}$/;
 const REVISION = "org.opencontainers.image.revision";
 
-// A Dockerfile's problems: every FROM an mcr.microsoft.com image pinned by digest (or an earlier stage), the final stage
-// run as a user other than root and labelled with its revision, no proxy or CA variable set by ENV or ARG, and no
-// certificate copied in. Build secrets reach a step only through RUN --mount=type=secret.
+// The package managers whose install takes a name from a live repository, and the form that names an exact version.
+const INSTALLS = [
+	["tdnf", /^[\w.+-]+?-\d[\w.+~^]*-[\w.+~^]+$/, "name-version-release"],
+	["apt-get", /^[\w.+-]+=[\w.:+~-]+$/, "name=version"],
+] as const;
+
+// What a RUN step leaves to a repository's current state: an OS package installed without its exact version, and a pip
+// install without --require-hashes.
+function unpinned(run: string): string[] {
+	const problems: string[] = [];
+	for (const command of run.split(/&&|\|\||[;|]/)) {
+		const words = command.trim().split(/\s+/);
+		const at = words.indexOf("install");
+		if (at < 1) continue;
+		const tools = words.slice(0, at).map((w) => w.split("/").pop()!);
+		if (tools.some((t) => /^pip3?$/.test(t))) {
+			if (!words.includes("--require-hashes")) problems.push(`pip installs without --require-hashes: ${command.trim()}`);
+			continue;
+		}
+		const manager = INSTALLS.find(([tool]) => tools.includes(tool));
+		if (!manager) continue;
+		for (const name of words.slice(at + 1).filter((w) => !w.startsWith("-")))
+			if (!manager[1].test(name)) problems.push(`${manager[0]} installs ${name} without its exact version (${manager[2]})`);
+	}
+	return problems;
+}
+
+// A Dockerfile's problems: every FROM an mcr.microsoft.com image pinned by digest (or an earlier stage), every OS package
+// installed at its exact version and every pip install by hash, the final stage run as a user other than root and
+// labelled with its revision, no proxy or CA variable set by ENV or ARG, and no certificate copied in. Build secrets
+// reach a step only through RUN --mount=type=secret.
 export function lint(text: string): string[] {
 	const lines = text.replace(/\\\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 	const problems: string[] = [];
@@ -186,6 +214,9 @@ export function lint(text: string): string[] {
 			case "USER":
 				user = args[0] ?? "";
 				break;
+			case "RUN":
+				problems.push(...unpinned(rest.join(" ")));
+				break;
 			case "LABEL":
 				if (l.includes(`${REVISION}=`)) labelled = true;
 				break;
@@ -202,6 +233,12 @@ export function lint(text: string): string[] {
 	if (ROOT_USER.test(user)) problems.push(`the final stage runs as root (USER ${user || "unset"})`);
 	if (!labelled) problems.push(`the final stage has no ${REVISION} label`);
 	return problems;
+}
+
+// The exact versions an install step names, as tdnf's name-version-release or apt-get's name=version, with where each is.
+const PIN = /(?<=\binstall\b[^\n]*?\s)(?:([\w.+-]+?)-\d[\w.+~^]*-[\w.+~^]+|([\w.+-]+)=[\w.:+~-]+)(?=\s|$)/g;
+export function pinsIn(text: string): { at: number; word: string; name: string }[] {
+	return [...text.matchAll(PIN)].map((m) => ({ at: m.index, word: m[0], name: (m[1] ?? m[2])! }));
 }
 
 type Inspected = { Config: { User?: string; Env?: string[] | null; Labels?: Record<string, string> | null } };
@@ -273,6 +310,7 @@ function selfTest(): string[] {
 		"RUN --mount=type=secret,id=ca \\\n  curl --cacert /run/secrets/ca -o /x https://example.com/x",
 		`FROM mcr.microsoft.com/azurelinux/base/core:3.0@sha256:${digest}`,
 		"COPY --from=build /x /x",
+		"RUN tdnf install -y git-2.45.4-4.azl3 && tdnf clean all",
 		"ARG REVISION",
 		`LABEL ${REVISION}=$REVISION`,
 		"USER 65532:65532",
@@ -290,8 +328,22 @@ function selfTest(): string[] {
 		["the CA left in an ENV", `${good}\nENV NODE_EXTRA_CA_CERTS=/ca.crt`],
 		["the CA copied into the image", `${good}\nCOPY ca-bundle.crt /etc/pki/ca-trust/source/anchors/`],
 		["no revision label", good.replace(`LABEL ${REVISION}=$REVISION`, "")],
+		["an OS package installed without its exact version", good.replace("git-2.45.4-4.azl3", "git")],
+		["a Debian package installed without its exact version", `${good}\nRUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*`],
+		["a pip install without --require-hashes", `${good}\nRUN /venv/bin/pip install --no-cache-dir -r requirements.txt`],
 	];
 	for (const [name, text] of plants) if (!lint(text).length) failures.push(`lint missed: ${name}`);
+	const pinnedToo = `${good}\nRUN apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u2\nRUN python -m pip install --require-hashes -r requirements.txt`;
+	if (lint(pinnedToo).length) failures.push(`a pinned apt-get or hashed pip install fails lint: ${lint(pinnedToo).join("; ")}`);
+	// Each exact version a real definition pins, taken off in turn: lint must fail every such copy.
+	for (const f of readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile"))) {
+		const text = readFileSync(join(ROOT, "images", f), "utf8");
+		console.log(`images/${f}: ${pinsIn(text).length} pinned packages, each planted unpinned`);
+		for (const p of pinsIn(text)) {
+			const planted = text.slice(0, p.at) + p.name + text.slice(p.at + p.word.length);
+			if (!lint(planted).some((x) => x.includes(`installs ${p.name} without`))) failures.push(`lint missed: images/${f} installs ${p.name} unpinned`);
+		}
+	}
 	const built: Inspected = { Config: { User: "65532:65532", Env: ["PATH=/usr/bin"], Labels: { [REVISION]: "c".repeat(40) } } };
 	if (judge(built, ["RUN /bin/sh -c install"], "http://127.0.0.1:3128").length) failures.push("a good image fails judge");
 	const images: [string, Inspected, string[]][] = [
