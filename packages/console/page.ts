@@ -195,6 +195,7 @@ const CHECK: Record<CheckName, string> = {
 	actions: "Stuck action",
 	sandbox: "No GitLab project",
 	subscriptions: "Skipped mail subscription",
+	tickets: "Ticket past its due time",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,
