@@ -27,6 +27,8 @@ const SUITES = {
 	compliance: ["packages/control/compliance/compliance.db.test.ts"],
 	// L46: the request lifecycle past ready, which control's tick drives through authority's advance.
 	lifecycle: ["packages/control/authority/lifecycle.db.test.ts"],
+	// G-54: the watchdog's ticket read, dueTickets.
+	store: ["packages/control/loop/store.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -166,6 +168,7 @@ const all: Mutation[] = [
 	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
 	// G-54: a ticket at its due time alerts its GM, and an S1 the CEO too, once per due time.
 	m("G-54: a ticket past its due time raises nothing", WATCH, ".filter((t) => t.due <= s.now)", ".filter((t) => t.due > s.now)", "^G-54: ", "unit"),
+	m("G-54: dueTickets returns a closed ticket", STORE, "t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2", "t.due_at <= $2", "^G-54: dueTickets", "store"),
 	m("G-54: one ticket raises two alerts for one due time", WATCH, "key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,", "key: `tickets/${t.business}/${t.id}/${iso(s.now)}`,", "^G-54: ", "unit"),
 	m("G-54: an S1 past its due time never reaches the CEO", WATCH, 't.severity === "S1" ? [at("gm", t.business), at("ceo")] :', 'false ? [at("gm", t.business), at("ceo")] :', "^G-54: ", "unit"),
 	// L75: a skipped mail subscription with nothing to explain it.
