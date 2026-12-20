@@ -25,9 +25,20 @@ export const MAINS = {
 	control: { main: "packages/control/loop/main.ts", args: [], refusal: /^control: OFFICE_ENV is unset$/m },
 	executor: { main: "packages/executor/main.ts", args: [], refusal: /^OFFICE_ENV must be one of development, production$/m },
 	console: { main: "packages/console/main.ts", args: [], refusal: /^console: unset: PORT, CONSOLE_HOST, CONTROL_INTERNAL, CONSOLE_KEY, DATABASE_URL, /m },
-	// The audit job checks no variable before it connects, so its own refusal is the usage line it throws without a task.
-	audit: { main: "packages/audit/job.ts", args: [], refusal: /usage: node packages\/audit\/job\.ts segments\|verify\|reconcile\|purge\|close\|restore/ },
+	audit: {
+		main: "packages/audit/job.ts",
+		args: ["segments"],
+		refusal: /^audit: unset: DATABASE_URL, AUDIT_ENTITY, AUDIT_ACCOUNT_URL, TRANSCRIPTS_ACCOUNT_URL, AZURE_CLIENT_ID, IDENTITY_ENDPOINT, IDENTITY_HEADER$/m,
+	},
 } as const;
+
+// The runner's image (images/runner.Dockerfile): the runner's main, and the sandbox hook its managed settings run.
+export const RUNNER_MAINS = {
+	runner: { main: "packages/runner/main.ts", args: [], refusal: /^main\.ts needs [A-Z_]+$/m },
+	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
+} as const;
+type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp }>>;
+export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS };
 
 // The folders a module names and reads by a computed path, which no import shows: the files of each that the image
 // takes, and who reads them. A folder a module names that is in neither table fails `list`.
@@ -140,8 +151,8 @@ function packageDirs(root: string, files: readonly string[]): string[] {
 
 // Copies the graph's files, READS's files, and each owning package's package.json and node_modules with its links kept,
 // into `out`. It copies nothing while the graph has a problem.
-export function copy(root: string, out: string): Graph {
-	const g = graph(root, Object.values(MAINS).map((m) => m.main));
+export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
+	const g = graph(root, Object.values(mains).map((m) => m.main));
 	const problems = problemsOf(g);
 	if (problems.length) throw new Error(problems.join("\n"));
 	const put = (rel: string) => {
@@ -161,9 +172,37 @@ const ROOT_USER = /^(|root|0)(:.*)?$/;
 const PINNED = /^mcr\.microsoft\.com\/[a-z0-9./_-]+(:[\w.-]+)?@sha256:[0-9a-f]{64}$/;
 const REVISION = "org.opencontainers.image.revision";
 
-// A Dockerfile's problems: every FROM an mcr.microsoft.com image pinned by digest (or an earlier stage), the final stage
-// run as a user other than root and labelled with its revision, no proxy or CA variable set by ENV or ARG, and no
-// certificate copied in. Build secrets reach a step only through RUN --mount=type=secret.
+// The package managers whose install takes a name from a live repository, and the form that names an exact version.
+const INSTALLS = [
+	["tdnf", /^[\w.+-]+?-\d[\w.+~^]*-[\w.+~^]+$/, "name-version-release"],
+	["apt-get", /^[\w.+-]+=[\w.:+~-]+$/, "name=version"],
+] as const;
+
+// What a RUN step leaves to a repository's current state: an OS package installed without its exact version, and a pip
+// install without --require-hashes.
+function unpinned(run: string): string[] {
+	const problems: string[] = [];
+	for (const command of run.split(/&&|\|\||[;|]/)) {
+		const words = command.trim().split(/\s+/);
+		const at = words.indexOf("install");
+		if (at < 1) continue;
+		const tools = words.slice(0, at).map((w) => w.split("/").pop()!);
+		if (tools.some((t) => /^pip3?$/.test(t))) {
+			if (!words.includes("--require-hashes")) problems.push(`pip installs without --require-hashes: ${command.trim()}`);
+			continue;
+		}
+		const manager = INSTALLS.find(([tool]) => tools.includes(tool));
+		if (!manager) continue;
+		for (const name of words.slice(at + 1).filter((w) => !w.startsWith("-")))
+			if (!manager[1].test(name)) problems.push(`${manager[0]} installs ${name} without its exact version (${manager[2]})`);
+	}
+	return problems;
+}
+
+// A Dockerfile's problems: every FROM an mcr.microsoft.com image pinned by digest (or an earlier stage), every OS package
+// installed at its exact version and every pip install by hash, the final stage run as a user other than root and
+// labelled with its revision, no proxy or CA variable set by ENV or ARG, and no certificate copied in. Build secrets
+// reach a step only through RUN --mount=type=secret.
 export function lint(text: string): string[] {
 	const lines = text.replace(/\\\n/g, " ").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 	const problems: string[] = [];
@@ -183,6 +222,9 @@ export function lint(text: string): string[] {
 			case "USER":
 				user = args[0] ?? "";
 				break;
+			case "RUN":
+				problems.push(...unpinned(rest.join(" ")));
+				break;
 			case "LABEL":
 				if (l.includes(`${REVISION}=`)) labelled = true;
 				break;
@@ -199,6 +241,12 @@ export function lint(text: string): string[] {
 	if (ROOT_USER.test(user)) problems.push(`the final stage runs as root (USER ${user || "unset"})`);
 	if (!labelled) problems.push(`the final stage has no ${REVISION} label`);
 	return problems;
+}
+
+// The exact versions an install step names, as tdnf's name-version-release or apt-get's name=version, with where each is.
+const PIN = /(?<=\binstall\b[^\n]*?\s)(?:([\w.+-]+?)-\d[\w.+~^]*-[\w.+~^]+|([\w.+-]+)=[\w.:+~-]+)(?=\s|$)/g;
+export function pinsIn(text: string): { at: number; word: string; name: string }[] {
+	return [...text.matchAll(PIN)].map((m) => ({ at: m.index, word: m[0], name: (m[1] ?? m[2])! }));
 }
 
 type Inspected = { Config: { User?: string; Env?: string[] | null; Labels?: Record<string, string> | null } };
@@ -226,15 +274,19 @@ function docker(args: string[]) {
 	return spawnSync("docker", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
-// The certificates of `pem` that the image's files hold, read from `docker export`.
-function certificatesIn(image: string, pem: string): string[] {
+// A plan account's folder or login in an image's files: anything under the accounts volume's mount point, Claude Code's
+// credentials file, or Codex's auth file. The accounts are a volume mounted at run time, never in an image.
+export const ACCOUNT = /(^|\/)(var\/lib\/runner\/accounts\/[^/]|.*\.credentials\.json$|.*\.codex\/auth\.json$)/;
+
+// An image's files from `docker export`: their names, and the archive's bytes, which can pass a string's length limit.
+function exported(image: string): { names: string[]; bytes: Buffer } {
 	const id = docker(["create", image]).stdout.trim();
 	const dir = mkdtempSync(join(tmpdir(), "image-export-"));
 	try {
 		const tar = join(dir, "fs.tar");
 		if (docker(["export", "-o", tar, id]).status !== 0) throw new Error(`docker export ${image} failed`);
-		const text = readFileSync(tar, "latin1");
-		return markers(pem).filter((m) => text.includes(m));
+		const names = spawnSync("tar", ["-tf", tar], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).stdout.split("\n");
+		return { names, bytes: readFileSync(tar) };
 	} finally {
 		docker(["rm", id]);
 		rmSync(dir, { recursive: true, force: true });
@@ -246,14 +298,26 @@ function inspect(image: string, ca: string | undefined, proxy: string | undefine
 	if (i.status !== 0) return [`docker inspect ${image}: ${i.stderr.trim()}`];
 	const h = docker(["history", "--no-trunc", "--format", "{{.CreatedBy}}", image]);
 	const problems = judge((JSON.parse(i.stdout) as Inspected[])[0]!, h.stdout.split("\n"), proxy ?? "");
-	if (ca) for (const m of certificatesIn(image, readFileSync(ca, "utf8"))) problems.push(`its files hold a certificate of ${ca}: ${m.slice(0, 32)}...`);
+	const files = exported(image);
+	for (const n of files.names.filter((n) => ACCOUNT.test(n))) problems.push(`its files hold a plan account's folder or login: ${n}`);
+	if (ca) for (const m of markers(readFileSync(ca, "utf8")).filter((m) => files.bytes.includes(m, 0, "latin1"))) problems.push(`its files hold a certificate of ${ca}: ${m.slice(0, 32)}...`);
 	return problems;
 }
 
+// The runner's CLIs: each at an exact version in images/runner/package.json, and the lockfile's root naming the same.
+export function lintClis(pkg: string, lock: string): string[] {
+	const deps = (JSON.parse(pkg) as { dependencies?: Record<string, string> }).dependencies ?? {};
+	const locked = (JSON.parse(lock) as { packages?: Record<string, { dependencies?: Record<string, string> }> }).packages?.[""]?.dependencies ?? {};
+	return [
+		...Object.entries(deps).filter(([, v]) => !/^\d+\.\d+\.\d+$/.test(v)).map(([n, v]) => `images/runner/package.json: ${n} is at ${v}, not an exact version`),
+		...(JSON.stringify(deps) === JSON.stringify(locked) ? [] : ["images/runner/package-lock.json does not lock package.json's dependencies"]),
+	];
+}
+
 // Each main, started in `image` with no env and no network: it must refuse with its own message, never a module error.
-function starts(image: string): string[] {
+function starts(image: string, mains: Mains): string[] {
 	const problems: string[] = [];
-	for (const [app, m] of Object.entries(MAINS)) {
+	for (const [app, m] of Object.entries(mains)) {
 		const r = docker(["run", "--rm", "--network", "none", image, "node", m.main, ...m.args]);
 		const out = `${r.stdout}${r.stderr}`;
 		const ok = r.status !== 0 && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)/.test(out);
@@ -270,6 +334,7 @@ function selfTest(): string[] {
 		"RUN --mount=type=secret,id=ca \\\n  curl --cacert /run/secrets/ca -o /x https://example.com/x",
 		`FROM mcr.microsoft.com/azurelinux/base/core:3.0@sha256:${digest}`,
 		"COPY --from=build /x /x",
+		"RUN tdnf install -y git-2.45.4-4.azl3 && tdnf clean all",
 		"ARG REVISION",
 		`LABEL ${REVISION}=$REVISION`,
 		"USER 65532:65532",
@@ -287,8 +352,33 @@ function selfTest(): string[] {
 		["the CA left in an ENV", `${good}\nENV NODE_EXTRA_CA_CERTS=/ca.crt`],
 		["the CA copied into the image", `${good}\nCOPY ca-bundle.crt /etc/pki/ca-trust/source/anchors/`],
 		["no revision label", good.replace(`LABEL ${REVISION}=$REVISION`, "")],
+		["an OS package installed without its exact version", good.replace("git-2.45.4-4.azl3", "git")],
+		["a Debian package installed without its exact version", `${good}\nRUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*`],
+		["a pip install without --require-hashes", `${good}\nRUN /venv/bin/pip install --no-cache-dir -r requirements.txt`],
 	];
 	for (const [name, text] of plants) if (!lint(text).length) failures.push(`lint missed: ${name}`);
+	const pinnedToo = `${good}\nRUN apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u2\nRUN python -m pip install --require-hashes -r requirements.txt`;
+	if (lint(pinnedToo).length) failures.push(`a pinned apt-get or hashed pip install fails lint: ${lint(pinnedToo).join("; ")}`);
+	// Each exact version a real definition pins, taken off in turn: lint must fail every such copy.
+	for (const f of readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile"))) {
+		const text = readFileSync(join(ROOT, "images", f), "utf8");
+		console.log(`images/${f}: ${pinsIn(text).length} pinned packages, each planted unpinned`);
+		for (const p of pinsIn(text)) {
+			const planted = text.slice(0, p.at) + p.name + text.slice(p.at + p.word.length);
+			if (!lint(planted).some((x) => x.includes(`installs ${p.name} without`))) failures.push(`lint missed: images/${f} installs ${p.name} unpinned`);
+		}
+	}
+	// The runner's CLIs: the real package.json passes, each exact version made a range fails, and so does a lockfile
+	// that locks other versions.
+	const pkg = readFileSync(join(ROOT, "images/runner/package.json"), "utf8");
+	const lock = readFileSync(join(ROOT, "images/runner/package-lock.json"), "utf8");
+	if (lintClis(pkg, lock).length) failures.push(`the runner's CLIs fail lint: ${lintClis(pkg, lock).join("; ")}`);
+	for (const [name, version] of Object.entries((JSON.parse(pkg) as { dependencies: Record<string, string> }).dependencies)) {
+		if (!lintClis(pkg.replace(`"${version}"`, `"^${version}"`), lock).some((x) => x.includes(`${name} is at ^`))) failures.push(`lint missed: ${name} at a range`);
+	}
+	if (!lintClis(pkg.replace(/"\d+\.\d+\.\d+"/, '"0.0.1"'), lock).length) failures.push("lint missed: a lockfile that does not lock package.json");
+	for (const n of ["var/lib/runner/accounts/claude-a/", "home/x/.claude/.credentials.json", "root/.codex/auth.json"]) if (!ACCOUNT.test(n)) failures.push(`ACCOUNT missed ${n}`);
+	for (const n of ["var/lib/runner/accounts/", "opt/third-party/impeccable/c/.claude/skills/x/SKILL.md"]) if (ACCOUNT.test(n)) failures.push(`ACCOUNT took ${n} for a plan account`);
 	const built: Inspected = { Config: { User: "65532:65532", Env: ["PATH=/usr/bin"], Labels: { [REVISION]: "c".repeat(40) } } };
 	if (judge(built, ["RUN /bin/sh -c install"], "http://127.0.0.1:3128").length) failures.push("a good image fails judge");
 	const images: [string, Inspected, string[]][] = [
@@ -335,29 +425,34 @@ function selfTest(): string[] {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const [cmd, ...rest] = process.argv.slice(2);
 	const flag = (name: string) => (rest.includes(name) ? rest[rest.indexOf(name) + 1] : undefined);
+	// The image whose mains list, copy and starts read: office unless --kind names another.
+	const mains = KINDS[flag("--kind") ?? "office"];
 	let problems: string[];
-	if (cmd === "--self-test") {
+	if (!mains) {
+		problems = [`--kind is one of ${Object.keys(KINDS).join(", ")}`];
+	} else if (cmd === "--self-test") {
 		problems = selfTest();
 		if (!problems.length) console.log("self-test ok: every planted defect is caught");
 	} else if (cmd === "list") {
-		const g = graph(ROOT, Object.values(MAINS).map((m) => m.main));
+		const g = graph(ROOT, Object.values(mains).map((m) => m.main));
 		const data = readFiles(ROOT);
 		console.log([...g.files, ...data].join("\n"));
 		console.log(`${g.files.length} imported files and ${data.length} data files; packages: ${g.packages.join(", ")}; folders: ${g.dirs.join(", ")}; tests, fakes and rehearsal code a main imports: ${g.foreign.join(", ") || "none"}`);
 		problems = problemsOf(g);
 	} else if (cmd === "copy" && rest[0]) {
-		const g = copy(ROOT, rest[0]);
+		const g = copy(ROOT, rest[0], mains);
 		console.log(`copied ${g.files.length} imported files, READS's data files and their packages to ${rest[0]}`);
 		problems = [];
 	} else if (cmd === "lint") {
 		const files = readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile"));
 		problems = files.flatMap((f) => lint(readFileSync(join(ROOT, "images", f), "utf8")).map((p) => `images/${f}: ${p}`));
+		problems.push(...lintClis(readFileSync(join(ROOT, "images/runner/package.json"), "utf8"), readFileSync(join(ROOT, "images/runner/package-lock.json"), "utf8")));
 		if (!problems.length) console.log(`lint ok: ${files.join(", ")}`);
 	} else if (cmd === "inspect" && rest[0]) {
 		problems = inspect(rest[0], flag("--ca"), flag("--proxy"));
 		if (!problems.length) console.log(`inspect ok: ${rest[0]}`);
 	} else if (cmd === "starts" && rest[0]) {
-		problems = starts(rest[0]);
+		problems = starts(rest[0], mains);
 	} else {
 		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test"];
 	}
