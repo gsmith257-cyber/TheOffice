@@ -70,6 +70,7 @@ import { readTranscript } from "../../audit/transcripts.ts";
 import { showResult, waitingResults } from "../tasks/waiting.ts";
 import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
+import { statementImport } from "../ledger/upload.ts";
 
 const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 
@@ -633,6 +634,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		if (keys.console && !deps.transcripts) findings.push("console: no transcript store is given, so the owner's transcript reads answer not_stored");
 		const serveConsole = consoleListener(keys.console, {
 			authority: a,
+			statement: statementImport({ pool, entity, controller: r.controller, owner: r.owner, policyVersion }),
 			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },
 			capital: ownerCapitalLimits({ pool, entity, ownerKey: keys.owner }),
 			results: { waiting: () => waitingResults(pool, entity, registry), accept: (x) => tasks.acceptByPerson(x) },

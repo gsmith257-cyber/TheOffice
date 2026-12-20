@@ -48,6 +48,7 @@ export type Shell = { title: string; path: string; owner: string; csrf: string; 
 export type Signer = { rpId: string; credentials: string[] };
 const NAV = [
 	["/", "Cash"],
+	["/statement", "Statement"],
 	["/office", "Office"],
 	["/approvals", "Approvals"],
 	["/results", "Results"],

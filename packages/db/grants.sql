@@ -520,6 +520,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('staffing.requested', 'office_control', false, false),
 	('standing_authorization.expired', 'office_control', false, false),
 	('standing_authorization.signed', 'office_control', false, false),
+	('statement.imported', 'office_control', false, false),
 	('subscription.cancelled', 'office_control', true, false),
 	('subscription.ended', 'office_control', true, false),
 	('subscription.registered', 'office_control', false, false),

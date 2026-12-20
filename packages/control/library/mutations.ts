@@ -130,6 +130,10 @@ const all: Mutation[] = [
 	// Join e: judgeRun asks the database's update check before the task type's.
 	{ name: "join e: judgeRun skips the update check", file: TASKS, from: "const held = reuse ?? update;", to: "const held = reuse;" },
 	{ name: "join e: the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
+	// PR-13a: an infra template's Container Apps app carries the office-business tag set to its business parameter, in
+	// core's item check and in control's submit, which hands the check the template.
+	{ name: "PR-13a: an app template without the tag passes the item check", file: CORE, from: `if (item.kind === "infra") for (const app of untaggedApps(item.template)) out.push({ code: "app_untagged", detail: app });`, to: "", suite: "core" },
+	{ name: "PR-13a: the control library drops the template before the item check", file: CONTROL, from: "files: s.files, ...(s.template ? { template: s.template } : {}) };", to: "files: s.files };" },
 	// L48: an infra item holds its JSON template, pinned by its one file.
 	{ name: "L48: an infra item's file is not pinned to its template", file: CONTROL, from: "s.files.length !== 1 || s.files[0]!.sha256 !== sha", to: "s.files.length !== 1" },
 	{ name: "L48: an infra item takes other variables than its template's parameters", file: CONTROL, from: 'if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables"', to: 'if (false) refuse("wrong_variables"' },

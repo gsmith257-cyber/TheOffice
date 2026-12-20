@@ -1,6 +1,6 @@
 // The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
 // waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 18 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// 19 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
 // its env and opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
@@ -35,7 +35,7 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
 const OUTSIDE = ["delegate", "submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
@@ -66,7 +66,7 @@ test("I3 (L73): office_console cannot read task_report.body, and control serves 
 	assert.ok(!page.html.includes(ADDRESS), "and withholds its customer personal field");
 });
 
-test("D11 b (L88): the route table holds exactly the 18 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("D11 b (L88, L99): the route table holds exactly the 19 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -92,10 +92,11 @@ test("D11 b (L88): the route table holds exactly the 18 allowlisted names, and t
 		"results.waiting": () => p.results.waiting(by),
 		"results.accept": () => p.results.accept({ task: "task_00000000000000000000000000", run, by: w.role.owner, accepted: true, reason: null, session: by }),
 		"withheld.read": () => p.withheld.read(by, task, "run_00000000000000000000000000"),
+		"statement.import": () => p.statement.import(by, { bank: "other-bank", csv: "" }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 18);
-	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "capital.setByOwner", "results.accept", "withheld.read"])
+	assert.equal(Object.keys(answers).length, 19);
+	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
 	assert.ok(Array.isArray((answers.startCheck as { refusals: unknown }).refusals));
@@ -103,6 +104,28 @@ test("D11 b (L88): the route table holds exactly the 18 allowlisted names, and t
 	assert.deepEqual(answers["transcripts.read"], { ok: false, reason: "not_stored" });
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });
 	assert.ok((answers["results.waiting"] as { task: string }[]).some((r) => r.task === task), "the waiting result");
+});
+
+test("I24 (L99): the Statement page states its limit, sends one bank's CSV to control's statement.import, and lists each line's outcome and each skipped row, a second upload records nothing new, and a file over 256 KB gets a page that says so", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const page = await c.get("/statement");
+	assert.ok(page.html.includes("one file of at most 256 KB") && page.html.includes('enctype="multipart/form-data"'), page.html);
+	const csv = "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n";
+	const file = { field: "file", name: "statement.csv", text: csv };
+	const up = await c.upload("/statement", { bank: "synthetic" }, file);
+	assert.equal(up.status, 200, up.html);
+	assert.ok(up.html.includes("PAPER SUPPLY CO") && up.html.includes("In suspense for the Controller") && up.html.includes("not cleared: Pending"), up.html);
+	const again = await c.upload("/statement", { bank: "synthetic" }, file);
+	assert.ok(again.html.includes("Already imported, nothing recorded") && !again.html.includes("In suspense for the Controller"), again.html);
+	const recorded = (await w.s.admin.query("select payload from event where entity = $1 and type = 'statement.imported' order by seq", [w.entity])).rows.map((r) => [r.payload.session?.oid, r.payload.suspense, r.payload.duplicates]);
+	assert.deepEqual(recorded, [[OWNER.oid, 1, 0], [OWNER.oid, 0, 1]]);
+	const big = await c.upload("/statement", { bank: "synthetic" }, { ...file, text: `${csv}${"x".repeat(300 * 1024)}` });
+	assert.equal(big.status, 413);
+	assert.ok(big.html.includes("larger than 256 KB"), big.html);
+	c.forgetCsrf();
+	assert.equal((await c.upload("/statement", { bank: "synthetic" }, file)).status, 403);
+	assert.equal((await w.s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'statement.imported'", [w.entity])).rows[0].n, 2);
 });
 
 test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {

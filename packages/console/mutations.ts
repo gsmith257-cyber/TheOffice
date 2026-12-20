@@ -59,6 +59,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "routes: the internal key opens the /console routes", file: CONTROL_MAIN, from: "const serveConsole = consoleListener(keys.console, {", to: "const serveConsole = consoleListener(keys.console && keys.internal, {" },
 	{ name: "routes: a name outside the allowlist reaches Authority", file: ROUTES, from: "CONSOLE_ROUTES[method as ConsoleMethod] : null;", to: 'CONSOLE_ROUTES[method as ConsoleMethod] : { args: "read", call: (t, session, x) => (t.authority as never as Record<string, (...a: unknown[]) => unknown>)[method]?.(x, session) };' },
 	{ name: "routes: a /console route answers with no console key set", file: ROUTES, from: 'if (!key || !route || req.method !== "POST")', to: 'if (!route || req.method !== "POST")' },
+	// L99: a method outside the 19 names, an inherited one among them, never reaches control's handler.
+	{ name: "routes: a method outside the 19 names reaches control", file: ROUTES, from: "Object.hasOwn(CONSOLE_ROUTES, method)", to: "method in CONSOLE_ROUTES" },
 	{ name: "client: an answer whose MAC does not verify is taken", file: CLIENT, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw', to: 'if (!r.headers.get(MAC_HEADER) && Date.now() < 0) throw' },
 	{ name: "main: the console opens a pool of another role", file: MAIN, from: 'if (me?.who !== "office_console") throw', to: 'if (me?.who === "office_runner") throw' },
 ];

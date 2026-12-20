@@ -38,6 +38,9 @@ const mutations: Mutation[] = [
 	["a commitment with no ledger account still matches", `${LEDGER}/match.ts`, ["if (!debit || !credit) return undefined;", ""]],
 	["identical lines in one file share a key", `${LEDGER}/statement.ts`, ["seen.set(same, ordinal + 1);", ""]],
 	["a pending line is imported", `${LEDGER}/statement.ts`, ["if (mapping.cleared && !mapping.cleared", "if (false && mapping.cleared && !mapping.cleared"]],
+	// I24 (L99): the owner's upload imports as the Controller, and a line uploaded again records nothing.
+	["an upload imports as a role other than the Controller", `${LEDGER}/upload.ts`, ["role: cfg.controller };", "role: cfg.owner };"]],
+	["a second upload of a line records again", `${LEDGER}/statement.ts`, ['sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', 'sha256(reference ? [bank, "ref", reference] : [...content, ordinal, Math.random()])']],
 	["an amount may have three decimals", `${LEDGER}/statement.ts`, ["(?:\\.(\\d{1,2}))?$/", "(?:\\.(\\d{1,3}))?$/"]],
 	["a doubled quote closes a quoted field", `${LEDGER}/statement.ts`, ["else if (src.charAt(i + 1) !== '\"') state = \"closed\";", 'else if (true) state = "closed";']],
 	["a bank reference does not key its line", `${LEDGER}/statement.ts`, ['key: sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', "key: sha256([...content, ordinal])"]],
