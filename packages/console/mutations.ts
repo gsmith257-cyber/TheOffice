@@ -1,5 +1,7 @@
-// Plant one Results-page defect at a time in a copy of the repository, and check that results.db.test.ts or
-// show.db.test.ts fails on each: the read's filter, the console's command, the owner's session on task.judged, and
+// Plant one defect at a time in a copy of the repository, and check that results.db.test.ts, show.db.test.ts or
+// control.db.test.ts fails on each: control's /console routes, their key and allowlist, the console's client's MAC check
+// and its main's pool (D11 b, L88), the grant and the nulled values (L73), the read's filter, the console's command, the
+// owner's session on task.judged, and
 // Show's recorded read (its waiting check, entity scope, owner check and record) and the page that renders it. `--check` only checks that
 // each target text appears once. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/mutations.ts [--check] [name ...]
@@ -13,8 +15,13 @@ import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } fro
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
-const TESTS = ["packages/console/results.db.test.ts", "packages/console/show.db.test.ts"];
+const TESTS = ["packages/console/results.db.test.ts", "packages/console/show.db.test.ts", "packages/console/control.db.test.ts"];
 const PAGE = "packages/console/results.ts";
+const GRANTS = "packages/db/grants.sql";
+const ROUTES = "packages/control/loop/console.ts";
+const CONTROL_MAIN = "packages/control/loop/main.ts";
+const CLIENT = "packages/console/control.ts";
+const MAIN = "packages/console/main.ts";
 // The read's filter is control's one definition of a waiting result, which the Results page and Show share.
 const READ = "packages/control/tasks/waiting.ts";
 const SERVER = "packages/console/server.ts";
@@ -43,8 +50,17 @@ const MUTATIONS: Mutation[] = [
 	{ name: "show: a value enters result.viewed", file: READ, from: "fields: fields.map((f) => f.path), purpose", to: "fields: fields.map((f) => `${f.path}: ${f.text}`), purpose" },
 	{ name: "show: result.viewed drops the owner's session", file: READ, from: "purpose: PURPOSE, session: x.session })", to: "purpose: PURPOSE })" },
 	{ name: "page: a shown value is not escaped", file: PAGE, from: "<dd>${f.value}</dd>", to: "<dd>${{ html: String(f.value) }}</dd>" },
-	{ name: "page: a withheld value renders without the read", file: PAGE, from: "value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null", to: "value: f.dataClass && (SHOWN.has(f.dataClass) || VIEWABLE.has(f.dataClass)) ? f.text : null" },
+	// I3 (L73, L88): control nulls each withheld value before the console receives it, and office_console reads no body.
+	{ name: "grant: office_console reads task_report.body", file: GRANTS, from: "grant select, insert on table task_report to office_control;", to: "grant select on table task_report to office_console;\ngrant select, insert on table task_report to office_control;" },
+	{ name: "page: a withheld value renders without the read", file: READ, from: "value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null", to: "value: f.dataClass && (SHOWN.has(f.dataClass) || VIEWABLE.has(f.dataClass)) ? f.text : null" },
 	{ name: "page: Show answers without control's read", file: SERVER, from: "const r = await cfg.withheld.read(by, task, run);", to: "const r = { ok: true as const, fields: [] as { path: string; dataClass: null; text: string }[] };" },
+	// D11 b (L88): control's /console routes, the console's client and the console's main.
+	{ name: "routes: the console key opens an internal control route", file: CONTROL_MAIN, from: 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', to: 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`) && !(keys.console && same(req.headers.authorization ?? "", `Bearer ${keys.console}`))) return void res.writeHead(401).end();' },
+	{ name: "routes: the internal key opens the /console routes", file: CONTROL_MAIN, from: "const serveConsole = consoleListener(keys.console, {", to: "const serveConsole = consoleListener(keys.console && keys.internal, {" },
+	{ name: "routes: a name outside the allowlist reaches Authority", file: ROUTES, from: "CONSOLE_ROUTES[method as ConsoleMethod] : null;", to: 'CONSOLE_ROUTES[method as ConsoleMethod] : { args: "read", call: (t, session, x) => (t.authority as never as Record<string, (...a: unknown[]) => unknown>)[method]?.(x, session) };' },
+	{ name: "routes: a /console route answers with no console key set", file: ROUTES, from: 'if (!key || !route || req.method !== "POST")', to: 'if (!route || req.method !== "POST")' },
+	{ name: "client: an answer whose MAC does not verify is taken", file: CLIENT, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw', to: 'if (!r.headers.get(MAC_HEADER) && Date.now() < 0) throw' },
+	{ name: "main: the console opens a pool of another role", file: MAIN, from: 'if (me?.who !== "office_console") throw', to: 'if (me?.who === "office_runner") throw' },
 ];
 
 function copy(): string {

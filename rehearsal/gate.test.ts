@@ -2,11 +2,12 @@
 // tested exactly the commit, and refuses everything else, an API error included.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { graph, IMPORTED_FOREIGN, lint, MAINS, problemsOf } from "../images/images.ts";
 import { decide, RUNS_PATH } from "./gate.ts";
 
 const A = "a".repeat(40);
@@ -187,6 +188,75 @@ test("deploy.yml signs in with azure/login pinned by commit, then updates each a
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+});
+
+test("deploy.yml builds this commit's image after the gate and the sign-in, pushes it tagged with the commit, and each app gets the digest that push printed (PR-18a)", () => {
+	const text = workflow("deploy.yml");
+	const all = steps(under(text.split("\n"), "deploy", 2));
+	const at = (re: RegExp) => all.findIndex((s) => re.test(s.join("\n")));
+	const [gate, login, build, update] = [at(/node rehearsal\/gate\.ts/), at(/uses: azure\/login@/), at(/docker build /), at(/az containerapp update/)];
+	assert.ok(gate >= 0 && gate < login && login < build && build < update, `the gate ${gate}, then the sign-in ${login}, the build ${build} and the update ${update}`);
+	assert.match(all[build]!.join("\n"), /^ {8}id: image$/m);
+	assert.match(all[update]!.join("\n"), /^ {10}IMAGE_DIGEST: \$\{\{ steps\.image\.outputs\.digest \}\}$/m);
+	assert.doesNotMatch(text, /vars\.IMAGE_DIGEST/, "no repository variable holds a digest");
+	// The step itself, with an az and a docker that record their calls, and a push that prints a digest or none.
+	const dir = mkdtempSync(join(tmpdir(), "deploy-build-"));
+	try {
+		writeFileSync(join(dir, "az"), '#!/bin/sh\nprintf "az %s\\n" "$*" >> "$FAKE_DIR/calls"\n');
+		writeFileSync(join(dir, "docker"), '#!/bin/sh\nprintf "docker %s\\n" "$*" >> "$FAKE_DIR/calls"\nif [ "$1" = push ]; then\n  echo "The push refers to repository [${2%:*}]"\n  [ -n "$FAKE_DIGEST" ] && echo "${2##*:}: digest: $FAKE_DIGEST size: 1234"\nfi\nexit 0\n');
+		for (const f of ["az", "docker"]) chmodSync(join(dir, f), 0o755);
+		const digest = `sha256:${"e".repeat(64)}`;
+		const push = (printed: string) => {
+			writeFileSync(join(dir, "calls"), "");
+			writeFileSync(join(dir, "output"), "");
+			return bash(script(all[build]!)!, { PATH: `${dir}:${process.env.PATH}`, FAKE_DIR: dir, FAKE_DIGEST: printed, IMAGE_REPOSITORY: "reg.azurecr.io/office", GITHUB_SHA: A, RUNNER_TEMP: dir, GITHUB_OUTPUT: join(dir, "output") });
+		};
+		const ok = push(digest);
+		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+		assert.deepEqual(readFileSync(join(dir, "calls"), "utf8").trim().split("\n"), ["az acr login --name reg", `docker build -f images/office.Dockerfile --build-arg REVISION=${A} -t reg.azurecr.io/office:${A} .`, `docker push reg.azurecr.io/office:${A}`]);
+		assert.equal(readFileSync(join(dir, "output"), "utf8"), `digest=${digest}\n`, "the update step gets the digest the push printed");
+		const none = push("");
+		assert.notEqual(none.status, 0, "a push that printed no digest deploys nothing");
+		assert.match(none.stdout, /printed no digest/);
+		assert.equal(readFileSync(join(dir, "output"), "utf8"), "");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("images.yml builds and checks every image on each pull request, pushes nothing, and pins each action by commit", () => {
+	const text = workflow("images.yml");
+	const lines = text.split("\n");
+	assert.deepEqual(entries(under(lines, "on", 0)), ["pull_request:"]);
+	assert.deepEqual(entries(under(lines, "permissions", 0)), ["contents: read"]);
+	assert.equal(text.match(/^\s*permissions:/gm)?.length, 1, "no job sets its own permissions");
+	for (const l of lines.filter((l) => / uses: /.test(l))) assert.match(l, / uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v[\d.]+$/, l);
+	assert.doesNotMatch(text, /docker push|--push|docker login|acr login|secrets\.|id-token/);
+	for (const f of readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile"))) assert.ok(text.includes(`-f images/${f} `), `images.yml builds images/${f}`);
+	assert.match(text, /node images\/images\.ts inspect /);
+	assert.match(text, /node images\/images\.ts starts /);
+});
+
+// The images the deploy builds (images/README.md). images.yml builds each one on every pull request and runs
+// `images.ts inspect` and `starts` on it; these checks read the definitions and the import graph without Docker.
+test("every image definition pins an mcr.microsoft.com base by digest, runs its final stage as a user other than root, names its commit, and keeps no proxy or CA", () => {
+	const dir = join(ROOT, "images");
+	const files = readdirSync(dir).filter((f) => f.endsWith(".Dockerfile"));
+	assert.ok(files.includes("office.Dockerfile"), "the office image is defined");
+	for (const f of files) assert.deepEqual(lint(readFileSync(join(dir, f), "utf8")), [], f);
+	const env = { ...process.env };
+	delete env.NODE_TEST_CONTEXT;
+	const self = spawnSync(process.execPath, [join(dir, "images.ts"), "--self-test"], { encoding: "utf8", env });
+	assert.equal(self.status, 0, self.stdout + self.stderr);
+});
+
+test("the office image holds its mains' import graph, every import resolved, and no test, fake or rehearsal file but those a main imports", () => {
+	const mains = Object.values(MAINS).map((m) => m.main);
+	const g = graph(ROOT, mains);
+	assert.deepEqual(problemsOf(g), []);
+	for (const m of mains) assert.ok(g.files.includes(m), m);
+	assert.deepEqual(g.foreign, IMPORTED_FOREIGN, "control's main imports rehearsal/checks/run.ts and rehearsal/clock.ts, and the executor's imports the clock");
+	assert.deepEqual(g.files.filter((f) => /\.(test|fake)\.ts$/.test(f)), []);
 });
 
 test("nightly.yml: only the notify job writes, only issues, after every scheduled night, with the workflow's own token", () => {

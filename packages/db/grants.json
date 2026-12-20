@@ -19,7 +19,7 @@
 		"agent_run": {"office_runner": ["SELECT", "INSERT (id, task, role, entity, tool_key_sha256, sandbox, tools)", "UPDATE (finished_at, transcript_sha256, outcome)"], "office_control": ["SELECT"], "office_console": ["SELECT"], "office_audit": ["SELECT"]},
 		"plan_account": {"office_runner": ["SELECT", "INSERT", "UPDATE (used_bps, week_resets_at, paused_until, removed, reported_at)"], "office_console": ["SELECT"], "office_control": ["SELECT"]},
 		"plan_usage": {"office_runner": ["SELECT", "INSERT", "UPDATE (used_bps)"], "office_control": ["SELECT"], "office_console": ["SELECT"]},
-		"task_report": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT (run, kind)"], "office_console": ["SELECT"]},
+		"task_report": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT (run, kind)"]},
 		"task_type_state": {"office_control": ["SELECT", "INSERT", "UPDATE (level, level_runs, level_accepted, incident, runs, accepted, usage_bps, changed_at)"], "office_runner": ["SELECT"], "office_console": ["SELECT"]},
 		"task_acceptance": {"office_control": ["SELECT", "INSERT"], "office_runner": ["SELECT (task, run, accepted, via, recorded_at)"], "office_console": ["SELECT"]},
 		"adhoc_work": {"office_control": ["SELECT", "INSERT"], "office_console": ["SELECT"]},

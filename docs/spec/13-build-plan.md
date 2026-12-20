@@ -52,7 +52,7 @@ The source plan built the whole back office before any money could move, and its
 | PR-15a | Improvement backlog and the weekly improvement review | PR-12a, PR-09a | `packages/control/improvement/`, `packages/db/` | no |
 | PR-16 | Office view and timeline | PR-09 | `packages/console/office/` | yes |
 | PR-17 | Nightly rehearsal in test systems, with stop and restore drills, a deploy gate, and the executor's vault binding and HTTPS transports, which throw a provider's error answer as `{status, code}` | every PR above except R-01 | `rehearsal/`, `.github/workflows/`, `docs/runbooks/`, `packages/executor/` | yes |
-| PR-18a | The deploy workflow's live steps: OpenID Connect sign-in to Azure and an update of each Container Apps app | PR-17 | `.github/workflows/deploy.yml` | yes |
+| PR-18a | The deploy workflow's live steps: OpenID Connect sign-in to Azure, the office image built and pushed by commit, and an update of each Container Apps app to its digest | PR-17 | `.github/workflows/deploy.yml`, `.github/workflows/images.yml`, `images/` | yes |
 | PR-18 | First live pilot runbook | PR-17, after seven passing nights in a row, and PR-18a | `docs/runbooks/` | yes |
 
 PRs in the same wave can run in parallel. Each touches its own directories.
@@ -478,11 +478,12 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 ## PR-18a: The deploy workflow's live steps
 
 - [ ] Depends on: PR-17.
-- [ ] Files: `.github/workflows/deploy.yml`.
-- [ ] Change: after the deploy gate and the check that the owner's variables are set, the workflow signs in to Azure with `azure/login` pinned to v3.1.0's commit `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906`, through OpenID Connect from `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. It then runs `az containerapp update` for each app in `CONTAINER_APPS`, in `AZURE_RESOURCE_GROUP`, with `IMAGE_REPOSITORY` at the digest in `IMAGE_DIGEST`, and sets `COMMIT` and `IMAGE_DIGEST` in each app (L27). It holds no secret, and until `AZURE_CLIENT_ID` exists it stops as not configured and deploys nothing (L82, D6).
-- [ ] Result: a run on a commit a green night tested updates every app to that commit's image, and control records `platform.deployed`.
-- [ ] Unit: `rehearsal/gate.test.ts` checks that the gate runs first, that the job stops without `AZURE_CLIENT_ID`, and that each later step fails closed without the other variables.
-- [ ] Live: the owner's first deploy, step 3 of the first pilot runbook, `docs/runbooks/first-pilot.md`. Nothing builds or pushes the image yet, so the owner names a digest built from the commit.
+- [ ] Files: `.github/workflows/deploy.yml`, `.github/workflows/images.yml`, `images/`.
+- [ ] Change: after the deploy gate and the check that the owner's variables are set, the workflow signs in to Azure with `azure/login` pinned to v3.1.0's commit `a641126d1b8aa4d1fa005f4f92df94a3a4c4c906`, through OpenID Connect from `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID`. It signs in to the registry with `az acr login` on that sign-in, builds the office image (`images/office.Dockerfile`) from the commit the gate passed, and pushes it to `IMAGE_REPOSITORY`, `<registry>.azurecr.io/<name>`, tagged with the commit. It takes the digest from that push's own output, and refuses to deploy when the push printed none. It then runs `az containerapp update` for each app in `CONTAINER_APPS`, in `AZURE_RESOURCE_GROUP`, with the image at that digest, and sets `COMMIT` and `IMAGE_DIGEST` in each app (L27). No repository variable holds a digest. It holds no secret, and until `AZURE_CLIENT_ID` exists it stops as not configured and deploys nothing (L82, D6).
+- [ ] Images: the office image holds the import graph of `control`'s, the executor's, the console's and the audit job's mains, with the data folders `images/images.ts` lists, and no test or fake. Its base is an mcr.microsoft.com image pinned by digest, its Node is CI's `NODE_VERSION`, it runs as user 65532, and its label names its commit. It holds neither the build's proxy nor its CA. `images.yml` builds and checks it on every pull request and pushes nothing ([images/README.md](../../images/README.md)).
+- [ ] Result: a run on a commit a green night tested builds that commit's image, updates every app to its digest, and control records `platform.deployed`.
+- [ ] Unit: `rehearsal/gate.test.ts` checks that the gate runs first, that the job stops without `AZURE_CLIENT_ID`, that each later step fails closed without the other variables, that the build runs after the gate and the sign-in, and, against a fake `az` and a fake `docker`, that the update gets the digest the push printed. It also lints every image definition and checks the office image's import graph. `images.yml` runs `images.ts inspect` and `starts` on the built image.
+- [ ] Live: the owner's first deploy, step 3 of the first pilot runbook, `docs/runbooks/first-pilot.md`. The owner creates the registry, gives the deploy app AcrPush on it and each app's identity AcrPull, and creates the apps.
 
 ## PR-18: First live pilot
 

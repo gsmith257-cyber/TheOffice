@@ -343,7 +343,6 @@ grant select on table task to office_runner;
 grant select on table task_acceptance to office_console;
 grant select, insert on table task_acceptance to office_control;
 grant select (task, run, accepted, via, recorded_at) on table task_acceptance to office_runner;
-grant select on table task_report to office_console;
 grant select, insert on table task_report to office_control;
 grant select (run, kind) on table task_report to office_runner;
 grant select on table task_type to office_console;

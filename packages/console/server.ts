@@ -58,8 +58,8 @@ export type ConsoleConfig = {
 	// owner's signed change. Without it the weekly batch shows no limits. Their defaults come from `operating`'s ventures
 	// section.
 	capital?: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
-	// The results the owner accepts (G-34): the task-type registry the Results page reads each type's person and output
-	// schema from. Without it the page says nothing is wired.
+	// The results the owner accepts (G-34): control's waiting results, each withheld value null, and its acceptByPerson.
+	// Without it the page says nothing is wired.
 	results?: ResultsPort;
 	// The owner's read of a waiting result's customer personal and payment fields, through control's showResult, which
 	// records result.viewed with the owner's session first (L70). Without it, Show answers 404.
@@ -219,7 +219,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/audit":
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/results":
-					return show("Results to accept", resultsPage(cfg.results ? await cfg.reads.results(cfg.results.registry) : null, session.csrf));
+					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -274,7 +274,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return redirect("/results");
 				}
 				session.notice = { kind: "done", text: `Shown once, and recorded as result.viewed with your session: ${r.fields.map((x) => x.path.replaceAll("_", " ")).join("; ")}. The Results page withholds them again.` };
-				return show("Results to accept", resultsPage(withShown(await cfg.reads.results(cfg.results.registry), task, run, r.fields), session.csrf));
+				return show("Results to accept", resultsPage(withShown(await cfg.results.waiting(by), task, run, r.fields), session.csrf));
 			}
 			case "/results/judge": {
 				// The owner decides exactly the result the page showed: the row must still wait, on the run it names, in this
@@ -287,7 +287,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const accepted = f.get("outcome") === "accepted";
 				const reason = accepted ? null : (f.get("reason") ?? "").trim();
 				if (reason !== null && (reason.length < 1 || reason.length > REASON_MAX)) return refused("reason_required");
-				const row = (await cfg.reads.results(cfg.results.registry)).find((x) => x.task === f.get("task") && x.run === f.get("run"));
+				const row = (await cfg.results.waiting(by)).find((x) => x.task === f.get("task") && x.run === f.get("run"));
 				if (!row) return refused("not_waiting");
 				const r = await cfg.results.accept({ task: row.task, run: row.run, by: cfg.owner, accepted, reason, session: by });
 				if (!r.ok) return refused(r.reason);

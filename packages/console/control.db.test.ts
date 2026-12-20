@@ -1,0 +1,217 @@
+// The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
+// waiting results with every withheld value null; control's /console routes answer only the console key, only for the
+// 18 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// its env and opens only the office_console pool.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { OwnerSession } from "../control/authority/authority.ts";
+import { CONSOLE_ROUTES, type ConsoleMethod } from "../control/loop/console.ts";
+import { type ControlDeps, StartRefused, startControl } from "../control/loop/main.ts";
+import { loadTaskTypes } from "../control/tasks/load.ts";
+import { waitingResults } from "../control/tasks/waiting.ts";
+import { type BusinessId, newId } from "../core/ids.ts";
+import { MAC_HEADER, macOf } from "../core/mac.ts";
+import type { Instant } from "../core/treasury/keys.ts";
+import { after, before, test } from "../db/db-test.ts";
+import { controlClient } from "./control.ts";
+import { client, type Harness, harness, OWNER } from "./harness.ts";
+import { CONSOLE_ENV, ConsoleRefused, consoleEnv, startConsole } from "./main.ts";
+
+let w: Harness;
+before(async () => {
+	w = await harness("control");
+});
+after(async () => {
+	await w?.close();
+});
+
+const registry = loadTaskTypes();
+// The customer personal text a mail.inbound result's summary holds.
+const ADDRESS = "ada.withheld@customers.example.com";
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read"];
+// Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
+const OUTSIDE = ["delegate", "submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
+const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
+const session = (): OwnerSession => ({ id: "sess-control-a", oid: OWNER.oid, signed_in_at: new Date().toISOString() as Instant });
+
+// A mail.inbound task of the first business whose run finished with a mail.handled result that waits on the owner.
+async function waitingOne(lead: string) {
+	const o = await w.tasks.open({ type: "mail.inbound", entity: w.entity, business: w.businesses[0] as BusinessId, owner: w.role.gm, creator: null, input: {}, deadline: new Date(Date.now() + 86_400_000).toISOString() as never });
+	assert.ok(o.ok, JSON.stringify(o));
+	const run = newId("agent_run");
+	await w.s.admin.query("insert into agent_run (id, task, role, entity, finished_at) values ($1, $2, $3, $4, now())", [run, o.task, w.role.gm, w.entity]);
+	const text = JSON.stringify({ lead, requests: [], summary: `The customer at ${ADDRESS} asks about ${lead}.` });
+	await w.s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'mail.handled', $3, $4)", [run, o.task, text, createHash("sha256").update(text).digest("hex")]);
+	return { task: o.task, run };
+}
+
+test("I3 (L73): office_console cannot read task_report.body, and control serves the waiting results with every withheld value null, so the Results page holds none without Show", async () => {
+	const { task } = await waitingOne("AAMk-withheld-a");
+	await assert.rejects(w.consolePool.query("select body from task_report limit 1"), (e: { code?: string }) => e.code === "42501", "office_console reads no result body");
+	const rows = await waitingResults(w.s.control, w.entity, registry);
+	const row = rows.find((r) => r.task === task);
+	assert.ok(row?.fields.some((f) => f.path === "summary" && f.dataClass === "customer_personal" && f.value === null), JSON.stringify(row));
+	assert.ok(!JSON.stringify(rows).includes(ADDRESS), "no withheld value leaves control");
+	const c = client(w.base);
+	await c.signIn();
+	const page = await c.get("/results");
+	assert.ok(page.html.includes(`data-task="${task}"`), "the page lists the result");
+	assert.ok(!page.html.includes(ADDRESS), "and withholds its customer personal field");
+});
+
+test("D11 b (L88): the route table holds exactly the 18 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
+	const p = w.ports;
+	const by = session();
+	const at = new Date().toISOString() as Instant;
+	const { task, run } = await waitingOne("AAMk-routes-a");
+	// Each method's call: a read that answers, or a command that control refuses on its merits, which only control knows.
+	const calls: Record<ConsoleMethod, () => Promise<unknown>> = {
+		decide: () => p.control.decide({ request: "req_00000000000000000000000000" as never, approver: w.role.owner, at, session: by, outcome: { outcome: "rejected", reason: "fixture" } }),
+		stop: () => p.control.stop({ scope: { scope: "entity", entity: w.entity }, owner: w.role.worker, at, session: by }),
+		releaseHold: () => p.control.releaseHold({ hold: "hold_00000000000000000000000000" as never, by: w.role.owner, at, session: by }),
+		publishPolicy: () => p.control.publishPolicy("{}", by),
+		signStanding: () => p.control.signStanding("{}", by),
+		clearException: () => p.control.clearException({ exception: "oex_00000000000000000000000000" as never, owner: w.role.owner, minutes: 1, at, session: by }),
+		signOwnerDecisions: () => p.control.signOwnerDecisions("{}", by),
+		enrollPasskey: () => p.control.enrollPasskey("{}", by),
+		removePasskey: () => p.control.removePasskey("{}", by),
+		releaseReservation: () => p.control.releaseReservation({ reservation: "rsv_00000000000000000000000000" as never, owner: w.role.owner, at, session: by }),
+		startCheck: () => p.control.startCheck(at.slice(0, 10) as never),
+		passkeys: () => p.control.passkeys(),
+		"transcripts.read": () => p.transcripts.read(by, "run_00000000000000000000000000", "fixture"),
+		"capital.setByOwner": () => p.capital.setByOwner("{}", by),
+		"capital.changes": () => p.capital.changes(),
+		"results.waiting": () => p.results.waiting(by),
+		"results.accept": () => p.results.accept({ task: "task_00000000000000000000000000", run, by: w.role.owner, accepted: true, reason: null, session: by }),
+		"withheld.read": () => p.withheld.read(by, task, "run_00000000000000000000000000"),
+	};
+	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
+	assert.equal(Object.keys(answers).length, 18);
+	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "capital.setByOwner", "results.accept", "withheld.read"])
+		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
+	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
+	assert.ok(Array.isArray((answers.startCheck as { refusals: unknown }).refusals));
+	assert.ok(Array.isArray(answers["capital.changes"]));
+	assert.deepEqual(answers["transcripts.read"], { ok: false, reason: "not_stored" });
+	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });
+	assert.ok((answers["results.waiting"] as { task: string }[]).some((r) => r.task === task), "the waiting result");
+});
+
+test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {
+	let mac: string | null = null;
+	const fake = createServer((_req, res) => res.writeHead(200, { "content-type": "application/json", ...(mac ? { [MAC_HEADER]: mac } : {}) }).end("[]"));
+	await new Promise<void>((done) => fake.listen(0, "127.0.0.1", done));
+	const url = `http://127.0.0.1:${(fake.address() as AddressInfo).port}`;
+	try {
+		await assert.rejects(controlClient(url, w.consoleKey).control.passkeys(), /does not carry the console key/, "no MAC");
+		mac = macOf(randomBytes(32).toString("base64url"), "/console/passkeys", "[]");
+		await assert.rejects(controlClient(url, w.consoleKey).control.passkeys(), /does not carry the console key/, "another key's MAC");
+		mac = macOf(w.consoleKey, "/console/passkeys", "[]");
+		assert.deepEqual(await controlClient(url, w.consoleKey).control.passkeys(), [], "the console key's MAC");
+	} finally {
+		fake.closeAllConnections();
+		await new Promise<void>((done) => fake.close(() => done()));
+	}
+});
+
+const FAKE_PORTS: ControlDeps["ports"] = {
+	backfill: async () => [],
+	versions: async () => [],
+	dispatch: async () => ({ started: [], running: false }),
+	effects: async () => [],
+	rollback: async () => ({ revision: "rev-a" }),
+	preview: async () => ({ ok: false, reason: "ci_not_green" }),
+	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
+	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
+	execute: async () => ({ ok: false, reason: "unknown_capability" }),
+};
+
+test("D11 b (L88): control's process answers /console/<name> 404 outside the allowlist and for every name without a console key, 401 with the internal key or no key, and its internal routes 401 to the console key; a console key equal to the internal key refuses the start", async () => {
+	for (const t of ["compliance", "platform_lead"]) await w.s.admin.query("insert into role values ($1, null, $2)", [newId("role"), t]);
+	const db = new URL(w.s.url);
+	db.username = "office_control";
+	const KEY = randomBytes(32).toString("base64url");
+	const INTERNAL = randomBytes(32).toString("base64url");
+	const start = (consoleKey?: string) =>
+		startControl(
+			{ OFFICE_ENV: "development", DATABASE_URL: db.toString(), ENTITY: w.entity, ENTITY_TZ: "America/Denver", PORT: 0, EXECUTOR_INTERNAL: "http://127.0.0.1:9" },
+			{ clock: { now: () => new Date().toISOString() as Instant, every: () => () => undefined }, keys: { owner: w.owner.publicKey, signing: generateKeyPairSync("ed25519").privateKey, internal: INTERNAL, unsubscribe: randomBytes(32), ...(consoleKey ? { console: consoleKey } : {}) }, ports: FAKE_PORTS, log: () => undefined },
+		);
+	const post = (url: string, path: string, auth: string | null, body: unknown = { session: session(), args: null }) =>
+		fetch(`${url}${path}`, { method: "POST", headers: { "content-type": "application/json", ...(auth ? { authorization: auth } : {}) }, body: JSON.stringify(body) });
+	const c = await start(KEY);
+	try {
+		for (const name of OUTSIDE) assert.equal((await post(c.url, `/console/${name}`, `Bearer ${KEY}`)).status, 404, `outside the allowlist: ${name}`);
+		for (const name of ALLOWED) {
+			assert.equal((await post(c.url, `/console/${name}`, null)).status, 401, `${name} with no key`);
+			assert.equal((await post(c.url, `/console/${name}`, `Bearer ${INTERNAL}`)).status, 401, `${name} with the internal key`);
+		}
+		for (const path of INTERNAL_ROUTES) assert.equal((await post(c.url, path, `Bearer ${KEY}`, { task: "task_00000000000000000000000000", method: "POST", url: "/x", body: "" })).status, 401, `${path} with the console key`);
+		const r = await post(c.url, "/console/passkeys", `Bearer ${KEY}`, { session: null, args: null });
+		const text = await r.text();
+		assert.equal(r.status, 200);
+		assert.equal(r.headers.get(MAC_HEADER), macOf(KEY, "/console/passkeys", text), "the answer is signed with the console key");
+		assert.equal((await post(c.url, "/console/results.waiting", `Bearer ${KEY}`, { session: null, args: null })).status, 400, "a route that needs the owner's session");
+	} finally {
+		await c.stop();
+	}
+	const bare = await start();
+	try {
+		for (const name of ALLOWED) assert.equal((await post(bare.url, `/console/${name}`, `Bearer ${KEY}`)).status, 404, `${name} with no console key set`);
+	} finally {
+		await bare.stop();
+	}
+	await assert.rejects(start(INTERNAL), (e: unknown) => e instanceof StartRefused && e.refusals.includes("console_key_is_internal_key"));
+});
+
+const MAIN = fileURLToPath(new URL("./main.ts", import.meta.url));
+const REPO = fileURLToPath(new URL("../..", import.meta.url));
+// Every file the console's main loads, following each import that is not type-only.
+function loads(file: string, seen = new Set<string>()): Set<string> {
+	if (seen.has(file)) return seen;
+	seen.add(file);
+	for (const m of readFileSync(file, "utf8").matchAll(/(?:^|\n)import\s+(?!type\s)[^;]*?\sfrom\s+"(\.[^"]+)"|import\("(\.[^"]+)"\)/g)) loads(fileURLToPath(new URL(m[1] ?? m[2] ?? "", pathToFileURL(file))), seen);
+	return seen;
+}
+
+test("D11 b (L88): the console's main reads only its own env, never INTERNAL_KEY, SIGNING_KEY or an owner key, loads no main and opens no pool but its own; it refuses a database role other than office_console and starts on office_console", async () => {
+	const read = new Set<string>();
+	const all: Record<string, string> = { ...Object.fromEntries(CONSOLE_ENV.map((k) => [k, "x"])), INTERNAL_KEY: "/i", SIGNING_KEY: "/s", OWNER_PUBLIC_KEY: "/o", OWNER_PRIVATE_KEY: "/p", UNSUBSCRIBE_KEY: "/u" };
+	assert.ok(consoleEnv(new Proxy(all, { get: (o, k) => (read.add(String(k)), o[String(k)]) })).ok);
+	assert.deepEqual([...read].sort(), [...CONSOLE_ENV].sort());
+	const loaded = [...loads(MAIN)].map((f) => relative(REPO, f));
+	assert.deepEqual(loaded.filter((f) => /(^|\/)main\.ts$/.test(f)), ["packages/console/main.ts"], "no other process's main");
+	assert.deepEqual(loaded.filter((f) => /new pg\.Pool\(/.test(readFileSync(join(REPO, f), "utf8"))), ["packages/console/main.ts"], "no other pool");
+
+	const dir = mkdtempSync(join(tmpdir(), "console-main-"));
+	const keyFile = join(dir, "console-key");
+	writeFileSync(keyFile, w.consoleKey);
+	const as = (user: string) => {
+		const u = new URL(w.s.url);
+		u.username = user;
+		return u.toString();
+	};
+	const env = { PORT: "0", CONSOLE_HOST: "localhost", CONTROL_INTERNAL: w.controlUrl, CONSOLE_KEY: keyFile, ENTITY: w.entity, ENTITY_TZ: "America/Denver", ENTRA_TENANT_ID: w.idp.tenantId, ENTRA_CLIENT_ID: w.idp.clientId, ENTRA_CLIENT_SECRET: w.idp.clientSecret, OWNER_OBJECT_ID: OWNER.oid };
+	try {
+		await assert.rejects(startConsole({ ...env, DATABASE_URL: as("office_control") }), ConsoleRefused, "control's role");
+		await assert.rejects(startConsole({ ...env, DATABASE_URL: w.s.url }), ConsoleRefused, "a superuser");
+		const c = await startConsole({ ...env, DATABASE_URL: as("office_console") }, { entraAuthority: w.idp.authority, secureCookies: false });
+		try {
+			const r = await fetch(`${c.url}/`);
+			assert.equal(r.status, 200);
+			assert.match(r.headers.get("content-type") ?? "", /text\/html/);
+		} finally {
+			await c.stop();
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

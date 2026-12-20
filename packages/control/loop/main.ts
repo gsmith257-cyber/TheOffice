@@ -6,7 +6,8 @@
 // never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
-//   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> \
+//   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
+//   [TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net] \
 //   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
@@ -64,6 +65,11 @@ import { type Heartbeat, heartbeats } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
+import { azureStore, type BlobStore } from "../../audit/store.ts";
+import { readTranscript } from "../../audit/transcripts.ts";
+import { showResult, waitingResults } from "../tasks/waiting.ts";
+import { ownerCapitalLimits } from "../ventures/limits.ts";
+import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
 
 const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 
@@ -112,7 +118,9 @@ async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string
 // owner: the owner's public key. signing: control's capability signing key. internal: the key the executor's internal
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
 // executor/unsubscribe-key.
-export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer };
+// `console` is the console key (CONSOLE_KEY, a file path, D11 b): it opens only the /console routes, and without it they
+// all answer 404.
+export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer; console?: string };
 // `propose`, when present, is the process's publisher's, which the agent tool propose_claim calls.
 export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"] };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
@@ -207,6 +215,9 @@ export type ControlDeps = {
 	// daily reconcile posts sales and releases holdbacks: the Stripe manifest's unless the rehearsal gives its fake's.
 	disputeDays?: number;
 	log?: (line: string) => void;
+	// The transcript store the owner's transcript reads on the /console routes come from, the audit job's azureStore in
+	// production. Without it they answer not_stored.
+	transcripts?: BlobStore;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
 
@@ -277,6 +288,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const board = parseBoardPolicy(OPERATING.review_board);
 		if (!staffingPolicy.ok || !board.ok) lacking.push("operating_policy_invalid");
 		lacking.push(...deployRefusals(env));
+		// The console key must not open the internal routes, so it may not be the internal key.
+		if (keys.console !== undefined && keys.console === keys.internal) lacking.push("console_key_is_internal_key");
 		if (lacking.length || !treasuryPolicy?.ok || !staffingPolicy.ok || !board.ok) throw new StartRefused(lacking);
 		if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);
 		const r = role as Record<(typeof NEEDED)[number], RoleId> & { research_lead?: RoleId };
@@ -615,6 +628,16 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const stops = [clock.every(60_000, tick), watchEvery(watchdog as Pick<typeof l, "watch">, OPERATING.loop.watchdog_interval_minutes, clock, failed)];
 		tick();
 
+		// The console's own process calls these with the console key (D11 b, L88), with the owner's role where a read
+		// records one.
+		if (keys.console && !deps.transcripts) findings.push("console: no transcript store is given, so the owner's transcript reads answer not_stored");
+		const serveConsole = consoleListener(keys.console, {
+			authority: a,
+			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },
+			capital: ownerCapitalLimits({ pool, entity, ownerKey: keys.owner }),
+			results: { waiting: () => waitingResults(pool, entity, registry), accept: (x) => tasks.acceptByPerson(x) },
+			withheld: { read: (by, task, run) => showResult(pool, registry, entity, { task, run, by: r.owner, session: by }) },
+		});
 		const server = createServer((req, res) => void serve(req, res).catch((e) => (failed(e), res.headersSent || res.writeHead(500).end())));
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
@@ -636,6 +659,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				const [status, out] = path === "/tool" ? [200, await agentTools.call(call)] : await agentTools.hook(call).then((h) => [h.allowed ? 200 : 403, h] as const);
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
 			}
+			if (path.startsWith(CONSOLE_PREFIX)) return serveConsole(path, req, res);
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
 			if ((!handler && path !== "/signup" && path !== "/checkout" && path !== "/runner/request" && path !== "/runner/mint" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
@@ -729,7 +753,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
 		internal: readFileSync(need("INTERNAL_KEY"), "utf8").trim(),
 		unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
+		...(e.CONSOLE_KEY ? { console: readFileSync(e.CONSOLE_KEY, "utf8").trim() } : {}),
 	};
+	// The owner's transcript reads, from the transcripts account with control's managed identity, as the audit job reads.
+	const transcripts = e.TRANSCRIPTS_ACCOUNT_URL
+		? azureStore((url, init) => fetch(url, init), { audit: e.AUDIT_ACCOUNT_URL ?? "", transcripts: e.TRANSCRIPTS_ACCOUNT_URL }, async () => (await import("../../audit/job.ts")).storageToken(e, fetch))
+		: undefined;
 	// The nightly rehearsal's compressed clock, when it names its offset file; else the system clock.
 	const clock: Clock = e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock;
 	const beat = e.HEARTBEAT_CONTAINER ? heartbeats(fetch, e.HEARTBEAT_CONTAINER, async () => (await import("../../audit/job.ts")).storageToken(e, fetch)) : undefined;
@@ -741,7 +770,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
 				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
 				: {};
-		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}) });
+		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);
