@@ -49,7 +49,7 @@ import { azureApplier } from "./infra/applier.ts";
 import { infraPort } from "./infra/apply.ts";
 import type { Reconciled } from "./infra/reconcile.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from "./infra/record.ts";
-import { projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
+import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
 import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
@@ -151,6 +151,15 @@ export class StartRefused extends Error {}
 export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
 
 export type Route = (body: Record<string, unknown>) => Promise<unknown>;
+// A route's typed refusal: the port answers it with its own status, such as the mint's 409 `no_project` (L79).
+export class StatusAnswer {
+	readonly status: number;
+	readonly value: unknown;
+	constructor(status: number, value: unknown) {
+		this.status = status;
+		this.value = value;
+	}
+}
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
 	let text = "";
@@ -177,7 +186,9 @@ export function internalServer(key: string, routes: Readonly<Record<string, Rout
 			const text = await readBody(req);
 			if (text === null) return answer(413, { error: "too large" });
 			const body = text ? JSON.parse(text) : {};
-			answer(200, await route(typeof body === "object" && body !== null ? body : {}));
+			const value = await route(typeof body === "object" && body !== null ? body : {});
+			if (value instanceof StatusAnswer) answer(value.status, value.value);
+			else answer(200, value);
 		})().catch((e: unknown) => {
 			failed(e);
 			if (!res.headersSent) answer(500, { error: e instanceof Error ? e.message : String(e) });
@@ -188,11 +199,14 @@ export function internalServer(key: string, routes: Readonly<Record<string, Rout
 // Control's client for the internal port (packages/control/loop/store.ts's ports). It sends the key and refuses an
 // answer whose signature is not the key's for that route.
 export function executorPorts(base: string, key: () => Promise<string>, fetchFn: typeof fetch = fetch) {
-	const post = async <T>(path: string, body: object = {}): Promise<T> => {
+	// refused: a route's typed refusal, read from its own status and body; any other error answer throws.
+	const post = async <T>(path: string, body: object = {}, refused?: (status: number, value: unknown) => T | undefined): Promise<T> => {
 		const k = await key();
 		const r = await fetchFn(`${base.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${k}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10 * MINUTE_MS) });
 		const text = await r.text();
 		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(k, path, text))) throw new Error(`the executor's answer to ${path} does not carry the key`);
+		const typed = r.ok ? undefined : refused?.(r.status, JSON.parse(text));
+		if (typed !== undefined) return typed;
 		if (!r.ok) throw new Error(`the executor answered ${path} with ${r.status}: ${text}`);
 		return JSON.parse(text) as T;
 	};
@@ -209,7 +223,8 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
 	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
 	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
-	const sandboxToken = (r: { business: string; task: string }) => post<SandboxToken>("/sandbox/token", r);
+	const sandboxToken = (r: { business: string; task: string }) =>
+		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
 	// An approved library.publish's capability (B3), which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
@@ -556,7 +571,11 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
 				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
 				// A sandboxed task's project token, which control asks for once it checked the task (L30).
-				"/sandbox/token": (b) => mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) }),
+				// A venture with no GitLab project yet answers 409 `no_project` (L79).
+				"/sandbox/token": async (b) => {
+					const t = await mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) });
+					return "ok" in t ? new StatusAnswer(409, { code: t.reason }) : t;
+				},
 				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
 				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
 				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).

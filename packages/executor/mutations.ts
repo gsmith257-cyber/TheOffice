@@ -59,6 +59,7 @@ const HEADS_DONE = "r.result ->> 'trigger' = 'effect_confirmed' order by 1";
 const HEAD_UNREAD = "out.unread.push({ business, reason: e instanceof Error ? e.message : String(e) });";
 const IN_USE = "L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
+const NO_PROJECT = "L79: the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
@@ -368,6 +369,10 @@ const all: Mutation[] = [
 	m("L40: a loaded fake drops the saved tokens and runners", GITLAB_FAKE, "mine.splice(0, mine.length, ...theirs);", "void theirs;", "gitlab", GITLAB_SAVED),
 	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
 	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
+	m("L75: the entry names the wrong business", ENTRY, "select s.id, s.connector, k.business, s.mailbox", "select s.id, s.connector, (select min(business) from connector) as business, s.mailbox", "entry", "L75: the entry names each subscription with its own connector's business, a connector of another entity's business included"),
+	m("L79: the mint's 404 still answers 500", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null", "expires)).catch((e: unknown) => (errorStatus(e) === 0 ? null", "maindb", NO_PROJECT),
+	m("L79: every mint failure answers no_project", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))", "expires)).catch(() => null)", "maindb", NO_PROJECT),
+	m("L79: the port answers no_project 200", "packages/executor/main.ts", "new StatusAnswer(409, { code: t.reason })", "new StatusAnswer(200, { code: t.reason })", "maindb", NO_PROJECT),
 	// L39: the dispatch minute's read of each venture's default-branch head.
 	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = (await heads?.())?.unread ?? [];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
 	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),
