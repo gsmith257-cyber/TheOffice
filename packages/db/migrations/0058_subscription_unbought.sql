@@ -1,3 +1,5 @@
+set role office_owner;
+
 -- R4a gap 4: a purchase's subscription starts when treasury reserves it, so one whose buying request then ends with
 -- nothing bought (failed, expired or returned) ends at once, from active or renewal_due, without a cancellation
 -- (docs/spec/18-venture-infrastructure.md#subscriptions-and-licenses). The lifecycle table, as
