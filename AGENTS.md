@@ -97,9 +97,9 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&event=schedule&exclude_pull_requests=true&per_page=50" \| node tools/pilot-gate.ts --decisions <record.json> --owner-key <owner.pem>` | checks PR-18's start: the latest seven scheduled nights on main green on their first attempt, O-1 to O-22 decided in the charter, and the owner's signed decision record in force. `--self-test` plants a defect in each check. `--before-record` replaces `--decisions` and `--owner-key` before the owner has signed a record: it skips only the record check and never prints `pass`. |
 | `pnpm exec tsc -p tools` | type-checks every `tools/*.ts`; CI's Workspace tests job runs it |
 | `node tools/check-replay.ts --pr` | G-36: fails each task type a PR changes with no committed passing replay result for its new content hash, only when REPLAY_GATE is on |
-| `node images/images.ts --self-test`, `lint` and `list` | check every image definition and the office image's files: each OS package at its exact version, each pip install by hash, and the runner's CLIs at exact locked versions |
-| `node images/images.ts inspect <image>` and `starts <image>` | check a built image: no root, proxy or CA, the revision label, and each main's own refusal. Needs Docker |
-| `node images/images.ts list --kind runner` and `starts <image> --kind runner` | the runner image's files, and its mains' refusals |
+| `node images/images.ts --self-test`, `lint` and `list` | check every image definition and the office image's files: each OS package at its exact version, each pip install by hash, the runner's CLIs at exact locked versions, and oryx's telemetry key emptied on an oryx base |
+| `node images/images.ts inspect <image>` and `starts <image>` | check a built image: no root, proxy or CA, the revision label, no model's files, and each main's own refusal. Needs Docker |
+| `node images/images.ts list --kind runner\|brain` and `starts <image> --kind runner\|brain` | each image's files, and its mains' refusals |
 
 Every command under `tools/` also takes `--self-test`, which plants defects and fails unless each one is caught. CI runs all of them, as `.github/workflows/ci.yml` shows.
 

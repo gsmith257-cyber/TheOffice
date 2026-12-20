@@ -28,7 +28,7 @@
 		},
 		"workerImage": {
 			"type": "string",
-			"metadata": { "description": "The brain worker's image (images/README.md): packages/brain's worker with its hash-pinned requirements and git, on an mcr Debian Python 3.13 base by digest. It holds no embedding model: the operator binds the embedding tier's model (O-15)." }
+			"metadata": { "description": "The brain worker's image (images/README.md): packages/brain's worker with its hash-pinned requirements and git, on an mcr Debian Python 3.13 base by digest. It holds no embedding model: the operator binds the embedding tier's model (O-15). The worker reads the bound model from the models share, mounted read-only at /models, named with --model-dir and pinned with --model-sha256 (the embeddingModel and embeddingModelSha256 parameters)." }
 		},
 		"embeddingModel": {
 			"type": "string",
