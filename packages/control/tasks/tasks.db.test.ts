@@ -144,6 +144,24 @@ after(async () => {
 
 const report = (state = "operating") => ({ state, feed_as_of: `${day}T06:40:00Z`, metric_changes: [], exceptions: [], tasks_planned: [], hires: [], retirements: [], staffing_requests: [], decisions_requested: [], key_results: [] });
 const deadline = () => new Date(Date.now() + 86_400_000).toISOString();
+// G-53: a task a role creates cites the key result it serves, of an objective of its own entity and business. A real
+// one, through 0025's triggers: the objective is proposed as a draft, given its key result, then approved, a venture's
+// by its director and the company's by the owner's batch. One per entity and business, made on first use.
+const krs = new Map<string, Promise<string>>();
+const keyResult = (entity: string, business: string | null, owner: string, approver = owner) => {
+	const at = `${entity}/${business ?? "company"}`;
+	if (!krs.has(at)) krs.set(at, (async () => {
+		const [objective, kr] = [newId("objective"), newId("key_result")];
+		const due = new Date(Date.now() + 30 * 86_400_000).toISOString();
+		await s.admin.query("insert into metric (name, description) values ('task_orders', 'orders, for the task tests') on conflict do nothing");
+		await s.admin.query("insert into objective (id, business, deadline, entity, level, statement, owner_role) values ($1, $2, $3, $4, $5, 'Reach 40 orders a month', $6)", [objective, business, due, entity, business ? "venture" : "company", owner]);
+		await s.admin.query("insert into key_result (id, objective, metric, baseline, target, deadline) values ($1, $2, 'task_orders', 12, 40, $3)", [kr, objective, due]);
+		await s.admin.query("update objective set state = 'active', approved_by = $2, started_at = now() where id = $1", [objective, approver]);
+		return kr;
+	})());
+	return krs.get(at)!;
+};
+const krOf = (business: string | null, owner: string) => keyResult(w.entity, business, owner);
 const events = async (type: string) => (await s.admin.query("select payload from event where type = $1 order by seq", [type])).rows.map((r) => r.payload);
 const state = async (type: string, business: string | null) =>
 	(await s.admin.query("select s.level, s.runs, s.accepted, s.incident is not null as held, s.level_runs from task_type_state s join task_type t on t.id = s.task_type where t.name = $1 and coalesce(s.business, '') = coalesce($2, '')", [type, business])).rows[0];
@@ -1093,6 +1111,45 @@ test("N-a: two moves at once never close a loop, a move and a child insert at on
 	}
 });
 
+// G-53 (S9, lead decision L94 D16 a): a task a role creates is planned work, and cites the key result it serves, of an
+// objective of its own entity and business. P0 work, and maintenance, the work control opens itself with no creator,
+// need none, and a key result an exempt task cites is checked all the same. The database refuses a key result that
+// does not exist even to a direct insert.
+test("G-53: a planned task cites a key result of its own entity and business; P0 work and work control opens itself need none", async () => {
+	const [x, y, e2] = [newId("business"), newId("business"), newId("legal_entity")];
+	await s.admin.query("insert into entity values ($1, 'Planned LLC')", [e2]);
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Planned Shop', 'operating'), ($2, $3, 'Unplanned Shop', 'operating')", [x, y, w.entity]);
+	const [gm, worker, gmY, ceo, director, ceo2] = [await role(x, "gm"), await role(x, "worker"), await role(y, "gm"), await role(null, "ceo"), await role(null, "director"), await role(null, "ceo")];
+	const [mine, theirs, company, abroad] = [await keyResult(w.entity, x, gm, director), await keyResult(w.entity, y, gmY, director), await keyResult(w.entity, null, ceo), await keyResult(e2, null, ceo2)];
+	const note = (o: { business?: string | null; owner?: string; creator?: string | null; key_result?: string; urgent?: boolean }) => {
+		const business = o.business === undefined ? x : o.business;
+		return tc.open({ type: o.urgent ? "support.urgent" : "support.note", entity: w.entity, business, owner: o.owner ?? worker, creator: o.creator === undefined ? gm : o.creator, input: { business: business ?? "none" }, deadline: deadline(), ...(o.key_result ? { key_result: o.key_result } : {}) });
+	};
+	const adhoc = (key_result?: string, creator: string | null = gm) => tc.openAdhoc({ entity: w.entity, business: x, owner: worker, creator, identity: "worker", skill: "support", description: "Plan the spring sale's landing page", deadline: deadline(), ...(key_result ? { key_result } : {}) });
+	const before = await counts();
+	// The GM's planned task with no key result is refused, and so is one citing another business's, the company's or
+	// one that does not exist. Nothing is written.
+	assert.deepEqual([refusal(await note({})), refusal(await adhoc())], ["no_key_result", "no_key_result"]);
+	for (const kr of [theirs, company, newId("key_result")]) assert.deepEqual([refusal(await note({ key_result: kr })), refusal(await adhoc(kr))], ["unknown_key_result", "unknown_key_result"], kr);
+	// The CEO's task outside any business cites a key result of a company objective of its own entity.
+	const wide = (key_result?: string) => note({ business: null, owner: ceo, creator: ceo, ...(key_result ? { key_result } : {}) });
+	assert.deepEqual([refusal(await wide()), refusal(await wide(abroad)), refusal(await wide(mine))], ["no_key_result", "unknown_key_result", "unknown_key_result"]);
+	assert.deepEqual(await counts(), before);
+	// P0 work and work control opens itself need none. An exempt task that cites one is checked all the same.
+	const exempt = [await note({ urgent: true }), await note({ creator: null }), await adhoc(undefined, null)];
+	assert.ok(exempt.every((o) => o.ok), JSON.stringify(exempt));
+	assert.deepEqual([refusal(await note({ urgent: true, key_result: theirs })), refusal(await note({ creator: null, key_result: abroad }))], ["unknown_key_result", "unknown_key_result"]);
+	// Each cites its own, and the task row keeps it.
+	const cited = [await note({ key_result: mine }), await adhoc(mine), await wide(company)];
+	assert.ok(cited.every((o) => o.ok), JSON.stringify(cited));
+	const cites = async (o: { ok: boolean; task?: string }) => (await s.admin.query("select key_result from task where id = $1", [o.task])).rows[0].key_result;
+	assert.deepEqual(await Promise.all([...exempt, ...cited].map(cites)), [null, null, null, mine, mine, company]);
+	// The reference refuses a key result that does not exist, even to a direct insert as control.
+	const direct = "insert into task (id, business, task_type, owner_role, deadline, input, priority, key_result) select $1, $2, id, $3, $4, $5, 'P2', $6 from task_type where name = 'support.note'";
+	await assert.rejects(s.control.query(direct, [newId("task"), x, worker, deadline(), { business: x }, newId("key_result")]), { code: "23503" });
+	await s.admin.query("update task set state = 'cancelled' where owner_role = any($1)", [[worker, ceo]]);
+});
+
 // PR-12b fix round 1: the per-role caps of 14 (a role creates at most loop.fan_out.tasks_per_role_per_day tasks a day,
 // and holds at most loop.wip.open_tasks_per_role open tasks), at 3 and 2 so the test stays short.
 test("per-role caps: a role's task past its daily or open-task cap is refused and goes to its supervisor; P0 and work no role creates open past them and still tell it", async () => {
@@ -1102,7 +1159,7 @@ test("per-role caps: a role's task past its daily or open-task cap is refused an
 	await pooled(director, x);
 	const caps = (o: Partial<ReturnType<typeof tcConfig>> = {}) => taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 3, open_tasks_per_role: 2 }, ...o });
 	const tc3 = caps();
-	const note = (owner: string, creator: string | null, priority: "P0" | "P2" = "P2", t = tc3) => t.open({ type: priority === "P0" ? "support.urgent" : "support.note", entity: w.entity, business: x, owner, creator, input: { business: x }, deadline: deadline(), priority });
+	const note = async (owner: string, creator: string | null, priority: "P0" | "P2" = "P2", t = tc3) => t.open({ type: priority === "P0" ? "support.urgent" : "support.note", entity: w.entity, business: x, owner, creator, input: { business: x }, deadline: deadline(), priority, key_result: await krOf(x, gm) });
 	const before = (await events("task.capped")).length;
 	const capped = async () => (await events("task.capped")).slice(before);
 	// The director creates two tasks first: the daily cap counts each creator's own, so the GM still creates three.
@@ -1143,7 +1200,7 @@ test("SF1: a role cannot pass its daily cap by labelling its tasks P0; only a P0
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
 	const t = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 2, open_tasks_per_role: 100 } });
 	const open = async (type: string, priority?: "P0" | "P1" | "P2" | "P3") => {
-		const o = await t.open({ type, entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), ...(priority ? { priority } : {}) });
+		const o = await t.open({ type, entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm), ...(priority ? { priority } : {}) });
 		return o.ok ? "opened" : o.reason;
 	};
 	const out: string[] = [];
@@ -1206,7 +1263,7 @@ test("SF-A: open and openAdhoc refuse a business role as owner or creator of ano
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Left Shop', 'operating'), ($2, $3, 'Right Shop', 'operating')", [x, y, w.entity]);
 	const [gmX, gmY, wX, ceo] = [await role(x, "gm"), await role(y, "gm"), await role(x, "worker"), await role(null, "ceo")];
 	await missedOn(y, dayOf(Date.now(), "UTC"));
-	const note =(business: string | null, owner: string, creator: string | null) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline() });
+	const note = async (business: string | null, owner: string, creator: string | null) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline(), key_result: await krOf(business, owner) });
 	const adhoc = (business: string | null, owner: string, creator: string | null) => tc.openAdhoc({ entity: w.entity, business, owner, creator, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
 	const before = await counts();
 	for (const [business, owner, creator] of [[x, gmY, null], [x, wX, gmY], [null, gmX, null], [null, ceo, gmY]] as const) {
@@ -1339,7 +1396,7 @@ test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for 
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
 	await missedOn(x, dayOf(Date.now(), "UTC"));
 	const open = async (type: string, creator: string | null, priority?: "P3") => {
-		const o = await tc.open({ type, entity: w.entity, business: x, owner: w1, creator, input: { business: x }, deadline: deadline(), ...(priority ? { priority } : {}) });
+		const o = await tc.open({ type, entity: w.entity, business: x, owner: w1, creator, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm), ...(priority ? { priority } : {}) });
 		return o.ok ? "opened" : o.reason;
 	};
 	const adhoc = await tc.openAdhoc({ entity: w.entity, business: x, owner: w1, creator: gm, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
@@ -1347,7 +1404,7 @@ test("G-33: a GM whose daily review missed today is refused a P1 to P3 task for 
 	assert.deepEqual([await open("support.urgent", gm), await open("support.note", null), await open("support.note", w1)], ["opened", "opened", "opened"]);
 	// The next day the GM creates as usual.
 	const tomorrow = taskControl({ ...tcConfig(), now: () => Date.now() + 86_400_000 });
-	assert.ok((await tomorrow.open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() })).ok);
+	assert.ok((await tomorrow.open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm) })).ok);
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
 });
 
@@ -1362,7 +1419,7 @@ test("SF-B: G-33 refuses the GM through the control plane's local day of the mis
 	const D = "2026-12-08";
 	await missedOn(x, D, tz);
 	const at =async (local: [string, string]) => {
-		const o = await taskControl({ ...tcConfig(), tz, now: () => zoned(local[0], local[1], tz) }).open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() });
+		const o = await taskControl({ ...tcConfig(), tz, now: () => zoned(local[0], local[1], tz) }).open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm) });
 		return o.ok ? "opened" : o.reason;
 	};
 	const seen: string[] = [];
@@ -1378,8 +1435,8 @@ test("SF4: claimed and waiting tasks count toward the open-task cap, and openAdh
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Held Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'worker'), ($3, $4, 'worker')", [gm, w1, w2, x]);
 	const t = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 4, open_tasks_per_role: 2 } });
-	const note = (owner: string) => t.open({ type: "support.note", entity: w.entity, business: x, owner, creator: gm, input: { business: x }, deadline: deadline() });
-	const adhoc = (owner: string) => t.openAdhoc({ entity: w.entity, business: x, owner, creator: gm, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline() });
+	const note = async (owner: string) => t.open({ type: "support.note", entity: w.entity, business: x, owner, creator: gm, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm) });
+	const adhoc = async (owner: string) => t.openAdhoc({ entity: w.entity, business: x, owner, creator: gm, identity: "worker", skill: "support", description: "Answer a reseller", deadline: deadline(), key_result: await krOf(x, gm) });
 	const [a, b] = [await note(w1), await note(w1)];
 	assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
 	await s.admin.query("update task set state = 'claimed' where id = $1", [a.task]);
@@ -1398,7 +1455,7 @@ test("SF4: two opens for one owner one below its open-task cap take turns, so th
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Race Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $3, 'gm'), ($2, $3, 'worker')", [gm, w1, x]);
 	const caps = { tasks_per_role_per_day: 100, open_tasks_per_role: 2 };
-	const args = { type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() };
+	const args = { type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm) };
 	assert.ok((await taskControl({ ...tcConfig(), caps }).open(args)).ok);
 	// The first open holds its transaction at its commit, so the second must wait for its lock, not race it.
 	let release!: () => void;
@@ -1437,7 +1494,7 @@ test("S6: a run's briefing holds the role's open tasks, the decisions waiting on
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Briefed Shop', 'operating')", [x, w.entity]);
 	await s.admin.query("insert into role values ($1, $4, 'gm'), ($2, $4, 'worker'), ($3, null, 'ceo')", [gm, w1, ceo, x]);
 	const tc1 = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 100, open_tasks_per_role: 1 } });
-	const note = async (owner: string, creator: string | null, priority: "P1" | "P2", business: string | null = x) => tc1.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority });
+	const note = async (owner: string, creator: string | null, priority: "P1" | "P2", business: string | null = x) => tc1.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority, key_result: await krOf(business, business ? gm : ceo) });
 	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
 	const g1 = await opened(await note(gm, null, "P1"));
 	const g2 = await opened(await note(gm, null, "P2"));
@@ -1521,7 +1578,7 @@ test("SF-1: open refuses a child under a parent of another business, so a busine
 	const [x, y] = [newId("business"), newId("business")];
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Low Shop', 'operating'), ($2, $3, 'High Shop', 'operating')", [x, y, w.entity]);
 	const [gmX, gmY, ceo] = [await role(x, "gm"), await role(y, "gm"), await role(null, "ceo")];
-	const note = (business: string | null, owner: string, creator: string | null, parent?: string) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline(), ...(parent ? { parent } : {}) });
+	const note = async (business: string | null, owner: string, creator: string | null, parent?: string) => tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: business ?? "none" }, deadline: deadline(), key_result: await krOf(business, owner), ...(parent ? { parent } : {}) });
 	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
 	const [rootY, rootCeo] = [await opened(await note(y, gmY, null)), await opened(await note(null, ceo, null))];
 	const before = await counts();
@@ -1549,7 +1606,7 @@ test("SF-2: the daily cap counts the tasks a role created in the control plane's
 	const [gm, w1] = [await role(x, "gm"), await role(x, "worker")];
 	const far = taskControl({ ...tcConfig(), tz, caps: { tasks_per_role_per_day: 2, open_tasks_per_role: 100 } });
 	const seen: (string | undefined)[] = [];
-	for (let i = 0; i < 3; i++) seen.push(refusal(await far.open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline() })));
+	for (let i = 0; i < 3; i++) seen.push(refusal(await far.open({ type: "support.note", entity: w.entity, business: x, owner: w1, creator: gm, input: { business: x }, deadline: deadline(), key_result: await krOf(x, gm) })));
 	assert.deepEqual(seen, ["ok", "ok", "fan_out_cap"]);
 	const last = (await events("task.capped")).at(-1);
 	assert.deepEqual([last.cap, last.role, last.day], ["tasks_per_role_per_day", gm, today]);
@@ -1589,8 +1646,8 @@ test("C-1: a venture's director is the one whose staffing pool holds it, so movi
 	await pooled(b);
 	await pooled(idle);
 	const tc1 = taskControl({ ...tcConfig(), caps: { tasks_per_role_per_day: 1, open_tasks_per_role: 100 } });
-	const note = (business: string, owner: string, creator: string | null, parent?: string) =>
-		tc1.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
+	const note = async (business: string, owner: string, creator: string | null, parent?: string) =>
+		tc1.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business }, deadline: deadline(), priority: "P2", key_result: await krOf(business, owner), ...(parent ? { parent } : {}) });
 	const opened = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
 	const lastTo = async () => (await events("task.capped")).at(-1).to;
 	// The GM's second task today passes its daily cap, and a sixth child its task's fan-out cap: both go to A.
@@ -1643,8 +1700,8 @@ test("business_mismatch: a director over no business opens and owns a task of a 
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $3, 'Directed Shop', 'operating'), ($2, $3, 'Other Shop', 'operating')", [x, y, w.entity]);
 	const [gmX, director] = [await role(x, "gm"), await role(null, "director")];
 	await pooled(director, x);
-	const note = (business: string | null, owner: string, creator: string | null, parent?: string) =>
-		tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority: "P2", ...(parent ? { parent } : {}) });
+	const note = async (business: string | null, owner: string, creator: string | null, parent?: string) =>
+		tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority: "P2", key_result: await krOf(business, owner), ...(parent ? { parent } : {}) });
 	const forGm = await note(x, gmX, director);
 	const own = await note(x, director, director);
 	const portfolio = await note(null, director, director);
@@ -1666,8 +1723,8 @@ test("business_mismatch: a director opens, owns and creates tasks only of the ve
 	await pooled(director, x);
 	await pooled(other, y);
 	await pooled(idle);
-	const note = (business: string | null, owner: string, creator: string | null) =>
-		tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority: "P2" });
+	const note = async (business: string | null, owner: string, creator: string | null) =>
+		tc.open({ type: "support.note", entity: w.entity, business, owner, creator, input: { business: x }, deadline: deadline(), priority: "P2", key_result: await krOf(business, owner) });
 	const ok = async (o: Awaited<ReturnType<typeof note>>) => (assert.ok(o.ok, JSON.stringify(o)), o.task);
 	const opened = [await ok(await note(x, gmX, director)), await ok(await note(x, director, director)), await ok(await note(null, director, director)), await ok(await note(null, idle, idle))];
 	assert.deepEqual(

@@ -16,7 +16,7 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 
 - A key result that names no registered metric, or has no numeric target or no deadline, is refused.
 - An objective's deadline is no later than its parent's.
-- Each planned task cites the key result it serves. P0 work and maintenance are the only exceptions.
+- Each planned task cites the key result it serves. P0 work and maintenance are the only exceptions. A planned task is one a role creates. Maintenance is the work `control` opens itself, which no role creates, such as the GM's daily review, a release's tasks and an S1's P0 task (lead decision L94 D16 a). `control` refuses to open a task a role creates, other than P0 work, with no key result. It refuses any task whose key result is not one of an objective of the task's own entity and business: a venture's task cites its venture's objectives, and a task outside every business cites the company's or a department's. The task keeps the key result it cites, and the database refuses one that does not exist (migration 0061).
 
 | From | Trigger | To |
 |---|---|---|

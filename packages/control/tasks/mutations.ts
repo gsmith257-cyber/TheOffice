@@ -49,6 +49,11 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L72 a run that succeeded with no result is not redone", file: DUE, from: "or not exists (select from task_report p where p.run = n.id", to: "or false and not exists (select from task_report p where p.run = n.id" },
 	{ name: "L72 a report of any kind is the run's result", file: DUE, from: "p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))", to: "true)" },
 	{ name: "L70 a person of another entity decides the task", file: TASKS, from: 'if (by.entity && by.entity !== r.entity) return refuse("entity_mismatch"', to: 'if (false) return refuse("entity_mismatch"' },
+	{ name: "G-53 a planned task with no key result opens", file: TASKS, from: 'return exempt(x) ? null : refuse("no_key_result",', to: 'return true ? null : refuse("no_key_result",' },
+	{ name: "G-53 a P0 task is refused for having no key result", file: TASKS, from: 'return exempt(x) ? null : refuse("no_key_result",', to: 'return x.creator === null ? null : refuse("no_key_result",' },
+	{ name: "G-53 a task cites a key result of another business", file: TASKS, from: "o.business is not distinct from $3", to: "$3::text is distinct from ''" },
+	{ name: "G-53 a task cites a key result of another entity", file: TASKS, from: "o.entity = $2 and", to: "$2::text is not null and" },
+	{ name: "G-53 a task cites a key result that does not exist", file: "packages/db/migrations/0061_task_key_result.sql", from: "key_result text references key_result;", to: "key_result text;" },
 ];
 
 function copy(): string {
