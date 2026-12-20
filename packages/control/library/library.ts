@@ -113,10 +113,11 @@ const asItem = (r: Record<string, any>): Item => ({
 	license: r.license,
 	...(r.terms_case ? { terms_case: r.terms_case } : {}),
 	files: r.files,
+	...(r.template ? { template: r.template } : {}),
 });
 // A version with its item: every column but `search`, the text only `ranked` reads.
 const VERSION = `select v.item, v.version, v.status, v.title, v.description, v.owner_role, v.author, v.reviewer, v.counsel, v.license, v.terms_case, v.files, v.variables,
-	v.fits, v.provenance, v.submitted_at, v.approved_at, v.withdrawn_reason, v.states_policy, v.policy_reviewer, v.dependencies, v.nearest,
+	v.fits, v.provenance, v.submitted_at, v.approved_at, v.withdrawn_reason, v.states_policy, v.policy_reviewer, v.dependencies, v.nearest, v.template,
 	i.kind, i.business, i.name as slug, i.entity from library_version v join library_item i on i.id = v.item`;
 
 // G-83 for one update task's result: migration 0039's library_update_problem, which the acceptance's trigger runs too,
@@ -277,7 +278,7 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			for (const d of s.dependencies!) if (!allowedLicense(d.license, cfg.allowed) && !(await allows(d.terms_case, { license: d.license, dependency: d.name, business: s.business }))) outside.push(`${d.name}@${d.version}: ${d.license}`);
 			if (outside.length) refuse("dependency_license_not_allowed", outside);
 		}
-		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files };
+		const draft: Item = { id: "", version: s.version, kind: s.kind as Kind, status: "draft", owner_role: s.owner_role, author: s.role, license: s.license, ...(s.terms_case ? { terms_case: s.terms_case } : {}), files: s.files, ...(s.template ? { template: s.template } : {}) };
 		const problems = checkItem(draft, cfg.allowed);
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
 		// A license outside the list stands only on a terms case decided to allow it.
