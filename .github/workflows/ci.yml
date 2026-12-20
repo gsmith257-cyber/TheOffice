@@ -157,11 +157,15 @@ jobs:
       - name: Build the brain worker's venv
         run: |
           python -m venv .venv
-          .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+          .venv/bin/pip install --require-hashes --no-deps -r packages/brain/requirements.txt -r packages/brain/requirements-test.txt
       - name: Run the brain worker's tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: .venv/bin/python -m unittest discover -s packages/brain -p 'test_*.py'
+      - name: Run the brain worker's plants
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: .venv/bin/python packages/brain/plants.py
 
   db:
     name: Database schema

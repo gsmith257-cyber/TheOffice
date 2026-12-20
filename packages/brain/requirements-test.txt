@@ -1,0 +1,9 @@
+# What only the tests need, on top of requirements.txt: onnx builds the tiny model fixture in test_model.py. Exact
+# versions with the SHA-256 of each wheel PyPI published (read 20 December 2026), for CPython 3.13 on x86-64 Linux.
+#   .venv/bin/pip install --require-hashes --no-deps -r packages/brain/requirements.txt -r packages/brain/requirements-test.txt
+onnx==1.23.2 \
+    --hash=sha256:7abf381d278f31ac62487fddedc9dd42da842dce94d5d43536836ee3efdf4a2b
+ml-dtypes==0.7.0 \
+    --hash=sha256:5fb56999e1a03f47af5583af4089e00d04b68f87d4fadd659a5927ecd7687c3d
+typing-extensions==4.15.0 \
+    --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
