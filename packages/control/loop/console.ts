@@ -9,13 +9,15 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { IsoDay } from "../../core/authority/owner-decisions.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
 import type { Authority, OwnerSession } from "../authority/authority.ts";
+import { STATEMENT_MAX_BYTES, type StatementPort } from "../ledger/upload.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Viewed, Waiting } from "../tasks/waiting.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 
 // What control serves the console with: its authority, the owner's transcript read, the owner-capital limits, the
-// waiting results and acceptByPerson, and Show's recorded read.
+// waiting results and acceptByPerson, Show's recorded read, and the owner's bank statement upload (L99).
 export type ConsoleTargets = {
+	statement: StatementPort;
 	authority: Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys">;
 	transcripts: { read(by: OwnerSession, run: string, reason: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> };
 	capital: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
@@ -27,7 +29,8 @@ export type ConsoleTargets = {
 // nothing and takes a null session; every other route needs the owner's.
 type Route = { args: "record" | "text" | "none" | "read"; call(t: ConsoleTargets, session: OwnerSession, args: any): Promise<unknown> };
 
-// The allowlist (L88): every method the console may call, and no other. A name outside it answers 404.
+// The allowlist (L88, and L99's statement.import): every method the console may call, and no other. A name outside it
+// answers 404.
 export const CONSOLE_ROUTES = {
 	decide: { args: "record", call: (t, session, x) => t.authority.decide({ ...x, session }) },
 	stop: { args: "record", call: (t, session, x) => t.authority.stop({ ...x, session }) },
@@ -47,12 +50,14 @@ export const CONSOLE_ROUTES = {
 	"results.waiting": { args: "none", call: (t, session) => t.results.waiting(session) },
 	"results.accept": { args: "record", call: (t, session, x) => t.results.accept({ ...x, session }) },
 	"withheld.read": { args: "record", call: (t, session, x) => t.withheld.read(session, String(x.task), String(x.run)) },
+	"statement.import": { args: "record", call: (t, session, x) => t.statement.import(session, { bank: String(x.bank), csv: String(x.csv) }) },
 } satisfies Record<string, Route>;
 export type ConsoleMethod = keyof typeof CONSOLE_ROUTES;
 export const CONSOLE_PREFIX = "/console/";
 
-// A signed document, a policy among them, fits well inside the console's own form limit.
-const BODY_LIMIT = 256 * 1024;
+// A signed document, a policy among them, fits well inside the console's own form limit. A statement CSV up to that limit
+// fits too once JSON escapes it, at most six characters for one.
+const BODY_LIMIT = 6 * STATEMENT_MAX_BYTES + 64 * 1024;
 const isSession = (s: unknown): s is OwnerSession => typeof s === "object" && s !== null && ["id", "oid", "signed_in_at"].every((k) => typeof (s as Record<string, unknown>)[k] === "string");
 const isRecord = (x: unknown) => typeof x === "object" && x !== null && !Array.isArray(x);
 

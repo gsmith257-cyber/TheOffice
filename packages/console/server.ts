@@ -29,6 +29,8 @@ import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts
 import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
+import { BANKS, STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
+import { statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
@@ -64,6 +66,9 @@ export type ConsoleConfig = {
 	// The owner's read of a waiting result's customer personal and payment fields, through control's showResult, which
 	// records result.viewed with the owner's session first (L70). Without it, Show answers 404.
 	withheld?: WithheldPort;
+	// The owner's daily bank statement upload, through control's statement.import, which imports it as the Controller
+	// (L99). Without it the Statement page says nothing is wired.
+	statement?: StatementPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -108,6 +113,31 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 		if (raw.length > BODY_LIMIT) throw new Error("body too large");
 	}
 	return new URLSearchParams(raw);
+}
+
+// A larger upload is read to its end and dropped, up to this size, so the browser gets the page that says so.
+const DRAIN_LIMIT = 64 * BODY_LIMIT;
+// The Statement page's multipart/form-data body: each field's text by name, a file's included. "too_large" once the body
+// passes BODY_LIMIT, and null for a body of another type.
+async function multipart(req: IncomingMessage): Promise<Map<string, string> | "too_large" | null> {
+	const type = req.headers["content-type"] ?? "";
+	const boundary = /^multipart\/form-data;.*\bboundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
+	const chunks: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of req as AsyncIterable<Buffer>) {
+		size += chunk.length;
+		if (size <= BODY_LIMIT) chunks.push(chunk);
+		else if (size > DRAIN_LIMIT) return req.destroy(), "too_large";
+	}
+	if (size > BODY_LIMIT) return "too_large";
+	if (!boundary) return null;
+	const fields = new Map<string, string>();
+	for (const part of Buffer.concat(chunks).toString("utf8").split(`--${boundary[1] ?? boundary[2]}`)) {
+		const head = part.indexOf("\r\n\r\n");
+		const name = head < 0 ? undefined : /[;\s]name="([^"]*)"/.exec(part.slice(0, head))?.[1];
+		if (name !== undefined) fields.set(name, part.slice(head + 4, part.endsWith("\r\n") ? -2 : undefined));
+	}
+	return fields;
 }
 
 export function consoleServer(cfg: ConsoleConfig): Server {
@@ -220,6 +250,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/results":
 					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
+				case "/statement":
+					return show("Statement", statementPage(cfg.statement ? BANKS : null, session.csrf, null));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -250,6 +282,15 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 		}
 
 		if (req.method !== "POST") return send(405, "text/plain", "method not allowed");
+		// The Statement page posts its one file as multipart/form-data. A file over the limit gets the page that says so.
+		if (path === "/statement" && cfg.statement) {
+			const m = await multipart(req);
+			const page = (r: Parameters<typeof statementPage>[2], status: number) => show("Statement", statementPage(BANKS, session.csrf, r), status);
+			if (m === "too_large") return page({ ok: false, reason: "too_large", errors: [{ row: null, reason: `the upload is larger than ${STATEMENT_MAX_BYTES / 1024} KB. Export a shorter date range and upload each part` }] }, 413);
+			if (!m || !same(m.get("csrf") ?? "", session.csrf)) return send(403, "text/plain", "stale form; reload the page");
+			const r = await cfg.statement.import(session.public, { bank: m.get("bank") ?? "", csv: m.get("file") ?? "" });
+			return page(r, r.ok ? 200 : r.reason === "too_large" ? 413 : 422);
+		}
 		const f = await form(req);
 		if (!same(f.get("csrf") ?? "", session.csrf)) return send(403, "text/plain", "stale form; reload the page");
 		const at = now();

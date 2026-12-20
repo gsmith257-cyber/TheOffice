@@ -16,6 +16,7 @@ import { close, fund, hoursAfter, scratch, vectors, type World } from "../contro
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
 import { consoleListener } from "../control/loop/console.ts";
+import { statementImport } from "../control/ledger/upload.ts";
 import { accepting } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
 import { showResult, waitingResults } from "../control/tasks/waiting.ts";
@@ -131,6 +132,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	const consoleKey = randomBytes(32).toString("base64url");
 	const serveConsole = consoleListener(consoleKey, {
 		authority: a,
+		statement: statementImport({ pool: s.control, entity, controller: role.controller, owner: role.owner, policyVersion: async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id) }),
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
 		results: { waiting: () => waitingResults(s.control, entity, registry), accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },
@@ -267,6 +269,13 @@ export function client(base: string) {
 		get: (path: string) => go(`${base}${path}`),
 		post: (path: string, fields: Record<string, string>) =>
 			go(`${base}${path}`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...fields }).toString() }),
+		// A multipart/form-data post with one file, as the Statement page sends it.
+		upload: (path: string, fields: Record<string, string>, file: { field: string; name: string; text: string }) => {
+			const body = new FormData();
+			for (const [k, v] of Object.entries({ csrf, ...fields })) body.append(k, v);
+			body.append(file.field, new Blob([file.text], { type: "text/csv" }), file.name);
+			return go(`${base}${path}`, { method: "POST", body });
+		},
 		forgetCsrf(value = "stale") {
 			csrf = value;
 		},
