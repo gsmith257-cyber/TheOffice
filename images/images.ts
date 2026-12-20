@@ -12,6 +12,7 @@
 //   node images/images.ts starts <image>            starts each main of the office image with no env, and passes when each
 //                                                   refuses with its own message, which proves its imports resolve
 //   node images/images.ts --self-test               plants defects in each check and fails unless every one is caught
+// list, copy and starts read the office image unless --kind names another: runner, or brain, the brain worker's.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -37,8 +38,21 @@ export const RUNNER_MAINS = {
 	runner: { main: "packages/runner/main.ts", args: [], refusal: /^main\.ts needs [A-Z_]+$/m },
 	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
 } as const;
-type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp }>>;
-export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS };
+// The brain worker's image (images/brain.Dockerfile): one Python main, which its app runs as `python /app/server.py` with
+// infra/brain/main.json's flags. The worker reads flags, never env: with none it refuses, naming the two it needs, and with
+// a repository that is not there it stops at its own git error, which proves git runs in the image.
+export const BRAIN_MAINS = {
+	worker: { main: "packages/brain/server.py", command: ["python", "/app/server.py"], args: [], refusal: /^server\.py: error: the following arguments are required: --repo, --index$/m },
+	git: {
+		main: "packages/brain/server.py",
+		command: ["python", "/app/server.py"],
+		args: ["--repo", "/nonexistent", "--index", "/tmp/index", "--no-auth"],
+		refusal: /^RuntimeError: git rev-parse exited 128: fatal: not a git repository/m,
+	},
+} as const;
+// `command` is what `starts` runs in the image, `node <main>` unless given.
+type Mains = Readonly<Record<string, { main: string; args: readonly string[]; refusal: RegExp; command?: readonly string[] }>>;
+export const KINDS: Readonly<Record<string, Mains>> = { office: MAINS, runner: RUNNER_MAINS, brain: BRAIN_MAINS };
 
 // The folders a module names and reads by a computed path, which no import shows: the files of each that the image
 // takes, and who reads them. A folder a module names that is in neither table fails `list`.
@@ -62,6 +76,9 @@ export const IMPORTED_FOREIGN = ["rehearsal/checks/checks.json", "rehearsal/chec
 const FOREIGN = /(\.test\.ts|\.fake\.ts|(^|\/)fixture\.ts|(^|\/)harness\.ts)$|^rehearsal\//;
 // import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url).
 const SPEC = /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\n])\s*import\s*["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/g;
+// A Python module's `from x import ...` and `import x`. A name with a module file beside the importer is followed, as
+// Python resolves it from the main's folder; any other is the standard library or an installed package.
+const PY = /^[ \t]*(?:from[ \t]+(\w+)[ \t]+import\b|import[ \t]+(\w+))/gm;
 
 export type Graph = { files: string[]; dirs: string[]; foreign: string[]; packages: string[]; unresolved: string[] };
 
@@ -100,6 +117,13 @@ export function graph(root: string, mains: readonly string[]): Graph {
 			continue;
 		}
 		files.add(file);
+		if (file.endsWith(".py")) {
+			for (const m of readFileSync(join(root, file), "utf8").matchAll(PY)) {
+				const local = posix.join(posix.dirname(file), `${m[1] ?? m[2]}.py`);
+				if (existsSync(join(root, local))) queue.push(local);
+			}
+			continue;
+		}
 		if (!file.endsWith(".ts")) continue;
 		for (const m of readFileSync(join(root, file), "utf8").matchAll(SPEC)) {
 			const spec = m[1] ?? m[2] ?? m[3] ?? m[4]!;
@@ -155,6 +179,13 @@ export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
 	const g = graph(root, Object.values(mains).map((m) => m.main));
 	const problems = problemsOf(g);
 	if (problems.length) throw new Error(problems.join("\n"));
+	// A Python worker imports its modules from its main's folder, so they go flat into `out`, as its image's /app holds
+	// them, with no Node package or data.
+	if (python(g)) {
+		mkdirSync(out, { recursive: true });
+		for (const f of g.files) cpSync(join(root, f), join(out, posix.basename(f)));
+		return g;
+	}
 	const put = (rel: string) => {
 		mkdirSync(dirname(join(out, rel)), { recursive: true });
 		cpSync(join(root, rel), join(out, rel), { recursive: true, verbatimSymlinks: true });
@@ -171,6 +202,10 @@ const PROXY_OR_CA = /^(https?_proxy|no_proxy|all_proxy|ftp_proxy|node_extra_ca_c
 const ROOT_USER = /^(|root|0)(:.*)?$/;
 const PINNED = /^mcr\.microsoft\.com\/[a-z0-9./_-]+(:[\w.-]+)?@sha256:[0-9a-f]{64}$/;
 const REVISION = "org.opencontainers.image.revision";
+// mcr's oryx images set this Application Insights key for oryx's own build tools. An image on one must empty it.
+const ORYX = /^mcr\.microsoft\.com\/oryx\//;
+const TELEMETRY = "ORYX_AI_CONNECTION_STRING";
+const python = (g: Graph) => g.files.length > 0 && g.files.every((f) => f.endsWith(".py"));
 
 // The package managers whose install takes a name from a live repository, and the form that names an exact version.
 const INSTALLS = [
@@ -209,6 +244,8 @@ export function lint(text: string): string[] {
 	const stages: string[] = [];
 	let user = "";
 	let labelled = false;
+	let oryx = false;
+	let quiet = false;
 	for (const l of lines) {
 		const [op = "", ...rest] = l.split(/\s+/);
 		const args = rest.filter((a) => !a.startsWith("--platform"));
@@ -218,6 +255,8 @@ export function lint(text: string): string[] {
 				if (args[1]?.toUpperCase() === "AS") stages.push(args[2] ?? "");
 				user = "";
 				labelled = false;
+				oryx = ORYX.test(args[0] ?? "");
+				quiet = false;
 				break;
 			case "USER":
 				user = args[0] ?? "";
@@ -231,6 +270,11 @@ export function lint(text: string): string[] {
 			case "ENV":
 			case "ARG":
 				for (const a of args) if (PROXY_OR_CA.test(a.split("=")[0]!)) problems.push(`${op} sets ${a.split("=")[0]}, a proxy or CA setting`);
+				const telemetry = args.find((a) => a.split("=")[0] === TELEMETRY);
+				if (op.toUpperCase() === "ENV" && telemetry !== undefined) {
+					if (/^[^=]+=(""|'')?$/.test(telemetry)) quiet = true;
+					else problems.push(`ENV sets ${TELEMETRY}, oryx's telemetry key`);
+				}
 				break;
 			case "COPY":
 			case "ADD":
@@ -240,11 +284,14 @@ export function lint(text: string): string[] {
 	}
 	if (ROOT_USER.test(user)) problems.push(`the final stage runs as root (USER ${user || "unset"})`);
 	if (!labelled) problems.push(`the final stage has no ${REVISION} label`);
+	if (oryx && !quiet) problems.push(`the final stage's oryx base sets ${TELEMETRY}, its telemetry key, and no ENV empties it`);
 	return problems;
 }
 
-// The exact versions an install step names, as tdnf's name-version-release or apt-get's name=version, with where each is.
-const PIN = /(?<=\binstall\b[^\n]*?\s)(?:([\w.+-]+?)-\d[\w.+~^]*-[\w.+~^]+|([\w.+-]+)=[\w.:+~-]+)(?=\s|$)/g;
+// The exact versions an install step names, on its line or the lines it continues onto, as tdnf's name-version-release or
+// apt-get's name=version, with where each is. A package's name starts with a letter or digit, so a flag such as pip's
+// --root-user-action=ignore is not one.
+const PIN = /(?<=\binstall\b(?:[^\n]|\\\n)*?\s)(?:(\w[\w.+-]*?)-\d[\w.+~^]*-[\w.+~^]+|(\w[\w.+-]*)=[\w.:+~-]+)(?=\s|$)/g;
 export function pinsIn(text: string): { at: number; word: string; name: string }[] {
 	return [...text.matchAll(PIN)].map((m) => ({ at: m.index, word: m[0], name: (m[1] ?? m[2])! }));
 }
@@ -256,7 +303,10 @@ export function judge(image: Inspected, history: readonly string[], proxy = ""):
 	const problems: string[] = [];
 	const user = image.Config.User ?? "";
 	if (ROOT_USER.test(user)) problems.push(`runs as root (User ${JSON.stringify(user)})`);
-	for (const e of image.Config.Env ?? []) if (PROXY_OR_CA.test(e.split("=")[0]!)) problems.push(`its env sets ${e.split("=")[0]}`);
+	for (const e of image.Config.Env ?? []) {
+		if (PROXY_OR_CA.test(e.split("=")[0]!)) problems.push(`its env sets ${e.split("=")[0]}`);
+		if (e.startsWith(`${TELEMETRY}=`) && e.length > TELEMETRY.length + 1) problems.push(`its env sets ${TELEMETRY}, oryx's telemetry key`);
+	}
 	if (!/^[0-9a-f]{40}$/.test(image.Config.Labels?.[REVISION] ?? "")) problems.push(`its ${REVISION} label is not a 40-character commit`);
 	for (const h of history) {
 		if (/\b(https?_proxy|no_proxy|all_proxy|node_extra_ca_certs|ssl_cert_file)=/i.test(h)) problems.push(`its history sets a proxy or CA variable: ${h.slice(0, 120)}`);
@@ -293,6 +343,11 @@ function exported(image: string): { names: string[]; bytes: Buffer } {
 	}
 }
 
+// An embedding model's weights, in the formats an open-weight model ships in and a loader would read: safetensors, GGUF,
+// ONNX, and PyTorch's pickles and checkpoints, with the weight files transformers names. No image holds one: the operator
+// binds the embedding tier's model (O-15), so an image's digest never depends on that choice.
+export const MODEL = /(\.(safetensors|gguf|ggml|onnx|pt|pth|ckpt)|(^|\/)(pytorch_model|tf_model|flax_model)\.[\w.]+)$/;
+
 function inspect(image: string, ca: string | undefined, proxy: string | undefined): string[] {
 	const i = docker(["inspect", image]);
 	if (i.status !== 0) return [`docker inspect ${image}: ${i.stderr.trim()}`];
@@ -300,6 +355,7 @@ function inspect(image: string, ca: string | undefined, proxy: string | undefine
 	const problems = judge((JSON.parse(i.stdout) as Inspected[])[0]!, h.stdout.split("\n"), proxy ?? "");
 	const files = exported(image);
 	for (const n of files.names.filter((n) => ACCOUNT.test(n))) problems.push(`its files hold a plan account's folder or login: ${n}`);
+	for (const n of files.names.filter((n) => MODEL.test(n))) problems.push(`its files hold a model's weights: ${n}`);
 	if (ca) for (const m of markers(readFileSync(ca, "utf8")).filter((m) => files.bytes.includes(m, 0, "latin1"))) problems.push(`its files hold a certificate of ${ca}: ${m.slice(0, 32)}...`);
 	return problems;
 }
@@ -318,13 +374,28 @@ export function lintClis(pkg: string, lock: string): string[] {
 function starts(image: string, mains: Mains): string[] {
 	const problems: string[] = [];
 	for (const [app, m] of Object.entries(mains)) {
-		const r = docker(["run", "--rm", "--network", "none", image, "node", m.main, ...m.args]);
+		const command = [...(m.command ?? ["node", m.main]), ...m.args];
+		const r = docker(["run", "--rm", "--network", "none", image, ...command]);
 		const out = `${r.stdout}${r.stderr}`;
-		const ok = r.status !== 0 && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)/.test(out);
-		console.log(`${ok ? "refused as expected" : "FAILED"}: ${app}: node ${[m.main, ...m.args].join(" ")} exited ${r.status}: ${out.trim().split("\n").slice(0, 3).join(" | ")}`);
+		const ok = r.status !== 0 && m.refusal.test(out) && !/ERR_MODULE_NOT_FOUND|Cannot find (module|package)|ModuleNotFoundError|ImportError/.test(out);
+		console.log(`${ok ? "refused as expected" : "FAILED"}: ${app}: ${command.join(" ")} exited ${r.status}: ${m.refusal.exec(out)?.[0] ?? out.trim().split("\n").slice(0, 3).join(" | ")}`);
 		if (!ok) problems.push(`${app} did not refuse with its own message`);
 	}
 	return problems;
+}
+
+// For an image that copies its main's import graph by name, as brain.Dockerfile does: the files its COPY lines take from
+// the build context must be that graph, no more and no less. A module left out fails the worker's start, and a test
+// copied in ships.
+export function copiedProblems(dockerfile: string, g: Graph): string[] {
+	const copied = dockerfile
+		.replace(/\\\n/g, " ")
+		.split("\n")
+		.filter((l) => /^\s*COPY\s/i.test(l) && !l.includes("--from="))
+		.flatMap((l) => l.trim().split(/\s+/).slice(1, -1))
+		.filter((w) => !w.startsWith("--"))
+		.sort();
+	return JSON.stringify(copied) === JSON.stringify(g.files) ? [] : [`it copies ${copied.join(", ") || "nothing"}, not its main's import graph ${g.files.join(", ")}`];
 }
 
 function selfTest(): string[] {
@@ -359,15 +430,41 @@ function selfTest(): string[] {
 	for (const [name, text] of plants) if (!lint(text).length) failures.push(`lint missed: ${name}`);
 	const pinnedToo = `${good}\nRUN apt-get install -y --no-install-recommends git=1:2.39.5-0+deb12u2\nRUN python -m pip install --require-hashes -r requirements.txt`;
 	if (lint(pinnedToo).length) failures.push(`a pinned apt-get or hashed pip install fails lint: ${lint(pinnedToo).join("; ")}`);
-	// Each exact version a real definition pins, taken off in turn: lint must fail every such copy.
+	// Each exact version a real definition pins, and each digest its FROMs name, taken off in turn: lint must fail every
+	// such copy.
 	for (const f of readdirSync(join(ROOT, "images")).filter((f) => f.endsWith(".Dockerfile"))) {
 		const text = readFileSync(join(ROOT, "images", f), "utf8");
-		console.log(`images/${f}: ${pinsIn(text).length} pinned packages, each planted unpinned`);
+		const digests = [...text.matchAll(/^FROM\s+\S+?(@sha256:[0-9a-f]{64})/gm)].map((m) => m.index + m[0].length - m[1]!.length);
+		console.log(`images/${f}: ${pinsIn(text).length} pinned packages and ${digests.length} FROM digests, each planted off`);
 		for (const p of pinsIn(text)) {
 			const planted = text.slice(0, p.at) + p.name + text.slice(p.at + p.word.length);
 			if (!lint(planted).some((x) => x.includes(`installs ${p.name} without`))) failures.push(`lint missed: images/${f} installs ${p.name} unpinned`);
 		}
+		for (const at of digests) {
+			const planted = text.slice(0, at) + text.slice(at + "@sha256:".length + 64);
+			if (!lint(planted).some((x) => x.includes("not an mcr.microsoft.com image pinned by digest"))) failures.push(`lint missed: images/${f} with a FROM by tag only`);
+		}
 	}
+	// The brain image: oryx's telemetry key kept or set fails lint, and its COPY must take the worker's import graph.
+	const brain = readFileSync(join(ROOT, "images/brain.Dockerfile"), "utf8");
+	const quiet = `ENV ${TELEMETRY}=""`;
+	if (!brain.includes(quiet)) failures.push(`images/brain.Dockerfile does not empty ${TELEMETRY}`);
+	const telemetry: [string, string][] = [
+		["oryx's telemetry key kept", brain.replace(quiet, "")],
+		["oryx's telemetry key set", brain.replace(quiet, `ENV ${TELEMETRY}=InstrumentationKey=00000000-0000-0000-0000-000000000000`)],
+	];
+	for (const [name, text] of telemetry) if (!lint(text).some((x) => x.includes(TELEMETRY))) failures.push(`lint missed: images/brain.Dockerfile with ${name}`);
+	const worker = graph(ROOT, [BRAIN_MAINS.worker.main]);
+	const own = [...problemsOf(worker), ...copiedProblems(brain, worker)];
+	if (own.length) failures.push(`the brain image's files fail: ${own.join("; ")}`);
+	const copyLine = brain.match(/^COPY packages\/brain\/.*$/m)?.[0] ?? "";
+	const copies: [string, string][] = [
+		["a module left out", copyLine.replace("packages/brain/auth.py ", "")],
+		["a test copied in", copyLine.replace(" /app/", " packages/brain/test_brain.py /app/")],
+	];
+	for (const [name, line] of copies) if (!copiedProblems(brain.replace(copyLine, line), worker).length) failures.push(`list missed: images/brain.Dockerfile with ${name}`);
+	for (const n of ["models/e5/model.safetensors", "app/model.gguf", "opt/m/model.onnx", "root/.cache/huggingface/hub/m/pytorch_model.bin", "app/m.pt"]) if (!MODEL.test(n)) failures.push(`MODEL missed ${n}`);
+	for (const n of ["opt/python/3.13.18/lib/python3.13/site-packages/faiss/swigfaiss.py", "index/portfolio/vectors.faiss", "usr/share/locale/pt/", "usr/share/perl/5.36/Pod/Text.pm"]) if (MODEL.test(n)) failures.push(`MODEL took ${n} for a model's weights`);
 	// The runner's CLIs: the real package.json passes, each exact version made a range fails, and so does a lockfile
 	// that locks other versions.
 	const pkg = readFileSync(join(ROOT, "images/runner/package.json"), "utf8");
@@ -379,7 +476,7 @@ function selfTest(): string[] {
 	if (!lintClis(pkg.replace(/"\d+\.\d+\.\d+"/, '"0.0.1"'), lock).length) failures.push("lint missed: a lockfile that does not lock package.json");
 	for (const n of ["var/lib/runner/accounts/claude-a/", "home/x/.claude/.credentials.json", "root/.codex/auth.json"]) if (!ACCOUNT.test(n)) failures.push(`ACCOUNT missed ${n}`);
 	for (const n of ["var/lib/runner/accounts/", "opt/third-party/impeccable/c/.claude/skills/x/SKILL.md"]) if (ACCOUNT.test(n)) failures.push(`ACCOUNT took ${n} for a plan account`);
-	const built: Inspected = { Config: { User: "65532:65532", Env: ["PATH=/usr/bin"], Labels: { [REVISION]: "c".repeat(40) } } };
+	const built: Inspected = { Config: { User: "65532:65532", Env: ["PATH=/usr/bin", `${TELEMETRY}=`], Labels: { [REVISION]: "c".repeat(40) } } };
 	if (judge(built, ["RUN /bin/sh -c install"], "http://127.0.0.1:3128").length) failures.push("a good image fails judge");
 	const images: [string, Inspected, string[]][] = [
 		["an image with no user", { Config: { ...built.Config, User: "" } }, []],
@@ -389,6 +486,7 @@ function selfTest(): string[] {
 		["an image with no revision", { Config: { ...built.Config, Labels: {} } }, []],
 		["an image whose history sets the proxy", built, ["RUN |1 https_proxy=http://127.0.0.1:3128 /bin/sh -c install"]],
 		["an image whose history holds the proxy", built, ["RUN /bin/sh -c curl -x http://127.0.0.1:3128 x"]],
+		["an image that keeps oryx's telemetry key", { Config: { ...built.Config, Env: [`${TELEMETRY}=InstrumentationKey=x`] } }, []],
 	];
 	for (const [name, image, history] of images) if (!judge(image, history, "http://127.0.0.1:3128").length) failures.push(`judge missed: ${name}`);
 	const pem = `-----BEGIN CERTIFICATE-----\nMIIA\n${"B".repeat(64)}\n${"C".repeat(64)}\nD==\n-----END CERTIFICATE-----\n`;
@@ -435,10 +533,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		if (!problems.length) console.log("self-test ok: every planted defect is caught");
 	} else if (cmd === "list") {
 		const g = graph(ROOT, Object.values(mains).map((m) => m.main));
-		const data = readFiles(ROOT);
+		const data = python(g) ? [] : readFiles(ROOT);
 		console.log([...g.files, ...data].join("\n"));
 		console.log(`${g.files.length} imported files and ${data.length} data files; packages: ${g.packages.join(", ")}; folders: ${g.dirs.join(", ")}; tests, fakes and rehearsal code a main imports: ${g.foreign.join(", ") || "none"}`);
 		problems = problemsOf(g);
+		const kind = flag("--kind") ?? "office";
+		if (python(g)) problems.push(...copiedProblems(readFileSync(join(ROOT, "images", `${kind}.Dockerfile`), "utf8"), g).map((p) => `images/${kind}.Dockerfile: ${p}`));
 	} else if (cmd === "copy" && rest[0]) {
 		const g = copy(ROOT, rest[0], mains);
 		console.log(`copied ${g.files.length} imported files, READS's data files and their packages to ${rest[0]}`);
@@ -454,7 +554,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	} else if (cmd === "starts" && rest[0]) {
 		problems = starts(rest[0], mains);
 	} else {
-		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test"];
+		problems = ["usage: node images/images.ts list | copy <dir> | lint | inspect <image> [--ca <pem>] [--proxy <url>] | starts <image> | --self-test, with [--kind office|runner|brain]"];
 	}
 	for (const p of problems) console.error(p);
 	process.exit(problems.length ? 1 : 0);
