@@ -29,11 +29,13 @@ class Refused extends Error {
 }
 
 // L74: the connectors a launch plan's step made, each approved with its step's done event as the evidence, that are not
-// live yet. After the launch the executor serves only a live one, so the venture cannot launch while one waits.
+// live yet. After the launch the executor serves only a live one, so the venture cannot launch while one waits. A revoked
+// one stops counting once the business has a live connector of its provider, its replacement (L75, L80).
 const PLAN_CONNECTORS_NOT_LIVE = `select distinct k.id from connector k
 	join event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'
 	join event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'
-	where k.business = $1 and k.state <> 'live' order by k.id`;
+	where k.business = $1 and k.state <> 'live'
+	and not (k.state = 'revoked' and exists (select from connector l where l.business = k.business and l.provider = k.provider and l.state = 'live')) order by k.id`;
 
 // Each close record's source, one function each, which sources.ts reads from its record. Null means no record, which
 // refuses as `record_missing`.

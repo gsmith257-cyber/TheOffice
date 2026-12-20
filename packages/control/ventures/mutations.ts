@@ -21,9 +21,13 @@ const VENTURES = "control/ventures/ventures.ts";
 const all: Mutation[] = [
 	// L74: the launch waits for every connector its launch plan made to be live, and names those that are not.
 	{ name: "L74: the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
-	{ name: "L74: a tested planned connector counts as live", file: VENTURES, from: "where k.business = $1 and k.state <> 'live' order by k.id", to: "where k.business = $1 and k.state = 'proposed' order by k.id" },
+	{ name: "L74: a tested planned connector counts as live", file: VENTURES, from: "where k.business = $1 and k.state <> 'live'\n", to: "where k.business = $1 and k.state = 'proposed'\n" },
 	{ name: "L74: a connector no plan made holds the launch", file: VENTURES, from: "\tjoin event t on t.business = k.business and t.type = 'connector.transitioned' and t.payload ->> 'connector' = k.id and t.payload ->> 'to' = 'approved'\n\tjoin event d on d.id = t.payload ->> 'evidence' and d.type = 'provisioning.step_done'\n", to: "" },
 	{ name: "L74: another venture's planned connector holds the launch", file: VENTURES, from: "where k.business = $1 and k.state", to: "where $1::text is not null and k.state" },
+	{ name: "L80: a live replacement does not clear a revoked planned connector", file: VENTURES, from: "\n\tand not (k.state = 'revoked' and exists (select from connector l where l.business = k.business and l.provider = k.provider and l.state = 'live'))", to: "" },
+	{ name: "L80: a revoked planned connector never holds the launch", file: VENTURES, from: "and not (k.state = 'revoked' and exists (select", to: "and not (k.state = 'revoked' or exists (select" },
+	{ name: "L80: another business's live connector replaces a revoked one", file: VENTURES, from: "connector l where l.business = k.business and l.provider", to: "connector l where l.provider" },
+	{ name: "L80: a live connector of any provider replaces a revoked one", file: VENTURES, from: "and l.provider = k.provider and l.state = 'live'", to: "and l.state = 'live'" },
 	{ name: "L74: the refusal does not name its connectors", file: VENTURES, from: "throw new Refused(d.reason, (await c.query(PLAN_CONNECTORS_NOT_LIVE, [x.business])).rows.map((r) => String(r.id)));", to: "throw new Refused(d.reason);" },
 	{ name: "L74: the launched row drops the connectors guard", file: "core/ventures/lifecycle.ts", from: '"launch_tested", "connectors_live"]', to: '"launch_tested"]' },
 	// Each source counts what its own record holds: the launch tests, the campaigns, the notices and the payers.

@@ -150,23 +150,32 @@ test("G-42: the database moves a venture to watch only on a watch evaluation of 
 	assert.equal(await state(biz), "operating");
 });
 
+const emit = async (b: BusinessId, type: string, payload: object) => {
+	const id = newId("event");
+	await s.control.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [id, type, w.entity, b, payload]);
+	return id;
+};
+// A connector a launch plan's step made: approved, with its step's done event as the evidence.
+const planned = async (b: BusinessId, provider: string, st: string) => {
+	const id = await connector(b, st, provider);
+	const done = await emit(b, "provisioning.step_done", { plan: "launch", step: provider });
+	await emit(b, "connector.transitioned", { connector: id, provider, from: "proposed", to: "approved", evidence: done });
+	return id;
+};
+// An incubating venture with a sale, ready to launch but for its planned connectors.
+const launchable = async () => {
+	const biz = await venture("incubating");
+	const [dir, by] = [await director(biz), await gm(biz)];
+	await sale(await connector(biz), biz, ago(70.5));
+	return { biz, launch: () => v.move({ entity: w.entity, business: biz, event: "launched", by, verifiedBy: dir, at: ago(70) }) };
+};
+
 test("L74: launched refuses connector_not_live while a connector its launch plan made is not live, naming each, and moves once all are", async () => {
 	const biz = await venture("incubating");
 	const dir = await director(biz);
 	const by = await gm(biz);
 	const con = await connector(biz);
 	await sale(con, biz, ago(70.5));
-	const emit = async (b: BusinessId, type: string, payload: object) => {
-		const id = newId("event");
-		await s.control.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [id, type, w.entity, b, payload]);
-		return id;
-	};
-	const planned = async (b: BusinessId, provider: string, st: string) => {
-		const id = await connector(b, st, provider);
-		const done = await emit(b, "provisioning.step_done", { plan: "launch", step: provider });
-		await emit(b, "connector.transitioned", { connector: id, provider, from: "proposed", to: "approved", evidence: done });
-		return id;
-	};
 	// Two connectors the launch plan's steps made, each approved with its step's done event as the evidence. A tested
 	// connector no plan made, and another venture's planned connector, do not hold the launch.
 	const made = [await planned(biz, "m365-mail", "tested"), await planned(biz, "sendgrid", "approved")];
@@ -179,6 +188,30 @@ test("L74: launched refuses connector_not_live while a connector its launch plan
 	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [made[1]] });
 	await s.admin.query("update connector set state = 'live' where id = $1", [made[1]]);
 	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
+});
+
+// L80 (V7's F2): a revoked planned connector stops holding the launch once the business has a live connector of its
+// provider, the replacement L75 asks for.
+test("L80: a revoked planned connector stops holding the launch once a live connector of its provider replaces it", async () => {
+	const { biz, launch } = await launchable();
+	const old = await planned(biz, "sendgrid", "revoked");
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old] });
+	const replacement = await planned(biz, "sendgrid", "approved");
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old, replacement].sort() }, "a replacement that is not live replaces nothing");
+	await s.admin.query("update connector set state = 'live' where id = $1", [replacement]);
+	assert.deepEqual(await launch(), { ok: true, from: "incubating", to: "operating" });
+	assert.equal(await state(biz), "operating");
+});
+
+// L75 still holds: with no live connector of its provider in the business, a revoked planned connector refuses the launch.
+test("L80: a revoked planned connector with no live connector of its provider in its business still refuses the launch", async () => {
+	const { biz, launch } = await launchable();
+	const old = await planned(biz, "sendgrid", "revoked");
+	// A live connector of another provider, and another business's live connector of the same provider, replace nothing.
+	await connector(biz, "live", "m365-mail");
+	await connector(await venture("operating"), "live", "sendgrid");
+	assert.deepEqual(await launch(), { ok: false, reason: "connector_not_live", connectors: [old] });
+	assert.equal(await state(biz), "incubating");
 });
 
 test("PR-15b Unit, G-42: a stale feed with a low window gives data_incident and no transition", async () => {
