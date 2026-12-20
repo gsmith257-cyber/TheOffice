@@ -36,6 +36,8 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	// subscriptions/skipped/<connector>: one connector the executor stopped serving with nothing to explain it.
 	subscriptions: { segments: 3, change: "Find why the executor stopped serving the mail connector with no revoke or hold, and restore it or record why." },
 	sandbox: { segments: 3, change: "Find why the venture's sandboxed work came before its GitLab project, and have its GM approve gitlab.create_project before such work opens." },
+	// tickets/<business>/<ticket>/<due>: one venture's tickets that pass their due times.
+	tickets: { segments: 2, change: "Find why the venture's tickets pass their due times, and change triage, staffing or the fix path so they close in time." },
 };
 
 export const alertKey = (a: Pick<Alert, "check" | "key" | "to">): string =>

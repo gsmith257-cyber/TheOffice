@@ -17,7 +17,7 @@ export type Act =
 	| { act: "controller_task"; effect: { ref: string; connector: string; kind: string } }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions" | "tickets";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
@@ -64,6 +64,8 @@ export type Snapshot = {
 	noProject?: readonly string[];
 	// The connectors the latest mail.subscriptions run skipped that no revoke or open hold explains (store.ts, L75).
 	skipped?: readonly { connector: string; business: string | null }[];
+	// Each open ticket of the entity's ventures with a due time, by when it is due (store.ts dueTickets, G-54).
+	tickets?: readonly { id: string; business: string; severity: string; due: number }[];
 };
 export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
@@ -308,6 +310,21 @@ function subscriptions(s: Snapshot): Alert[] {
 	}));
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions };
+// G-54 (docs/spec/16-objectives-and-delivery.md): an open ticket at its due time alerts its venture's GM, and an S1 that
+// passes it alerts the CEO too. One alert per ticket per due time: its key names the due time, so a reopening that
+// restarts the due time raises a new alert, and the alert clears once the ticket leaves the open states.
+function tickets(s: Snapshot): Alert[] {
+	return (s.tickets ?? [])
+		.filter((t) => t.due <= s.now)
+		.map((t) => ({
+			check: "tickets",
+			key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,
+			to: t.severity === "S1" ? [at("gm", t.business), at("ceo")] : [at("gm", t.business)],
+			subject: `${t.severity} ticket ${t.id} of ${t.business} passed its due time, ${iso(t.due)}, still open`,
+			acts: [],
+		}));
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions, tickets };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

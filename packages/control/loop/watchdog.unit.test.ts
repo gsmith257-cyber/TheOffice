@@ -393,3 +393,24 @@ test("L56: the landing bound is at least every connector manifest's max_landing_
 	assert.deepEqual(bounds.filter(([, n]) => n > LANDING_SECONDS), []);
 	assert.equal(LANDING_SECONDS, Math.max(...bounds.map(([, n]) => n)), "the bound is the longest, not more");
 });
+
+test("G-54: an open ticket at its due time alerts its venture's GM, an S1 the CEO too, one alert per ticket per due time", () => {
+	const due = NOW - H;
+	const tickets = [
+		{ id: "tkt_a", business: "biz_a", severity: "S2", due },
+		{ id: "tkt_b", business: "biz_a", severity: "S1", due },
+		{ id: "tkt_c", business: "biz_b", severity: "S1", due: NOW + H },
+	];
+	const raised = (now: number) => fire("tickets", { now, tickets }).map((a) => [a.key, a.to.map((r) => `${r.title} ${r.business}`)]);
+	const at = new Date(due).toISOString();
+	assert.deepEqual(raised(NOW), [
+		[`tickets/biz_a/tkt_a/${at}`, ["gm biz_a"]],
+		[`tickets/biz_a/tkt_b/${at}`, ["gm biz_a", "ceo null"]],
+	]);
+	// A later pass finds the same two keys, so it raises nothing new. tkt_c's due time has come by then, and only its own.
+	assert.deepEqual(raised(NOW + 2 * H).slice(0, 2), raised(NOW));
+	assert.deepEqual(raised(NOW + 2 * H).map(([k]) => k), [`tickets/biz_a/tkt_a/${at}`, `tickets/biz_a/tkt_b/${at}`, `tickets/biz_b/tkt_c/${new Date(NOW + H).toISOString()}`]);
+	// A reopening restarts the due time: the ticket's new due time is a new alert.
+	assert.deepEqual(fire("tickets", { tickets: [{ ...tickets[0]!, due: NOW - 1 }] }).map((a) => a.key), [`tickets/biz_a/tkt_a/${new Date(NOW - 1).toISOString()}`]);
+	assert.ok(pass({ ...empty, tickets }, L).some((a) => a.check === "tickets"), "the pass runs the check");
+});
