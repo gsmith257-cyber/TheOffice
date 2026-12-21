@@ -78,7 +78,7 @@ const all: Mutation[] = [
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
 	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Built so far: kind provisioning.configured" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
-	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: '"release.preview", "launch.tests"] as const;', to: '"release.preview", "launch.tests", "task"] as const;' },
+	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
 	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = ${business} and c.business = ${business}`,", to: "and p.business = ${business}`," },
 	{ name: "l2: refund takes a refund of any charge", file: LAUNCH, from: "return row?.action?.charge === sale.charge ? null", to: "return row ? null" },
