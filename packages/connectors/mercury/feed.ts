@@ -62,6 +62,7 @@ const PAGE = 1000;
 // 100,000 transactions. An account past it needs a feed that keeps a cursor.
 const MAX_PAGES = 100;
 const TRIES = 3;
+const DAY_MS = 86_400_000;
 
 const bad = (what: string): never => {
 	throw new Error(`mercury answered ${what}`);
@@ -101,8 +102,9 @@ function line(t: Record<string, unknown>): BankTransaction | null {
 export function mercuryFeed(cfg: { send: (c: Call) => Promise<unknown>; now: () => number }): () => Promise<BankStatement> {
 	const account = async () => checking(await cfg.send({ operation: "accounts.list", params: {}, query: {}, body: null, key: null }));
 	async function history(of: { id: string; opened: Instant }): Promise<BankTransaction[]> {
-		// Named, since Mercury's defaults are the last 30 days up to today. Tomorrow covers the rest of today in any zone.
-		const range = { start: of.opened.slice(0, 10), end: new Date(cfg.now() + 86_400_000).toISOString().slice(0, 10) };
+		// Named, since Mercury's defaults are the last 30 days up to today. A day more at each end covers any zone's date.
+		const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+		const range = { start: day(Date.parse(of.opened) - DAY_MS), end: day(cfg.now() + DAY_MS) };
 		const seen = new Set<string>();
 		const out: BankTransaction[] = [];
 		for (let page = 0; page < MAX_PAGES; page++) {

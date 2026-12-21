@@ -39,7 +39,7 @@ test("the feed answers each settled transaction once as cents, with the balance 
 	assert.equal(r.transactions.reduce((n, t) => n + t.amount_cents, 0), r.balance_cents);
 	assert.deepEqual([...new Set(bank.received.map((x) => `${x.method} ${x.host}`))], [`GET ${MERCURY_SANDBOX_HOST}`], "every request is a read");
 	const q = bank.received[1]!.query;
-	assert.deepEqual([q.start, q.end, q.offset], ["2026-01-05", "2026-12-22", "0"], "the whole history, through the rest of today");
+	assert.deepEqual([q.start, q.end, q.offset], ["2026-01-04", "2026-12-22", "0"], "the whole history, with a day more at each end for any zone's date");
 });
 
 test("the feed reads every page, and an account with a second page misses no line", async () => {

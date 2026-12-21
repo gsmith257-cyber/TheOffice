@@ -12,7 +12,7 @@ Build plan [PR-06a](../../../docs/spec/13-build-plan.md#pr-06a-automatic-bank-fe
 ## One read
 
 1. Find the account: exactly one that is a Mercury account, active and checking. None or two is an error, never a guess.
-2. Read its transactions from the day it opened, oldest first, 1,000 a page.
+2. Read its transactions from the day before it opened, oldest first, 1,000 a page.
 3. Read the balance again. If it moved, start again, up to three times.
 
 A transaction with no `postedAt` has not settled, so it is left out. `control` then checks that the lines add up to the balance before it posts any ([`packages/control/ledger/feed.ts`](../../control/ledger/feed.ts)).
