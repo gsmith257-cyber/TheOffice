@@ -24,11 +24,14 @@ RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt,mode=044
     rm -rf /var/lib/apt/lists/*
 # Faiss, NumPy, ONNX Runtime, tokenizers and the rest of their closure from packages/brain/requirements.txt, each wheel
 # checked against its SHA-256. The file pins every one of them and pip installs with --no-deps, so pip resolves nothing
-# (tokenizers declares huggingface-hub, which the worker never imports).
+# (tokenizers declares huggingface-hub, which the worker never imports). The ONNX Runtime wheel ships three sample
+# models in onnxruntime/datasets/, which only that folder's __init__.py loads and the worker never imports; the same
+# layer deletes them from the interpreter's site-packages, so inspect's MODEL rule stays as strict as it is (L111 (a)).
 RUN --mount=type=secret,id=ca,target=/etc/ssl/certs/ca-certificates.crt \
     --mount=type=bind,source=packages/brain/requirements.txt,target=/tmp/requirements.txt \
     pip install --no-cache-dir --root-user-action=ignore --cert /etc/ssl/certs/ca-certificates.crt \
-      --require-hashes --no-deps -r /tmp/requirements.txt
+      --require-hashes --no-deps -r /tmp/requirements.txt && \
+    rm "$(python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"/onnxruntime/datasets/*.onnx
 # The worker's import graph from server.py, and nothing else of packages/brain: images/images.ts list --kind brain fails
 # when this list and the graph differ.
 COPY packages/brain/auth.py packages/brain/brain.py packages/brain/model.py packages/brain/server.py /app/
