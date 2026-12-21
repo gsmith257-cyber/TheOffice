@@ -84,6 +84,7 @@ const fakePorts: ControlDeps["ports"] = {
 	backfill: async () => [],
 	versions: async () => [],
 	dispatch: async () => ({ started: [], running: false }),
+	bankFeed: async () => ({ ok: false, reason: "no_token" }),
 	effects: async () => [],
 	rollback: async () => ({ revision: "rev-a" }),
 	preview: async () => ({ ok: false, reason: "ci_not_green" }),
@@ -615,6 +616,62 @@ test("G-54: control's port moves a ticket as the calling developer, and control'
 		await executorEvent(entity, business, "release.deployed", { action_request: release, business, app: "pilot-web", commit, revision: `pilot-web--${commit.slice(0, 12)}`, at: at(Date.now()) });
 		await x.tick(60_000);
 		assert.deepEqual(await row(), { state: "verifying", claimed_by: role, released_in: release }, x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
+// A run of an entity-wide role on a task of its own, with the key its tool calls carry.
+async function officeRun(entity: LegalEntityId, title: string, type: string) {
+	const role = (await s.admin.query("select min(id) as id from role where business is null and name = $1", [title])).rows[0].id as RoleId;
+	const tty = (await s.admin.query("insert into task_type values ($1, $2, 'reviewer') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
+	const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
+	await s.admin.query("insert into task (id, task_type, owner_role, deadline) values ($1, $2, $3, now() + interval '1 day')", [task, tty, role]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,submit,decide,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
+	return { run, key, role };
+}
+const toolOf = (url: string, r: { run: string; key: string }) => async (tool: string, input: object) =>
+	(await fetch(`${url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run: r.run, key: r.key, tool, input }) })).json() as Promise<{ ok: boolean; result?: unknown; refused?: string }>;
+
+test("L121: control pulls the bank feed on its cycle, an unexplained line opens the Controller's P0 task at the next tick, and the Controller's decide on control's port clears it", async () => {
+	const entity = await world();
+	const cash = async () => Number((await s.admin.query("select cleared_cents from treasury where entity = $1", [entity])).rows[0].cleared_cents);
+	const opening = await cash();
+	const run = async () => (await s.admin.query("select planned_at, state, output from cycle_run where entity = $1 and loop = 'bank.feed' order by planned_at", [entity])).rows.map((r) => [(r.planned_at as Date).toISOString(), r.state, r.output]);
+	const statement = { ok: true as const, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: at(Date.parse("2026-12-08T15:00:00.000Z")), amount_cents: 500_00, description: "Grant Owner" }] };
+	let reads = 0;
+	const x = await stepped(entity, Date.parse("2026-12-09T15:59:30.000Z"), { ports: { ...fakePorts, bankFeed: async () => (reads++, statement) } });
+	const tasks = async () => (await s.admin.query("select t.id, t.owner_role, t.priority, t.input from task t join task_type y on y.id = t.task_type where y.name = 'controller.suspense' and t.input ? 'newest' and exists (select from event e where e.entity = $1 and e.type = 'task.created' and e.payload ->> 'task' = t.id)", [entity])).rows;
+	try {
+		assert.equal(reads, 0, "the next pull is at 16:00");
+		await x.tick(60_000);
+		assert.deepEqual(await run(), [["2026-12-09T16:00:00.000Z", "completed", { read: true, lines: 1, matched: 0, suspense: 1, balance_cents: 500_00 }]], x.log.join("\n"));
+		await x.tick(60_000);
+		const [task, more] = await tasks();
+		const item = (await s.admin.query("select key from statement_line where entity = $1", [entity])).rows[0].key;
+		const controller = await officeRun(entity, "controller", "controller.suspense");
+		assert.deepEqual([task?.owner_role, task?.priority, task?.input, more], [controller.role, "P0", { newest: item, day: "2026-12-09", lines: 1 }, undefined], x.log.join("\n"));
+		assert.equal(reads, 1, "one pull a cycle");
+		const tool = toolOf(x.c.url, controller);
+		const view = await tool("query", { view: "suspense" });
+		assert.deepEqual([(view.result as { items: { item: string }[] }).items.map((i) => i.item), (view.result as { owner_deposit: string }).owner_deposit], [[item], "as the charter says for O-1"]);
+		assert.equal(await cash(), opening);
+		assert.deepEqual(await tool("decide", { request: item, decision: { outcome: "cleared", account: "3000" } }), { ok: true, result: { item, cleared: true } });
+		assert.equal(await cash(), opening + 500_00);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("G-18: the CEO's weekly capital review changes an owner-capital limit through control's port", async () => {
+	const entity = await world();
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));
+	try {
+		const ceo = toolOf(x.c.url, await officeRun(entity, "ceo", "ceo.capital_review"));
+		const r = await ceo("submit", { record: { kind: "owner_capital.limit", field: "downside_limit_cents", value: 200_00, reason: "Two ventures share the week's cash." } });
+		assert.equal(r.ok, true, JSON.stringify(r));
+		const set = (await s.admin.query("select payload from event where entity = $1 and type = 'owner_capital.limit_set'", [entity])).rows;
+		assert.deepEqual(set.map((e) => [e.payload.field, e.payload.value]), [["downside_limit_cents", 200_00]]);
 	} finally {
 		await x.c.stop();
 	}

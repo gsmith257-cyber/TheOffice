@@ -29,7 +29,7 @@ import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts
 import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
-import { BANKS, STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
+import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
 import { statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -67,8 +67,9 @@ export type ConsoleConfig = {
 	// records result.viewed with the owner's session first (L70). Without it, Show answers 404.
 	withheld?: WithheldPort;
 	// The owner's daily bank statement upload, through control's statement.import, which imports it as the Controller
-	// (L99). Without it the Statement page says nothing is wired.
+	// (L99), and the banks whose export it takes. Without either the Statement page has no upload form.
 	statement?: StatementPort;
+	uploadBanks?: readonly string[];
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -254,7 +255,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/results":
 					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
 				case "/statement":
-					return show("Statement", statementPage(cfg.statement ? BANKS : null, session.csrf, null));
+					return show("Statement", statementPage(await cfg.reads.feed(at), cfg.uploadBanks ?? [], session.csrf, null));
 				case "/office": {
 					const desk = url.searchParams.get("desk");
 					await cfg.reads.office.refresh();
@@ -288,7 +289,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 		// The Statement page posts its one file as multipart/form-data. A file over the limit gets the page that says so.
 		if (path === "/statement" && cfg.statement) {
 			const m = await multipart(req);
-			const page = (r: Parameters<typeof statementPage>[2], status: number) => show("Statement", statementPage(BANKS, session.csrf, r), status);
+			const page = async (r: Parameters<typeof statementPage>[3], status: number) => show("Statement", statementPage(await cfg.reads.feed(now()), cfg.uploadBanks ?? [], session.csrf, r), status);
 			if (m === "too_large") return page({ ok: false, reason: "too_large", errors: [{ row: null, reason: `the upload is larger than ${STATEMENT_MAX_BYTES / 1024} KB. Export a shorter date range and upload each part` }] }, 413);
 			if (!m || !same(m.get("csrf") ?? "", session.csrf)) return send(403, "text/plain", "stale form; reload the page");
 			const r = await cfg.statement.import(session.public, { bank: m.get("bank") ?? "", csv: m.get("file") ?? "" });

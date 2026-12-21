@@ -5,8 +5,9 @@ import type { Environment } from "../core/connector/manifest.ts";
 // A secret as the vault returns it, with the environment its scope belongs to. It stays in executor memory.
 export type Credential = { ref: string; environment: Environment; secret: string };
 
-// Live-mode key shapes: Stripe's `sk_live_`, `rk_live_` and `pk_live_` keys, and any key that says `live` the same way.
-const LIVE_KEY = /^[a-z]{2,4}_live_/;
+// Live-mode key shapes: Stripe's `sk_live_`, `rk_live_` and `pk_live_` keys, and any key that says `live` the same way,
+// and a Mercury token of a real account, whose sandbox twin says `mercury_sandbox_`.
+const LIVE_KEY = /^(?:[a-z]{2,4}_live_|(?:secret-token:)?mercury_production_)/;
 
 // Why the executor may not hold this credential. The message names the reference, never the secret.
 export function credentialProblem(c: Credential, environment: Environment): string | null {

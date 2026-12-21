@@ -28,8 +28,8 @@ const schema = (properties: Record<string, unknown>, required: string[]): Schema
 export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema }> = {
 	query: {
 		description:
-			"Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it); launch_tests, for a venture's GM (the launch tests on file, the checkout the others pair with, and for each area not on file the event ids control accepts as its evidence in a launch.tests record).",
-		inputSchema: schema({ view: { enum: ["task", "launch_tests"] } }, ["view"]),
+			"Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it); launch_tests, for a venture's GM (the launch tests on file, the checkout the others pair with, and for each area not on file the event ids control accepts as its evidence in a launch.tests record); suspense, for the Controller (each bank line in suspense with its key, day, amount and description, the open and settled reservations no bank line has taken yet, the owner's signed answer on the deposit, and the chart of accounts).",
+		inputSchema: schema({ view: { enum: ["task", "launch_tests", "suspense"] } }, ["view"]),
 	},
 	submit: {
 		description:
@@ -38,7 +38,7 @@ export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema 
 	},
 	decide: {
 		description:
-			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action. On a hold (a hold_ id) your role may release, the decision is { outcome: released }.",
+			"Sign a decision on an action request routed to your role: approved with expires_at, rejected with a reason, or returned naming the missing fields. On a follow-up (a fup_ id), the decision is one typed action: assign, hire, unblock, replan, extend, recovery_plan, accept or escalate. A comment is no action. On a hold (a hold_ id) your role may release, the decision is { outcome: released }. On a bank line in suspense (its 64-digit key), the Controller's decision is { outcome: cleared, account, reservation }: the account code the line belongs in, never 1000 or 1900, and the reservation only when the debit pays one.",
 		inputSchema: schema({ request: { type: "string" }, decision: { type: "object" } }, ["request", "decision"]),
 	},
 	request_action: {

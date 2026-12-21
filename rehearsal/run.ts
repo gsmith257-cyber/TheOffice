@@ -348,6 +348,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "executor/internal-key", internal),
 				entry("executor", "executor/capability-public-key", signing.publicKey.export({ type: "spki", format: "pem" }).toString()),
 				entry("executor", "executor/unsubscribe-key", unsubscribe),
+				entry("executor", "treasury/bank-feed-token", secret()),
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
 				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope (L61 D).

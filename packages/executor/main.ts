@@ -23,6 +23,7 @@ import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loo
 import { gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
+import { BANK_FEED_TOKEN, mercuryFeed, mercuryManifest, mercuryTransport } from "../connectors/mercury/feed.ts";
 import { approvedBody, mailIdentity } from "../connectors/m365-mail/store.ts";
 import { type Receiver, receive } from "../connectors/processor/receive.ts";
 import { Stripe } from "../connectors/processor/stripe.ts";
@@ -55,11 +56,12 @@ import { librarySend } from "./library/tags.ts";
 import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
 import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
+import type { BankRead } from "../core/connector/bank.ts";
 import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
-import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
 
 // The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
 export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
@@ -250,7 +252,9 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 		post<AccountVerified>("/verify/account", { provider: x.provider, business: x.business }).catch((): AccountVerified => ({ ok: false, reason: "executor_unavailable" }));
 	// The names among a connector's vault secrets that the executor's vault does not hold, never a value (L67, L82).
 	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent };
+	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
+	const bankFeed = () => post<BankRead>("/bank/feed");
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -373,11 +377,13 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		await mail.load();
 		const adapters = (deps.adapters ?? ((b) => launchAdapters(b, now)))({ pool, unsubscribe, confirm: `${env.PUBLIC_BASE}/confirm`, mailboxOf: mail.mailboxOf });
 		const arm = armTransport({ fetchFn });
+		const bank = mercuryManifest(environment);
 		let gl: Transport | null = null;
 		const transport = routeByHost({
 			"api.stripe.com": stripeTransport(fetchFn),
 			"api.sendgrid.com": sendgridTransport({ environment, fetchFn }),
 			"management.azure.com": arm,
+			...Object.fromEntries(bank.endpoints.map((host) => [host, mercuryTransport(fetchFn)])),
 			"gitlab.com": publicRead(fetchFn),
 			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
 			// Graph, through the business app whose secret a request carries, which fetches its token from
@@ -396,7 +402,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			return p?.ok ? p.value : null;
 		};
 		const infra = env.GITLAB_VM ? [COMPUTE, DEPLOYMENTS, CONTAINER_APPS, RELEASES] : [];
-		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra]);
+		// The bank feed's token, or null while the vault holds none. A token tagged for another environment, or a live one in
+		// development, is refused as every other credential is (G-26).
+		const bankToken = () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN).catch((e: unknown) => (e instanceof VaultMissing ? null : Promise.reject(e)));
+		const egress = async () => egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]);
 
 		// The scheduled effects read (G-71): each live connector whose adapter lists an effects feed, once every
 		// audit.reconcile_interval_hours, over the last two intervals. A reconcile run covers the two intervals before it
@@ -451,6 +460,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			stop: toolsStop({ pool, entity: env.ENTITY }),
 			now,
 		});
+		// The bank feed (05): the checking account's settled transactions and balance, read with a Read Only token of its own,
+		// never the bank token that may touch cards (O-12). Each call is a provider.called row of the entity.
+		const statement = mercuryFeed({ send: direct(bank, transport, { credential: () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN), stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: bank.provider }) }), now });
+		const bankFeed = async (): Promise<BankRead> => ((await bankToken()) ? statement() : { ok: false, reason: "no_token" });
 		// The account verify behind control's provisioning (L82 D1 a): the company subscription under the managed identity,
 		// recorded as the executor's own call, and a business's account through the business's connector this executor
 		// serves, whose call the core records. The answer names the account, never a credential.
@@ -578,6 +591,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/backfill": () => backfill(),
 				"/versions": () => versions(),
 				"/dispatch": () => dispatch(),
+				"/bank/feed": () => bankFeed(),
 				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
 				"/egress": () => egress(),
 				"/rollback": async (b) => deployed().rollback({ business: String(b.business), release: String(b.release), check: String(b.check), at: String(b.at) }),

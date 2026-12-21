@@ -39,7 +39,9 @@ export type Snapshot = {
 	directors: ReadonlySet<string>;
 	tasks: readonly Task[];
 	accounts: readonly Account[];
-	feed: { as_of: number | null };
+	// The bank feed (05): when it last synced; the cents its latest read was off the bank's own balance by, so it posted
+	// nothing (L121); and the bank lines still in suspense, by the time the oldest was opened.
+	feed: { as_of: number | null; difference?: number; suspense?: { since: number; lines: number } | null };
 	exceptions: readonly { id: string; opened: number }[];
 	// Each task.capped in the lookback: the cap, the role at it, and the control plane's day it was hit.
 	caps: readonly { cap: string; role: string; day: string }[];
@@ -184,9 +186,17 @@ function routes(s: Snapshot, l: Limits): Alert[] {
 }
 
 function feed(s: Snapshot, l: Limits): Alert[] {
-	const asOf = s.feed.as_of;
-	if (asOf !== null && s.now - asOf <= l.feed_max_age_hours * H) return [];
-	return [{ check: "feed", key: `feed/${asOf === null ? "never" : iso(asOf)}`, to: [at("controller"), at("owner")], subject: asOf === null ? "the bank feed has never synced" : `the bank feed is stale since ${when(asOf)}`, acts: [] }];
+	const { as_of: asOf, difference = 0, suspense = null } = s.feed;
+	const synced = asOf === null ? "never" : iso(asOf);
+	const alert = (key: string, subject: string): Alert => ({ check: "feed", key: `feed/${key}`, to: [at("controller"), at("owner")], subject, acts: [] });
+	const out: Alert[] = [];
+	if (asOf === null || s.now - asOf > l.feed_max_age_hours * H) out.push(alert(synced, asOf === null ? "the bank feed has never synced" : `the bank feed is stale since ${when(asOf)}`));
+	// The feed time moves only when a read adds up, so one difference alerts once while it lasts.
+	if (difference) out.push(alert(`difference/${synced}`, `the bank's balance is $${(Math.abs(difference) / 100).toFixed(2)} ${difference > 0 ? "above" : "below"} what its transactions add up to with the lines on file, so the feed posted nothing`));
+	// Treasury commits nothing while a line waits in suspense, as it does on a stale feed, so it waits no longer.
+	if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)
+		out.push(alert(`suspense/${iso(suspense.since)}`, `${suspense.lines === 1 ? "a bank line has" : `${suspense.lines} bank lines have`} waited in suspense since ${when(suspense.since)}, and nothing can be committed until the Controller clears ${suspense.lines === 1 ? "it" : "them"}`));
+	return out;
 }
 
 function ownerQueue(s: Snapshot, l: Limits): Alert[] {

@@ -116,6 +116,18 @@ test("Unit: the bank feed check goes to the Controller and the owner once the fe
 	assert.deepEqual(fire("feed", { feed: { as_of: NOW - 47 * H } }), []);
 });
 
+test("L121: a bank read that did not add up alerts once while it lasts, with how far off it was, and so does a bank line in suspense past the feed's age", () => {
+	const as_of = NOW - H;
+	const [off] = fire("feed", { feed: { as_of, difference: -12_05 } });
+	assert.deepEqual([off?.key, off?.subject, to([off!])], [`feed/difference/${new Date(as_of).toISOString()}`, "the bank's balance is $12.05 below what its transactions add up to with the lines on file, so the feed posted nothing", ["controller", "owner"]]);
+	assert.equal(fire("feed", { feed: { as_of: null, difference: 100 } }).length, 2, "a feed that never synced alerts for that too");
+	const since = NOW - 49 * H;
+	const [waits] = fire("feed", { feed: { as_of, suspense: { since, lines: 2 } } });
+	assert.deepEqual([waits?.key, to([waits!])], [`feed/suspense/${new Date(since).toISOString()}`, ["controller", "owner"]]);
+	assert.match(waits!.subject, /^2 bank lines have waited in suspense since .* UTC, and nothing can be committed until the Controller clears them$/);
+	assert.deepEqual(fire("feed", { feed: { as_of, difference: 0, suspense: { since: NOW - 47 * H, lines: 1 } } }), []);
+});
+
 test("Unit: an owner exception older than 7 days goes to the top of the owner's weekly batch", () => {
 	assert.deepEqual(to(fire("owner_queue", { exceptions: [{ id: "ox_1", opened: NOW - 8 * DAY }] })), ["owner_batch"]);
 	assert.deepEqual(fire("owner_queue", { exceptions: [{ id: "ox_1", opened: NOW - 6 * DAY }] }), []);
@@ -312,16 +324,16 @@ test("G-33: an output parses only with every field of its schema, and a daily re
 	assert.ok(outputProblems(c, {}).length === 6);
 });
 
-test("A6: the two cycles a hold can refuse record their held output with or without its refusal, and a refusal of another kind does not parse", () => {
+test("A6: the three cycles a hold can refuse record their held output with or without its refusal, and a refusal of another kind does not parse", () => {
 	const held = CYCLES.filter((c) => c.held).map((c) => c.name);
-	assert.deepEqual(held, ["self_hosted.version_check", "mail.subscriptions"]);
+	assert.deepEqual(held, ["self_hosted.version_check", "mail.subscriptions", "bank.feed"]);
 	for (const name of held) {
 		const c = cycleNamed(name)!;
 		const output = c.held!.output;
 		assert.deepEqual([outputProblems(c, output), outputProblems(c, { ...output, refused: ["stop", "audit"] })], [[], []], name);
 		assert.deepEqual(outputProblems(c, { ...output, refused: "stop" }), [`${c.produces}.refused is string, not array`], name);
 	}
-	assert.deepEqual(CYCLES.filter((c) => c.held).map((c) => [c.name, c.held!.by]), [["self_hosted.version_check", ["stop"]], ["mail.subscriptions", ["stop", "audit"]]], "the version check only reads, so only the stop refuses it");
+	assert.deepEqual(CYCLES.filter((c) => c.held).map((c) => [c.name, c.held!.by]), [["self_hosted.version_check", ["stop"]], ["mail.subscriptions", ["stop", "audit"]], ["bank.feed", ["stop"]]], "the version check and the bank feed only read, so only the stop refuses them");
 	assert.deepEqual(outputProblems(cycleNamed("mail.subscriptions")!, { renewed: 1 }), ["mail.subscriptions_kept.created is missing, not number"], "only refused may be absent");
 });
 

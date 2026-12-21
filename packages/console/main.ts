@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import type { LegalEntityId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
+import { LIVE_BANKS } from "../control/ledger/upload.ts";
 import { controlClient } from "./control.ts";
 import { entra } from "./entra.ts";
 import { reads } from "./read.ts";
@@ -51,6 +52,7 @@ export async function startConsole(env: ConsoleEnv, o: { get?: typeof fetch; now
 			owner: me.owner,
 			reads: reads(pool, entity),
 			...controlClient(env.CONTROL_INTERNAL, readFileSync(env.CONSOLE_KEY, "utf8").trim(), get),
+			uploadBanks: LIVE_BANKS,
 			entra: entra(
 				{
 					authority: o.entraAuthority ?? `https://login.microsoftonline.com/${env.ENTRA_TENANT_ID}/v2.0`,

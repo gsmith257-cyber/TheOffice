@@ -409,6 +409,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"compliance.contact_change",
 		"compliance.contact_confirmation",
 		"controller.monthly_close",
+		"controller.suspense",
 		"controller.unexplained_effect",
 		"developer.fix_s1_ticket",
 		"developer.release",

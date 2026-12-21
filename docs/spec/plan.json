@@ -610,6 +610,28 @@
 			"review_gated": true
 		},
 		{
+			"id": "PR-06a",
+			"change": "Automatic bank feed: the read-only Mercury connector, the `bank.feed` cycle, and the Controller's suspense task",
+			"depends_on": [
+				"PR-17"
+			],
+			"may_touch": [
+				"packages/connectors/mercury/",
+				"packages/core/connector/",
+				"packages/executor/",
+				"packages/control/ledger/",
+				"packages/control/loop/",
+				"packages/control/tools/",
+				"packages/console/",
+				"packages/db/",
+				"task-types/controller/",
+				"rehearsal/",
+				"docs/runbooks/",
+				"pnpm-lock.yaml"
+			],
+			"review_gated": true
+		},
+		{
 			"id": "PR-18a",
 			"change": "The deploy workflow's live steps: OpenID Connect sign-in to Azure, the office image built and pushed by commit, and an update of each Container Apps app to its digest",
 			"depends_on": [

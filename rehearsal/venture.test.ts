@@ -276,6 +276,18 @@ test("agents: the Controller's unexplained-effect session reports the cause, the
 	assert.deepEqual(steps.at(-1)?.input, { request: hold, decision: { outcome: "released" } });
 });
 
+test("agents: the Controller's suspense session reads the lines, clears the one its task names to owner financing, and reports it in the task type's output", () => {
+	const newest = "3f".repeat(32);
+	const prompt = `playbook\n\n## Task tsk_s\n\n${JSON.stringify({ newest, day: "2026-12-26", lines: 1 })}`;
+	const r = scripted({ task: "tsk_s", task_type: "controller.suspense", prompt }, Date.parse("2026-12-26T09:00:00Z"));
+	const steps = (JSON.parse(r.prompt.slice(r.prompt.indexOf("FAKE:") + 5)) as { tool?: string; input?: Record<string, unknown> }[]).filter((s) => s.tool);
+	assert.deepEqual(steps.map((s) => s.tool), ["query", "decide", "report"]);
+	assert.deepEqual([steps[0]!.input, steps[1]!.input], [{ view: "suspense" }, { request: newest, decision: { outcome: "cleared", account: "3000" } }]);
+	const { output } = loadTaskTypes().types.get("controller.suspense")!;
+	const report = steps[2]!.input as { kind: string; body: unknown };
+	assert.deepEqual([report.kind, validate(output.schema as Schema, report.body)], [output.kind, []]);
+});
+
 test("agents: each scripted session reports its account's seven-day week as a real session does, so the Monday research review (P3) is placed off-peak by its deadline", () => {
 	const seen: Seen = { signals: [], result: null };
 	const p3 = (JSON.parse(readFileSync(join(ROOT, "spec/policy/operating.launch.json"), "utf8")) as { plan_usage: { p3_after_week_bps: number } }).plan_usage;

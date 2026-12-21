@@ -10,6 +10,7 @@ import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
+import { feedView } from "./statement.ts";
 import { taskTypeRows } from "./tasktypes.ts";
 import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
@@ -234,6 +235,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		metrics: (business: string, at: Instant) => ventureMetrics(pool, entity, business, at),
 		office,
 		audit: () => auditView(pool, entity),
+		feed: async (now: Instant) => feedView(pool, entity, now, (await state(now)).policy.bank_feed_max_age_hours),
 	};
 }
 

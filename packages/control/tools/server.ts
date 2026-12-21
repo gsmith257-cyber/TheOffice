@@ -20,6 +20,7 @@ import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import type { Delivery } from "../delivery/delivery.ts";
 import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
+import { clearItem, isSuspenseItem, suspenseView } from "../ledger/suspense.ts";
 import type { Priority } from "../../core/tasks/registry.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
@@ -59,6 +60,8 @@ export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: 
 // tickets: delivery's ticket moves (packages/control/delivery), which a role makes with `submit` record kind
 // ticket.<event>, as their actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
 // Both write on the call's own connection, after its agent.tool_called row, and commit with the call.
+// suspense: whether the Controller reads the bank lines in suspense with the suspense view and clears each with `decide`
+// on its key (packages/control/ledger/suspense.ts, docs/spec/05-treasury.md#reconciliation-and-close).
 export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
 export type Tickets = Pick<Delivery, "triage" | "duplicate" | "claim" | "openReview" | "ship" | "verify" | "reopen" | "wontFix">;
 // The delivery operation each ticket move calls. may() in it decides who makes the move.
@@ -83,11 +86,13 @@ export function toolServer(cfg: {
 	brain?: Pick<Brain, "propose"> | null;
 	tasks?: Tasks | null;
 	tickets?: Tickets | null;
+	suspense?: boolean;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
 	// The venture whose GM the run's role is, or null: only a venture's GM reads and records its launch tests.
 	const gmBusiness = async (role: RoleId): Promise<BusinessId | null> => (await cfg.pool.query("select business from role where id = $1 and name = 'gm' and business is not null", [role])).rows[0]?.business ?? null;
+	const isController = async (role: RoleId): Promise<boolean> => !!(await cfg.pool.query("select from role where id = $1 and name = 'controller' and business is null", [role])).rowCount;
 	// The run a call names, with the reason its key opens no live run, if it opens none. Null when no run has that id,
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
@@ -162,7 +167,12 @@ export function toolServer(cfg: {
 					if (!business) return refuse("not_gm", "a venture's GM reads its launch tests");
 					return async (db) => ({ ok: true, result: await launchTestsView(db, { entity: run.entity, business }) });
 				}
-				if (i.view !== "task") return refuse("unknown_view", "views: task, launch_tests");
+				if (i.view === "suspense") {
+					if (!cfg.suspense) return refuse("unavailable", "control serves no suspense here");
+					if (!(await isController(run.role))) return refuse("not_controller", "the Controller reads suspense");
+					return async (db) => ({ ok: true, result: await suspenseView(db, run.entity) });
+				}
+				if (i.view !== "task") return refuse("unknown_view", "views: task, launch_tests, suspense");
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
@@ -233,6 +243,21 @@ export function toolServer(cfg: {
 					return async (db) => {
 						const r = await followups.act({ followup: i.request as string, by: run.role, action: i.decision, at }, db);
 						return r.ok ? { ok: true, result: { followup: i.request, n: r.n, until: r.until } } : refuse(r.reason, `control refused the action: ${r.message}`);
+					};
+				}
+				// A bank line in suspense, by its key: the Controller names the account it belongs in, and the reservation when the
+				// debit pays one. The clearing runs in a savepoint of the call's transaction, after its agent.tool_called row.
+				if (isSuspenseItem(i.request)) {
+					const item = i.request;
+					if (!cfg.suspense) return refuse("unavailable", "control serves no suspense here");
+					if (!(await isController(run.role))) return refuse("not_controller", "only the Controller clears a suspense item");
+					const d = i.decision as Record<string, unknown> | null;
+					if (typeof d !== "object" || d === null || d.outcome !== "cleared" || Object.keys(d).some((k) => !["outcome", "account", "reservation"].includes(k)) || (d.reservation !== undefined && typeof d.reservation !== "string"))
+						return refuse("bad_input", 'a suspense item takes the decision { "outcome": "cleared", "account": a code of the chart, "reservation": the reservation a debit pays, if any }');
+					return async (db) => {
+						const policyVersion = (await db.query("select id from policy_version where entity = $1 order by version desc limit 1", [run.entity])).rows[0]?.id;
+						const r = await clearItem(db, { entity: run.entity, policyVersion, by: run.role, item, at, account: d.account, reservation: d.reservation });
+						return r.ok ? { ok: true, result: { item, cleared: true } } : refuse(r.reason, `control refused the clearing: ${r.message}`);
 					};
 				}
 				if (!authority) return refuse("unavailable", "control serves no decisions here");

@@ -20,6 +20,8 @@ import { type Scratch, scratch, vectors } from "../control/treasury/fixture.ts";
 import { FakeStripe } from "../connectors/processor/fake.ts";
 import { checkoutCall, MANIFEST as STRIPE, Stripe } from "../connectors/processor/stripe.ts";
 import { MANIFEST as M365, m365Mail } from "../connectors/m365-mail/mail.ts";
+import { FakeMercury } from "../connectors/mercury/fake.ts";
+import { BANK_FEED_TOKEN, MERCURY_SANDBOX_HOST } from "../connectors/mercury/feed.ts";
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { withInboundWrites } from "./entry.ts";
 import { run as auditRun } from "../audit/job.ts";
@@ -102,6 +104,45 @@ test("the executor process starts, answers Graph's validation, serves control's 
 	}
 	assert.equal(c.timers, 0, "stop clears every timer");
 	await assert.rejects(fetch(x.url), "the public host is closed");
+});
+
+test("L121: the bank feed's port reads the checking account with the vault's feed token, records each read first, sends nothing under an owner stop, and answers no_token without one", async () => {
+	const ent = await entity();
+	const TOKEN = "secret-token:mercury_sandbox_fixture";
+	const bank = new FakeMercury(TOKEN);
+	bank.add("txn-1", 500_00, "2026-12-01T15:00:00Z", "Grant Owner");
+	bank.add("txn-2", -4_20, null, "Pending Vendor");
+	const path = vaultFile();
+	const x = await startExecutor(envOf(ent, path), { clock: clock(), transports: { [MERCURY_SANDBOX_HOST]: bank } });
+	const put = (secret: string) => {
+		const rest = (JSON.parse(readFileSync(path, "utf8")) as FileEntry[]).filter((e) => e.ref !== BANK_FEED_TOKEN);
+		writeFileSync(path, JSON.stringify([...rest, { connector: PROCESS_SCOPE, ref: BANK_FEED_TOKEN, environment: "development", secret }]));
+	};
+	const egress = async () => (await fetch(`${x.internal}/egress`, { method: "POST", headers: { authorization: "Bearer internal-key-a" }, body: "{}" })).json();
+	const called = async () => (await s.admin.query("select payload ->> 'tool' as tool, payload ->> 'operation' as operation, business, connector from event e left join lateral (select e.payload ->> 'connector' as connector) c on true where entity = $1 and type = 'provider.called' order by seq", [ent])).rows;
+	try {
+		const ports = executorPorts(x.internal, async () => "internal-key-a");
+		assert.deepEqual(await ports.bankFeed(), { ok: false, reason: "no_token" });
+		assert.deepEqual([bank.received.length, await egress()], [0, []], "without a token nothing is sent and the bank's host is not on the egress list");
+		put(TOKEN);
+		assert.deepEqual(await ports.bankFeed(), { ok: true, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: "2026-12-01T15:00:00.000Z", amount_cents: 500_00, description: "Grant Owner" }] });
+		assert.deepEqual(await egress(), [MERCURY_SANDBOX_HOST]);
+		const read = (operation: string) => ({ tool: "mercury", operation, business: null, connector: null });
+		assert.deepEqual(await called(), [read("accounts.list"), read("transactions.list"), read("accounts.list")], "each read is a provider.called row of the entity");
+		// A live token never leaves a development vault, and an owner stop sends nothing.
+		put("secret-token:mercury_production_fixture");
+		await assert.rejects(ports.bankFeed(), (e: Error) => /treasury\/bank-feed-token is a live-mode key/.test(e.message) && !e.message.includes("mercury_production_fixture"));
+		put(TOKEN);
+		const [hold, owner] = [newId("hold"), newId("role")];
+		await s.admin.query("insert into role (id, name) values ($1, 'owner')", [owner]);
+		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'entity', $2, 'stop', $3)", [hold, ent, owner]);
+		const before = bank.received.length;
+		await assert.rejects(ports.bankFeed(), /an owner stop is in force/);
+		assert.equal(bank.received.length, before);
+		assert.equal((await called()).length, 3);
+	} finally {
+		await x.stop();
+	}
 });
 
 test("a development executor whose own credential is tagged for production, or is a live-mode key, does not start (G-26)", async () => {

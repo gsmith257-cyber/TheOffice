@@ -141,7 +141,7 @@ export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan",
 
 // A reservation is taken once a bank line explains it: an imported line matched it, or the
 // Controller named it when clearing one. $1 is the entity.
-const TAKEN = `(exists (select from statement_line s where s.reservation = r.id)
+export const TAKEN = `(exists (select from statement_line s where s.reservation = r.id)
 	or exists (select from event e where e.entity = $1 and e.type = 'journal.posted' and e.payload ->> 'reservation' = r.id))`;
 
 // The records each chain can match, read without locks.
@@ -337,7 +337,11 @@ export async function openSuspense(db: Db, entity: LegalEntityId): Promise<Suspe
 // any other debit is unmatched; a credit is a deposit, unless the Controller clears it to a liability,
 // money cleared cash excludes. Then the subscription months a charge could not reserve while the item
 // was open are reserved.
-export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account: AccountCode, on: IsoDate, reservation?: ReservationId): Promise<JournalEntryId> {
+export const clearSuspense = (db: Db, ctx: Ctx, item: SuspenseKey, account: AccountCode, on: IsoDate, reservation?: ReservationId): Promise<JournalEntryId> =>
+	transaction(db, () => clearSuspenseIn(db, ctx, item, account, on, reservation));
+
+// clearSuspense inside the caller's transaction, which must undo everything it did when it throws.
+export async function clearSuspenseIn(db: Db, ctx: Ctx, item: SuspenseKey, account: AccountCode, on: IsoDate, reservation?: ReservationId): Promise<JournalEntryId> {
 	const found = await db.query<{ amount: string; posted_on: IsoDate }>("select amount_cents::text as amount, to_char(posted_on, 'YYYY-MM-DD') as posted_on from statement_line where entity = $1 and key = $2", [ctx.entity, item]);
 	const row = found.rows[0];
 	if (!row) throw new Refused(`suspense item ${item} is no imported statement line`);
@@ -345,21 +349,19 @@ export async function clearSuspense(db: Db, ctx: Ctx, item: SuspenseKey, account
 	if (reservation && line.amount > 0) throw new Refused(`suspense item ${item} is a credit, and no reservation's charge`);
 	// Cash and suspense say nothing about what the line is.
 	if (account === CASH || account === SUSPENSE) throw new Refused(`suspense item ${item} cannot clear to ${account}, cash or suspense`, "cash_or_suspense_account");
-	return transaction(db, async () => {
-		// Treasury applies the clearing only to an open item.
-		const t = within(db, ctx.entity, ctx.role);
-		const clearing = `${item}/suspense.cleared` as EventKey;
-		const { outcome, event: cleared } = await t.post({ type: "suspense.cleared", id: clearing, item, at: dayOf(on) });
-		if (outcome.kind !== "applied" || !cleared) throw new Refused(`suspense item ${item} is not open`);
-		const opened = await db.query<{ owner: RoleId }>("select payload ->> 'owner' as owner from event where entity = $1 and type = 'suspense.opened' and payload ->> 'item' = $2", [ctx.entity, item]);
-		const owner = opened.rows[0]?.owner;
-		if (owner !== ctx.role) throw new Refused(`suspense item ${item} belongs to ${owner}, and ${ctx.role} cannot clear it`);
-		if (reservation) await settleCharge(db, ctx, reservation, line, true);
-		else if (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });
-		else if (!LIABILITIES.includes(account)) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });
-		await t.renew(clearing, dayOf(on));
-		const size = Math.abs(line.amount);
-		const legs = line.amount < 0 ? pair(account, SUSPENSE, size) : pair(SUSPENSE, account, size);
-		return writeEntry(db, ctx, { effectiveOn: on, memo: `cleared from suspense: ${item}`, legs }, { cause: cleared as EventId, ...(reservation ? { reservation } : {}) });
-	});
+	// Treasury applies the clearing only to an open item.
+	const t = within(db, ctx.entity, ctx.role);
+	const clearing = `${item}/suspense.cleared` as EventKey;
+	const { outcome, event: cleared } = await t.post({ type: "suspense.cleared", id: clearing, item, at: dayOf(on) });
+	if (outcome.kind !== "applied" || !cleared) throw new Refused(`suspense item ${item} is not open`);
+	const opened = await db.query<{ owner: RoleId }>("select payload ->> 'owner' as owner from event where entity = $1 and type = 'suspense.opened' and payload ->> 'item' = $2", [ctx.entity, item]);
+	const owner = opened.rows[0]?.owner;
+	if (owner !== ctx.role) throw new Refused(`suspense item ${item} belongs to ${owner}, and ${ctx.role} cannot clear it`);
+	if (reservation) await settleCharge(db, ctx, reservation, line, true);
+	else if (line.amount < 0) await record(db, ctx, { type: "debit.unmatched", ...cashOf(line) });
+	else if (!LIABILITIES.includes(account)) await record(db, ctx, { type: "deposit.cleared", ...cashOf(line) });
+	await t.renew(clearing, dayOf(on));
+	const size = Math.abs(line.amount);
+	const legs = line.amount < 0 ? pair(account, SUSPENSE, size) : pair(SUSPENSE, account, size);
+	return writeEntry(db, ctx, { effectiveOn: on, memo: `cleared from suspense: ${item}`, legs }, { cause: cleared as EventId, ...(reservation ? { reservation } : {}) });
 }

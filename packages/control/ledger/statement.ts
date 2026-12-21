@@ -35,6 +35,8 @@ export type Mapping = {
 	cleared?: { column: string; values: readonly string[] };
 };
 
+// A bank the automatic feed reads is never mapped here unless its export has the feed's own transaction id as
+// `reference`: without it an uploaded line and the same line read by the feed have two keys, and both would post.
 export const MAPPINGS = {
 	// The layout of fixtures/synthetic-statement.csv. It is made up for tests and is no real bank's export.
 	synthetic: {
@@ -119,6 +121,9 @@ export function parseDate(raw: string, format: keyof typeof DATE_FORMATS): IsoDa
 
 const sha256 = (parts: readonly (string | number)[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex") as LineKey;
 
+// A line's key from the bank's own transaction id, which the CSV import and the automatic feed (feed.ts) share.
+export const referenceKey = (bank: string, reference: string): LineKey => sha256([bank, "ref", reference]);
+
 // The line key makes a re-import a no-op. With a bank reference it is the bank and that reference.
 // Without one it is the line's content plus its ordinal among identical lines in the same file, so
 // two genuine identical charges on one day stay two lines. An export that cuts a day in half can
@@ -153,7 +158,7 @@ export function parseStatementWith(text: string, bank: string, mapping: Mapping)
 		const same = JSON.stringify(content);
 		const ordinal = seen.get(same) ?? 0;
 		seen.set(same, ordinal + 1);
-		lines.push({ key: sha256(reference ? [bank, "ref", reference] : [...content, ordinal]), postedOn, amount, description });
+		lines.push({ key: reference ? referenceKey(bank, reference) : sha256([...content, ordinal]), postedOn, amount, description });
 	});
 	return errors.length ? fail(...errors) : { ok: true, value: { lines, skipped } };
 }

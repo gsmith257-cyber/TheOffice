@@ -5,6 +5,7 @@ import pg from "pg";
 import type { SignedCapability } from "../../core/authority/capability.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { AccountVerified } from "../../core/connector/account.ts";
+import type { BankRead } from "../../core/connector/bank.ts";
 import { type BusinessId, type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
@@ -85,6 +86,8 @@ export type ExecutorPorts = {
 	backfill: ProcessorBackfill;
 	versions: GitLabPort;
 	dispatch: DispatchPort;
+	// The bank.feed cycle's read of the entity's checking account (05's bank feed, L121).
+	bankFeed(): Promise<BankRead>;
 	effects(since: Instant, until: Instant): Promise<readonly { connector: ConnectorId; ok: boolean; effects?: number }[]>;
 	// The executor's deployer's rollback (delivery's Rollback), the mail.subscriptions cycle's renewals, and the
 	// mail.isolation_test cycle's report of the configured mailbox's app.
@@ -464,7 +467,17 @@ export function loop(cfg: LoopConfig) {
 				[entity],
 			)
 		).rows.map((t) => ({ id: String(t.id), type: String(t.type), business: t.business as string | null, owner: t.owner as RoleTitle, role: String(t.role), priority: (t.priority as Priority | null) ?? null, state: String(t.state), created: t.created === null ? null : ms(t.created), deadline: ms(t.deadline) }));
-		const feed = (await db.query("select feed_as_of from treasury where entity = $1", [entity])).rows[0]?.feed_as_of;
+		// The bank feed: its time, what the latest read of the bank did not add up by, and the lines still in suspense.
+		const feed = (
+			await db.query(
+				`select (select feed_as_of from treasury where entity = $1) as as_of,
+					(select (output ->> 'difference_cents')::bigint::text from cycle_run where entity = $1 and loop = 'bank.feed' and state = 'completed' and (output ->> 'read')::boolean order by planned_at desc limit 1) as difference,
+					min(o.at) as since, count(*)::int as lines
+				from event o where o.entity = $1 and o.type = 'suspense.opened'
+				and not exists (select from event c where c.entity = o.entity and c.type = 'suspense.cleared' and c.payload ->> 'item' = o.payload ->> 'item' and c.seq > o.seq)`,
+				[entity],
+			)
+		).rows[0];
 		const exceptions = (
 			await db.query(
 				`select x.id, min(e.at) as opened from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id
@@ -503,7 +516,7 @@ export function loop(cfg: LoopConfig) {
 			directors,
 			tasks,
 			accounts,
-			feed: { as_of: feed ? ms(feed) : null },
+			feed: { as_of: feed.as_of ? ms(feed.as_of) : null, difference: Number(feed.difference ?? 0), suspense: feed.lines ? { since: ms(feed.since), lines: feed.lines } : null },
 			exceptions,
 			caps,
 			...(await watchStaffing(db, entity, at)),
