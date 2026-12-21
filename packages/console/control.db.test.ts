@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { CONSOLE_ROUTES, type ConsoleMethod } from "../control/loop/console.ts";
+import { STATEMENT_MAX_BYTES } from "../control/ledger/upload.ts";
 import { type ControlDeps, StartRefused, startControl } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
 import { waitingResults } from "../control/tasks/waiting.ts";
@@ -126,6 +127,20 @@ test("I24 (L99): the Statement page states its limit, sends one bank's CSV to co
 	c.forgetCsrf();
 	assert.equal((await c.upload("/statement", { bank: "synthetic" }, file)).status, 403);
 	assert.equal((await w.s.admin.query("select count(*)::int as n from event where entity = $1 and type = 'statement.imported'", [w.entity])).rows[0].n, 2);
+});
+
+test("I24 (L99): a file of exactly 256 KB reaches control's statement.import, though the form's other fields and its multipart framing make the body larger", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const head = "Date,Description,Amount,Status\n";
+	const row = "2026-11-05,PENDING HOLD,-1.00,Pending\n";
+	const rows = Math.floor((STATEMENT_MAX_BYTES - head.length) / row.length) - 1;
+	const pad = STATEMENT_MAX_BYTES - head.length - rows * row.length - "2026-11-05,,-1.00,Pending\n".length;
+	const csv = `${head}${row.repeat(rows)}2026-11-05,${"P".repeat(pad)},-1.00,Pending\n`;
+	assert.equal(Buffer.byteLength(csv), STATEMENT_MAX_BYTES);
+	const up = await c.upload("/statement", { bank: "synthetic" }, { field: "file", name: "statement.csv", text: csv });
+	assert.equal(up.status, 200, up.html.slice(0, 2000));
+	assert.ok(!up.html.includes("larger than 256 KB") && up.html.includes("not cleared: Pending"), up.html.slice(0, 2000));
 });
 
 test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {

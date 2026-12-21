@@ -117,8 +117,11 @@ async function form(req: IncomingMessage): Promise<URLSearchParams> {
 
 // A larger upload is read to its end and dropped, up to this size, so the browser gets the page that says so.
 const DRAIN_LIMIT = 64 * BODY_LIMIT;
+// The Statement page's body: a file at control's limit, with room for the form's other fields and the multipart framing,
+// so control's statement.import decides a file near the limit.
+const UPLOAD_LIMIT = STATEMENT_MAX_BYTES + 16 * 1024;
 // The Statement page's multipart/form-data body: each field's text by name, a file's included. "too_large" once the body
-// passes BODY_LIMIT, and null for a body of another type.
+// passes UPLOAD_LIMIT, and null for a body of another type.
 async function multipart(req: IncomingMessage): Promise<Map<string, string> | "too_large" | null> {
 	const type = req.headers["content-type"] ?? "";
 	const boundary = /^multipart\/form-data;.*\bboundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type);
@@ -126,10 +129,10 @@ async function multipart(req: IncomingMessage): Promise<Map<string, string> | "t
 	let size = 0;
 	for await (const chunk of req as AsyncIterable<Buffer>) {
 		size += chunk.length;
-		if (size <= BODY_LIMIT) chunks.push(chunk);
+		if (size <= UPLOAD_LIMIT) chunks.push(chunk);
 		else if (size > DRAIN_LIMIT) return req.destroy(), "too_large";
 	}
-	if (size > BODY_LIMIT) return "too_large";
+	if (size > UPLOAD_LIMIT) return "too_large";
 	if (!boundary) return null;
 	const fields = new Map<string, string>();
 	for (const part of Buffer.concat(chunks).toString("utf8").split(`--${boundary[1] ?? boundary[2]}`)) {
