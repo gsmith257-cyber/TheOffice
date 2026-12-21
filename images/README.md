@@ -73,7 +73,11 @@ From the repository's root, at the commit it deploys:
 
 ```sh
 docker build -f images/office.Dockerfile --build-arg REVISION=<40-hex commit> -t <repository>:<commit> .
+docker build -f images/brain.Dockerfile --build-arg REVISION=<40-hex commit> -t <brain repository>:<commit> .
+docker build -f images/runner.Dockerfile --build-arg REVISION=<40-hex commit> -t <runner repository>:<commit> .
 ```
+
+`deploy.yml` runs these three builds at the commit the deploy gate passed, pushes each image to `IMAGE_REPOSITORY`, `BRAIN_IMAGE_REPOSITORY` or `RUNNER_IMAGE_REPOSITORY` tagged with that commit, and sets each by the digest its push printed: the office image on the apps in `CONTAINER_APPS` and the audit jobs in `AUDIT_JOB`, the brain image on `BRAIN_APP` and the runner image on `RUNNER_APP` (L108). A push that prints no digest stops the deploy before any app changes.
 
 Behind a proxy that intercepts TLS, add `--secret id=ca,src=<the proxy's CA bundle>` and `--build-arg HTTPS_PROXY=<proxy>`, and build with `--network host` where the daemon has no bridge. Each step that downloads mounts the CA as a build secret over the system bundle, for that step only. `HTTPS_PROXY` is Docker's predefined build argument, which no step declares, so Docker keeps it out of the image's history. Neither reaches the image.
 
@@ -93,4 +97,4 @@ node images/images.ts starts <image> [--kind <kind>]
                                                   # each main started with no env and no network refuses with its own message
 ```
 
-`rehearsal/gate.test.ts` runs the lint on every definition, the self-test, and the import graph's checks, so `pnpm test` covers them. `inspect` and `starts` need Docker. `.github/workflows/images.yml` runs both on every pull request, and `deploy.yml` builds and pushes the image it deploys.
+`rehearsal/gate.test.ts` runs the lint on every definition, the self-test, and the import graph's checks, so `pnpm test` covers them. `inspect` and `starts` need Docker. `.github/workflows/images.yml` runs both on every pull request, and `deploy.yml` builds and pushes the three images it deploys.
