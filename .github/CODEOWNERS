@@ -79,6 +79,7 @@
 /packages/runner/sandbox/ @gsmith257-cyber
 /packages/executor/deploy/ @gsmith257-cyber
 /packages/control/delivery/ @gsmith257-cyber
+/packages/control/checks/ @gsmith257-cyber
 /rehearsal/checks/ @gsmith257-cyber
 /packages/control/brain/ @gsmith257-cyber
 /packages/brain/ @gsmith257-cyber

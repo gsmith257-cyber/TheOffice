@@ -360,7 +360,7 @@ test("the office image holds its mains' import graph, every import resolved, and
 	const g = graph(ROOT, mains);
 	assert.deepEqual(problemsOf(g), []);
 	for (const m of mains) assert.ok(g.files.includes(m), m);
-	assert.deepEqual(g.foreign, IMPORTED_FOREIGN, "control's main imports rehearsal/checks/run.ts and rehearsal/clock.ts, and the executor's imports the clock");
+	assert.deepEqual(g.foreign, IMPORTED_FOREIGN, "no main imports a test, a fake or anything under rehearsal/ (F8)");
 	assert.deepEqual(g.files.filter((f) => /\.(test|fake)\.ts$/.test(f)), []);
 });
 

@@ -445,6 +445,7 @@
 				"packages/runner/sandbox/",
 				"packages/executor/deploy/",
 				"packages/control/delivery/",
+				"packages/control/checks/",
 				"rehearsal/checks/"
 			],
 			"review_gated": true

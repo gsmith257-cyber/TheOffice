@@ -336,7 +336,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
 		// The executor's deployer rolls a release back (its /rollback route), unless a test gives its own.
 		const rollback: Rollback = deps.rollback ?? ((x) => deps.ports.rollback(x));
-		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
+		const tickets = delivery({ pool, tasks, policy: OPERATING });
+		const rel = releases({ pool, delivery: tickets, checks: CHECKS, rollback });
 		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
 		// replaces a source, and the four the spec names no record for answer null until the owner decides.
 		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now(), onWindingDown: windDownNotice(tasks.open) });
@@ -373,7 +374,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// A developer's preview of a green commit goes to the executor's deployer. An executor that does not answer is a
 		// refusal the developer's call records, not a call that fails unrecorded.
 		const preview: Preview = (x) => deps.ports.preview(x).catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }));
-		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov });
+		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {

@@ -35,7 +35,7 @@ const findingKey = (f: Finding) => `${f.rule} in ${f.where}`;
 const badFinding = (f: Finding) =>
 	![f.rule, f.where, f.summary].every((s) => typeof s === "string" && s.trim().length > 0 && s.length <= 200) || !Object.hasOwn(FINDING_SEVERITY, f.severity);
 
-// A check as rehearsal/checks/checks.json defines it, and one run's result (rehearsal/checks/run.ts).
+// A check as packages/control/checks/checks.json defines it, and one run's result (packages/control/checks/run.ts).
 export type CheckDef = { name: string; breaks: readonly Breaks[]; severity: Severity };
 export type CheckResult = { check: string; passed: boolean; evidence: Record<string, unknown> | null };
 // The executor's rollback port: traffic back to the release's named rollback, recorded as release.rolled_back.
