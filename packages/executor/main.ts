@@ -653,7 +653,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const e = process.env;
 	// The composition root's clock: the rehearsal's offset clock when OFFICE_CLOCK_FILE names its file, else the wall clock.
 	const clock: MainClock = e.OFFICE_CLOCK_FILE
-		? await import("../../rehearsal/clock.ts").then((m) => ((c) => ({ ...m.executorClock(c), every: c.every }))(m.offsetClock(e.OFFICE_CLOCK_FILE as string)))
+		? await import("../core/clock.ts").then((m) => ((c) => ({ ...m.executorClock(c), every: c.every }))(m.offsetReader(e.OFFICE_CLOCK_FILE as string)))
 		: {
 				now: () => Date.now(),
 				sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

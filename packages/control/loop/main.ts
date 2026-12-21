@@ -57,8 +57,8 @@ import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { SERVES } from "../../executor/executor.ts";
-import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
-import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
+import { CHECKS, type Get, runChecks } from "../checks/run.ts";
+import { loopClock, offsetReader } from "../../core/clock.ts";
 import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
 import { type AgentCycle, agentOutput, auditOutput, monthBefore, openAgentTask, reconciled } from "./elsewhere.ts";
 import { type Heartbeat, heartbeats } from "./heartbeat.ts";
@@ -774,7 +774,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		? azureStore((url, init) => fetch(url, init), { audit: e.AUDIT_ACCOUNT_URL ?? "", transcripts: e.TRANSCRIPTS_ACCOUNT_URL }, async () => (await import("../../audit/job.ts")).storageToken(e, fetch))
 		: undefined;
 	// The nightly rehearsal's compressed clock, when it names its offset file; else the system clock.
-	const clock: Clock = e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock;
+	const clock: Clock = e.OFFICE_CLOCK_FILE ? loopClock(offsetReader(e.OFFICE_CLOCK_FILE)) : systemClock;
 	const beat = e.HEARTBEAT_CONTAINER ? heartbeats(fetch, e.HEARTBEAT_CONTAINER, async () => (await import("../../audit/job.ts")).storageToken(e, fetch)) : undefined;
 	try {
 		// The executor's internal port, through its own client, which sends the key and refuses an answer it did not sign.

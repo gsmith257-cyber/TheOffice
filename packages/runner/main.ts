@@ -236,7 +236,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 				}
 			: undefined;
 	const clock: LoopClock = e.OFFICE_CLOCK_FILE
-		? await import("../../rehearsal/clock.ts").then((m) => m.loopClock(m.offsetClock(e.OFFICE_CLOCK_FILE as string)))
+		? await import("../core/clock.ts").then((m) => m.loopClock(m.offsetReader(e.OFFICE_CLOCK_FILE as string)))
 		: { now: () => new Date().toISOString() as ReturnType<LoopClock["now"]>, every: (ms, tick) => ((h) => () => clearInterval(h))(setInterval(tick, ms)) };
 	const runner = await startRunner({ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId }, { clock, cli: need("RUNNER_CLI"), ...(setup ? { setup } : {}) });
 	console.log(JSON.stringify({ type: "runner.started", entity: e.ENTITY, control: setup ? control : null }));
