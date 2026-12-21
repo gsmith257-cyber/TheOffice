@@ -118,6 +118,7 @@ const all: Mutation[] = [
 	{ name: "B4k1: a ticket event skips may()", file: DELIVERY, from: "const no = may(e, t, by, check);", to: "const no = null;" },
 	{ name: "B4k2: a ticket move is made as control, not as the calling role", file: SERVER, from: "const move = { ...rec, entity: run.entity, by: run.role, at };", to: "const move = { ...rec, entity: run.entity, by: null, at };" },
 	{ name: "B4k3: a role's ship is recorded as control's", file: DELIVERY, from: 'move("ship", { by: null, ...x }', to: 'move("ship", { ...x, by: null }' },
+	{ name: "B4k4: a duplicate's original is left to the database, so a refused call loses its record", file: DELIVERY, from: 'if (!(await c.query("select from ticket where id = $1 and business = $2", [x.of, t.business])).rowCount) throw', to: "if (false) throw" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

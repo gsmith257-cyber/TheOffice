@@ -23,6 +23,7 @@ import { loadPlaybooks, mergePatch } from "../compliance/playbook.ts";
 import type { Venture } from "../compliance/venture.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
+import { delivery } from "../delivery/delivery.ts";
 import { authority } from "../authority/authority.ts";
 import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
@@ -584,6 +585,36 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 		assert.deepEqual([failed.ok, failed.refused], [false, "executor_unavailable"]);
 		const called = (await s.admin.query("select payload ->> 'allowed' as allowed from event where type = 'agent.tool_called' and payload ->> 'run' = $1 order by seq", [run])).rows.map((r) => r.allowed);
 		assert.deepEqual(called, ["true", "true"], "both calls are recorded");
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("G-54: control's port moves a ticket as the calling developer, and control's tick ships it once a release the executor deployed carries its fix", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture V', 'operating')", [business, entity]);
+	const { run, key, role } = await developerRun(entity, business);
+	const gm = (await s.admin.query("select id from role where business = $1 and name = 'gm'", [business])).rows[0].id as string;
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const d = delivery({ pool: s.control, tasks: { open: async () => assert.fail("an S3 opens no P0 task") } as never, policy: OPERATING });
+	const filed = await d.file({ entity, business, by: gm, kind: "bug", severity: "S3", breaks: [], summary: "The signup button does nothing", source: "support_case", found_by: "a case", evidence: { case: 1 }, key_result: null, at: at(start) });
+	const ticket = (filed as { ticket: string }).ticket;
+	assert.equal((await d.triage({ entity, ticket, by: gm, severity: "S3", breaks: [], owner: role, at: at(start) })).ok, true);
+	const row = async () => (await s.admin.query("select state, claimed_by, released_in from ticket where id = $1", [ticket])).rows[0];
+	const x = await stepped(entity, start);
+	try {
+		const move = async (record: Record<string, unknown>) => (await fetch(`${x.c.url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run, key, tool: "submit", input: { record: { ...record, ticket } } }) })).json();
+		assert.deepEqual(await move({ kind: "ticket.claim" }), { ok: true, result: { state: "in_progress", checkout_held: false } });
+		assert.deepEqual(await move({ kind: "ticket.open_review", pull_request: "!4" }), { ok: true, result: { state: "in_review", checkout_held: false } });
+		await x.tick(60_000);
+		assert.deepEqual(await row(), { state: "in_review", claimed_by: role, released_in: null }, "no release carries the fix yet");
+		const [release, commit] = [newId("action_request"), "0123456789abcdef0123456789abcdef01234567"];
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) select $1, r.task, $2, $3, $4, 'succeeded' from agent_run r where r.id = $5", [release, role, "0".repeat(64), { kind: "deploy.release", entity, business, commit, app: "pilot-web", image: "img", rollback: null, fixes: [ticket], expires_at: at(start) }, run]);
+		await s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, merged_at, fixed, read_at) values ($1, $2, 4, $3, $3, now(), true, now())", [business, ticket, commit]);
+		await executorEvent(entity, business, "release.deployed", { action_request: release, business, app: "pilot-web", commit, revision: `pilot-web--${commit.slice(0, 12)}`, at: at(Date.now()) });
+		await x.tick(60_000);
+		assert.deepEqual(await row(), { state: "verifying", claimed_by: role, released_in: release }, x.log.join("\n"));
 	} finally {
 		await x.c.stop();
 	}

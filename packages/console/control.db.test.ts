@@ -22,6 +22,7 @@ import { MAC_HEADER, macOf } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { controlClient } from "./control.ts";
+import { fakeEntra } from "./fake-entra.ts";
 import { client, type Harness, harness, OWNER } from "./harness.ts";
 import { CONSOLE_ENV, ConsoleRefused, consoleEnv, startConsole } from "./main.ts";
 
@@ -248,6 +249,25 @@ test("D11 b (L88): the console's main reads only its own env, never INTERNAL_KEY
 			assert.match(r.headers.get("content-type") ?? "", /text\/html/);
 		} finally {
 			await c.stop();
+		}
+		// B5 (L105): a console given a clock runs its sign-ins on it, as the night's does. Three days ahead of the wall, it
+		// takes a token dated on its own clock and refuses one dated on the wall's, which its clock says has expired.
+		const ahead = () => Date.now() + 3 * 86_400_000;
+		const theirs = await fakeEntra({ oid: env.OWNER_OBJECT_ID, name: "Owner" }, ahead);
+		try {
+			for (const [idp, status] of [[theirs, 303], [w.idp, 401]] as const) {
+				const c = await startConsole({ ...env, ENTRA_TENANT_ID: idp.tenantId, ENTRA_CLIENT_ID: idp.clientId, ENTRA_CLIENT_SECRET: idp.clientSecret, DATABASE_URL: as("office_console") }, { entraAuthority: idp.authority, secureCookies: false, now: () => new Date(ahead()).toISOString() as Instant });
+				try {
+					const start = await fetch(`${c.url}/signin`, { redirect: "manual" });
+					const back = new URL((await fetch(start.headers.get("location")!, { redirect: "manual" })).headers.get("location")!);
+					const done = await fetch(`${c.url}${back.pathname}${back.search}`, { redirect: "manual", headers: { cookie: start.headers.getSetCookie()[0]!.split(";")[0]! } });
+					assert.equal(done.status, status, await done.text());
+				} finally {
+					await c.stop();
+				}
+			}
+		} finally {
+			await theirs.close();
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

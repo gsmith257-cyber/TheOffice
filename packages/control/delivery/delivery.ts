@@ -323,8 +323,9 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 				return { state: "triaged", severity: x.severity, breaks: x.breaks, owner_role: x.owner, due_at: due, p0_task: task };
 			}, undefined, {}, within),
 		duplicate: (x: { entity: string; ticket: string; by: string; of: string; at: string }, within?: pg.PoolClient) =>
-			move("mark_duplicate", x, async (t) => {
+			move("mark_duplicate", x, async (t, c) => {
 				if (x.of === t.id) throw new Refused(refuse("bad_duplicate", "a ticket is not its own duplicate"));
+				if (!(await c.query("select from ticket where id = $1 and business = $2", [x.of, t.business])).rowCount) throw new Refused(refuse("bad_duplicate", "a duplicate names a ticket of the same venture"));
 				return { state: "duplicate", duplicate_of: x.of };
 			}, undefined, {}, within),
 		claim: (x: { entity: string; ticket: string; by: string; at: string }, within?: pg.PoolClient) => move("claim", x, async () => ({ state: "in_progress", claimed_by: x.by }), undefined, {}, within),

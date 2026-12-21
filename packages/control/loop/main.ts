@@ -32,7 +32,7 @@ import { confirmEndpoint, signupEndpoint } from "../../connectors/sendgrid/conta
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
 import { sandboxTokens } from "../delivery/sandbox.ts";
 import { delivery } from "../delivery/delivery.ts";
-import { openReleaseTasks } from "../delivery/release-tasks.ts";
+import { openReleaseTasks, shipFixes } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
@@ -606,6 +606,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			const opened = (fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null)));
 			void track(opened.then(() => write(t)).catch(failed));
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
+			// A release the executor deployed ships the tickets it fixes, which ends an S1's checkout hold (16's tickets).
+			shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
@@ -621,6 +623,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			judging ??= track(tasks.judgeFinished(entity).then(logRefused).catch(failed)).finally(() => (judging = null));
 		}
 		let judging: Promise<unknown> | null = null;
+		let shipping: Promise<unknown> | null = null;
 		const logRefused = (j: { refused: readonly { run: string; reason: string }[] }) => j.refused.forEach((r) => log(`control: judging ${r.run} was refused ${r.reason}`));
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;

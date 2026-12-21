@@ -14,6 +14,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import type { LegalEntityId, RoleId } from "../core/ids.ts";
+import type { Instant } from "../core/treasury/keys.ts";
 import { controlClient } from "./control.ts";
 import { entra } from "./entra.ts";
 import { reads } from "./read.ts";
@@ -35,8 +36,9 @@ export function consoleEnv(e: Readonly<Record<string, string | undefined>>): { o
 export class ConsoleRefused extends Error {}
 
 // Starts the console on env.PORT. It refuses a database role other than office_console, and an entity with no owner
-// role. `entraAuthority` and `secureCookies` replace the tenant's v2.0 authority and HTTPS cookies only in tests.
-export async function startConsole(env: ConsoleEnv, o: { get?: typeof fetch; entraAuthority?: string; secureCookies?: boolean } = {}): Promise<{ url: string; stop(): Promise<void> }> {
+// role. `now` is the clock its sessions and sign-ins run on, the wall clock without one: the nightly rehearsal gives its
+// offset clock. `entraAuthority` and `secureCookies` replace the tenant's v2.0 authority and HTTPS cookies only in tests.
+export async function startConsole(env: ConsoleEnv, o: { get?: typeof fetch; now?: () => Instant; entraAuthority?: string; secureCookies?: boolean } = {}): Promise<{ url: string; stop(): Promise<void> }> {
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 8 });
 	try {
 		const me = (await pool.query<{ who: string; owner: RoleId | null }>("select current_user as who, (select min(id) from role where name = 'owner' and business is null) as owner")).rows[0];
@@ -62,6 +64,7 @@ export async function startConsole(env: ConsoleEnv, o: { get?: typeof fetch; ent
 			),
 			rpId: env.CONSOLE_HOST,
 			secureCookies: o.secureCookies ?? true,
+			...(o.now ? { now: o.now } : {}),
 			operating: OPERATING,
 			tz: env.ENTITY_TZ,
 		});

@@ -160,6 +160,11 @@ input:hover, select:hover, textarea:hover { border-color: oklch(68% 0.02 160); }
 textarea { font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospace; font-size: 0.85rem; line-height: 1.45; }
 .editor { display: grid; gap: 0.6rem; max-width: 60rem; }
 .editor button { justify-self: start; }
+/* The Statement page: the upload form stacks its fields, and the last import's result starts apart from it. */
+.statement { display: grid; gap: 0.9rem; max-width: 26rem; }
+.statement button { justify-self: start; }
+.statement-result { margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }
+.statement-result h3 { margin-top: 2rem; }
 pre.doc { background: oklch(95.5% 0.01 165); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; white-space: pre-wrap; word-break: break-all; font-size: 0.8rem; max-height: 14rem; overflow: auto; }
 .signer-status { font-size: 0.9rem; color: var(--ink-2); margin-left: 0.5rem; }
 

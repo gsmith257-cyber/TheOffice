@@ -17,7 +17,8 @@ export type FakeEntra = {
 	close(): Promise<void>;
 };
 
-export async function fakeEntra(owner: FakeUser): Promise<FakeEntra> {
+// `nowMs` dates its tokens: a console on another clock than the wall's needs a tenant on the same one.
+export async function fakeEntra(owner: FakeUser, nowMs: () => number = Date.now): Promise<FakeEntra> {
 	const tenantId = randomUUID();
 	const clientId = randomUUID();
 	const clientSecret = randomBytes(16).toString("hex");
@@ -51,7 +52,7 @@ export async function fakeEntra(owner: FakeUser): Promise<FakeEntra> {
 			codes.delete(q.get("code") ?? "");
 			const verifier = createHash("sha256").update(q.get("code_verifier") ?? "").digest("base64url");
 			if (!c || q.get("client_secret") !== clientSecret || q.get("client_id") !== clientId || verifier !== c.challenge || q.get("redirect_uri") !== c.redirect) return send(400, { error: "invalid_grant" });
-			const now = Math.floor(Date.now() / 1000);
+			const now = Math.floor(nowMs() / 1000);
 			const claims = { iss: f.authority, aud: clientId, tid: tenantId, oid: c.user.oid, name: c.user.name, nonce: c.nonce, iat: now, nbf: now, exp: now + 3600, ...f.tamper };
 			const head = b64({ alg: "RS256", typ: "JWT", kid });
 			const body = b64(claims);

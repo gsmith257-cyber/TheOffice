@@ -78,6 +78,8 @@ const all: Mutation[] = [
 	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
 	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "\tfor (const f of folders)\n", "\tfor (const f of [] as Folder[])\n", "first subscription", "mail"),
 	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
+	m("G-54: control's tick ships no released fix", MAIN, "shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));", "", "control's port moves a ticket", "main"),
+	m("G-54: control's tool server gets no ticket moves", MAIN, "provisioning: prov, tasks, tickets });", "provisioning: prov, tasks });", "control's port moves a ticket", "main"),
 	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
 		"PR-17: the pass inserts its missed runs one at a time",

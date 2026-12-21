@@ -63,6 +63,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "routes: a method outside the 19 names reaches control", file: ROUTES, from: "Object.hasOwn(CONSOLE_ROUTES, method)", to: "method in CONSOLE_ROUTES" },
 	{ name: "client: an answer whose MAC does not verify is taken", file: CLIENT, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw', to: 'if (!r.headers.get(MAC_HEADER) && Date.now() < 0) throw' },
 	{ name: "main: the console opens a pool of another role", file: MAIN, from: 'if (me?.who !== "office_console") throw', to: 'if (me?.who === "office_runner") throw' },
+	{ name: "main: the console ignores the clock it is given", file: MAIN, from: "...(o.now ? { now: o.now } : {}),", to: "" },
 	// L99: the Statement page's body has room for a file at control's limit and the form around it.
 	{ name: "statement: the console refuses a file at control's 256 KB limit", file: SERVER, from: "const UPLOAD_LIMIT = STATEMENT_MAX_BYTES + 16 * 1024;", to: "const UPLOAD_LIMIT = STATEMENT_MAX_BYTES;" },
 ];

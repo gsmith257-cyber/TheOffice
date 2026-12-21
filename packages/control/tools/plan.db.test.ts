@@ -147,6 +147,13 @@ test("B4a: roles move a ticket with submit ticket.<event>, as the move's actor, 
 	assert.deepEqual(await move("gm", "wont_fix", { reason: "The page is being replaced" }), moved("wont_fix"));
 	const dup = await file();
 	assert.equal(refused(await submit("dev", { kind: "ticket.mark_duplicate", ticket: dup, of: t })), "not_qa_or_gm");
+	// A duplicate names a ticket of its own venture. Any other is refused, and the refused call keeps its record (G-70).
+	const other = await d.file({ entity: w.entity, business: w.b, by: role.gmB, kind: "bug", severity: "S3", breaks: [], summary: "The other venture's button", source: "release_check", found_by: "gm.release_approval", evidence: { step: "click" }, key_result: null, at: now() });
+	const calls = async () => (await s.admin.query("select count(*)::int as n from event where type = 'agent.tool_called' and payload ->> 'run' = $1", [runs.gm.run])).rows[0].n as number;
+	const n = await calls();
+	const wrong = [newId("ticket"), (other as { ticket: string }).ticket, dup, 7, null];
+	for (const of of wrong) assert.equal(refused(await submit("gm", { kind: "ticket.mark_duplicate", ticket: dup, of })), "bad_duplicate", String(of));
+	assert.equal(await calls(), n + wrong.length, "a refused duplicate left no agent.tool_called");
 	assert.deepEqual(await submit("gm", { kind: "ticket.mark_duplicate", ticket: dup, of: t }), moved("duplicate"));
 	// Each move's event names the role that made it; control's ship names no role.
 	const actors = (await s.admin.query("select split_part(actor, '@', 1) as actor, payload ->> 'to' as to from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1 order by seq", [t])).rows.filter((e) => e.to !== "verifying");
