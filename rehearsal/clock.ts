@@ -1,7 +1,7 @@
 // The nightly rehearsal's compressed clock (docs/spec/14-operating-loop.md#nightly-rehearsal). Every process follows the
 // offset through packages/core/clock.ts, which no production main needs rehearsal code for (F8). This file adds what only
 // the driver does, moving the offset forward, and re-exports the reader. README.md gives the setup and its limits.
-import { type OffsetReader, offsetReader, readOffset, writeOffset } from "../packages/core/clock.ts";
+import { offsetClock as offsetReader, type OffsetReader, readOffset, writeOffset } from "../packages/core/clock.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 
 export { executorClock, loopClock, parkedSleep, readOffset } from "../packages/core/clock.ts";

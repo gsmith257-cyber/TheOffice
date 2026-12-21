@@ -66,7 +66,7 @@ export function parkedSleep(file: string): number | null {
 	return earliest;
 }
 
-export function offsetReader(file: string): OffsetReader {
+export function offsetClock(file: string): OffsetReader {
 	if (!existsSync(file)) writeOffset(file, 0);
 	const nowMs = () => Date.now() + readOffset(file) * 1000;
 	let timers: Timer[] = [];
