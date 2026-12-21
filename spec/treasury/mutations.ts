@@ -6,6 +6,7 @@ import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { answerCheck } from "../../packages/core/mutants.ts";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const model = readFileSync(join(here, "model.ts"), "utf8");
@@ -114,6 +115,7 @@ const mutations: [name: string, from: string, to: string][] = [
 	["a rejected event is not recorded as seen", "({ state: { ...s0, seen: [...s0.seen, e.id] }, outcome", "({ state: s0, outcome"],
 ];
 
+answerCheck(here, mutations.map(([name, from, to]) => ({ name, file: "model.ts", from, to })));
 let failed = 0;
 for (const [name, from, to] of mutations) {
 	const count = model.split(from).length - 1;

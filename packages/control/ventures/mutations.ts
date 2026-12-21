@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -100,6 +100,7 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(join(repo, "packages"), all);
 if (!process.env.DATABASE_URL) {
 	console.error("DATABASE_URL is not set");
 	process.exit(2);

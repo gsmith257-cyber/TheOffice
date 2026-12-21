@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
 
 type Plant = { name: string; file: string; from: string; to: string; test: string };
 const CYCLES = "packages/control/brain/cycles.ts";
@@ -30,6 +30,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "claim: control's monthly sweep may not contest a superseded claim", file: CLAIM, from: 'contest: { from: ["verified"], to: "contested", by: ["verifier", "control"] },', to: 'contest: { from: ["verified"], to: "contested", by: ["verifier"] },', test: CYCLES_TEST },
 	{ name: "claim: a role may expire a claim", file: CLAIM, from: 'expire: { from: ["verified"], to: "expired", by: ["control"] },', to: 'expire: { from: ["verified"], to: "expired", by: ["verifier", "control"] },', test: "packages/control/brain/brain.db.test.ts" },
 	{ name: "claim: review_by may fall past its kind's window", file: CLAIM, from: "c.review_by > from && c.review_by <= addDays(from, KIND_WINDOW_DAYS[c.kind])", to: "c.review_by > from", test: BRAIN_UNIT },
+	{ name: "lint: a read-write mount of the models share passes outside infra/brain", file: "packages/control/brain/lint.ts", from: "if (isModelsShare(shareOf(t, r)) &&", to: "if (file === BRAIN_FILE && isModelsShare(shareOf(t, r)) &&", test: BRAIN_UNIT },
 	{ name: "claim: the pre-commit scan misses a card number", file: CLAIM, from: 'RULES.filter((r) => redact(text, "store", [r]) !== text)', to: 'RULES.filter((r) => r.name !== "card-number" && redact(text, "store", [r]) !== text)', test: BRAIN_UNIT },
 	{ name: "claim: a verified claim need not name its verifier", file: CLAIM, from: "if (reviewed !== (", to: "if (false && reviewed !== (", test: BRAIN_UNIT },
 	{ name: "repo: a write moves the branch without its compare-and-swap", file: REPO, from: '["update-ref", BRANCH, commit, parent ?? "0000000000000000000000000000000000000000"]', to: '["update-ref", BRANCH, commit]', test: "packages/control/brain/brain.db.test.ts" },
@@ -81,6 +82,7 @@ const tests = (file: string): Failure | null => {
 	}
 };
 
+answerCheck(".", PLANTS);
 const only = process.argv.slice(2);
 const chosen = PLANTS.filter((x) => !only.length || only.includes(x.name));
 const lines: string[] = [];

@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { caught, type Failure, failsSuite, failure, judged } from "../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../core/mutants.ts";
 
 type Plant = { name: string; file: string; from: string; to: string; test: string };
 const MAIN = "packages/runner/main.ts";
@@ -45,6 +45,7 @@ const tests = (file: string): Failure | null => {
 	}
 };
 
+answerCheck(".", PLANTS);
 const only = process.argv.slice(2);
 const chosen = PLANTS.filter((x) => !only.length || only.includes(x.name));
 const lines: string[] = [];

@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -239,25 +239,12 @@ async function mutant(x: Mutation): Promise<string> {
 	}
 }
 
-const args = process.argv.slice(2);
-const check = args.includes("--check");
-const names = args.filter((a) => a !== "--check");
+answerCheck(repo, all);
+const names = process.argv.slice(2);
 const mutations = names.length ? all.filter((x) => names.some((n) => x.name.includes(n))) : all;
 if (!mutations.length) {
 	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
 	process.exit(1);
-}
-if (check) {
-	const bad = mutations.flatMap((x) => {
-		try {
-			planted(x);
-			return [];
-		} catch (e) {
-			return [`FAIL ${x.name}: ${(e as Error).message}`];
-		}
-	});
-	console.log(bad.length ? bad.join("\n") : `all ${mutations.length} targets appear once`);
-	process.exit(bad.length ? 1 : 0);
 }
 // The baseline: every suite, whole, passes on the unmutated copy.
 const baseline = copy();

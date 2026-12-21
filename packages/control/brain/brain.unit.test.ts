@@ -177,7 +177,7 @@ test("G-26: no template mounts the brain share into a process other than control
 	assert.deepEqual(brainLint({ "infra/runner/main.json": { resources: [runner] } }), ["infra/runner/main.json: runner mounts brain-ro"], "a template that mounts the share into runner fails");
 	const writable = structuredClone(brain);
 	for (const r of writable.resources as unknown as { properties: { azureFile?: { accessMode?: string } } }[]) if (r.properties.azureFile?.accessMode === "ReadOnly") r.properties.azureFile.accessMode = "ReadWrite";
-	assert.deepEqual(brainLint({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly", "infra/brain/main.json: models-ro is not ReadOnly"]);
+	assert.deepEqual(brainLint({ "infra/brain/main.json": writable as never }), ["infra/brain/main.json: brain-ro is not ReadOnly", "infra/brain/main.json: models-ro mounts the models share read-write"]);
 	const withArgs = (f: (args: string[]) => string[]) => {
 		const t = structuredClone(brain);
 		const c = (t.resources.find((r) => r.name === "brain") as unknown as { properties: { template: { containers: { args: string[] }[] } } }).properties.template.containers[0];
@@ -237,6 +237,20 @@ test("G-26: a job, a storage definition outside infra/brain, an expression and a
 		"a resource in a nested deployment",
 	);
 	assert.deepEqual(lint(R, { type: "Microsoft.App/containerApps", name: "runner", properties: { template: { volumes: [{ name: "scratch", storageType: "EmptyDir" }] } } }), [], "a volume with no storage passes");
+});
+
+test("G-26: no template mounts the models share read-write (spec 09, Storage)", () => {
+	const lint = (file: string, ...resources: object[]) => brainLint({ [file]: { resources } as never });
+	const def = (name: string, properties: object) => ({ type: "Microsoft.App/managedEnvironments/storages", name, properties });
+	const R = "infra/runner/main.json";
+	assert.deepEqual(lint(R, def("env/weights", { azureFile: { shareName: "models", accessMode: "ReadWrite" } })), [`${R}: weights mounts the models share read-write`]);
+	assert.deepEqual(lint(R, def("env/weights", { azureFile: { shareName: "Models" } })), [`${R}: weights mounts the models share read-write`], "an absent access mode is read-write");
+	assert.deepEqual(lint(R, def("env/weights", { nfsAzureFile: { shareName: "/account/models", accessMode: "ReadWrite" } })), [`${R}: weights mounts the models share read-write`]);
+	assert.deepEqual(lint(R, def("env/weights", { azureFile: { shareName: "models", accessMode: "ReadOnly" } })), []);
+	const brain = structuredClone(templates()["infra/brain/main.json"]) as { resources: { name: string; properties: { azureFile?: { shareName?: string } } }[] };
+	const rw = brain.resources.find((r) => r.name.includes("brain-rw"))!;
+	rw.properties.azureFile!.shareName = "[variables('models')]";
+	assert.deepEqual(brainLint({ "infra/brain/main.json": brain as never }), ["infra/brain/main.json: brain-rw mounts the models share read-write"], "infra/brain's own brain-rw on the models share");
 });
 
 test("G-26: infra/brain defines only brain-rw and brain-ro, by exact name, and no app mounts another storage on the brain share", () => {

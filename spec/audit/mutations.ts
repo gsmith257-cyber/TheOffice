@@ -5,6 +5,7 @@ import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { answerCheck } from "../../packages/core/mutants.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const source = readFileSync(join(root, "spec/audit/chain.ts"), "utf8");
@@ -32,6 +33,7 @@ const MUTATIONS: [string, string, string][] = [
 	["delete before retention", "return ageDays >= retentionDays && !held;", "return !held;"],
 ];
 
+answerCheck(root, MUTATIONS.map(([name, from, to]) => ({ name, file: "spec/audit/chain.ts", from, to })));
 let survived = 0;
 for (const [name, from, to] of MUTATIONS) {
 	if (!source.includes(from)) {
