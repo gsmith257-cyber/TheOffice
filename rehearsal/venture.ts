@@ -1316,10 +1316,12 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!task) throw new Error(`control opened no venture.fulfill_order for ${order} of ${b} (${tasks.length} other(s)), ${after(REBUY)}`);
 		// The first sale's task opened when it was paid, before its refund; no other sale is the pilot's.
 		if (tasks.length > 2) throw new Error(`control opened ${tasks.length} venture.fulfill_order tasks for ${b}, ${tasks.map((t) => String(t.ord)).join(", ")}: one per sale is due`);
-		// L69: the task opens on the recorded sale, before the reconcile posts it.
+		// L69: the task opens on the recorded sale, before the reconcile posts it. event.at holds whole seconds, so two events
+		// of one tick tie on it; control makes both ids, whose ULIDs carry its milliseconds, and the id breaks the tie.
 		const early = await w.q(
-			`select (select min(t.at) from event t where t.entity = $1 and t.type = 'task.created' and t.payload ->> 'task' = $2)
-			< coalesce((select min(e.at) from event e join processor_event p on e.payload ->> 'processor_event' = p.connector || '/' || p.id where e.entity = $1 and e.type = 'journal.posted' and p.order_ref = $3), 'infinity') as early`,
+			`with t as (select at, id from event where entity = $1 and type = 'task.created' and payload ->> 'task' = $2 order by at, id collate "C" limit 1),
+			e as (select e.at, e.id from event e join processor_event p on e.payload ->> 'processor_event' = p.connector || '/' || p.id where e.entity = $1 and e.type = 'journal.posted' and p.order_ref = $3 order by e.at, e.id collate "C" limit 1)
+			select case when not exists (select from t) then null when not exists (select from e) then true else (select (t.at, t.id collate "C") < (e.at, e.id collate "C") from t, e) end as early`,
 			[w.entity, task.id, order],
 		);
 		if (early[0]?.early !== true) throw new Error(`venture.fulfill_order ${String(task.id)} opened only after the reconcile posted ${order}: the opener waits for journal.posted`);
