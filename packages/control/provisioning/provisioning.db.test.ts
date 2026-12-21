@@ -127,7 +127,8 @@ async function world(minTerm = 1) {
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, business, tty, role.gm]);
 	await openTreasury(s.control, entity);
 	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
-	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	// The operator has put every secret a vault exception names in the vault, as the executor's port would answer (L104).
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map(), vaultAbsent: async () => ({ absent: [] }) });
 	for (const t of ["ceo", "director", "gm"] as const) for (const k of ["spend", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	for (const t of ["controller", "independent_reviewer", "platform_lead"] as const) ok(await a.delegate(signDocument({ role: role[t], kind: "infra", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	ok(await a.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.com", payment_ref: "card-on-file-1", at: T0 }));

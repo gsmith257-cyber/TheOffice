@@ -913,11 +913,17 @@ test("I17 (L67, L82): the clear of a vault exception asks the executor's vault f
 	assert.deepEqual(asked, [], "an exception with no secrets never asks");
 });
 
-test("I17: a control built without the vault port clears a vault exception unchecked", async () => {
+test("L104: an authority built without the vault port refuses vault_unchecked for an exception that names secrets and clears nothing, and still clears one that names none", async () => {
 	const w = await world();
 	const { ox } = await vaultException(w, ["sendgrid/api-key"]);
-	ok(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 3, at: T1 }));
-	assert.equal(await count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]), 0);
+	const open = (x: OwnerExceptionId) => count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [x]);
+	const cleared = () => count("select count(*)::int as n from event where entity = $1 and type = 'owner.exception_cleared'", [w.entity]);
+	assert.deepEqual(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 3, at: T1 }), { ok: false, reason: "vault_unchecked" });
+	assert.equal(await open(ox), 1, "an unchecked clear clears nothing");
+	assert.equal(await cleared(), 0, "and records no clear");
+	const plain = await vaultException(w);
+	ok(await w.a.clearException({ exception: plain.ox, owner: w.role.owner, minutes: 2, at: T1 }));
+	assert.equal(await open(plain.ox), 0, "an exception with no secrets clears without the port");
 });
 
 test("Only the owner clears an owner exception, once, with a whole number of minutes of at least one", async () => {
