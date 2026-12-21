@@ -13,9 +13,12 @@ ARG NODE_VERSION=22.23.5
 ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 # Each OS package is pinned to its exact version-release in Azure Linux's repository, which keeps the old ones (read
 # 20 December 2026), and images/images.ts lint fails a package without one. Its dependencies come at the repository's
-# versions of the day.
+# versions of the day. The base image's ca-certificates-base holds 23 Microsoft and DigiCert roots, which verify Azure
+# Linux's repository but not nodejs.org or github.com, so the build stage adds the full ca-certificates, whose install
+# rewrites the system bundle. Behind a proxy the mounted CA covers that file: the rewrite fails with a p11-kit warning,
+# tdnf still succeeds, and the mounted CA serves.
 RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
-    tdnf install -y tar-1.35-3.azl3 && \
+    tdnf install -y ca-certificates-3.0.0-20.azl3 tar-1.35-3.azl3 && \
     curl -fsSL --cacert /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" && \
     echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - && \
     tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 && \
