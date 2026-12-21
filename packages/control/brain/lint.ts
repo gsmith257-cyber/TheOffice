@@ -45,10 +45,13 @@ const MOUNTS: Record<string, readonly [file: string, app: string]> = { "brain-rw
 const isMount = (name: string) => Object.hasOwn(MOUNTS, name);
 const lower = (s: unknown) => (typeof s === "string" ? s.toLowerCase() : s);
 const isExpression = (s: unknown) => typeof s === "string" && s.startsWith("[");
-const isBrainShare = (share: unknown) => {
+const isShare = (name: string) => (share: unknown) => {
 	const s = lower(share);
-	return s === "brain" || (typeof s === "string" && s.endsWith("/brain"));
+	return s === name || (typeof s === "string" && s.endsWith(`/${name}`));
 };
+const isBrainShare = isShare("brain");
+// The bound model's share (spec 09, Storage): only the worker mounts it, read-only.
+const isModelsShare = isShare("models");
 
 // The storage's own name, after its environment's: `<environment>/<name>` written plain or as
 // format('{0}/<name>', parameters('...')). Null for any other expression.
@@ -132,10 +135,12 @@ function accountProblems(p: Props): string[] {
 }
 
 // infra/brain defines exactly brain-rw, brain-ro and models-ro, the bound model's read-only mount, named so the lint can
-// read them; no other file defines brain-rw or brain-ro, or any storage on the brain share.
-function storageProblems(file: string, r: Resource): string[] {
+// read them; no other file defines brain-rw or brain-ro, or any storage on the brain share. No storage in any template
+// mounts the models share read-write.
+function storageProblems(file: string, t: Template, r: Resource): string[] {
 	const name = storageName(r);
 	const p = r.properties ?? {};
+	if (isModelsShare(shareOf(t, r)) && (p.azurefile ?? p.nfsazurefile)?.accessmode !== "ReadOnly") return [`${name ?? r.name} mounts the models share read-write`];
 	if (file === BRAIN_FILE) {
 		if (name === null) return ["a storage definition's name is an expression the lint cannot read"];
 		if (name === "models-ro") return p.azurefile?.accessmode === "ReadOnly" ? [] : ["models-ro is not ReadOnly"];
@@ -186,7 +191,7 @@ export function brainLint(templates: Readonly<Record<string, unknown>>): string[
 			...resources.flatMap((r) => [
 				...(r.type === APP || r.type === JOB ? mountProblems(file, r, onShare) : []),
 				...(r.type === APP && file === BRAIN_FILE && lower(r.name) === "brain" ? workerProblems(r) : []),
-				...(r.type === STORAGE ? storageProblems(file, r) : []),
+				...(r.type === STORAGE ? storageProblems(file, t, r) : []),
 				...(r.type === ACCOUNT && file === BRAIN_FILE ? accountProblems(r.properties ?? {}) : []),
 				...(r.type === DEPLOYMENT ? deploymentProblems(r) : []),
 			]),
