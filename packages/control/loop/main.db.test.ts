@@ -398,32 +398,6 @@ test("A2: reconcile.daily holds the policy's dispute_days to the window control 
 	assert.deepEqual(await x.posted(), ["evt_r1"], "under the fake's 7 days the sale posts");
 });
 
-test("L104: control's tick runs openReleaseTasks after its cycles and its dispatch, so the evidence one writes opens its task in that tick: reconcile.daily's posting of an incubating venture's sale opens the GM's gm.launch_tests naming that posting", async () => {
-	const entity = await world();
-	const x = await storedSales(entity);
-	const business = (await s.admin.query("select business from connector where id = $1", [x.connector])).rows[0].business as string;
-	await s.admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), business]);
-	const midnight = zoned("2026-12-21", "00:00", TZ);
-	await x.sale(0, midnight - 2 * 60 * MIN);
-	let t = midnight - 30_000;
-	const ticks: (() => void)[] = [];
-	const log: string[] = [];
-	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) }, keys, ports: fakePorts, log: (l) => void log.push(l) });
-	const opened = async () => (await s.admin.query("select t.input ->> 'evidence' as evidence from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = $1", [business])).rows.map((r) => r.evidence);
-	try {
-		await c.settled();
-		assert.deepEqual([await x.posted(), await opened()], [[], []], "no sale is posted before the day's run, so no launch test is due");
-		t = midnight + 30_000;
-		ticks[0]?.();
-		await c.settled();
-		assert.deepEqual(await x.posted(), ["evt_r0"], log.join("\n"));
-		const posting = (await s.admin.query("select id from event where entity = $1 and type = 'journal.posted' and payload ->> 'processor_event' = $2", [entity, `${x.connector}/evt_r0`])).rows.map((r) => r.id);
-		assert.deepEqual(await opened(), posting, "the tick that posted the sale opened the task that tests it, not the next tick");
-	} finally {
-		await c.stop();
-	}
-});
-
 // The fulfillment opener's session lock, held by the test so the opener is slow on purpose: the order the test asks for
 // must not depend on which of the tick's steps is faster.
 test("L69: in a tick with a new paid sale of a digital offer and a due reconcile.daily, control opens the sale's venture.fulfill_order before the reconcile posts the sale, even when the opener is slow", async () => {

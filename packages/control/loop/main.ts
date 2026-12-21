@@ -590,20 +590,21 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			}
 			return Promise.allSettled(runs);
 		}
-		// The tick runs in three steps, each once the one before has settled, failed or not (14's scheduler):
+		// The tick runs in two steps, the second once the first has settled, failed or not (14's scheduler):
 		// 1. each stored sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order
 		//    (L66), before any cycle acts on the sale: reconcile.daily posts it only after its task opened (L69);
-		// 2. the cycle runs and the dispatch of approved actions;
-		// 3. the launch plan's and each release's tasks, from the records each waits on (16's releases), so evidence a cycle
-		//    or the dispatch wrote in step 2 opens its task in this tick (L104, row 2.08).
+		// 2. the cycle runs and the dispatch of approved actions.
+		// The launch plan's and each release's tasks open beside them, from the records each waits on (16's releases), so
+		// evidence a cycle or the dispatch writes opens its task at the next tick. Run after them, the first gm.launch_tests
+		// opened on the reconcile's posting before the delivery, and row 2.08 failed in the night (L112).
 		// The tick's other steps read no record a cycle or the dispatch writes in the same tick, so they start at once.
 		function tick(): void {
 			const t = Date.parse(clock.now());
 			if (Math.floor(t / 60_000) === minute) return;
 			minute = Math.floor(t / 60_000);
 			const opened = (fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null)));
-			const written = track(opened.then(() => write(t)).catch(failed));
-			opening ??= track(written.then(() => openReleaseTasks(pool, tasks, clock.now())).catch(failed)).finally(() => (opening = null));
+			void track(opened.then(() => write(t)).catch(failed));
+			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.

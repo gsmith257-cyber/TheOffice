@@ -103,11 +103,9 @@ const all: Mutation[] = [
 	m("A2: control holds the policy to the fake's window, not the manifest's", MAIN, "const disputeDays = deps.disputeDays ?? PARSED.disputes!.window_days;", "const disputeDays = deps.disputeDays ?? 7;", "A2", "main"),
 	// Batch 6, the main.ts wiring: the tick's release tasks and connector moves, the developer's preview, the signup
 	// forward, and the wind-down notice.
-	m("A15: control's tick opens no release task", MAIN, "opening ??= track(written.then(() => openReleaseTasks(pool, tasks, clock.now())).catch(failed)).finally(() => (opening = null));", "", "A15", "main"),
-	// The tick's order (14's scheduler): the fulfillment opener before the cycles (L69), the release opener after the
-	// cycles and the dispatch (L104).
-	m("L69: control's tick runs its cycles beside the fulfillment opener", MAIN, "const written = track(opened.then(() => write(t)).catch(failed));", "const written = track(Promise.resolve().then(() => write(t)).catch(failed));", "^L69: ", "main"),
-	m("L104: control's tick opens release tasks beside its cycles and dispatch", MAIN, "opening ??= track(written.then(() => openReleaseTasks(", "opening ??= track(Promise.resolve().then(() => openReleaseTasks(", "^L104: ", "main"),
+	m("A15: control's tick opens no release task", MAIN, "opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));", "", "A15", "main"),
+	// The tick's order (14's scheduler): the fulfillment opener before the cycles and the dispatch (L69, L112).
+	m("L69: control's tick runs its cycles beside the fulfillment opener", MAIN, "void track(opened.then(() => write(t)).catch(failed));", "void track(Promise.resolve().then(() => write(t)).catch(failed));", "^L69: ", "main"),
 	m("A13: control's tick moves no connector", MAIN, "moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));", "", "A13", "main"),
 	m("A11: control's tool server serves no preview", MAIN, "delivery: { checkPreview: rel.checkPreview, preview }", "delivery: { checkPreview: rel.checkPreview }", "A11", "main"),
 	m("A11: an executor that fails a preview fails the call unrecorded", MAIN, '.catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }))', "", "A11", "main"),
