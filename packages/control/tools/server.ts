@@ -17,10 +17,13 @@ import type { Brain, Draft } from "../brain/brain.ts";
 import { propose } from "../improvement/improvement.ts";
 import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
+import type { Delivery } from "../delivery/delivery.ts";
 import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
+import type { Priority } from "../../core/tasks/registry.ts";
+import type { taskControl } from "../tasks/tasks.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
-import { type Answer, isSubmitKind, isTool, type ToolName } from "./tools.ts";
+import { type Answer, isSubmitKind, isTool, TICKET_MOVES, type TicketMove, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
 export type HookCall = { run: string; key: string; event: "PreToolUse" | "SubagentStart"; tool: string; input: unknown };
@@ -51,6 +54,24 @@ const MAX_BODY = 100_000;
 // developer asks with `submit` record kind release.preview (docs/spec/16-objectives-and-delivery.md#releases).
 export type Preview = (r: { business: string; app: string; commit: string; image: string }) => Promise<{ ok: true; revision: string } | { ok: false; reason: string; detail?: string }>;
 export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: Preview };
+// tasks: the task registry's open (packages/control/tasks), through which a role plans a task with `submit` record kind
+// task.plan, as its creator (G-53, docs/spec/16-objectives-and-delivery.md#objectives).
+// tickets: delivery's ticket moves (packages/control/delivery), which a role makes with `submit` record kind
+// ticket.<event>, as their actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
+// Both write on the call's own connection, after its agent.tool_called row, and commit with the call.
+export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
+export type Tickets = Pick<Delivery, "triage" | "duplicate" | "claim" | "openReview" | "ship" | "verify" | "reopen" | "wontFix">;
+// The delivery operation each ticket move calls. may() in it decides who makes the move.
+const TICKET_OPS: Record<TicketMove, keyof Tickets> = {
+	"ticket.triage": "triage",
+	"ticket.mark_duplicate": "duplicate",
+	"ticket.claim": "claim",
+	"ticket.open_review": "openReview",
+	"ticket.ship": "ship",
+	"ticket.verify": "verify",
+	"ticket.reopen": "reopen",
+	"ticket.wont_fix": "wontFix",
+};
 export function toolServer(cfg: {
 	pool: pg.Pool;
 	authority: Authority | null;
@@ -60,6 +81,8 @@ export function toolServer(cfg: {
 	delivery?: DeliveryTools | null;
 	provisioning?: Pick<Provisioning, "accept" | "configured"> | null;
 	brain?: Pick<Brain, "propose"> | null;
+	tasks?: Tasks | null;
+	tickets?: Tickets | null;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
@@ -245,6 +268,38 @@ export function toolServer(cfg: {
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
 				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
+				// A task the run's role plans: tasks.open with the role as its creator, so it is planned work that cites the key
+				// result it serves (G-53). tasks.open checks the type, its input and priority, the scope, both roles and the key
+				// result, and writes on the call's connection after its agent.tool_called row.
+				if (rec.kind === "task.plan") {
+					const tasks = cfg.tasks;
+					if (!tasks) return refuse("unavailable", "control serves no task plans here");
+					const { type, business, owner, key_result, input, deadline, priority } = rec;
+					const text = (v: unknown): v is string => typeof v === "string" && v !== "";
+					if (Object.keys(rec).some((k) => !["kind", "type", "business", "owner", "key_result", "input", "deadline", "priority"].includes(k)) || !text(type) || !(business === null || text(business)) || !text(owner) || !(key_result === undefined || text(key_result)) || !text(deadline) || Number.isNaN(Date.parse(deadline)))
+						return refuse("bad_input", "a task.plan names its type, business (null outside every business), owner, key_result, input and deadline, and may ask a priority");
+					const task = { type, entity: run.entity, business, owner, creator: run.role, input, deadline: new Date(deadline).toISOString(), ...(priority === undefined ? {} : { priority: priority as Priority }), ...(key_result === undefined ? {} : { key_result }) };
+					return async (db) => {
+						const r = await tasks.open(task, db);
+						return r.ok ? { ok: true, result: { task: r.task } } : refuse(r.reason, `control refused the task: ${r.message}`);
+					};
+				}
+				// A ticket move, as the run's role: delivery's operation checks with may() that the role makes it (G-54), and writes
+				// the ticket and its ticket.transitioned event in a savepoint of the call's transaction.
+				if (rec.kind in TICKET_MOVES) {
+					const tickets = cfg.tickets;
+					if (!tickets) return refuse("unavailable", "control serves no ticket moves here");
+					const kind = rec.kind as TicketMove;
+					const fields: readonly string[] = TICKET_MOVES[kind];
+					const check = rec.check as { passed?: unknown; on?: unknown } | null | undefined;
+					if (typeof rec.ticket !== "string" || Object.keys(rec).some((k) => k !== "kind" && k !== "ticket" && !fields.includes(k)) || fields.some((k) => !(k in rec)) || (kind === "ticket.verify" && (typeof check !== "object" || check === null || typeof check.passed !== "boolean" || typeof check.on !== "string")))
+						return refuse("bad_input", `a ${kind} names its ticket${fields.length ? ` and ${fields.join(", ")}` : ""}`);
+					const move = { ...rec, entity: run.entity, by: run.role, at };
+					return async (db) => {
+						const r = await tickets[TICKET_OPS[kind]](move as never, db);
+						return r.ok ? { ok: true, result: { state: r.state, checkout_held: r.checkout_held } } : refuse(r.reason, `control refused the move: ${r.message}`);
+					};
+				}
 				// The GM's launch tests of its own venture (G-43): recordLaunchTests checks each named area's event on the log
 				// and writes the areas only when every one holds, on the call's connection after its agent.tool_called row.
 				if (rec.kind === "launch.tests") {
