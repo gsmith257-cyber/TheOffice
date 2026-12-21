@@ -12,7 +12,7 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `agents/` | the night's agent sessions: `scripts.ts`, what the runner's fake CLI acts out for each task type a step needs; `launch.ts`, the GM's launch plan; `release.ts`, the release acts of QA, the developer and the GM; and `evaluations.ts`, the passing evaluations each scripted task type needs (G-36) |
 | `mains/` | the night's executor, `control` and runner: each reads its production entry's environment plus `OFFICE_CLOCK_FILE`, builds the fakes, calls the production start on the offset clock, and prints one ready line. `console.ts` starts the console's production start against a fake Entra tenant; `startConsole` takes no clock. `ipc.ts` answers the driver's commands. |
 | `owner.ts` | the owner at the console: signs in through the console's Entra sign-in and accepts a result with the Results page's form and its CSRF token, `POST /results/judge` (D7, D11 b). |
-| `clock.ts` | the offset clock every process and Postgres share, below |
+| `clock.ts` | the offset clock every process and Postgres share, below: the driver's `advanceTo`, over the reader in `packages/core/clock.ts` that the mains follow |
 | `postgres.ts` | one cluster under libfaketime, with WAL archived, a base backup and point-in-time recovery |
 | `postgres/Dockerfile` | the CI image: `ci.yml`'s pinned Postgres with libfaketime built from source |
 | `job.ts` | runs one task of the audit job against the night's database, file store and clock |
@@ -23,7 +23,7 @@ The [nightly rehearsal](../docs/spec/14-operating-loop.md#nightly-rehearsal) run
 | `report.ts` | writes `report.json` and `report.md`, every string redacted first |
 | `gate.ts` | the deploy gate: passes only for a green night on `main` that tested the commit being deployed |
 | `plants.ts` | plants one defect at a time in a copy of this folder and checks that the tests catch each |
-| `checks/` | PR-12e's hourly synthetic checks and the fixture site the night serves, with [their own README](checks/README.md) |
+| `checks/` | the fixture site the night serves to PR-12e's synthetic checks, whose runner is in `packages/control/checks/`, with [its own README](checks/README.md) |
 | `test/stub-main.ts` | a stand-in process for the driver's tests |
 | `questions.test.ts` | checks that [the runbook's owner-question table](../docs/runbooks/rehearsal.md#owner-questions) holds exactly the keys of `QUESTIONS`, each with its question and recommended answer as `QUESTIONS` words them, and runs the same check on a table and runbook of its own, since `QUESTIONS` holds none |
 
@@ -31,7 +31,7 @@ The night serves each venture's site from `checks/site/` under `SITES_DOMAIN` (`
 
 ## The clock
 
-`clock.ts` is the night's clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows.
+`clock.ts` is the night's clock. Virtual time is wall time plus an offset in whole seconds, and the offset only grows. Every process follows it through `packages/core/clock.ts`, so no production main imports rehearsal code (F8). Only the driver moves it, with `clock.ts`'s `advanceTo`.
 
 ## How it works
 

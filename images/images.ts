@@ -63,10 +63,10 @@ export const READS: readonly (readonly [dir: string, take: RegExp, why: string])
 // Folders a module names only as a base for other paths, or never reads in production: the image takes none of their files.
 export const BASES: readonly (readonly [dir: string, why: string])[] = [
 	[".", "control/tasks/load.ts's REPO, the base of roles/ and task-types/"],
-	["rehearsal/checks/site/", "rehearsal/checks/run.ts's SITE, which only siteFiles reads, and no main calls it"],
 ];
-// The rehearsal and fake files a main imports, so the image holds them. Anything else of that kind fails `list`.
-export const IMPORTED_FOREIGN = ["rehearsal/checks/checks.json", "rehearsal/checks/run.ts", "rehearsal/clock.ts"];
+// The rehearsal and fake files a main imports, so the image holds them: none. No production main imports a test, a fake
+// or anything under rehearsal/ (F8), so `list` fails any.
+export const IMPORTED_FOREIGN: readonly string[] = [];
 
 const FOREIGN = /(\.test\.ts|\.fake\.ts|(^|\/)fixture\.ts|(^|\/)harness\.ts)$|^rehearsal\//;
 // import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url).
