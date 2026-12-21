@@ -42,10 +42,9 @@ Live steps, the operator's: run QA's release check on a real preview, and the `s
 
 ## Left to later pull requests
 
-- The watchdog's alerts at a ticket's due time and for an S1 past it (G-54): the watchdog has no ticket check yet. The GM's S1 alert is recorded in `ticket.transitioned` as `alert`.
 - Planned tasks citing the key result they serve (G-53's third rule): tasks carry no key result yet.
 - `control/infra` reads a ticket as closed from a `ticket.transitioned` event. It should read `ticket.state`, so that a reopened ticket counts as open again.
-- The fix loop of `developer.fix_s1_ticket` is PR-12e's. Its playbook tells the developer to claim the ticket and open its review, but no agent tool reaches `claim` or `openReview` yet, and an accepted `ticket.fix` result does not move the ticket.
+- The agents' half of the ticket loop. `control` takes every ticket move from an agent's `submit`, and it ships a reviewed ticket when a release holds its fix. But `developer.fix_s1_ticket` does not grant `submit` yet, no task type triages a ticket, and none verifies one, so no agent session moves a ticket today. An accepted `ticket.fix` result does not move it either. Batch 10 adds the three (L120).
 - Before triage the P0 task is held by the GM, so its run request names the GM's role with the `worker` identity and the `developer` skill. PR-12b's scheduler should not start a `developer.fix_s1_ticket` run before triage names a developer.
 
 ## Run and test

@@ -46,6 +46,7 @@ const SUITES = {
 	thirdparty: ["packages/runner/third-party.unit.test.ts"],
 	gitlab: ["packages/connectors/gitlab/gitlab.unit.test.ts"],
 	contactdb: ["packages/connectors/sendgrid/contact.db.test.ts"],
+	mercury: ["packages/connectors/mercury/feed.unit.test.ts"],
 };
 const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
 const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
@@ -71,6 +72,9 @@ type Suite = keyof typeof SUITES;
 type Mutation = { name: string; file: string; from: string; to: string; suite: Suite; catches: string };
 const m = (name: string, file: string, from: string, to: string, suite: Suite, catches: string): Mutation => ({ name, file, from, to, suite, catches });
 const SG_CONTACT = "packages/connectors/sendgrid/contact.ts";
+const MERCURY = "packages/connectors/mercury/feed.ts";
+const BANK_PORT = "L121: the bank feed's port reads the checking account with the vault's feed token, records each read first, sends nothing under an owner stop, and answers no_token without one";
+const BANK_LINES = "the feed answers each settled transaction once as cents, with the balance they add up to, and leaves out what has not posted";
 const MASKED = "L58: a confirmation body names the new address only masked, whatever its shape";
 const VAULT = "packages/executor/vault.ts";
 const ARM = "packages/executor/arm.ts";
@@ -439,6 +443,15 @@ const all: Mutation[] = [
 	m("L58: a domain with no dot shows its first character", SG_CONTACT, 'dot < 0 ? "***" :', "dot < 0 ? `${first(domain)}***` :", "sendgridunit", MASKED),
 	m("L58: the mask shows the domain's first dot-label, not its last", SG_CONTACT, "domain.slice(dot)", 'domain.slice(domain.indexOf("."))', "sendgridunit", MASKED),
 	m("L51: the executor's role reads every column of a contact row", "packages/db/grants.sql", "grant select (business, customer, seq, address) on table customer_contact to office_executor;", "grant select on table customer_contact to office_executor;", "sendgriddb", L51_GRANT),
+	// L121: the automatic bank feed's read at Mercury, and the internal port that serves it.
+	m("L121: the bank is read under an owner stop", "packages/executor/main.ts", "credential: () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN), stopped,", "credential: () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN), stopped: () => false,", "maindb", BANK_PORT),
+	m("L121: a missing feed token fails the read", "packages/executor/main.ts", '((await bankToken()) ? statement() : { ok: false, reason: "no_token" })', "statement()", "maindb", BANK_PORT),
+	m("L121: a pending transaction is a line", MERCURY, "if (t.postedAt === null || t.postedAt === undefined) return null;", "if (t.postedAt === null || t.postedAt === undefined) t.postedAt = t.createdAt;", "mercury", BANK_LINES),
+	m("L121: the feed reads only the first page", MERCURY, "if (got.length < PAGE) return out;", "return out;", "mercury", "the feed reads every page, and an account with a second page misses no line"),
+	m("L121: a balance that moved during the read is taken", MERCURY, "after.id === before.id && after.balance === before.balance", "after.id === before.id", "mercury", "a balance that moves while the pages are read starts the read again, and one that keeps moving is refused"),
+	m("L121: a second checking account is ignored", MERCURY, "if (!one || found.length > 1) return", "if (!one) return", "mercury", "the feed refuses an account it cannot be sure of: none, or a second checking account; a savings account beside it is not one"),
+	m("L121: a development executor reads the live bank", MERCURY, 'environment === "production" ? text : text.replaceAll(', 'environment ? text : text.replaceAll(', "mercury", "G-57: the manifest builds nothing but the two reads, on the sandbox in development and the live host in production"),
+	m("L121: Mercury's error text reaches the message", MERCURY, "throw new MercuryError(res.status, r.path);", "throw new Error(text);", "mercury", "the transport sends the token as a bearer and once, and an error names the status and path, never the token or Mercury's text"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

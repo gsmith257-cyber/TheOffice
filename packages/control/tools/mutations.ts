@@ -119,6 +119,12 @@ const all: Mutation[] = [
 	{ name: "B4k2: a ticket move is made as control, not as the calling role", file: SERVER, from: "const move = { ...rec, entity: run.entity, by: run.role, at };", to: "const move = { ...rec, entity: run.entity, by: null, at };" },
 	{ name: "B4k3: a role's ship is recorded as control's", file: DELIVERY, from: 'move("ship", { by: null, ...x }', to: 'move("ship", { ...x, by: null }' },
 	{ name: "B4k4: a duplicate's original is left to the database, so a refused call loses its record", file: DELIVERY, from: 'if (!(await c.query("select from ticket where id = $1 and business = $2", [x.of, t.business])).rowCount) throw', to: "if (false) throw" },
+	// L121: the Controller alone reads and clears the bank lines in suspense, and a refused clearing leaves nothing of it.
+	{ name: "s1: a role other than the Controller reads the suspense view", file: SERVER, from: 'if (!(await isController(run.role))) return refuse("not_controller", "the Controller reads suspense");', to: "" },
+	{ name: "s2: a role other than the Controller reaches a clearing", file: SERVER, from: 'if (!(await isController(run.role))) return refuse("not_controller", "only the Controller clears a suspense item");', to: "" },
+	{ name: "s3: a refused clearing keeps what it wrote", file: "control/ledger/suspense.ts", from: 'await db.query("rollback to savepoint clear_suspense");', to: "" },
+	{ name: "s4: a clearing takes an account the chart does not have", file: "control/ledger/suspense.ts", from: 'if (!isAccountCode(x.account)) return { ok: false, reason: "unknown_account", message: `the account is one of ${Object.keys(CHART).join(", ")}` };', to: "" },
+	{ name: "s5: the suspense view leaves out the owner's answer on the deposit", file: "control/ledger/suspense.ts", from: '?.["O-1"]?.answer', to: '?.["O-2"]?.answer' },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

@@ -66,6 +66,11 @@ const MUTATIONS: Mutation[] = [
 	{ name: "main: the console ignores the clock it is given", file: MAIN, from: "...(o.now ? { now: o.now } : {}),", to: "" },
 	// L99: the Statement page's body has room for a file at control's limit and the form around it.
 	{ name: "statement: the console refuses a file at control's 256 KB limit", file: SERVER, from: "const UPLOAD_LIMIT = STATEMENT_MAX_BYTES + 16 * 1024;", to: "const UPLOAD_LIMIT = STATEMENT_MAX_BYTES;" },
+	// L121: the Statement page shows what the automatic bank feed last read.
+	{ name: "statement: a line the Controller cleared still shows in suspense", file: "packages/console/statement.ts", from: "on e.type = 'suspense.cleared'", to: "on false" },
+	{ name: "statement: a read that does not add up shows as good", file: "packages/console/statement.ts", from: "if (r.difference_cents)", to: "if (false as boolean)" },
+	{ name: "statement: a read an owner stop held shows as a missing token", file: "packages/console/statement.ts", from: "if (r.refused) return", to: "if (false as boolean) return" },
+	{ name: "statement: the upload form shows with no bank to upload", file: "packages/console/statement.ts", from: '${banks.length ? upload(banks, csrf) : ""}', to: "${upload(banks, csrf)}" },
 ];
 
 function copy(): string {

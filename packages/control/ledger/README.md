@@ -1,16 +1,21 @@
 # Ledger and reconciliation
 
-`@theoffice/control-ledger` posts journal entries, reverses them, closes periods and imports bank statements, as the [ledger](../../../docs/spec/05-treasury.md#ledger) and [reconciliation](../../../docs/spec/05-treasury.md#reconciliation-and-close) sections of the treasury spec describe. It runs as `office_control`.
+`@theoffice/control-ledger` posts journal entries, reverses them, closes periods and imports the bank's lines, as the [ledger](../../../docs/spec/05-treasury.md#ledger) and [reconciliation](../../../docs/spec/05-treasury.md#reconciliation-and-close) sections of the treasury spec describe. It runs as `office_control`.
 
 | File | Holds |
 |---|---|
 | `statement.ts` | the CSV parser and `MAPPINGS`, the column mapping of each bank |
 | `match.ts` | `CHAINS`, the match chains as data, and the one matcher that walks them |
 | `ledger.ts` | the transactions: `postEntry`, `correctEntry`, `closePeriod`, `recordFinancing`, `importStatement`, `openSuspense`, `clearSuspense` |
+| `feed.ts` | `bankFeed`, the run of the `bank.feed` cycle: it checks that the executor's read adds up to the bank's balance, then imports the new lines ([bank feed](../../../docs/spec/05-treasury.md#bank-feed)) |
+| `suspense.ts` | the Controller's work on suspense: the `suspense` view, one clearing, and the P0 `controller.suspense` task |
+| `upload.ts` | the owner's CSV upload, for a bank the feed cannot read |
 | `chart.ts` | the launch chart of accounts, which migration `0005_ledger.sql` seeds |
 | `mutations.ts` | breaks one rule at a time and checks that the tests catch it |
 
 ## Point it at a real bank export
+
+Mercury needs none of this: `bank.feed` reads it. Never map a bank the feed reads, unless its export carries the feed's own transaction id, or the same line imports twice. Production takes an upload only for the banks in `LIVE_BANKS`, which are the mappings other than `synthetic`, and there are none today.
 
 1. Add a row to `MAPPINGS` in `statement.ts` with the export's header names: the date column and its format, the description column, the amount as one signed column (credits positive) or as a debit and a credit column, and, where the export has them, the bank's transaction id column (`reference`) and a status column with the values that mean cleared.
 2. Parse the file. Nothing is written, and no database is needed:
