@@ -48,7 +48,7 @@ export const NEXT: Readonly<Record<string, (result: Record<string, unknown>) => 
 const NOTHING = "Accepting opens nothing else.";
 
 // Each leaf of the result against its schema, with its text only when its class is shown.
-export function fieldsOf(schema: Schema | null, value: unknown): Field[] {
+function fieldsOf(schema: Schema | null, value: unknown): Field[] {
 	return leavesOf(schema, value).map((f) => ({ path: f.path, dataClass: f.dataClass, value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null }));
 }
 

@@ -183,7 +183,7 @@ export async function dueTickets(db: pg.Pool | pg.ClientBase, entity: string, no
 
 // L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
 // revoke explains, by the connector's state, or an open hold on the connector or its business.
-export async function skippedSubscriptions(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ connector: string; business: string | null }[]> {
+async function skippedSubscriptions(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ connector: string; business: string | null }[]> {
 	const rows = (
 		await db.query(
 			`select k ->> 'connector' as connector, k ->> 'business' as business
