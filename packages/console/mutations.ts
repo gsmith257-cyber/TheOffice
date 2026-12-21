@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -91,21 +91,9 @@ function planted(x: Mutation): string {
 	return source.replace(x.from, () => x.to);
 }
 
-const args = process.argv.slice(2);
-const names = args.filter((a) => a !== "--check");
+answerCheck(repo, MUTATIONS);
+const names = process.argv.slice(2);
 const chosen = MUTATIONS.filter((m) => !names.length || names.some((n) => m.name.includes(n)));
-if (args.includes("--check")) {
-	const bad = chosen.flatMap((m) => {
-		try {
-			planted(m);
-			return [];
-		} catch (e) {
-			return [`FAIL ${m.name}: ${(e as Error).message}`];
-		}
-	});
-	console.log(bad.length ? bad.join("\n") : `all ${chosen.length} targets appear once`);
-	process.exit(bad.length ? 1 : 0);
-}
 const dir = copy();
 try {
 	const broken = await suite(dir);

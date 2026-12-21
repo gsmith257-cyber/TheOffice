@@ -6,7 +6,7 @@ import { cpSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -130,6 +130,7 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(here, all);
 const names = process.argv.slice(2);
 const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
 if (!mutations.length) {
