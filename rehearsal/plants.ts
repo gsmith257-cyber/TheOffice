@@ -61,6 +61,10 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
 	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
 	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
+	// Batch 9 (L108, L117): the deploy builds and pushes all three images, and each app gets its own image's digest.
+	["deploy: the deploy skips the brain push", "../.github/workflows/deploy.yml", '          push brain "$BRAIN_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
+	["deploy: migrated_through is ignored", "../.github/workflows/deploy.yml", 'if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then', "if false; then", "gate.test.ts"],
+	["deploy: the runner app gets the office digest", "../.github/workflows/deploy.yml", '--image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST"', '--image "$IMAGE_REPOSITORY@$IMAGE_DIGEST"', "gate.test.ts"],
 	// Batch 6 (B4): the red-night issue.
 	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],
 	["notify: a green night leaves the issue open", "notify.ts", 'if (o.result === "success") return open.length ?', 'if (o.result === "success") return false ?', "notify.test.ts"],
@@ -176,8 +180,10 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
 	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
 	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
-	// gate.test.ts reads images/images.ts (L93).
-	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github", "images"]) symlinkSync(join(ROOT, n), join(dir, n));
+	// gate.test.ts reads images/images.ts (L93). .github is copied, not linked, because the deploy's plants change
+	// .github/workflows/deploy.yml (L117).
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", "images"]) symlinkSync(join(ROOT, n), join(dir, n));
+	cpSync(join(ROOT, ".github"), join(dir, ".github"), { recursive: true });
 	return dir;
 }
 

@@ -50,7 +50,13 @@ The `brain` process of the [architecture](../../docs/spec/02-architecture.md): a
   --model-dir /models/<name> --model-sha256 <manifest.json's SHA-256>
 ```
 
-Write `manifest.json` from the files the retrieval evaluation chose: `sha256sum` each file into `files`, and take `dim`, `pooling` and `max_tokens` from the model's card. Then `sha256sum manifest.json` gives `--model-sha256`, which the registry's binding records. The worker prints `listening <port>` once every scope is built.
+Write `manifest.json` from the files the retrieval evaluation chose, with `dim`, `pooling` and `max_tokens` from the model's card:
+
+```sh
+python packages/brain/model.py --write-manifest <dir> --model <name> --dim <n> --pooling mean|cls --max-tokens <n>
+```
+
+It hashes every file in `<dir>` into `files`, writes `manifest.json`, and starts `ModelEmbedder` on it as the worker does, so a missing `model.onnx` or `tokenizer.json`, an input outside the three above, an output that is not token vectors, or a width other than `--dim` exits 1 naming the check, and the manifest is removed. On success it prints `embeddingModelSha256=<hex>`, the SHA-256 of `manifest.json`, which is `--model-sha256` and which the registry's binding records. The worker prints `listening <port>` once every scope is built.
 
 ## Run the tests
 
