@@ -35,6 +35,7 @@ const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, imp
 const operating = read("spec/policy/operating.launch.json");
 const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
 // The registry's account readers, and the example's data provider, whose connector the example plan assumes (L82 D1 a).
+// It stays listed: the G-40 option (a) tests give its packet a draft manifest that declares no account read (L117 B14).
 const limits = { forecast_horizon_months: horizon, ...operating.provisioning, account_readers: [...accountReaders(), "data-api"] };
 const example = read("spec/provisioning/example.json");
 const gitlab = read("spec/provisioning/company-gitlab.json");
