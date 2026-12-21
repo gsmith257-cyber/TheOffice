@@ -209,8 +209,8 @@ test("L66: a session the virtual clock starts at a cycle's planned time finishes
 		await new Promise((r) => setTimeout(r, 1000));
 		ended.push(runnerClock.nowMs());
 	};
-	// The runner main's answer to `settled` (mains/runner.ts): it fires every tick due by now, then waits on the runner's
-	// settled(), here the rounds its ticks started, one after another as startRunner runs them.
+	// The runner main's answer to `settled` (mains/runner.ts): it fires every tick due by now, then runs one round, then
+	// waits on the runner's settled(), here the rounds its ticks started, one after another as startRunner runs them.
 	// packages/runner/main.db.test.ts tests startRunner's own settled().
 	let inFlight: Promise<void> = Promise.resolve();
 	const cancel = runnerClock.every(60_000, () => {
@@ -218,6 +218,7 @@ test("L66: a session the virtual clock starts at a cycle's planned time finishes
 	});
 	const settled = async () => {
 		await runnerClock.advanceTo(runnerClock.now());
+		inFlight = inFlight.then(round);
 		await inFlight;
 	};
 	const d: Driver = { clock, procs: [], cron: [], maxJump: HOUR, quietMs: 20_000, stops: [planned], idle: idleOf({ settled: async (main) => (main === "runner" ? settled() : undefined), idle: async () => true }) };
