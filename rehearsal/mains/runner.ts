@@ -65,6 +65,9 @@ const runner = await startRunner(
 );
 console.log(JSON.stringify({ type: "runner.started", entity: process.env.ENTITY, control }));
 // The driver asks `settled` before it jumps (L66). Its last jump reaches this process through a watch on the offset
-// file, so the answer first fires every tick due by now, then waits until the runner has no round in flight.
-answer({ settled: async () => (await clock.advanceTo(clock.now()), await runner.settled(), true) });
+// file, so the answer first fires every tick due by now, then runs one round, then waits until the runner has no round
+// in flight. In production the runner polls again within its interval after control's minute tick opens a task. At one
+// virtual instant the night's runner tick can read its queue before control's tick opens one, so every settle polls
+// once more, and the driver never reads a step's log while a task control opened waits unrun (R3, row 2.08).
+answer({ settled: async () => (await clock.advanceTo(clock.now()), await runner.round(), await runner.settled(), true) });
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => void runner.stop().then(() => process.exit(0)));

@@ -7,7 +7,7 @@ A night starts the executor, `control` and the runner as child processes on one 
 - Every provider is a fake (`rehearsal/fetch.ts`). The night's executor sends only `control`'s own origin to the network; every other request goes to a fake.
 - Every agent session is a script (`rehearsal/agents/`), run through the runner's fake CLI, so the night uses no model and no plan usage.
 - No step holds a secret: the keys and the vault are made at run time.
-- The clock jumps at most an hour at a time, and only when nothing is in flight: `control`'s `settled()` has answered, the runner main's `settled` has answered once no round the clock started is still running its sessions, and Postgres runs no statement and holds no transaction. A run that waits only on a sleep on the clock, while Postgres is idle, does not hold the clock back, but the jump goes no further than the earliest such sleep.
+- The clock jumps at most an hour at a time, and only when nothing is in flight: `control`'s `settled()` has answered, the runner main's `settled` has fired the ticks due, run one more round, and answered once no round is still running its sessions, so a task `control` opened at the instant of the runner's last round runs before a step reads the log (row 2.08), and Postgres runs no statement and holds no transaction. A run that waits only on a sleep on the clock, while Postgres is idle, does not hold the clock back, but the jump goes no further than the earliest such sleep.
 - The clock also lands on each planned time of every cycle `control` runs whose spec cadence is not in minutes.
 
 ## In CI
