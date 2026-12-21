@@ -21,6 +21,7 @@ const CONTACT = "control/tools/contact.ts";
 const SERVER = "control/tools/server.ts";
 const TOOLS = "control/tools/tools.ts";
 const LAUNCH = "control/tools/launch.ts";
+const DELIVERY = "control/delivery/delivery.ts";
 const all: Mutation[] = [
 	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
 	// sender from an inbound message of the business, which the action binds as a reply binds its lead.
@@ -77,7 +78,7 @@ const all: Mutation[] = [
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
 	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Built so far: kind provisioning.configured" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
-	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: '"release.preview", "launch.tests"] as const;', to: '"release.preview", "launch.tests", "task"] as const;' },
+	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
 	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = ${business} and c.business = ${business}`,", to: "and p.business = ${business}`," },
 	{ name: "l2: refund takes a refund of any charge", file: LAUNCH, from: "return row?.action?.charge === sale.charge ? null", to: "return row ? null" },
@@ -110,6 +111,13 @@ const all: Mutation[] = [
 	{ name: "L65c2: the confirmation task opens outside the decision's transaction", file: CONTACT, from: "+ DAY_MS).toISOString() }, c);", to: "+ DAY_MS).toISOString() });" },
 	{ name: "L65c3: the confirmation task goes to the CEO", file: CONTACT, from: `name = 'compliance'")).rows[0]?.id;`, to: `name = 'ceo'")).rows[0]?.id;` },
 	{ name: "L65c4: a refused confirmation task lands the approval", file: CONTACT, from: 'if (!opened.ok) return { ok: false, reason: "confirmation_refused" };', to: 'if (!opened.ok && false) return { ok: false, reason: "confirmation_refused" };' },
+	// B2 (L117 F2): a role's task.plan opens a planned task, created by the role, with the key result it cites (G-53).
+	{ name: "B2t1: task.plan skips the key result", file: SERVER, from: ", ...(key_result === undefined ? {} : { key_result })", to: "" },
+	{ name: "B2t2: task.plan opens its task as control's own work, which cites no key result", file: SERVER, from: "creator: run.role, input,", to: "creator: null, input," },
+	// B4a (L117 F2): a role's ticket.<event> is delivery's move with the role as its actor, and may() decides who (G-54).
+	{ name: "B4k1: a ticket event skips may()", file: DELIVERY, from: "const no = may(e, t, by, check);", to: "const no = null;" },
+	{ name: "B4k2: a ticket move is made as control, not as the calling role", file: SERVER, from: "const move = { ...rec, entity: run.entity, by: run.role, at };", to: "const move = { ...rec, entity: run.entity, by: null, at };" },
+	{ name: "B4k3: a role's ship is recorded as control's", file: DELIVERY, from: 'move("ship", { by: null, ...x }', to: 'move("ship", { ...x, by: null }' },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
