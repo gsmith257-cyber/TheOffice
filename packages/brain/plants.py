@@ -34,6 +34,13 @@ PLANTS = [
     ("extra-file-allowed", "model.py", "    if extra:\n", "    if False:\n", ["test_model.Refusal.test_an_extra_file_is_refused", "test_model.Server.test_a_damaged_model_directory_stops_the_start"]),
     ("not-normalized", "model.py", "        faiss.normalize_L2(out)\n", "", ["test_model.Embedding.test_vectors_are_mean_pooled_and_normalized"]),
     (
+        "write-manifest-skips-the-width-check",
+        "model.py",
+        "        ModelEmbedder(directory, sha)\n",
+        "        check_files(directory, read_manifest(directory, sha))\n",
+        ["test_model.WriteManifest.test_a_width_other_than_the_model_s_is_refused_and_leaves_no_manifest"],
+    ),
+    (
         "hash-embedder-without-its-flag",
         "server.py",
         'p.error("give --model-dir <directory>, or --hash-embedder <dim> for tests and the night")',
