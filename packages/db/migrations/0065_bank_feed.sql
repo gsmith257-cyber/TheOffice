@@ -9,5 +9,7 @@ insert into tool_operation (provider, operation) values
 	('mercury', 'transactions.list');
 
 -- Treasury reads the entity's open suspense items on every request it decides, control on every tick, and the watchdog on
--- every pass. This index holds only the suspense events, by entity and item, the newest first.
+-- every pass. Without an index each read scans every event of the entity: 1.6 ms at 7,300 events and 19 ms at 73,000, one
+-- in a hundred of them a suspense item. With it, 0.2 ms and 2.2 ms. The index holds only the suspense events, by entity
+-- and item, the newest first.
 create index event_suspense on event (entity, (payload ->> 'item'), seq desc) where type in ('suspense.opened', 'suspense.cleared');

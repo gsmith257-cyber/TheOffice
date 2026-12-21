@@ -66,11 +66,11 @@ node rehearsal/drills/restore.ts --port 54744 --dir /tmp/pg-restore --faketime /
 
 It prints the drill's verdict, the events the recovery lost and rebuilt, and its timings. A restore runs under the same offset file, because `restore_events()` refuses an event stamped later than `clock_timestamp()`. Delete the folder before you run it again.
 
-Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 126 defects and fails unless the tests catch each one.
+Run the unit tests with `pnpm --filter @theoffice/rehearsal test`. `node rehearsal/plants.ts` plants 130 defects and fails unless the tests catch each one.
 
 ## What the night changes from production
 
-The night compresses 21 days into about four minutes. These settings differ from production:
+The night compresses 21 days into seven to nine minutes. These settings differ from production:
 
 | Setting | Night | Production | Why |
 |---|---|---|---|
@@ -85,7 +85,7 @@ The night compresses 21 days into about four minutes. These settings differ from
 | The runner's third-party copies, in `rehearsal/mains/runner.ts` | a fake copy of each pin of `roles/third-party.json` at `<thirdPartyRoot>/<name>/<commit>/<path>`, a folder with a README that says it is the night's fake, made at the runner's start | the image build's `node packages/runner/third-party.ts --install`, which fetches each pin at its commit with git and checks it | The install needs the network, which the night lacks, and the night's CLI is a fake that never loads a plugin. |
 | Evaluations, in `rehearsal/agents/evaluations.ts` | passing replay, shadow and canary records for each scripted task type | each task type's evaluation set | The runner starts a run only under a passing evaluation (G-36). An unscripted task type gets no record, so the runner still refuses it. |
 | The owner's sign-in, in `rehearsal/mains/console.ts` | a fake Entra tenant, the console package's `fakeEntra`, that signs in one owner object id. `startConsole`'s `entraAuthority` option points the console at it. The night follows the tenant's redirect to `https://console.rehearsal.example.com/auth/callback` by calling the console's own port with that path and query, as the ingress would | the owner's Microsoft Entra tenant at `login.microsoftonline.com`, which `packages/console/main.ts` names | The night has no tenant and no network. The owner still signs in, and accepts with the Results page's form and its CSRF token, `POST /results/judge`. Control's `acceptByPerson` records the console session on `task.judged` (D7, D11 b). |
-| The console's port and clock, in `rehearsal/run.ts` | `PORT` 0, and each session's `signed_in_at` in wall time | the console's configured port, and the deployment's one clock | The night's slot has three ports, which the executor, control and the runner take. `startConsole` takes no clock, so a session's sign-in time is the machine's, while the events carry virtual time. |
+| The console's port, in `rehearsal/run.ts` | `PORT` 0 | the console's configured port | The night's slot has three ports, which the executor, control and the runner take. The console and the fake Entra tenant read the night's clock, as every other process does, so a session's sign-in time is virtual. |
 
 Each deadline override is 30 minutes longer than its interval, so a run that a jump lands on late still completes before it misses. `control`'s start line names both cadence overrides. The production entry sets no override.
 
