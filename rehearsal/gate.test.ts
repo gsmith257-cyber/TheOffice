@@ -118,7 +118,7 @@ function bash(code: string, env: Record<string, string>) {
 test("deploy.yml runs only by hand, in the production environment, with no secret and no write but the OIDC token", () => {
 	const text = workflow("deploy.yml");
 	const lines = text.split("\n");
-	assert.deepEqual(entries(under(lines, "on", 0)), ["workflow_dispatch:"]);
+	assert.deepEqual(under(lines, "on", 0).filter((l) => /^ {2}\S/.test(l)), ["  workflow_dispatch:"], "no trigger but a run by hand");
 	assert.deepEqual(entries(under(lines, "permissions", 0)), ["contents: read", "actions: read", "id-token: write"]);
 	assert.equal(text.match(/^\s*permissions:/gm)?.length, 1, "no job sets its own permissions");
 	assert.deepEqual(entries(under(lines, "defaults", 0)), ["run:", "shell: bash"], "every step runs under bash -eo pipefail, so a failed gh fails the step");
@@ -265,6 +265,28 @@ test("deploy.yml refuses before any az or docker call when a variable it reads i
 	const named = bash(script(all[check]!)!, { ...VARS, AUDIT_JOB: `${VARS.AUDIT_JOB} audit-purge` });
 	assert.notEqual(named.status, 0, "a bare job name names no resource group");
 	assert.match(named.stdout, /refused: the repository variable AUDIT_JOB must hold the audit jobs' resource ids/);
+});
+
+test("deploy.yml refuses before it signs in unless its input migrated_through is the highest migration at the deployed commit (D14 a, D-1 a, L117)", () => {
+	const lines = workflow("deploy.yml").split("\n");
+	const input = entries(under(under(under(lines, "on", 0), "workflow_dispatch", 2), "inputs", 4));
+	assert.equal(input[0], "migrated_through:");
+	assert.ok(input.includes("required: true") && input.includes("type: string"), input.join("\n"));
+	const all = steps(under(lines, "deploy", 2));
+	const guard = all.findIndex((s) => s.includes("          MIGRATED_THROUGH: ${{ inputs.migrated_through }}"));
+	const login = all.findIndex((s) => s.some((l) => / uses: azure\/login@/.test(l)));
+	assert.ok(guard > 0 && guard < login, `the check ${guard} runs before the sign-in ${login}`);
+	const numbers = readdirSync(join(ROOT, "packages", "db", "migrations")).flatMap((f) => /^(\d{4})_.*\.sql$/.exec(f)?.[1] ?? []);
+	const highest = numbers.sort().at(-1)!;
+	const at = (n: number) => String(n).padStart(4, "0");
+	const check = (v: string) => bash(script(all[guard]!)!, { MIGRATED_THROUGH: v, GITHUB_SHA: A });
+	const ok = check(highest);
+	assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+	for (const v of ["", at(Number(highest) - 1), at(Number(highest) + 1), String(Number(highest)), ` ${highest}`, `${highest}x`, "latest"]) {
+		const r = check(v);
+		assert.notEqual(r.status, 0, `migrated_through "${v}" against ${highest}`);
+		assert.match(r.stdout, new RegExp(`^refused: migrated_through is "${v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}", and ${A}'s highest migration is ${highest}\\.`, "m"));
+	}
 });
 
 test("deploy.yml builds the office, brain and runner images from this commit after the gate and the sign-in, pushes each tagged with the commit, and hands on the digest each push printed (PR-18a, L108)", () => {

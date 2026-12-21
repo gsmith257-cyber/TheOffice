@@ -63,6 +63,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
 	// Batch 9 (L108, L117): the deploy builds and pushes all three images, and each app gets its own image's digest.
 	["deploy: the deploy skips the brain push", "../.github/workflows/deploy.yml", '          push brain "$BRAIN_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
+	["deploy: migrated_through is ignored", "../.github/workflows/deploy.yml", 'if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then', "if false; then", "gate.test.ts"],
 	["deploy: the runner app gets the office digest", "../.github/workflows/deploy.yml", '--image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST"', '--image "$IMAGE_REPOSITORY@$IMAGE_DIGEST"', "gate.test.ts"],
 	// Batch 6 (B4): the red-night issue.
 	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],

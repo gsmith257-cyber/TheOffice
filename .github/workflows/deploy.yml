@@ -5,7 +5,8 @@ name: deploy
 # main succeeded and tested exactly the commit being deployed. The job waits on the production environment's required
 # reviewers, which the owner sets. It holds no secret: it reads the runs with the workflow's own token, and it signs in
 # to Azure only through OpenID Connect, with the federated credential the owner creates and repository variables. Until
-# the variable AZURE_CLIENT_ID exists it stops as not configured and deploys nothing.
+# the variable AZURE_CLIENT_ID exists it stops as not configured and deploys nothing. Its one input, migrated_through,
+# must name the deployed commit's highest migration, or it stops before it signs in.
 #
 # Repository variables, set by the owner (docs/runbooks/first-pilot.md):
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID   the deploy app's federated sign-in
@@ -28,6 +29,11 @@ name: deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      migrated_through:
+        description: "The highest migration applied to the production database, four digits such as 0061. The deploy refuses unless it is the deployed commit's highest (D14 a)."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -106,6 +112,19 @@ jobs:
             fi
           done
           echo "configured: deploying $GITHUB_SHA: $IMAGE_REPOSITORY to$(printf ' %s' $CONTAINER_APPS $AUDIT_JOB), $BRAIN_IMAGE_REPOSITORY to $BRAIN_APP, and $RUNNER_IMAGE_REPOSITORY to $RUNNER_APP"
+      # Migrations stay the owner's step, run from a checkout of the deployed commit before the deploy (lead decision D14,
+      # option a; L117 D-1 a). The input says how far the owner migrated, and the deploy goes on only when that is this
+      # commit's highest migration, so a commit whose code needs an unapplied migration never reaches an app.
+      - name: Stop unless the database is migrated through this commit's highest migration
+        env:
+          MIGRATED_THROUGH: ${{ inputs.migrated_through }}
+        run: |
+          highest="$(ls packages/db/migrations | sed -n 's/^\([0-9]\{4\}\)_.*\.sql$/\1/p' | sort | tail -n 1)"
+          if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then
+            echo "refused: migrated_through is \"$MIGRATED_THROUGH\", and $GITHUB_SHA's highest migration is ${highest:-none}. Run node packages/db/migrate.ts from a checkout of this commit as the server admin (docs/runbooks/first-pilot.md, step 2), then deploy with -f migrated_through=$highest. Nothing was deployed."
+            exit 1
+          fi
+          echo "migrated: the database is migrated through $highest, this commit's highest migration"
       - name: Sign in to Azure with OpenID Connect
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
