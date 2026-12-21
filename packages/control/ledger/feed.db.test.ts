@@ -60,12 +60,12 @@ test("L121: the feed imports each settled bank line once as the Controller, matc
 	} finally {
 		c.release();
 	}
-	w.bank.add("txn-1", 500_00, day(2), "Grant Owner");
+	w.bank.add("txn-1", 500_00, day(2), "Example Owner");
 	w.bank.add("txn-2", -12_34, day(1), "Unknown Shop");
 	w.bank.add("txn-3", -9_99, null, "Pending Shop");
 	assert.deepEqual(await w.run(), { read: true, lines: 2, matched: 1, suspense: 1, balance_cents: 487_66 });
 	assert.deepEqual(await w.lines(), [
-		{ day: day(2).slice(0, 10), amount: 500_00, description: "Grant Owner" },
+		{ day: day(2).slice(0, 10), amount: 500_00, description: "Example Owner" },
 		{ day: day(1).slice(0, 10), amount: -12_34, description: "Unknown Shop" },
 	]);
 	const first = await w.treasury();

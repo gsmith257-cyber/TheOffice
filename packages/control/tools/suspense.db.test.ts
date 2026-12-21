@@ -67,7 +67,7 @@ const refused = (r: { ok: boolean }) => [r.ok, (r as { refused?: string }).refus
 const cash = async () => Number((await s.admin.query("select cleared_cents from treasury where entity = $1", [entity])).rows[0].cleared_cents);
 
 test("L121: the Controller reads the bank lines in suspense with what may explain them, and no other role does", async () => {
-	const deposit = lineOf("txn-1", 500_00, "Grant Owner");
+	const deposit = lineOf("txn-1", 500_00, "Example Owner");
 	await imported(deposit);
 	// A reservation a debit may pay: a company cost, which names the entity and no business.
 	const [req, res] = [newId("action_request"), newId("reservation")];
@@ -76,9 +76,15 @@ test("L121: the Controller reads the bank lines in suspense with what may explai
 	const view = await ask("controller", "query", { view: "suspense" });
 	assert.ok(view.ok, JSON.stringify(view));
 	const v = view.result as { items: Record<string, unknown>[]; reservations: Record<string, unknown>[]; owner_deposit: string | null; accounts: Record<string, string> };
-	assert.deepEqual(v.items.map(({ item, posted_on, amount_cents, description, owner }) => [item, posted_on, amount_cents, description, owner]), [[deposit.key, today(), 500_00, "Grant Owner", role.controller]]);
+	assert.deepEqual(v.items.map(({ item, posted_on, amount_cents, description, owner }) => [item, posted_on, amount_cents, description, owner]), [[deposit.key, today(), 500_00, "Example Owner", role.controller]]);
 	assert.deepEqual(v.reservations, [{ reservation: res, state: "settled", business: null, merchant: "Example Host", account: "5400", amount_cents: 1600 }]);
 	assert.deepEqual([v.owner_deposit, v.accounts["3000"]], [null, "Owner financing"]);
+	// The latest record the owner signed says what the deposit is, in its answer to O-1.
+	const sign = (version: number, answer: string) => s.control.query("insert into owner_decision_record (entity, version, document) values ($1, $2, $3)", [entity, version, JSON.stringify({ effective_at: now(), decisions: { "O-1": { answer }, "O-2": { answer: "Mercury" } } })]);
+	const answered = async () => ((await ask("controller", "query", { view: "suspense" })) as { result?: { owner_deposit?: unknown } }).result?.owner_deposit;
+	await sign(1, "a loan of $500");
+	await sign(2, "an equity contribution of $500");
+	assert.equal(await answered(), "an equity contribution of $500");
 	for (const w of ["ceo", "gm"] as const) assert.deepEqual(refused(await ask(w, "query", { view: "suspense" })), [false, "not_controller"]);
 });
 

@@ -110,7 +110,7 @@ test("L121: the bank feed's port reads the checking account with the vault's fee
 	const ent = await entity();
 	const TOKEN = "secret-token:mercury_sandbox_fixture";
 	const bank = new FakeMercury(TOKEN);
-	bank.add("txn-1", 500_00, "2026-12-01T15:00:00Z", "Grant Owner");
+	bank.add("txn-1", 500_00, "2026-12-01T15:00:00Z", "Example Owner");
 	bank.add("txn-2", -4_20, null, "Pending Vendor");
 	const path = vaultFile();
 	const x = await startExecutor(envOf(ent, path), { clock: clock(), transports: { [MERCURY_SANDBOX_HOST]: bank } });
@@ -125,7 +125,7 @@ test("L121: the bank feed's port reads the checking account with the vault's fee
 		assert.deepEqual(await ports.bankFeed(), { ok: false, reason: "no_token" });
 		assert.deepEqual([bank.received.length, await egress()], [0, []], "without a token nothing is sent and the bank's host is not on the egress list");
 		put(TOKEN);
-		assert.deepEqual(await ports.bankFeed(), { ok: true, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: "2026-12-01T15:00:00.000Z", amount_cents: 500_00, description: "Grant Owner" }] });
+		assert.deepEqual(await ports.bankFeed(), { ok: true, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: "2026-12-01T15:00:00.000Z", amount_cents: 500_00, description: "Example Owner" }] });
 		assert.deepEqual(await egress(), [MERCURY_SANDBOX_HOST]);
 		const read = (operation: string) => ({ tool: "mercury", operation, business: null, connector: null });
 		assert.deepEqual(await called(), [read("accounts.list"), read("transactions.list"), read("accounts.list")], "each read is a provider.called row of the entity");

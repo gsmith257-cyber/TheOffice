@@ -638,7 +638,7 @@ test("L121: control pulls the bank feed on its cycle, an unexplained line opens 
 	const cash = async () => Number((await s.admin.query("select cleared_cents from treasury where entity = $1", [entity])).rows[0].cleared_cents);
 	const opening = await cash();
 	const run = async () => (await s.admin.query("select planned_at, state, output from cycle_run where entity = $1 and loop = 'bank.feed' order by planned_at", [entity])).rows.map((r) => [(r.planned_at as Date).toISOString(), r.state, r.output]);
-	const statement = { ok: true as const, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: at(Date.parse("2026-12-08T15:00:00.000Z")), amount_cents: 500_00, description: "Grant Owner" }] };
+	const statement = { ok: true as const, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: at(Date.parse("2026-12-08T15:00:00.000Z")), amount_cents: 500_00, description: "Example Owner" }] };
 	let reads = 0;
 	const x = await stepped(entity, Date.parse("2026-12-09T15:59:30.000Z"), { ports: { ...fakePorts, bankFeed: async () => (reads++, statement) } });
 	const tasks = async () => (await s.admin.query("select t.id, t.owner_role, t.priority, t.input from task t join task_type y on y.id = t.task_type where y.name = 'controller.suspense' and t.input ? 'newest' and exists (select from event e where e.entity = $1 and e.type = 'task.created' and e.payload ->> 'task' = t.id)", [entity])).rows;

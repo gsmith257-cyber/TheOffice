@@ -19,7 +19,7 @@ const world = () => {
 
 test("the feed answers each settled transaction once as cents, with the balance they add up to, and leaves out what has not posted", async () => {
 	const { bank, read } = world();
-	bank.add("t1", 500_00, "2026-12-01T15:00:00Z", "Grant Owner", { bankDescription: "ACH IN GRANT OWNER" });
+	bank.add("t1", 500_00, "2026-12-01T15:00:00Z", "Example Owner", { bankDescription: "ACH IN GRANT OWNER" });
 	bank.add("t2", -19_99, "2026-12-02T15:00:00.500Z", "Example Tools");
 	bank.add("t3", -7_00, null, "Pending Vendor");
 	bank.add("t4", -3_00, null, "Refused Vendor", { status: "failed" });
@@ -30,7 +30,7 @@ test("the feed answers each settled transaction once as cents, with the balance 
 	const r = await read();
 	assert.equal(r.balance_cents, 480_01);
 	const want: BankTransaction[] = [
-		{ id: "t1", posted_at: "2026-12-01T15:00:00.000Z" as never, amount_cents: 500_00, description: "Grant Owner ACH IN GRANT OWNER" },
+		{ id: "t1", posted_at: "2026-12-01T15:00:00.000Z" as never, amount_cents: 500_00, description: "Example Owner ACH IN GRANT OWNER" },
 		{ id: "t2", posted_at: "2026-12-02T15:00:00.500Z" as never, amount_cents: -19_99, description: "Example Tools" },
 		{ id: "t6", posted_at: "2026-12-04T00:00:00.000Z" as never, amount_cents: -10_00, description: "Returned Vendor" },
 		{ id: "t7", posted_at: "2026-12-06T00:00:00.000Z" as never, amount_cents: 10_00, description: "Returned Vendor" },
@@ -66,7 +66,7 @@ test("a balance that moves while the pages are read starts the read again, and o
 	await assert.rejects(read(), /a balance that moved during each of 3 reads/);
 });
 
-test("the feed refuses an account it cannot be sure of: none, or a second checking account; a savings account beside it is not one", async () => {
+test("the feed refuses an account it cannot be sure of: none, or a second checking account, where a savings account is not one", async () => {
 	const { bank, read } = world();
 	const saving = { id: "0b9e4c1a-0000-4000-8000-00000000b002", type: "mercury", status: "active", kind: "savings", createdAt: "2026-02-01T00:00:00Z", currentBalance: 900 };
 	bank.others = [saving, { ...saving, kind: "checking", status: "archived" }];
