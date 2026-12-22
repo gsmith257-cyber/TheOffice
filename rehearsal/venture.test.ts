@@ -65,7 +65,7 @@ test("agents: each scripted task type, and only those, gets a passing replay and
 	const registry = { api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [b(t, "claude-code"), b(t, "codex")]) };
 	const records = nightEvaluations(roles, registry, "claude-code");
 	const t = loadTaskTypes(undefined, roles).types.get("gm.daily_review")!;
-	const runner = evaluationKey(roles, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: [...t.tools].reverse() }, bindingFor(parseRegistry(registry), t.tier, "claude-code")!);
+	const runner = evaluationKey(roles, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: [...t.tools].reverse(), sandbox: t.sandbox }, bindingFor(parseRegistry(registry), t.tier, "claude-code")!);
 	assert.deepEqual(records.filter((r) => r.subject === "gm.daily_review").map((r) => [r.evaluation.key, r.evaluation.stage, r.evaluation.passed]), [[runner, "replay", true], [runner, "shadow", true]]);
 	assert.deepEqual([...new Set(records.map((r) => r.subject))].sort(), Object.keys(SCRIPTS).sort(), "no unscripted task type is recorded");
 	const other = nightEvaluations(roles, { ...registry, bindings: registry.bindings.map((x) => ({ ...x, model: `${x.model}-b` })) }, "claude-code");

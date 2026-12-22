@@ -3,14 +3,15 @@
 //               the ticket in `fixes` needs before anything ships past it (16, Releases)
 //   exceptions  set the license exceptions a venture's CI passes to what its decided cases allow now (G-78), when a case
 //               was decided or reopened since they were last set
-// The executor reads neither a ticket nor a case, so control names each. Read as office_control.
+//   sandboxed   whether a developer's, designer's or QA's session runs, which keeps the VM from its idle stop.
+// The executor reads no ticket, case or run, so control names each. Read as office_control.
 import type pg from "pg";
 import type { BusinessId, TicketId } from "../../core/ids.ts";
 import { exceptionsOf } from "../../core/provisioning/license.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 
 export type FixRead = { business: BusinessId; ticket: TicketId; merge_request: number; commit: string };
-export type GitLabWork = { fixes: readonly FixRead[]; exceptions: readonly { business: BusinessId; exceptions: readonly string[] }[] };
+export type GitLabWork = { fixes: readonly FixRead[]; exceptions: readonly { business: BusinessId; exceptions: readonly string[] }[]; sandboxed: boolean };
 
 type Db = pg.Pool | pg.ClientBase;
 
@@ -63,5 +64,6 @@ export async function gitlabWork(db: Db, entity: string, at: Instant): Promise<G
 		const now = await licenseExceptions(db, entity, business);
 		if (JSON.stringify(now) !== JSON.stringify([...(given ?? [])].sort())) exceptions.push({ business, exceptions: now });
 	}
-	return { fixes, exceptions };
+	const { sandboxed } = (await db.query("select exists (select from agent_run where entity = $1 and sandbox and finished_at is null) as sandboxed", [entity])).rows[0];
+	return { fixes, exceptions, sandboxed };
 }

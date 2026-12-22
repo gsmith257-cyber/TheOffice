@@ -5,7 +5,7 @@
 // directory. A card write that fails is repaired by `cards`, which writes every card again and commits only changes.
 import type pg from "pg";
 import { isTitle, mayRead, scan } from "../brain/claim.ts";
-import { loadLibrary, sha256 as templateSha } from "../compliance/library.ts";
+import { loadLibrary, readPlaybookFile, sha256 as templateSha } from "../compliance/library.ts";
 import type { Authority } from "../authority/authority.ts";
 import { type BusinessId, type LegalEntityId, type LibraryItemId, newId, type RoleId } from "../../core/ids.ts";
 import { templateSha as infraSha } from "../../core/infra/plan.ts";
@@ -49,6 +49,8 @@ export type Submission = {
 	license: string;
 	terms_case?: string | null;
 	files: { path: string; sha256: string }[];
+	// A brand, vendor or support item's own text, one for each file, which the version keeps for its readers.
+	texts?: Readonly<Record<string, string>>;
 	variables?: string[];
 	fits?: Record<string, string[]>;
 	// The task that made the version, which a design or code version names, and the items it came from.
@@ -103,6 +105,28 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 	} finally {
 		c.release();
 	}
+}
+
+// The kinds whose text a version keeps itself.
+export const TEXTS: readonly Kind[] = ["brand", "vendor", "support"];
+export const textSha = templateSha;
+// A design or code version's files at a commit of its project in the library group, read by the executor
+// (packages/executor/library/tags.ts `read`): the paths alone, one file, or every file with "*".
+export type LibraryFiles = { ok: true; files: Readonly<Record<string, string | null>> } | { ok: false; reason: "not_in_library" };
+export type FilesPort = (x: { slug: string; commit: string; path?: string }) => Promise<LibraryFiles>;
+export const PLAYBOOKS = "playbooks/";
+// A version's files with their text, by path. A design or code version's come from `tagged`, the executor's read. A
+// legal file whose text is no longer the one the version pins has null, as a file with no text does.
+export function filesOf(v: { kind: string; files: { path: string; sha256: string }[]; texts: Record<string, string> | null; template: unknown }, tagged: LibraryFiles | null): Record<string, string | null> {
+	if (TAGGED.includes(v.kind as Kind)) return tagged?.ok ? { ...tagged.files } : {};
+	const text = (path: string, sha: string): string | null => {
+		if (v.kind === "infra") return JSON.stringify(v.template, null, 2);
+		if (v.kind !== "legal") return v.texts?.[path] ?? null;
+		if (!path.startsWith(PLAYBOOKS)) return null;
+		const now = readPlaybookFile(path.slice(PLAYBOOKS.length));
+		return textSha(now) === sha ? now : null;
+	};
+	return Object.fromEntries(v.files.map((f) => [f.path, text(f.path, f.sha256)]));
 }
 
 const DAY_MS = 86_400_000;
@@ -279,6 +303,10 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			// Its project in the library group is library/<slug>, so no other design or code item takes the slug (0067).
 			if ((await pool.query("select from library_item where entity = $1 and name = $2 and kind = any($3) and (kind, coalesce(business, '')) is distinct from ($4, coalesce($5, ''))", [entity, s.slug, TAGGED, s.kind, s.business])).rowCount) refuse("slug_taken");
 		} else if (s.commit !== undefined) refuse("invalid_item", ["only a design or code version names a commit"]);
+		if (s.texts !== undefined) {
+			if (!TEXTS.includes(s.kind as Kind)) refuse("invalid_item", ["only a brand, vendor or support item keeps its text here"]);
+			if (Object.keys(s.texts).length !== s.files.length || s.files.some((f) => s.texts![f.path] === undefined || textSha(s.texts![f.path]!) !== f.sha256)) refuse("invalid_item", ["each file has its text, pinned by the text's SHA-256"]);
+		}
 		if (s.kind === "infra") {
 			const t = s.template;
 			const params = typeof t === "object" && t !== null && !Array.isArray(t) ? t.parameters : undefined;
@@ -305,8 +333,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 		if (problems.length) refuse(problems[0]!.code, problems.map((p) => p.detail ?? p.code));
 		// A license outside the list stands only on a terms case decided to allow it.
 		if (s.license !== "company-owned" && !allowedLicense(s.license, cfg.allowed) && !(await allows(s.terms_case, { license: s.license, dependency: null, business: s.business }))) refuse("license_not_allowed", ["no terms case of the entity is decided to allow it"]);
-		// Every field the card shows, scanned as the brain will scan the card.
-		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance, s.dependencies ?? []].map((x) => JSON.stringify(x))].join("\n");
+		// Every field the card shows, scanned as the brain will scan the card, and the item's own text (19: no customer data
+		// or secret).
+		const text = [s.slug, s.title, s.description, s.license, s.terms_case ?? "", ...[s.files, s.variables ?? [], s.fits ?? {}, s.provenance, s.dependencies ?? []].map((x) => JSON.stringify(x)), ...Object.values(s.texts ?? {})].join("\n");
 		const found = scan(text);
 		if (found.length) refuse("scan", found);
 		// The publisher shows the reviewer the three nearest other items (19): the library search with the version's title
@@ -321,9 +350,9 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			if (versions.some((v) => compareVersions(v, s.version) >= 0)) refuse("version_not_newer");
 			const nearest = near.map((h) => h.item as string).filter((i) => i !== item).slice(0, 3);
 			await c.query(
-				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies, nearest, template, commit_sha)
-				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
-				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null, nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null],
+				`insert into library_version (item, version, status, title, description, owner_role, author, license, terms_case, files, variables, fits, provenance, submitted_at, states_policy, dependencies, nearest, template, commit_sha, texts)
+				values ($1, $2, 'draft', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
+				[item, s.version, s.title, s.description, s.owner_role, s.role, s.license, s.terms_case ?? null, JSON.stringify(s.files), s.variables ?? [], s.fits ?? {}, s.provenance, s.at, s.states_policy ?? null, s.dependencies ? JSON.stringify(s.dependencies) : null, nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null, s.texts ? JSON.stringify(s.texts) : null],
 			);
 			await event(c, "library.submitted", s.business, { item, version: s.version, kind: s.kind, slug: s.slug, nearest }, s.role);
 			return { item, version: s.version, nearest };

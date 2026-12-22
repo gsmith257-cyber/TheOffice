@@ -49,7 +49,7 @@ export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
 // The night's mains: thin wrappers that build the fakes and call each production start (lead decision L23).
 // The console is its own process (L88), on control's /console routes, and the owner's acceptances go through it (L82 D7).
-export const MAINS = { executor: "rehearsal/mains/executor.ts", control: "rehearsal/mains/control.ts", runner: "rehearsal/mains/runner.ts", console: "rehearsal/mains/console.ts" } as const;
+export const MAINS = { executor: "rehearsal/mains/executor.ts", control: "rehearsal/mains/control.ts", sandbox: "rehearsal/mains/sandbox.ts", runner: "rehearsal/mains/runner.ts", console: "rehearsal/mains/console.ts" } as const;
 // The console's host name: the passkeys' relying party and Entra's redirect host. The night's owner takes Entra's
 // redirect to https://<host>/auth/callback to the console's port, as the console's ingress does (rehearsal/owner.ts).
 export const CONSOLE_HOST = "console.rehearsal.example.com";
@@ -375,13 +375,14 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		writeFileSync(setup, JSON.stringify({ thirdPartyRoot: join(work, "runner", "third"), registry: join(work, "runner", "registry.json"), accounts: [{ id: "claude-a", tool: "claude-code", order: 1, home: join(work, "runner", "home") }], transcripts: join(work, "transcripts"), timeoutMs: 20_000 }));
 		pgc.basebackup();
 
-		// The mains, in order: the executor, control, then the runner.
+		// The mains, in order: the executor, control, the sandbox host, the runner, then the console.
 		const ports = { internal: port + 1, control: port + 2 };
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
 			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
+			sandbox: { THIRD_PARTY_ROOT: join(work, "runner", "third") },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 			// The console listens on a port the system picks: the night's slot holds three ports, which Postgres, the
 			// executor and control take. Its Entra settings come from the fake Entra its main makes.
@@ -393,6 +394,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		// among them, can hold one, and keeps it in TIME_WAIT for a minute after it closes. Each main starts once its port
 		// is free, and one that still could not listen is started again, up to five times.
 		const portOf: Partial<Record<keyof typeof MAINS, number>> = { executor: ports.internal, control: ports.control };
+		// The addresses the system picks at each start, which the main that calls one reads from the other's ready line: the
+		// sandbox clones from the executor's fake GitLab, and the runner opens its sandboxed sessions on the sandbox host.
+		const readyOf = (name: keyof typeof MAINS, key: string) => String((JSON.parse(live[name]!.ready) as Record<string, unknown>)[key]);
+		const picked = (name: keyof typeof MAINS): Record<string, string> => (name === "sandbox" ? { GITLAB_GIT_URL: readyOf("executor", "git") } : name === "runner" ? { SANDBOX_URL: readyOf("sandbox", "url") } : {});
 		const start = async (name: keyof typeof MAINS): Promise<Proc> => {
 			for (let attempt = 1; ; attempt++) {
 				const port = portOf[name];
@@ -400,14 +405,14 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				const log = join(logs, `${name}.log`);
 				const before = existsSync(log) ? readFileSync(log, "utf8").length : 0;
 				try {
-					return await startMain({ name, file: join(ROOT, MAINS[name]), env: mains[name], logs, ipc: true, readyMs: 60_000 });
+					return await startMain({ name, file: join(ROOT, MAINS[name]), env: { ...mains[name], ...picked(name) }, logs, ipc: true, readyMs: 60_000 });
 				} catch (err) {
 					if (attempt === 5 || !readFileSync(log, "utf8").slice(before).includes("EADDRINUSE")) throw err;
 				}
 			}
 		};
 		const startMains = async () => {
-			for (const name of ["executor", "control", "runner", "console"] as const) {
+			for (const name of ["executor", "control", "sandbox", "runner", "console"] as const) {
 				const p = await start(name);
 				live[name] = p;
 				procs.push(p);
@@ -415,7 +420,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			}
 		};
 		const stopMains = async () => {
-			for (const name of ["console", "runner", "control", "executor"] as const) await live[name]?.stop();
+			for (const name of ["console", "runner", "sandbox", "control", "executor"] as const) await live[name]?.stop();
 			procs.splice(0);
 			for (const k of Object.keys(live)) delete live[k as keyof typeof MAINS];
 		};

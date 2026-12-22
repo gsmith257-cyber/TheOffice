@@ -21,6 +21,8 @@ import { parseRegistry } from "./registry.ts";
 import { evaluate } from "./eval.ts";
 import { type Deps, evaluationKey, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { managedSettings } from "./sandbox.ts";
+import { hostFixture } from "./sandbox/host-fixture.ts";
+import type { Place } from "./session.ts";
 import { loadSkill } from "./skills.ts";
 import { localStore, type TranscriptStore } from "./transcript.ts";
 
@@ -98,6 +100,7 @@ before(async () => {
 	ledger = await dbLedger(runnerPool, accounts);
 });
 after(async () => {
+	for (const kill of hosts) await kill();
 	server?.close();
 	down?.close();
 	await close(runnerPool);
@@ -116,13 +119,14 @@ const binding = (tier: string, tool: string) => ({
 	data_classes: ["public", "business_internal", "customer_personal"],
 });
 const registry = parseRegistry({ api_key_route: { enabled: false }, bindings: ["small", "fast", "strong", "frontier"].flatMap((t) => [binding(t, "claude-code"), binding(t, "codex")]) });
+const hosts: (() => Promise<void>)[] = [];
 const port = (srv: http.Server) => (srv.address() as { port: number }).port;
 
 function deps(o: Partial<Deps> & { control?: http.Server; transcripts?: string } = {}): Deps {
 	const control = o.control ?? server;
 	const transcripts = o.transcripts ?? join(tmp, "transcripts");
 	mkdirSync(transcripts, { recursive: true });
-	return {
+	const d: Deps = {
 		rolesDir: join(repo, "roles"),
 		thirdPartyRoot: join(tmp, "third"),
 		scratch: join(tmp, "work"),
@@ -139,6 +143,16 @@ function deps(o: Partial<Deps> & { control?: http.Server; transcripts?: string }
 		timeoutMs: 20_000,
 		...o,
 	};
+	// A sandboxed run's session goes to a sandbox host over HTTP, as in production, with a replay's empty sandbox: no
+	// GitLab stands here. sandbox/host.unit.test.ts runs one with its repository.
+	const place: Place = {
+		async open(x) {
+			const h = await hostFixture({ place: d, control: `http://127.0.0.1:${port(control)}` });
+			hosts.push(h.kill);
+			return await h.place.open(x);
+		},
+	};
+	return { sandbox: { place, for: null }, ...d };
 }
 
 const gmRun = (steps: unknown[], o: Partial<RunRequest> = {}): RunRequest => ({

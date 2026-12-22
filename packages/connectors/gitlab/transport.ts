@@ -7,6 +7,9 @@ import { request as httpsRequest } from "node:https";
 import { NoResponse, type Request, type Transport, urlOf } from "../../executor/connector.ts";
 import { GitLabError } from "./gitlab.ts";
 
+// The one answer that is not JSON: a file's own text, whatever it holds.
+const RAW = /\/repository\/files\/[^/]+\/raw$/;
+
 // agent: the connection pool, https's global one unless a test hands it a local server's.
 export function gitlabTransport(o: { ca: string; timeoutMs?: number; agent?: Agent }): Transport {
 	return {
@@ -30,7 +33,7 @@ export function gitlabTransport(o: { ca: string; timeoutMs?: number; agent?: Age
 						// GitLab answers an error with `message`, or, for a token it refuses, OAuth's `error` and its description.
 						const e = (json ?? {}) as { message?: unknown; error?: unknown; error_description?: unknown };
 						if (status < 200 || status > 299) reject(new GitLabError(status, String(e.message ?? e.error_description ?? ""), typeof e.error === "string" ? e.error : null));
-						else resolve(json);
+						else resolve(RAW.test(r.path) ? text : json);
 					});
 					res.on("error", (e) => reject(new NoResponse(`gitlab: the answer to ${r.method} ${r.path} broke off: ${e.name}`)));
 				});

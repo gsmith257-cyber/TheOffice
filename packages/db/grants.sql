@@ -399,6 +399,7 @@ grant execute on function checkout_held to office_console, office_control;
 grant execute on function purge_general_events to office_audit;
 grant execute on function library_search_problem to office_control;
 grant execute on function library_files_pinned to office_control;
+grant execute on function library_texts_pinned to office_control;
 grant execute on function library_update_problem to office_control;
 grant execute on function ticket_task_problem to office_control;
 grant execute on function release_refusal to office_control, office_executor;

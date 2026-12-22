@@ -1016,6 +1016,20 @@ test("search reads any letter and the slug, a query with no letter or digit is n
 	await assert.rejects(s.control.query("insert into library_instance (business, item, version, task, recorded_at) values ($1, $2, '1.0.0', $3, now())", [w.biz.biz_b, kit, tb]), /another business's item/);
 });
 
+test("L139: a brand, vendor or support version keeps each file's text, held to its SHA-256 by the library and the database, and nothing changes it", async () => {
+	const w = await world(s, types.dir);
+	const kit = (slug: string, texts: Record<string, string> | undefined, files = [{ path: "BRAND.md", sha256: sha256("# Quiet\n") }]) => ({ role: w.role("designer@biz_a"), kind: "brand", slug, business: w.biz.biz_a, version: "1.0.0", title: "Kit", description: "A's kit.", owner_role: w.role("gm@biz_a"), license: "company-owned", files, ...(texts ? { texts } : {}), provenance: { task: w.made, from: [] }, at: AT });
+	const item = okOf(await w.lib.submit(kit("kept", { "BRAND.md": "# Quiet\n" }))).item;
+	assert.deepEqual((await s.admin.query("select texts from library_version where item = $1", [item])).rows[0].texts, { "BRAND.md": "# Quiet\n" });
+	for (const texts of [{ "BRAND.md": "# Loud\n" }, { "other.md": "# Quiet\n" }, { "BRAND.md": "# Quiet\n", "extra.md": "x" }, {}] as Record<string, string>[]) assert.equal(reason(await w.lib.submit(kit("wrong", texts))), "invalid_item", JSON.stringify(texts));
+	assert.equal(reason(await w.lib.submit({ ...codeOf1(w, "starter-t")("1.0.0"), texts: { x: "y" } })), "invalid_item", "a code item's text is at its commit");
+	assert.equal(reason(await w.lib.submit(kit("leak", { "BRAND.md": "jane.doe@example.com" }, [{ path: "BRAND.md", sha256: sha256("jane.doe@example.com") }]))), "scan");
+	// The database holds a direct write to the same pins, and control may not change what a version keeps.
+	const write = (texts: unknown) => s.control.query("insert into library_version (item, version, status, title, description, owner_role, author, license, files, provenance, submitted_at, texts) select item, '2.0.0', 'draft', title, description, owner_role, author, license, files, provenance, submitted_at, $2 from library_version where item = $1", [item, JSON.stringify(texts)]);
+	for (const texts of [{ "BRAND.md": "# Loud\n" }, { "other.md": "# Quiet\n" }, { "BRAND.md": "# Quiet\n", "extra.md": "x" }, { "BRAND.md": null }, ["# Quiet\n"]]) await assert.rejects(write(texts), /library_version_check|library_texts_pinned|violates check constraint/, JSON.stringify(texts));
+	await assert.rejects(s.control.query("update library_version set texts = null where item = $1", [item]), /permission denied/);
+});
+
 // A card's frontmatter as its keys, each value parsed as JSON, which YAML reads too: no value adds a key.
 const frontmatter = (text: string) => text.split("\n---\n")[0]!.split("\n").slice(1).map((l) => {
 	const i = l.indexOf(": ");
@@ -1222,12 +1236,12 @@ test("Result: a second venture launches with the first one's legal templates, br
 	const used = await reuse({ type: "developer.site", owner: "developer@biz_b", recorder: "developer@biz_b", kind: "code", query: "site starter", slug: "site-starter", variables: { business_name: "Ledger Lane" } });
 	tasks.push(used.task);
 
-	// B's developer sandbox reuses the starter (join f): the executor reads it at the tag's commit with the library's own
-	// token, held to the file the approved card pins, and the sandbox gets the files, never a library token. B's instance
+	// B's developer sandbox reuses the starter (join f): the executor reads it at the commit the approved
+	// version names with the library's own token, and the sandbox gets the files, never a library token. B's instance
 	// names the sandbox task and keeps the item's id, so a fix to the item reaches B as an update task.
-	const [pinned] = (await s.admin.query("select files from library_version where item = $1 and version = $2", [used.item, used.version])).rows[0].files;
-	const fetched = ok(await tags.fetch({ slug: "site-starter", version: used.version, pinned }));
-	assert.deepEqual([fetched.commit, fetched.files], [starter.commit, { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" }]);
+	const commit = (await s.admin.query("select commit_sha from library_version where item = $1 and version = $2", [used.item, used.version])).rows[0].commit_sha;
+	assert.equal(commit, starter.commit);
+	assert.deepEqual(await tags.read({ slug: "site-starter", commit, path: "*" }), { ok: true, files: { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" } });
 	const instance = "select n.item, tt.name from library_instance n join task t on t.id = n.task join task_type tt on tt.id = t.task_type where n.business = $1 and n.item = $2";
 	assert.deepEqual((await s.admin.query(instance, [B, used.item])).rows, [{ item: used.item, name: "developer.site" }]);
 

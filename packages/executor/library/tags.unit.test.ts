@@ -168,22 +168,22 @@ test("a tag on a non-library project is refused, and each group's token reaches 
 	await assert.rejects(gl.api(LIBRARY, "GET", venture), { status: 404 });
 });
 
-// Join f (PR-12e x PR-13a): a sandbox reuses a library item as files the executor read with the library's own token.
-test("fetch reads every file of a version at the commit its card pins, and reads no file when the tag's commit is not the pinned one", async () => {
+// Join f (PR-12e x PR-13a): a session reads a library item as files, which the executor reads with the library's token.
+test("L139: read lists a version's tree, reads one file or every one, each at the commit its card pins and never at its tag, and has null for a file that is not text", async () => {
 	const { gl, tags } = world();
 	const files = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`src/part-${String(i).padStart(3, "0")}.css`, `.p${i} {}\n`]));
-	const kit = gl.libraryProject("quiet-kit", files);
-	const published = await tags.publish({ slug: "quiet-kit", version: "1.0.0", commit: kit.commit });
-	assert.ok(published.ok);
-	const pinned = published.value.file;
-	assert.deepEqual(await tags.fetch({ slug: "quiet-kit", version: "1.0.0", pinned }), { ok: true, value: { project: "library/quiet-kit", tag: "v1.0.0", commit: kit.commit, files } });
-	const reads = gl.received.filter((r) => r.path.includes("/repository/tree") || r.path.includes("/repository/files/"));
-	assert.equal(reads.length, 2 + 101, "two pages of the tree, then each file");
-	assert.ok(reads.every((r) => r.query.ref === kit.commit && r.credential === LIBRARY), "each read names the commit id and carries the library token");
-	const before = gl.received.length;
-	for (const other of [{ ...pinned, sha256: tagFile("quiet-kit", "1.0.0", "0".repeat(40)).sha256 }, { ...pinned, path: "gitlab:library/quiet-kit@v1.0.1" }])
-		assert.deepEqual(await tags.fetch({ slug: "quiet-kit", version: "1.0.0", pinned: other }), { ok: false, reason: "not_pinned", commit: kit.commit });
-	assert.deepEqual(gl.received.slice(before).map((r) => r.path), Array(2).fill(`/api/v4/projects/${enc("library/quiet-kit")}/repository/tags/v1.0.0`), "only the tag is read");
+	const kit = gl.libraryProject("quiet-kit", { ...files, "logo.png": "\ufffdPNG" });
+	const at = { slug: "quiet-kit", commit: kit.commit };
+	const listed = await tags.read(at);
+	assert.deepEqual(listed.ok && Object.entries(listed.files).filter(([, text]) => text !== null), []);
+	assert.deepEqual(listed.ok && Object.keys(listed.files).sort(), ["logo.png", ...Object.keys(files)].sort());
+	assert.equal(gl.received.filter((r) => r.path.includes("/repository/files/")).length, 0, "a list reads no file");
+	assert.deepEqual(await tags.read({ ...at, path: "src/part-007.css" }), { ok: true, files: { "src/part-007.css": ".p7 {}\n" } });
+	assert.equal(gl.received.length, 3, "two pages of the tree, then one file");
+	assert.deepEqual(await tags.read({ ...at, path: "*" }), { ok: true, files: { ...files, "logo.png": null } });
+	assert.ok(gl.received.every((r) => r.query.ref === kit.commit && r.credential === LIBRARY), "each read names the commit id and carries the library token");
+	for (const lost of [{ ...at, path: "src/none.css" }, { ...at, slug: "no-kit" }, { ...at, commit: "0".repeat(40) }]) assert.deepEqual(await tags.read(lost), { ok: false, reason: "not_in_library" });
+	await assert.rejects(tags.read({ ...at, commit: "main" }), /names a commit id/);
 });
 
 test("a library tree or file is read only at a commit id and with the library token, before anything leaves", async () => {

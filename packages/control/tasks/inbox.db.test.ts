@@ -393,8 +393,15 @@ test("the inbox: control names an item once it has waited fifteen minutes, in on
 	assert.deepEqual((await s.admin.query("select item, settled_at from inbox_item where entity = $1 and settled_at is not null order by seen_at, item", [w.entity])).rows.map((r) => [r.item, r.settled_at.toISOString()]), [second, third].map((i) => [i, later(24 * HOUR)]));
 	// A deadline that passed frees the role for the next task.
 	const fourth = await w.request({ kind: "purchase", amount_cents: 100, expires_at: later(240 * HOUR) });
-	assert.deepEqual((await go(72 * HOUR)).opened.length, 1);
+	const [late] = (await opened(w)).slice(-1);
+	const [after] = (await go(72 * HOUR)).opened;
 	assert.deepEqual((await opened(w)).at(-1).items, [buy, fourth]);
+	// The task nobody ran goes with it. One that a run took stays, for that run's verdict or its redo.
+	const state = async (id: string) => (await s.admin.query("select state from task where id = $1", [id])).rows[0].state;
+	assert.deepEqual([await state(late.id), await state(after!)], ["cancelled", "open"]);
+	await put("agent_run", { id: newId("agent_run"), task: after, role: w.role.gm, entity: w.entity });
+	assert.equal((await go(144 * HOUR)).opened.length, 1);
+	assert.equal(await state(after!), "open");
 });
 
 test("the inbox: a task names at most max_items, a company role gets one a venture, and a notice is named once", async () => {

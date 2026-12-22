@@ -422,7 +422,8 @@ const key = (w: { role: string; item: string; kind: string }) => `${w.role} ${w.
 type Row = { role: string; item: string; kind: InboxKind; task_type: string; seen_at: Date; due_at: Date | null; task: string | null; named_at: Date | null; task_state: string | null };
 
 // control's minute: records what waits since when, and opens each role's inbox task once its oldest unnamed item has
-// waited `batch_minutes`. A role has at most one open task of a type and business, until that task's deadline passes. A
+// waited `batch_minutes`. A role has at most one open task of a type and business, until that task's deadline passes. The
+// next one then cancels it, unless a run took it, so a role nobody runs is left one task and not one for each day. A
 // refused task stops no other role's. One session lock makes concurrent calls take turns.
 export async function openInboxTasks(pool: pg.Pool, tasks: Pick<ReturnType<typeof taskControl>, "open">, cfg: InboxConfig, at: Instant): Promise<{ opened: string[]; refused: string[] }> {
 	const c = await pool.connect();
@@ -471,6 +472,11 @@ export async function openInboxTasks(pool: pg.Pool, tasks: Pick<ReturnType<typeo
 					const r = await tasks.open({ type: task_type, entity: cfg.entity, business, owner: role, creator: null, input: { items }, deadline: new Date(due).toISOString() }, c);
 					if (r.ok) {
 						for (const n of named) await c.query("update inbox_item set task = $4, named_at = $5 where role = $1 and item = $2 and kind = $3 and settled_at is null", [n.role, n.item, n.kind, r.task, at]);
+						await c.query(
+							`update task t set state = 'cancelled' from task_type y where y.id = t.task_type and y.name = $1 and t.owner_role = $2 and t.business is not distinct from $3::text and t.id <> $4
+							and t.state = 'open' and t.deadline <= $5 and not exists (select from agent_run r where r.task = t.id)`,
+							[task_type, role, business, r.task, at],
+						);
 						out.opened.push(r.task);
 					} else out.refused.push(`${task_type} for ${role}: ${r.reason}: ${r.message}`);
 					await c.query("commit");

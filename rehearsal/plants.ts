@@ -66,7 +66,11 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 9 (L108, L117): the deploy builds and pushes all three images, and each app gets its own image's digest.
 	["deploy: the deploy skips the brain push", "../.github/workflows/deploy.yml", '          push brain "$BRAIN_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
 	["deploy: migrated_through is ignored", "../.github/workflows/deploy.yml", 'if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then', "if false; then", "gate.test.ts"],
-	["deploy: the runner app gets the office digest", "../.github/workflows/deploy.yml", '--image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST"', '--image "$IMAGE_REPOSITORY@$IMAGE_DIGEST"', "gate.test.ts"],
+	["deploy: the sandbox host keeps its old image (L139)", "../.github/workflows/deploy.yml", '          if [ -n "$SANDBOX_APP" ]; then\n', "          if false; then\n", "gate.test.ts"],
+	["deploy: any SANDBOX_APP is taken for a resource id (L139)", "../.github/workflows/deploy.yml", 'elif ! [[ "$SANDBOX_APP" =~', 'elif false && ! [[ "$SANDBOX_APP" =~', "gate.test.ts"],
+	["deploy: the runner app gets the office digest", "../.github/workflows/deploy.yml", '--name "$RUNNER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \\\n            --image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST"', '--name "$RUNNER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \\\n            --image "$IMAGE_REPOSITORY@$IMAGE_DIGEST"', "gate.test.ts"],
+	["sandbox: the night's sandbox is given a CLI it cannot run (L139)", "mains/sandbox.ts", 'executable(join(REPO, "packages/runner/fake-cli.ts"), scratch)', 'join(REPO, "packages/runner/fake-cli.ts")', "sandbox.test.ts"],
+	["agents: the S1's fix is reported and never pushed (L139)", "agents/scripts.ts", '`git push -q -u origin HEAD -o merge_request.create', '`echo -q -u origin HEAD -o merge_request.create', "sandbox.test.ts"],
 	// Batch 6 (B4): the red-night issue.
 	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],
 	["notify: a green night leaves the issue open", "notify.ts", 'if (o.result === "success") return open.length ?', 'if (o.result === "success") return false ?', "notify.test.ts"],
@@ -206,24 +210,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const only = new Set(process.argv.slice(2));
 	const dir = copy();
 	const lines: string[] = [];
+	const say = (l: string) => (lines.push(l), console.log(l));
+	const chosen = PLANTS.filter(([name]) => !only.size || only.has(name));
 	try {
-		for (const test of new Set(PLANTS.map((p) => p[4]))) {
+		for (const test of new Set(chosen.map((p) => p[4]))) {
 			const base = run(dir, test);
 			if (base) throw new Error(`the unplanted ${test} fails: ${base.text}`);
 		}
-		for (const [name, file, from, to, test] of PLANTS) {
-			if (only.size && !only.has(name)) continue;
+		for (const [name, file, from, to, test] of chosen) {
 			const path = join(dir, "rehearsal", file);
 			const source = readFileSync(path, "utf8");
 			const n = source.split(from).length - 1;
 			if (n !== 1) {
-				lines.push(`BROKEN ${name}: its text is in ${file} ${n} times`);
+				say(`BROKEN ${name}: its text is in ${file} ${n} times`);
 				continue;
 			}
 			writeFileSync(path, source.replace(from, to));
 			try {
 				const f = await judged(async () => run(dir, test));
-				lines.push(f ? caught(name, f) : `FAIL ${name}: ${test} still passes`);
+				say(f ? caught(name, f) : `FAIL ${name}: ${test} still passes`);
 			} finally {
 				writeFileSync(path, source);
 			}
@@ -231,7 +236,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
-	for (const l of lines) console.log(l);
 	const bad = lines.filter(failsSuite).length;
 	console.log(`${lines.length - bad} of ${lines.length} plants fail the tests`);
 	process.exitCode = bad ? 1 : 0;

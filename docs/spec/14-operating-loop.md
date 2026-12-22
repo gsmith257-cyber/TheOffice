@@ -167,7 +167,7 @@ Routing a decision to a role only writes a record. The inbox gives that role a s
 - A task goes to one role for one venture. A role over no venture gets one task for each venture its records concern, so a request it makes there belongs to that venture.
 - A board seat votes, a compliance specialty answers and a designer reviews under a role skill of its own, so each has a task type of its own.
 - `control` opens the task once its oldest item has waited `loop.inbox.batch_minutes`, 15 at launch. It names up to `loop.inbox.max_items` items, 20 at launch, the one due first at the top. It is due with that item, and within one business day.
-- A role has one open inbox task of a type for a venture at a time. An item a task left is named again `loop.inbox.repeat_hours` later, 24 at launch. A notice, such as an item sent back, is named until one task about it is accepted.
+- A role has one open inbox task of a type for a venture at a time. Once its deadline passed, the next one takes its items, and cancels it unless a run took it. An item a task left is named again `loop.inbox.repeat_hours` later, 24 at launch. A notice, such as an item sent back, is named until one task about it is accepted.
 - The run names each item as done or left. `control` rejects a report that calls an item done while it still waits on that role.
 - A worker's record goes to its supervisor, except a designer's review. A record that no role can answer goes to the CEO, once.
 - Work that opens a task of its own never enters the inbox: releases, tickets, suspense, unexplained effects, subscriptions, mail and contact changes. Neither does a decision that waits on the owner, which the console shows.

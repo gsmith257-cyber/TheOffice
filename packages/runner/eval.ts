@@ -10,7 +10,7 @@ import type { Tool } from "./usage.ts";
 
 export type Stage = "replay" | "shadow" | "canary";
 // deps: what this case's run takes in place of the evaluation's own, such as its own tool server.
-export type Case = { name: string; request: RunRequest; deps?: Partial<Pick<Deps, "mcp" | "lay">> };
+export type Case = { name: string; request: RunRequest; deps?: Partial<Pick<Deps, "mcp" | "files" | "sandbox">> };
 export type Judged = { name: string; outcome: RunOutcome; accepted: boolean };
 export type Evaluation = { key: string; stage: Stage; passed: boolean; cases: Judged[] };
 

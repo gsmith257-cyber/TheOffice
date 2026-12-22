@@ -24,7 +24,7 @@ export type Budget = { calls: number; tokens: number; usage_bps: number };
 // How a result is accepted: a named deterministic check in accept.ts, a reviewer model of a tier, or a person.
 export type Acceptance = { kind: "check"; check: string } | { kind: "reviewer"; tier: Tier } | { kind: "person"; role: string };
 // What a replay of a case gives the session (packages/runner/replay.ts): the briefing's sections after the task's input,
-// what each of its granted tools answers, the files in a sandboxed session's folder, and the values its result must hold.
+// what each of its granted tools answers, the files in a sandboxed session's repository, and the values its result must hold.
 // A case without one tests the acceptance check only, and no session runs it.
 export type CaseAnswer = { tool: string; of: string | null; answer: { ok: true; result: unknown } | { ok: false; refused: string; message: string } };
 export type CaseReplay = { briefing: string | null; answers: readonly CaseAnswer[]; files: Readonly<Record<string, string>>; expect: Readonly<Record<string, unknown>> };

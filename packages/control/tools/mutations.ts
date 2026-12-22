@@ -233,6 +233,13 @@ const all: Mutation[] = [
 	{ name: "e3: a decision's citations are dropped", file: SERVER, tests: D, from: "outcome: i.decision as never, citations: cites,", to: "outcome: i.decision as never," },
 	{ name: "e4: citations take any text", file: SERVER, tests: D, from: 'if (!Array.isArray(cites) || cites.some((c) => !parseId("memory_claim", c).ok)) return', to: "if (false) return" },
 	{ name: "e5: a recorded challenge is not found", file: SERVER, tests: D, from: "...(challenger ? { challenger } : {}), at }, db);", to: "at }, db);" },
+	// L139: a library version's files, submitted and read.
+	{ name: "L139: an agent's own words pass as a legal template", file: RECORDS, tests: R, from: "(texts && k === \"text\")", to: "(true || (texts && k === \"text\"))" },
+	{ name: "L139: a file outside the legal register is pinned", file: RECORDS, tests: R, from: "return unknown ? refuse(\"bad_input\",", to: "return unknown && !x.slug ? refuse(\"bad_input\"," },
+	{ name: "L139: a legal page changed since its version is read as the one pinned", file: "control/library/library.ts", tests: Q, from: "return textSha(now) === sha ? now : null;", to: "return now;" },
+	{ name: "L139: a version is read by a role that may not read its item", file: VIEW, tests: Q, from: "const may = await scope(v);\n\tconst head = await row(v, \"select id as item, kind,", to: "const may = v.ask.version === undefined ? await scope(v) : null;\n\tconst head = await row(v, \"select id as item, kind," },
+	{ name: "L139: an unreachable GitLab reads as an item with no files", file: VIEW, tests: Q, from: "if (TAGGED.includes(head.kind) && !v.stored.files) return refuse(\"files_unavailable\", \"the internal GitLab does not answer now: ask again in a few minutes\");", to: "" },
+	{ name: "L139: a version with no commit is asked of the executor", file: VIEW, tests: Q, from: " and v.commit_sha is not null\", [cfg.entity, String(ask.item)", to: "\", [cfg.entity, String(ask.item)" },
 	// L138: incidents and one-off work.
 	{ name: "i1: a ticket below S1 is an incident", file: RECORDS, from: 'if (i.severity !== "S1" && i.severity !== null)', to: 'if (i.severity === "none")', tests: R },
 	{ name: "i2: a task type that never ran there takes an incident", file: RECORDS, from: 'and t.business is not distinct from $3 limit 1", [c.x.task_type', to: 'and ($3::text is null or true) limit 1", [c.x.task_type', tests: R },

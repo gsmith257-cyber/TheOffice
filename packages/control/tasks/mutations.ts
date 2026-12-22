@@ -126,6 +126,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L131 a record no role can take is lost", file: INBOX, from: "if (ceo && who?.title !== \"owner\") put(", to: "if (false) put(", test: INBOX_TEST },
 	{ name: "L131 an item is named the minute it waits", file: INBOX, from: "if (!free.some((r) => Date.parse(at) - r.seen_at.getTime() >= cfg.inbox.batch_minutes * 60_000)) continue;", to: "", test: INBOX_TEST },
 	{ name: "L131 a role gets a second task while its first is open", file: INBOX, from: "if (busy.rowCount) continue;", to: "", test: INBOX_TEST },
+	{ name: "L139 an inbox task nobody ran stays open beside the next", file: INBOX, from: "and t.state = 'open' and t.deadline <= $5 and not exists", to: "and t.state = 'open' and t.deadline <= $5 and exists", test: INBOX_TEST },
+	{ name: "L139 the next inbox task cancels one a run took", file: INBOX, from: " and not exists (select from agent_run r where r.task = t.id)`,\n\t\t\t\t\t\t\t[task_type", to: "`,\n\t\t\t\t\t\t\t[task_type", test: INBOX_TEST },
 	{ name: "L131 an item a task left is never named again", file: INBOX, from: "!r.named_at || Date.parse(at) - r.named_at.getTime() >= cfg.inbox.repeat_hours * HOUR", to: "!r.named_at", test: INBOX_TEST },
 	{ name: "L131 a task names every item, however many", file: INBOX, from: "free.slice(0, cfg.inbox.max_items)", to: "free", test: INBOX_TEST },
 	{ name: "L131 a notice is named again after its task is done", file: INBOX, from: "(isOnce(r.kind) && r.task_state === \"done\")", to: "false", test: INBOX_TEST },

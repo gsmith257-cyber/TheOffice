@@ -6,7 +6,7 @@ Build plan [PR-18a](../docs/spec/13-build-plan.md#pr-18a-the-deploy-workflows-li
 |---|---|
 | `office.Dockerfile` | the office image: the workspace's Node code, from which `control`, the executor, the console and the audit job each run one main |
 | `office.Dockerfile.dockerignore` | what the build context leaves out: `.git` and every `node_modules` |
-| `runner.Dockerfile` | the runner's image: the runner main's and the sandbox hook's code, Claude Code and Codex, the third-party pins and the sandbox's managed settings |
+| `runner.Dockerfile` | the runner's image, which the sandbox host runs too: their code, the programs a session starts, Claude Code and Codex, the third-party pins and the sandbox's managed settings |
 | `runner/package.json`, `runner/package-lock.json` | the two CLIs at exact versions, and the lockfile `npm ci` installs them from |
 | `brain.Dockerfile` | the brain worker's image: `packages/brain`'s worker with its hash-pinned requirements and git, on Debian with Python 3.13 |
 | `brain.Dockerfile.dockerignore` | the brain build's context: `packages/brain/` alone |
@@ -34,16 +34,21 @@ Each app runs one main from `/app`:
 
 ## The runner image
 
-- **Layout.** The office image's base, Node, pins, user and label. `/app` holds the import graph of `packages/runner/main.ts` and of the sandbox hook `packages/control/tools/hook.ts`, with the data `READS` names, `roles/` among it (`images.ts copy --kind runner`).
+- **Layout.** The office image's base, Node, pins, user and label. `/app` holds the import graph of the mains in the table below, with the data `READS` names, `roles/` among it (`images.ts copy --kind runner`). A main that starts another file of the repository names it with `new URL("<file>", import.meta.url)` or `join(<folder>, "packages/...")`, and the graph follows both. Until batch 10 it followed neither, so the image lacked the company's MCP server and the simulation's child process.
 - **The CLIs.** `npm ci` installs `runner/package-lock.json` into `/opt/clis`: `@anthropic-ai/claude-code` 2.1.353 and `@openai/codex` 0.179.0, each with its linux-x64 package. `lint` fails a version in `runner/package.json` that is not exact, and a lockfile that locks other versions. Claude Code's install script, `install.cjs`, only links its platform package's binary over `bin/claude.exe`; it spawns `sysctl` on macOS only and downloads nothing. Codex has no install script. The build runs neither CLI, and was proven by the installed `package.json` versions. The runner README's Live step 5 confirms the flags on these versions: `RUNNER_CLI` is `/opt/clis/@anthropic-ai/claude-code/bin/claude.exe` or `/opt/clis/@openai/codex/bin/codex.js`.
 - **Third-party pins.** `node packages/runner/third-party.ts --install /opt/third-party` fetches each pin of `roles/third-party.json` at its commit during the build. `RUNNER_SETUP`'s `thirdPartyRoot` is `/opt/third-party`.
 - **Sandbox hooks.** `node packages/runner/sandbox.ts 'node /app/packages/control/tools/hook.ts'` writes `/etc/claude-code/managed-settings.json`, as the runner README's Live step 6 says.
-- **Accounts.** Each plan account's folder is a volume mounted under `/var/lib/runner/accounts`. The image holds none: `inspect` fails any image with a file under that path, a `.credentials.json` or a `.codex/auth.json`.
-- **Size**, measured here on 20 December 2026: 1.52 GB, of which Claude Code's binary is 324 MB.
+- **A sandboxed session's tools.** `git`, `node`, `npm` and `corepack`, which runs the `pnpm` or `yarn` version a project names and downloads it on first use.
+- **impeccable's engine**, at `/opt/impeccable/bin/impeccable`: the release the pinned checkout's launcher names, checked against the SHA-256 in that checkout's `engine-checksums.txt` during the build.
+- **Accounts.** Each plan account's folder is a folder of one volume mounted at `/var/lib/runner/accounts`, in the runner's app and in the sandbox's. The image holds none: `inspect` fails any image with a file under that path, a `.credentials.json` or a `.codex/auth.json`.
+- **Size**, measured here on 20 December 2026: 1.52 GB, of which Claude Code's binary is 324 MB. impeccable's engine, npm and corepack came after that measurement.
 
 | App | Command | With no env it refuses with |
 |---|---|---|
 | the runner | `node packages/runner/main.ts` | `main.ts needs OFFICE_ENV` |
+| the sandbox | `node packages/runner/sandbox/host.ts` | `sandbox: PORT is unset` |
+| the company's tools, one process for each session | `node packages/control/tools/mcp.ts`, which the CLI runs | `mcp.ts needs OFFICE_CONTROL_URL, ...` |
+| the library command | `node packages/runner/sandbox/library.ts`, which a session runs | `library: this command runs in a sandboxed session` |
 | the sandbox hook | `node packages/control/tools/hook.ts`, which Claude Code runs | `denied: ...` |
 
 ## The brain worker's image
@@ -77,7 +82,7 @@ docker build -f images/brain.Dockerfile --build-arg REVISION=<40-hex commit> -t 
 docker build -f images/runner.Dockerfile --build-arg REVISION=<40-hex commit> -t <runner repository>:<commit> .
 ```
 
-`deploy.yml` runs these three builds at the commit the deploy gate passed, pushes each image to `IMAGE_REPOSITORY`, `BRAIN_IMAGE_REPOSITORY` or `RUNNER_IMAGE_REPOSITORY` tagged with that commit, and sets each by the digest its push printed: the office image on the apps in `CONTAINER_APPS` and the audit jobs in `AUDIT_JOB`, the brain image on `BRAIN_APP` and the runner image on `RUNNER_APP` (L108). A push that prints no digest stops the deploy before any app changes.
+`deploy.yml` runs these three builds at the commit the deploy gate passed, pushes each image to `IMAGE_REPOSITORY`, `BRAIN_IMAGE_REPOSITORY` or `RUNNER_IMAGE_REPOSITORY` tagged with that commit, and sets each by the digest its push printed: the office image on the apps in `CONTAINER_APPS` and the audit jobs in `AUDIT_JOB`, the brain image on `BRAIN_APP` and the runner image on `RUNNER_APP` (L108) and on `SANDBOX_APP`, when that is set (L139). A push that prints no digest stops the deploy before any app changes.
 
 Behind a proxy that intercepts TLS, add `--secret id=ca,src=<the proxy's CA bundle>` and `--build-arg HTTPS_PROXY=<proxy>`, and build with `--network host` where the daemon has no bridge. Each step that downloads mounts the CA as a build secret over the system bundle, for that step only. `HTTPS_PROXY` is Docker's predefined build argument, which no step declares, so Docker keeps it out of the image's history. Neither reaches the image.
 

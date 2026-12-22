@@ -149,7 +149,15 @@ const all: Mutation[] = [
 	// L48: an infra item holds its JSON template, pinned by its one file.
 	{ name: "L48: an infra item's file is not pinned to its template", file: CONTROL, from: "s.files.length !== 1 || s.files[0]!.sha256 !== sha", to: "s.files.length !== 1" },
 	{ name: "L48: an infra item takes other variables than its template's parameters", file: CONTROL, from: 'if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables"', to: 'if (false) refuse("wrong_variables"' },
-	{ name: "L48: an infra item's template is not stored", file: CONTROL, from: "nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null]", to: "nearest, null, s.commit ?? null]" },
+	{ name: "L48: an infra item's template is not stored", file: CONTROL, from: "nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null,", to: "nearest, null, s.commit ?? null," },
+	// L139: a version keeps its own text, and a tagged version's files are read at its commit.
+	{ name: "L139: a kept text is not the one its file pins", file: CONTROL, from: "s.texts![f.path] === undefined || textSha(s.texts![f.path]!) !== f.sha256", to: "s.texts![f.path] === undefined" },
+	{ name: "L139: the database keeps a text its file does not pin", file: "db/migrations/0075_library_text.sql", from: "\n\t\tand not exists (select from jsonb_array_elements(files) f where encode(sha256(convert_to(texts ->> (f ->> 'path'), 'UTF8')), 'hex') is distinct from f ->> 'sha256')", to: "" },
+	{ name: "L139: a kept text is not scanned", file: CONTROL, from: ", ...Object.values(s.texts ?? {})].join(\"\\n\")", to: "].join(\"\\n\")" },
+	{ name: "L139: a kept text is dropped", file: CONTROL, from: "s.texts ? JSON.stringify(s.texts) : null", to: "null" },
+	{ name: "L139: read takes one page of a project's tree for the whole", file: TAGS, from: "full = entries.length === TREE_PAGE;", to: "full = false;", suite: "tags" },
+	{ name: "L139: a file that is no text is handed over as one", file: TAGS, from: "(String(body).includes(\"\\ufffd\") ? null : String(body))", to: "String(body)", suite: "tags" },
+	{ name: "L139: a missing file is GitLab's failure", file: TAGS, from: "if (errorStatus(e) === 404) return { ok: false, reason: \"not_in_library\" };", to: "", suite: "tags" },
 	// L106: a design or code version's approval files the publish of its tag, decided by its reviewer, in one transaction.
 	{ name: "L106: an approval files no publish", file: CONTROL, from: "deprecated: older.map((o) => o.version as string), ...(await publish()) };", to: "deprecated: older.map((o) => o.version as string) };", suite: "publish" },
 	{ name: "L106: a refused publish leaves the version approved", file: CONTROL, from: "return r.ok ? { publish: r.value } : refuse(r.reason);", to: "return r.ok ? { publish: r.value } : {};", suite: "publish" },

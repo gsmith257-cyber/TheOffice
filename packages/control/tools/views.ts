@@ -9,7 +9,7 @@
 import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { AgentRunId, BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
-import { KINDS as LIBRARY_KINDS } from "../../core/library/library.ts";
+import { KINDS as LIBRARY_KINDS, TAGGED } from "../../core/library/library.ts";
 import { DEPARTMENTS, LEADS } from "../../core/staffing/staffing.ts";
 import { REVIEW_TYPE } from "../../core/tasks/accept.ts";
 import { type Registry, typeNamed } from "../../core/tasks/registry.ts";
@@ -26,7 +26,7 @@ import { documentsOf, filedOffer, launches } from "../compliance/launch.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { IN_FORCE, ref } from "../compliance/playbook.ts";
 import { openSuspense } from "../ledger/ledger.ts";
-import type { Library } from "../library/library.ts";
+import { type FilesPort, filesOf, type Library, type LibraryFiles } from "../library/library.ts";
 import { questionsOf } from "../tasks/consult.ts";
 import { type InboxConfig, inboxOf } from "../tasks/inbox.ts";
 import { stateOn } from "../treasury/treasury.ts";
@@ -46,12 +46,17 @@ export type ViewsConfig = {
 	// Where checkout runs, which decides whether counsel's confirmations count.
 	environment: Receiver["environment"];
 	library: Pick<Library, "search">;
+	// The executor's read of a design or code version's files, or null where no executor serves them.
+	libraryFiles?: FilesPort | null;
 	brain: Pick<Brain, "browse" | "read" | "search"> | null;
 	// A session's stored record, by run, or null where control has no transcript store.
 	transcript?: ((run: string) => Promise<string | null>) | null;
 };
 // Who a view is read as: the run's own role and task, or a reviewed run's.
 export type Reader = { id: AgentRunId | string; role: RoleId; task: TaskId };
+// What a call asks for from outside the database, read before its transaction, which holds the audit chains: a session's
+// record, or a design or code version's files. Null where it asks for neither or it was not found.
+export type Stored = { transcript: string | null; files: LibraryFiles | null };
 type Refused = { refused: string; message: string };
 type V = {
 	db: pg.PoolClient;
@@ -64,8 +69,7 @@ type V = {
 	task: { type: string; input: Record<string, any>; business: BusinessId | null; adhoc: { role: string; skill: string } | null };
 	ask: Record<string, unknown>;
 	at: Instant;
-	// The stored record the transcript view asks for, read before the call took any lock.
-	stored: string | null;
+	stored: Stored;
 };
 
 const refuse = (refused: string, message: string): Refused => ({ refused, message });
@@ -372,6 +376,8 @@ async function vendorsView(v: V): Promise<unknown> {
 }
 
 async function libraryView(v: V): Promise<unknown> {
+	const { version, file } = v.ask;
+	if ((version !== undefined || file !== undefined) && (v.ask.item === undefined || version === undefined)) return refuse("bad_input", "name the item and the version whose files you read");
 	const item = v.ask.item ?? (v.ask.kind === undefined ? v.task.input.item : undefined);
 	if (item === undefined) {
 		const { kind, search = "", adapt = false } = v.ask;
@@ -383,6 +389,17 @@ async function libraryView(v: V): Promise<unknown> {
 	const may = await scope(v);
 	const head = await row(v, "select id as item, kind, name as slug, business from library_item where id = $1 and entity = $2 and (business is null or $3::text[] is null or business = any ($3))", [item, v.cfg.entity, may]);
 	if (!head) return refuse("unknown_item", "the library holds no item with that id that you may read");
+	if (version !== undefined || file !== undefined) {
+		const held = await row(v, "select version, status, files, texts, template from library_version where item = $1 and version = $2", [item, String(version)]);
+		if (!held) return refuse("unknown_version", "the item has no such version: read it by item alone for its versions");
+		if (TAGGED.includes(head.kind) && !v.stored.files) return refuse("files_unavailable", "the internal GitLab does not answer now: ask again in a few minutes");
+		if (v.stored.files?.ok === false) return refuse("unknown_file", "the item's project holds no such file at the version's commit");
+		const files = filesOf({ ...held, kind: head.kind }, v.stored.files);
+		const answer = (x: object) => ({ ...head, version: held.version, status: held.status, ...x });
+		if (file === undefined) return answer({ files: Object.keys(files) });
+		if (file === "*") return answer({ files });
+		return Object.hasOwn(files, String(file)) ? answer({ file, text: files[String(file)] }) : refuse("unknown_file", `the version has no such file: ${Object.keys(files).slice(0, 50).join(", ") || "read it by item and version for its paths"}`);
+	}
 	return {
 		...head,
 		versions: await rows(v, "select version, status, title, description, owner_role, author, reviewer, license, terms_case, files, variables, fits, provenance, nearest, states_policy, policy_reviewer, withdrawn_reason, submitted_at, approved_at, commit_sha from library_version where item = $1 order by string_to_array(version, '.')::integer[] desc limit 20", [item]),
@@ -465,7 +482,7 @@ async function transcriptView(v: V): Promise<unknown> {
 	if (typeof run !== "string" || typeof reason !== "string") return refuse("bad_input", "name the run, and in reason why you read it");
 	if (!Number.isSafeInteger(from) || (from as number) < 0) return refuse("bad_input", "from is a whole number, 0 or more");
 	if (!v.cfg.transcript) return refuse("unavailable", "control serves no transcripts here");
-	const r = await readTranscript(v.db, { get: async () => (v.stored === null ? null : Buffer.from(v.stored, "utf8")) }, v.cfg.entity, { role: v.caller.role }, run, reason);
+	const r = await readTranscript(v.db, { get: async () => (v.stored.transcript === null ? null : Buffer.from(v.stored.transcript, "utf8")) }, v.cfg.entity, { role: v.caller.role }, run, reason);
 	if (!r.ok) return refuse(r.reason, { not_permitted: "no open or past record of your own cites that run: submit transcript.hold with your case or the request you challenged", no_reason: "say in reason why you read it, in up to 200 characters", not_stored: "no transcript of that run is stored: it is deleted after thirty days unless a hold keeps it" }[r.reason]);
 	const end = (from as number) + PART;
 	return { run, characters: r.text.length, from, next: end < r.text.length ? end : null, text: untrusted(r.text.slice(from as number, end)) };
@@ -588,9 +605,14 @@ export function views(cfg: ViewsConfig) {
 	return {
 		entity: cfg.entity,
 		readerOf,
-		// The stored record a call asks for. The server reads it before the call's transaction, which holds the audit chains.
-		stored: async (view: ReadView, ask: Record<string, unknown>): Promise<string | null> => (view === "transcript" && typeof ask.run === "string" ? ((await cfg.transcript?.(ask.run)) ?? null) : null),
-		read: async (run: Reader, view: ReadView, ask: Record<string, unknown>, at: Instant, db: pg.PoolClient, stored: string | null): Promise<Answer> => {
+		// It gives nothing by itself: `read` answers with it only what the caller may read.
+		stored: async (db: pg.Pool, view: ReadView, ask: Record<string, unknown>): Promise<Stored> => {
+			if (view === "transcript" && typeof ask.run === "string") return { transcript: (await cfg.transcript?.(ask.run)) ?? null, files: null };
+			if (view !== "library" || ask.version === undefined || !cfg.libraryFiles) return { transcript: null, files: null };
+			const v = (await db.query("select i.name as slug, v.commit_sha as commit from library_version v join library_item i on i.id = v.item where i.entity = $1 and v.item = $2 and v.version = $3 and v.commit_sha is not null", [cfg.entity, String(ask.item), String(ask.version)])).rows[0];
+			return { transcript: null, files: v ? await cfg.libraryFiles({ slug: v.slug, commit: v.commit, ...(typeof ask.file === "string" ? { path: ask.file } : {}) }).catch(() => null) : null };
+		},
+		read: async (run: Reader, view: ReadView, ask: Record<string, unknown>, at: Instant, db: pg.PoolClient, stored: Stored): Promise<Answer> => {
 			const no = (r: Refused): Answer => ({ ok: false, ...r });
 			const x: View = VIEWS[view];
 			const extra = Object.keys(ask).find((k) => !Object.hasOwn(x.asks ?? {}, k));

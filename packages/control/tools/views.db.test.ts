@@ -16,7 +16,7 @@ import { openCase, tx } from "../compliance/cases.ts";
 import { fileOffer } from "../compliance/launch.ts";
 import { IN_FORCE } from "../compliance/playbook.ts";
 import { writeEntry } from "../ledger/ledger.ts";
-import { library } from "../library/library.ts";
+import { library, type LibraryFiles } from "../library/library.ts";
 import { type Ctx, moveIdea } from "../research/research.ts";
 import { ok, operating, type Team, team } from "../research/team-fixture.ts";
 import { fileIdeaCard } from "../research/team.ts";
@@ -85,13 +85,16 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
 	await s.drop();
 });
 
+// The executor's read of a design or code version: what it answers, or the error it fails with, and what it was asked.
+let tagged: LibraryFiles | string = "no VM";
+const fetched: object[] = [];
 type Reply = { ok: boolean; result?: any; refused?: string; message?: string };
 type Ran = { run: string; key: string; task: string };
 // A live run of a task type for a role, which may query.
@@ -278,6 +281,45 @@ test("L125, G-81: a library search through the view is logged under the run that
 	assert.deepEqual((await s.admin.query("select run, role from library_search where id = $1", [found.search])).rows, [{ run: r.run, role: role.gm }]);
 	assert.deepEqual((await read(r, "library", { item })).versions.map((x: { version: string }) => x.version), ["1.0.0"]);
 	assert.deepEqual([(await query(r, "library", { item: hidden })).refused, (await query(r, "library", { kind: "poems" })).refused, (await query(r, "library")).refused], ["unknown_item", "bad_input", "bad_input"]);
+});
+
+test("L139: the library view lists a version's files and reads each kind's text from where it is kept, a design or code version's from the executor at its commit, and none of another venture's item", async () => {
+	const sha = (x: string) => createHash("sha256").update(x).digest("hex");
+	const terms = readFileSync(new URL("../../../playbooks/templates/terms-of-service.md", import.meta.url), "utf8");
+	const version = async (kind: string, name: string, o: object, business: string | null = null) => {
+		const id = newId("library_item");
+		await put("library_item", { id, name, entity: w.entity, kind, business });
+		await put("library_version", { item: id, version: "1.0.0", status: "draft", title: name, description: name, owner_role: t.compliance.role, author: t.compliance.role, license: "company-owned", files: JSON.stringify([]), provenance: { task: null, from: [] }, submitted_at: now(), search: "x", ...o });
+		return id;
+	};
+	const pin = (files: Record<string, string>) => JSON.stringify(Object.entries(files).map(([path, x]) => ({ path, sha256: sha(x) })));
+	const kit = { "BRAND.md": "# Quiet\n", "logo.svg": "<svg/>" };
+	const brand = await version("brand", "quiet-kit", { files: pin(kit), texts: kit });
+	const hidden = await version("brand", "b-kit", { files: pin(kit), texts: kit }, biz.b);
+	const legal = await version("legal", "terms", { files: pin({ "playbooks/templates/terms-of-service.md": terms }) });
+	const stale = await version("legal", "old-terms", { files: pin({ "playbooks/templates/terms-of-service.md": "older words" }) });
+	const template = { parameters: { name: {} }, resources: [] };
+	const infra = await version("infra", "app", { files: pin({ "template.json": "x" }), template });
+	const code = await version("code", "starter", { commit_sha: COMMIT, dependencies: JSON.stringify([]), files: pin({ "gitlab:library/starter@v1.0.0": COMMIT }) });
+	const unseen = await version("code", "b-starter", { commit_sha: COMMIT, dependencies: JSON.stringify([]), files: pin({ "gitlab:library/b-starter@v1.0.0": COMMIT }) }, biz.b);
+	const r = await running(role.gm, "gm.launch_plan", {}, biz.a);
+	const at = (item: string, ask: object = {}) => ({ item, version: "1.0.0", ...ask });
+	assert.deepEqual(await read(r, "library", at(brand)), { item: brand, kind: "brand", slug: "quiet-kit", business: null, version: "1.0.0", status: "draft", files: ["BRAND.md", "logo.svg"] });
+	assert.equal((await read(r, "library", at(brand, { file: "logo.svg" }))).text, "<svg/>");
+	assert.deepEqual((await read(r, "library", at(brand, { file: "*" }))).files, kit);
+	assert.equal((await read(r, "library", at(legal, { file: "playbooks/templates/terms-of-service.md" }))).text, terms);
+	assert.equal((await read(r, "library", at(stale, { file: "playbooks/templates/terms-of-service.md" }))).text, null, "the repository's text is no longer the one this version pins");
+	assert.deepEqual(JSON.parse((await read(r, "library", at(infra, { file: "template.json" }))).text), template);
+	assert.deepEqual(fetched, [], "the executor is asked for a tagged version alone");
+	const refused = async (ask: object) => (await query(r, "library", ask)).refused;
+	assert.deepEqual([await refused(at(brand, { file: "none" })), await refused(at(hidden)), await refused({ item: brand, version: "2.0.0" }), await refused({ item: brand, file: "BRAND.md" }), await refused({ version: "1.0.0" })], ["unknown_file", "unknown_item", "unknown_version", "bad_input", "bad_input"]);
+	assert.equal(await refused(at(code)), "files_unavailable", "the internal GitLab does not answer");
+	tagged = { ok: true, files: { "index.html": "<h1/>" } };
+	assert.equal((await read(r, "library", at(code, { file: "index.html" }))).text, "<h1/>");
+	assert.deepEqual(fetched.at(-1), { slug: "starter", commit: COMMIT, path: "index.html" });
+	assert.equal(await refused(at(unseen, { file: "*" })), "unknown_item", "what the executor read is not shown to a role that may not read the item");
+	tagged = { ok: false, reason: "not_in_library" };
+	assert.equal(await refused(at(code, { file: "gone.html" })), "unknown_file");
 });
 
 test("L125: the claims view asks the brain as the run's own role, and passes on its refusal", async () => {

@@ -36,14 +36,16 @@ test("only the runner and sandbox subnets and the executor reach GitLab, and onl
 	assert.deepEqual([lastIn(rules).properties.access, lastIn(rules).properties.sourceAddressPrefix], ["Deny", "*"], "everything else is denied");
 });
 
-test("runners and sandboxes have no route to the control plane, admit nothing, and the runner jobs have no identity (G-77)", () => {
-	const rules = nsg("nsg-workers");
-	assert.deepEqual(allowedIn(rules), []);
-	const out = rules.filter((r) => r.properties.direction === "Outbound");
-	const priority = (name: string) => out.find((r) => r.name === name)!.properties.priority as number;
-	const control = out.find((r) => r.properties.destinationAddressPrefix === "[parameters('executorAddressPrefix')]")!;
-	assert.equal(control.properties.access, "Deny");
-	assert.ok(priority(control.name) < priority("registries-out"), "the deny comes before the internet allow");
+// The rules out of a group, in the order Azure weighs them.
+const out = (name: string) => nsg(name).filter((r) => r.properties.direction === "Outbound").sort((x, y) => (x.properties.priority as number) - (y.properties.priority as number));
+const denies = (rules: Rule[], to: string, before: string) => {
+	const at = rules.findIndex((r) => r.properties.destinationAddressPrefix === to && r.properties.access === "Deny" && r.properties.destinationPortRange === "*");
+	assert.ok(at >= 0 && at < rules.findIndex((r) => r.name === before), `${to} is denied before ${before} allows the internet`);
+};
+
+test("runners and sandboxes have no route to the control plane, runners admit nothing, and the runner jobs have no identity (G-77)", () => {
+	assert.deepEqual(allowedIn(nsg("nsg-workers")), []);
+	for (const [group, internet] of [["nsg-workers", "registries-out"], ["nsg-sandboxes", "https-out"]] as const) for (const to of ["[parameters('executorAddressPrefix')]", "VirtualNetwork"]) denies(out(group), to, internet);
 	const jobs = of("Microsoft.App/jobs");
 	assert.equal(jobs.length, 1, "one copy loop, one job per venture");
 	const job = jobs[0]!;
@@ -52,7 +54,44 @@ test("runners and sandboxes have no route to the control plane, admit nothing, a
 	assert.deepEqual([job.properties.configuration.manualTriggerConfig.parallelism, job.properties.configuration.replicaRetryLimit], [1, 0]);
 	assert.equal(job.properties.configuration.registries, undefined, "no registry identity");
 	assert.ok(job.properties.template.containers[0].args.includes("run-single"), "one CI job, then exit");
-	assert.equal(of("Microsoft.App/managedEnvironments")[0]!.properties.vnetConfiguration.internal, true);
+	for (const e of of("Microsoft.App/managedEnvironments")) assert.equal(e.properties.vnetConfiguration.internal, true, e.name);
+	assert.equal(of("Microsoft.App/managedEnvironments").length, 2);
+});
+
+test("the sandbox host admits only the control plane's range, runs in its own subnet with no identity its code can use, and matches the host's own settings (L139)", () => {
+	const sandbox = "[variables('sandboxesPrefix')]";
+	assert.deepEqual(
+		allowedIn(nsg("nsg-sandboxes")).map((r) => [r.properties.sourceAddressPrefix, r.properties.destinationAddressPrefix, r.properties.destinationPortRanges ?? r.properties.destinationPortRange]),
+		[
+			["[parameters('executorAddressPrefix')]", sandbox, ["443", "31443"]],
+			["AzureLoadBalancer", sandbox, "30000-32767"],
+			[sandbox, sandbox, "*"],
+		],
+	);
+	assert.deepEqual([lastIn(nsg("nsg-sandboxes")).properties.access, lastIn(nsg("nsg-sandboxes")).properties.sourceAddressPrefix], ["Deny", "*"]);
+	assert.deepEqual(
+		out("nsg-sandboxes").filter((r) => r.properties.access === "Allow").map((r) => [r.properties.destinationAddressPrefix, r.properties.destinationPortRange]),
+		[["[variables('gitlabIp')]", "443"], [sandbox, "*"], ["Internet", "443"], ["Storage", "445"]],
+	);
+	const subnet = of("Microsoft.Network/virtualNetworks")[0]!.properties.subnets.find((s: { name: string }) => s.name === "[variables('sandboxes')]").properties;
+	assert.match(subnet.networkSecurityGroup.id, /'nsg-sandboxes'/);
+	assert.equal(subnet.delegations[0].properties.serviceName, "Microsoft.App/environments");
+	const app = of("Microsoft.App/containerApps")[0]!;
+	const { configuration, template: run } = app.properties;
+	// The platform pulls the image and reads the key with the one identity, which no container gets.
+	assert.deepEqual(configuration.identitySettings, [{ identity: "[parameters('sandboxIdentityId')]", lifecycle: "None" }]);
+	assert.deepEqual(Object.keys((app.identity as { userAssignedIdentities: object }).userAssignedIdentities), ["[parameters('sandboxIdentityId')]"]);
+	assert.equal(configuration.secrets.find((s: { name: string }) => s.name === "sandbox-key").value, undefined, "the key stays in Key Vault");
+	assert.deepEqual([run.scale.maxReplicas, run.containers.length], [1, 1], "one host, one session at a time");
+	assert.deepEqual(run.volumes.map((v: { storageType: string }) => v.storageType), ["Secret", "AzureFile"], "no volume that outlives a session but the plan accounts'");
+	const [c] = run.containers;
+	assert.deepEqual([...c.command, ...c.args], ["node", "packages/runner/sandbox/host.ts"]);
+	const host = readFileSync(new URL("../../runner/sandbox/host.ts", import.meta.url), "utf8");
+	const reads = [...host.matchAll(/need\("([A-Z_]+)"\)|e\.([A-Z_]+) \?/g)].map((m) => m[1] ?? m[2]!);
+	assert.deepEqual(c.env.map((x: { name: string }) => x.name).sort(), reads.sort(), "the app sets each variable the host reads, and nothing else");
+	assert.equal(c.env.find((x: { name: string }) => x.name === "PORT").value, String(configuration.ingress.targetPort));
+	const mounted = run.volumes[0].secrets.map((s: { path: string }) => `${c.volumeMounts[0].mountPath}/${s.path}`);
+	assert.deepEqual(["SANDBOX_KEY", "GITLAB_CA"].map((n) => c.env.find((x: { name: string }) => x.name === n).value), mounted);
 });
 
 test("the VM is the plan's size, logs in by SSH key only, and GitLab offers private projects only", () => {

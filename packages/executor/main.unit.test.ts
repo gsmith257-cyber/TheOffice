@@ -63,7 +63,7 @@ test("control's client refuses an answer that the key did not sign", async () =>
 	try {
 		const ports = executorPorts(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, async () => KEY);
 		await assert.rejects(ports.versions(), /does not carry the key/, "no signature");
-		await assert.rejects(ports.dispatch({ fixes: [], exceptions: [] }), /does not carry the key/, "another key's signature");
+		await assert.rejects(ports.dispatch({ fixes: [], exceptions: [], sandboxed: false }), /does not carry the key/, "another key's signature");
 		await assert.rejects(ports.backfill(), /does not carry the key/, "another route's signature");
 	} finally {
 		await new Promise<void>((r) => server.close(() => r()));

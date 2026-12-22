@@ -2,8 +2,8 @@
 	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
 	"contentVersion": "1.0.0.0",
 	"metadata": {
-		"description": "The company network and its internal GitLab (docs/spec/18-venture-infrastructure.md#the-internal-gitlab, build plan PR-12h): a virtual network with subnets for tools, runners and sandboxes; a private DNS zone; GitLab Community Edition on a D2as_v5 VM with no public address, started on demand by the executor; a versioned blob container for its backups and a Key Vault for its secrets file; and a Container Apps environment with one manually triggered GitLab Runner job per venture. infra/gitlab/README.md explains each choice and docs/runbooks/gitlab.md is the runbook.",
-		"price": "As spec/provisioning/company-gitlab.json and docs/spec/18-venture-infrastructure.md#the-internal-gitlab state them, from East US list prices that the Azure Retail Prices API gave on 29 November 2026: the D2as_v5 at $0.086 an hour for about 6 hours on 22 working days, $11.35 a month; its 128 GB premium SSD $19.71 a month; the network and private DNS zone $0.50; the backup container $0.10. Runner jobs bill per second while they run, on the Consumption profile. The NAT gateway and its address exist only while upgradeEgress is true, during an install or an upgrade. Neither of those two was priced here: the operator reads them before the first deploy (docs/runbooks/gitlab.md)."
+		"description": "The company network and its internal GitLab (docs/spec/18-venture-infrastructure.md#the-internal-gitlab, build plan PR-12h): a virtual network with subnets for tools, runners and sandboxes; a private DNS zone; GitLab Community Edition on a D2as_v5 VM with no public address, started on demand by the executor; a versioned blob container for its backups and a Key Vault for its secrets file; a Container Apps environment with one manually triggered GitLab Runner job per venture; and a second one with the sandbox host, where developer, designer and QA sessions run (L139). infra/gitlab/README.md explains each choice and docs/runbooks/gitlab.md is the runbook.",
+		"price": "As spec/provisioning/company-gitlab.json and docs/spec/18-venture-infrastructure.md#the-internal-gitlab state them, from East US list prices that the Azure Retail Prices API gave on 29 November 2026: the D2as_v5 at $0.086 an hour for about 6 hours on 22 working days, $11.35 a month; its 128 GB premium SSD $19.71 a month; the network and private DNS zone $0.50; the backup container $0.10. Runner jobs and the sandbox host bill per second while they run, on the Consumption profile: the sandbox's 2 vCPU and 4 GiB cost $0.216 an hour at the East US prices read on 22 December 2026, $0.000024 a vCPU-second and $0.000003 a GiB-second, and nothing while it is scaled to zero. The NAT gateway and its address exist only while upgradeEgress is true, during an install or an upgrade. Neither of those two was priced here: the operator reads them before the first deploy (docs/runbooks/gitlab.md)."
 	},
 	"parameters": {
 		"location": { "type": "string", "defaultValue": "[resourceGroup().location]" },
@@ -37,6 +37,31 @@
 			"type": "string",
 			"metadata": { "description": "GitLab Runner's image with the company network's CA added, pinned by digest. It runs one CI job with the shell executor and exits." }
 		},
+		"sandboxImage": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "The runner's image by digest, <registry>.azurecr.io/<name>@sha256:<hex>, which the sandbox host runs with its own command. Empty until deploy.yml has pushed one: the sandbox's environment, app and DNS zone deploy only when it is set." }
+		},
+		"sandboxIdentityId": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "The resource id of a user-assigned identity with AcrPull on the registry and Key Vault Secrets User on the sandbox key, and nothing else. Azure uses it to pull the image and read the key. No code in the container can use it." }
+		},
+		"sandboxKeyUrl": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "The Key Vault URL of the secret that the runner and the sandbox host share, the runner setup's sandbox.key. The sandbox can read it, so it must open nothing else." }
+		},
+		"gitlabCa": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "GitLab's own certificate in PEM form, /etc/gitlab/ssl/gitlab.office.internal.crt on the VM. It is public." }
+		},
+		"accountsStorage": {
+			"type": "string",
+			"defaultValue": "",
+			"metadata": { "description": "The storage account that holds the plan accounts' file share, plan-accounts, which the runner's app mounts too." }
+		},
 		"upgradeEgress": {
 			"type": "bool",
 			"defaultValue": false,
@@ -57,6 +82,7 @@
 		"account": "[concat('gitlabbak', uniqueString(resourceGroup().id))]",
 		"vault": "[concat('kv-gitlab-', uniqueString(resourceGroup().id))]",
 		"container": "gitlab-backups",
+		"sandbox": "[not(empty(parameters('sandboxImage')))]",
 		"blobDataContributor": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
 		"secretsOfficer": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b86a8fe4-44ce-4948-aee5-eccb2c155cd7')]",
 		"cloudInit": "#cloud-config\nwrite_files:\n  - path: /etc/gitlab/gitlab.rb\n    permissions: '0600'\n    content: |\n      external_url 'https://gitlab.office.internal'\n      letsencrypt['enable'] = false\n      nginx['ssl_certificate'] = '/etc/gitlab/ssl/gitlab.office.internal.crt'\n      nginx['ssl_certificate_key'] = '/etc/gitlab/ssl/gitlab.office.internal.key'\n      gitlab_rails['backup_keep_time'] = 86400\n      gitlab_rails['usage_ping_enabled'] = false\n      puma['worker_processes'] = 2\n      sidekiq['concurrency'] = 10\n      prometheus_monitoring['enable'] = false\n  - path: /usr/local/sbin/office-gitlab-backup\n    permissions: '0700'\n    content: |\n      #!/bin/sh\n      # Data to the versioned container, configuration beside it, and the secrets file and TLS key to Key Vault.\n      set -eu\n      ts=$(date -u +%Y%m%dT%H%M%SZ)\n      gitlab-backup create BACKUP=$ts STRATEGY=copy\n      azcopy login --identity\n      azcopy copy /var/opt/gitlab/backups/$ts'_gitlab_backup.tar' https://{0}.blob.core.windows.net/gitlab-backups/data/\n      tar -czf /tmp/config-$ts.tgz --exclude=gitlab-secrets.json --exclude=ssl /etc/gitlab\n      azcopy copy /tmp/config-$ts.tgz https://{0}.blob.core.windows.net/gitlab-backups/config/\n      rm -f /tmp/config-$ts.tgz /var/opt/gitlab/backups/$ts'_gitlab_backup.tar'\n      token=$(curl -fsS -H Metadata:true 'http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fvault.azure.net' | jq -r .access_token)\n      for s in gitlab-secrets.json ssl/gitlab.office.internal.key ssl/gitlab.office.internal.crt; do\n        name=$(echo $s | tr './' '--')\n        jq -n --rawfile v /etc/gitlab/$s '{{value: $v}}' | curl -fsS -X PUT -H \"Authorization: Bearer $token\" -H 'Content-Type: application/json' --data @- https://{1}.vault.azure.net/secrets/$name?api-version=7.4 > /dev/null\n      done\n      echo office-gitlab-backup $ts done\nruncmd:\n  - install -d -m 0755 /etc/apt/keyrings /etc/gitlab/ssl\n  - curl -fsSL https://packages.gitlab.com/gitlab/gitlab-ce/gpgkey | gpg --dearmor -o /etc/apt/keyrings/gitlab-ce.gpg\n  - echo 'deb [signed-by=/etc/apt/keyrings/gitlab-ce.gpg] https://packages.gitlab.com/gitlab/gitlab-ce/ubuntu/ noble main' > /etc/apt/sources.list.d/gitlab-ce.list\n  - apt-get update\n  - apt-get install -y jq azcopy gitlab-ce={2}\n  - test -f /etc/gitlab/ssl/gitlab.office.internal.key || openssl req -x509 -newkey rsa:3072 -nodes -days 825 -subj /CN=gitlab.office.internal -addext subjectAltName=DNS:gitlab.office.internal -keyout /etc/gitlab/ssl/gitlab.office.internal.key -out /etc/gitlab/ssl/gitlab.office.internal.crt\n  - gitlab-ctl reconfigure\n  - gitlab-rails runner 'ApplicationSetting.current.update!(signup_enabled: false, default_project_visibility: Gitlab::VisibilityLevel::PRIVATE, restricted_visibility_levels: [Gitlab::VisibilityLevel::PUBLIC, Gitlab::VisibilityLevel::INTERNAL])'\n"
@@ -95,6 +121,27 @@
 			}
 		},
 		{
+			"type": "Microsoft.Network/networkSecurityGroups",
+			"apiVersion": "2024-05-01",
+			"name": "nsg-sandboxes",
+			"location": "[parameters('location')]",
+			"properties": {
+				"securityRules": [
+					{ "name": "https-from-runner", "properties": { "priority": 100, "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "[parameters('executorAddressPrefix')]", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('sandboxesPrefix')]", "destinationPortRanges": ["443", "31443"] } },
+					{ "name": "probes", "properties": { "priority": 110, "direction": "Inbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "AzureLoadBalancer", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('sandboxesPrefix')]", "destinationPortRange": "30000-32767" } },
+					{ "name": "own-subnet-in", "properties": { "priority": 120, "direction": "Inbound", "access": "Allow", "protocol": "*", "sourceAddressPrefix": "[variables('sandboxesPrefix')]", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('sandboxesPrefix')]", "destinationPortRange": "*" } },
+					{ "name": "deny-all-in", "properties": { "priority": 4000, "direction": "Inbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "*" } },
+					{ "name": "gitlab-out", "properties": { "priority": 100, "direction": "Outbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('gitlabIp')]", "destinationPortRange": "443" } },
+					{ "name": "own-subnet-out", "properties": { "priority": 110, "direction": "Outbound", "access": "Allow", "protocol": "*", "sourceAddressPrefix": "[variables('sandboxesPrefix')]", "sourcePortRange": "*", "destinationAddressPrefix": "[variables('sandboxesPrefix')]", "destinationPortRange": "*" } },
+					{ "name": "no-control-plane", "properties": { "priority": 200, "direction": "Outbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "[parameters('executorAddressPrefix')]", "destinationPortRange": "*" } },
+					{ "name": "no-other-vnet", "properties": { "priority": 210, "direction": "Outbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "VirtualNetwork", "destinationPortRange": "*" } },
+					{ "name": "https-out", "properties": { "priority": 300, "direction": "Outbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "Internet", "destinationPortRange": "443" } },
+					{ "name": "accounts-out", "properties": { "priority": 310, "direction": "Outbound", "access": "Allow", "protocol": "Tcp", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "Storage", "destinationPortRange": "445" } },
+					{ "name": "deny-all-out", "properties": { "priority": 4000, "direction": "Outbound", "access": "Deny", "protocol": "*", "sourceAddressPrefix": "*", "sourcePortRange": "*", "destinationAddressPrefix": "*", "destinationPortRange": "*" } }
+				]
+			}
+		},
+		{
 			"type": "Microsoft.Network/publicIPAddresses",
 			"apiVersion": "2024-05-01",
 			"name": "pip-upgrade-egress",
@@ -118,7 +165,7 @@
 			"apiVersion": "2024-05-01",
 			"name": "[variables('vnet')]",
 			"location": "[parameters('location')]",
-			"dependsOn": ["[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-tools')]", "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-workers')]", "[resourceId('Microsoft.Network/natGateways', 'nat-upgrade-egress')]"],
+			"dependsOn": ["[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-tools')]", "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-workers')]", "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-sandboxes')]", "[resourceId('Microsoft.Network/natGateways', 'nat-upgrade-egress')]"],
 			"properties": {
 				"addressSpace": { "addressPrefixes": ["10.40.0.0/16"] },
 				"subnets": [
@@ -144,7 +191,9 @@
 						"name": "[variables('sandboxes')]",
 						"properties": {
 							"addressPrefix": "[variables('sandboxesPrefix')]",
-							"networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-workers')]" }
+							"networkSecurityGroup": { "id": "[resourceId('Microsoft.Network/networkSecurityGroups', 'nsg-sandboxes')]" },
+							"delegations": [{ "name": "container-apps", "properties": { "serviceName": "Microsoft.App/environments" } }],
+							"serviceEndpoints": [{ "service": "Microsoft.Storage" }]
 						}
 					}
 				]
@@ -309,12 +358,126 @@
 					]
 				}
 			}
+		},
+		{
+			"type": "Microsoft.App/managedEnvironments",
+			"apiVersion": "2025-01-01",
+			"name": "cae-sandboxes",
+			"condition": "[variables('sandbox')]",
+			"location": "[parameters('location')]",
+			"identity": { "type": "SystemAssigned" },
+			"dependsOn": ["[resourceId('Microsoft.Network/virtualNetworks', variables('vnet'))]"],
+			"properties": {
+				"vnetConfiguration": { "infrastructureSubnetId": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnet'), variables('sandboxes'))]", "internal": true },
+				"workloadProfiles": [{ "name": "Consumption", "workloadProfileType": "Consumption" }]
+			}
+		},
+		{
+			"type": "Microsoft.App/managedEnvironments/storages",
+			"apiVersion": "2026-03-02-preview",
+			"name": "cae-sandboxes/accounts",
+			"condition": "[variables('sandbox')]",
+			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes')]"],
+			"properties": { "azureFile": { "accountName": "[parameters('accountsStorage')]", "identity": "system", "shareName": "plan-accounts", "accessMode": "ReadWrite" } }
+		},
+		{
+			"type": "Microsoft.App/containerApps",
+			"apiVersion": "2025-01-01",
+			"name": "sandbox",
+			"condition": "[variables('sandbox')]",
+			"location": "[parameters('location')]",
+			"identity": { "type": "UserAssigned", "userAssignedIdentities": { "[parameters('sandboxIdentityId')]": {} } },
+			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments/storages', 'cae-sandboxes', 'accounts')]"],
+			"properties": {
+				"environmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes')]",
+				"workloadProfileName": "Consumption",
+				"configuration": {
+					"activeRevisionsMode": "Single",
+					"ingress": { "external": true, "targetPort": 8080, "transport": "http", "allowInsecure": false },
+					"identitySettings": [{ "identity": "[parameters('sandboxIdentityId')]", "lifecycle": "None" }],
+					"registries": [{ "server": "[first(split(parameters('sandboxImage'), '/'))]", "identity": "[parameters('sandboxIdentityId')]" }],
+					"secrets": [
+						{ "name": "sandbox-key", "keyVaultUrl": "[parameters('sandboxKeyUrl')]", "identity": "[parameters('sandboxIdentityId')]" },
+						{ "name": "gitlab-ca", "value": "[parameters('gitlabCa')]" }
+					]
+				},
+				"template": {
+					"containers": [
+						{
+							"name": "sandbox",
+							"image": "[parameters('sandboxImage')]",
+							"command": ["node"],
+							"args": ["packages/runner/sandbox/host.ts"],
+							"env": [
+								{ "name": "PORT", "value": "8080" },
+								{ "name": "SANDBOX_KEY", "value": "/run/office/sandbox-key" },
+								{ "name": "GITLAB_CA", "value": "/run/office/gitlab-ca.pem" },
+								{ "name": "RUNNER_CLI", "value": "/opt/clis/@anthropic-ai/claude-code/bin/claude.exe" },
+								{ "name": "THIRD_PARTY_ROOT", "value": "/opt/third-party" }
+							],
+							"resources": { "cpu": 2, "memory": "4Gi" },
+							"volumeMounts": [
+								{ "volumeName": "files", "mountPath": "/run/office" },
+								{ "volumeName": "accounts", "mountPath": "/var/lib/runner/accounts" }
+							]
+						}
+					],
+					"scale": { "minReplicas": 0, "maxReplicas": 1 },
+					"volumes": [
+						{ "name": "files", "storageType": "Secret", "secrets": [{ "secretRef": "sandbox-key", "path": "sandbox-key" }, { "secretRef": "gitlab-ca", "path": "gitlab-ca.pem" }] },
+						{ "name": "accounts", "storageType": "AzureFile", "storageName": "accounts", "mountOptions": "uid=65532,gid=65532,dir_mode=0700,file_mode=0600,nobrl" }
+					]
+				}
+			}
+		},
+		{
+			"type": "Microsoft.Resources/deployments",
+			"apiVersion": "2022-09-01",
+			"name": "dns-sandboxes",
+			"condition": "[variables('sandbox')]",
+			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes')]", "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet'))]"],
+			"properties": {
+				"mode": "Incremental",
+				"expressionEvaluationOptions": { "scope": "inner" },
+				"parameters": {
+					"domain": { "value": "[if(variables('sandbox'), reference(resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes'), '2025-01-01').defaultDomain, '')]" },
+					"address": { "value": "[if(variables('sandbox'), reference(resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes'), '2025-01-01').staticIp, '')]" },
+					"network": { "value": "[resourceId('Microsoft.Network/virtualNetworks', variables('vnet'))]" }
+				},
+				"template": {
+					"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+					"contentVersion": "1.0.0.0",
+					"parameters": { "domain": { "type": "string" }, "address": { "type": "string" }, "network": { "type": "string" } },
+					"resources": [
+						{ "type": "Microsoft.Network/privateDnsZones", "apiVersion": "2020-06-01", "name": "[parameters('domain')]", "location": "global" },
+						{
+							"type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
+							"apiVersion": "2020-06-01",
+							"name": "[concat(parameters('domain'), '/link-office')]",
+							"location": "global",
+							"dependsOn": ["[resourceId('Microsoft.Network/privateDnsZones', parameters('domain'))]"],
+							"properties": { "registrationEnabled": false, "virtualNetwork": { "id": "[parameters('network')]" } }
+						},
+						{
+							"type": "Microsoft.Network/privateDnsZones/A",
+							"apiVersion": "2020-06-01",
+							"name": "[concat(parameters('domain'), '/*')]",
+							"dependsOn": ["[resourceId('Microsoft.Network/privateDnsZones', parameters('domain'))]"],
+							"properties": { "ttl": 300, "aRecords": [{ "ipv4Address": "[parameters('address')]" }] }
+						}
+					]
+				}
+			}
 		}
 	],
 	"outputs": {
 		"gitlabUrl": { "type": "string", "value": "[concat('https://', variables('host'))]" },
 		"vmId": { "type": "string", "value": "[resourceId('Microsoft.Compute/virtualMachines', 'vm-gitlab')]" },
 		"environmentId": { "type": "string", "value": "[resourceId('Microsoft.App/managedEnvironments', 'cae-runners')]" },
+		"sandboxApp": { "type": "string", "value": "[if(variables('sandbox'), resourceId('Microsoft.App/containerApps', 'sandbox'), '')]" },
+		"sandboxUrl": { "type": "string", "value": "[if(variables('sandbox'), concat('https://', reference(resourceId('Microsoft.App/containerApps', 'sandbox'), '2025-01-01').configuration.ingress.fqdn), '')]" },
+		"sandboxDomain": { "type": "string", "value": "[if(variables('sandbox'), reference(resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes'), '2025-01-01').defaultDomain, '')]" },
+		"sandboxEnvironmentPrincipalId": { "type": "string", "value": "[if(variables('sandbox'), reference(resourceId('Microsoft.App/managedEnvironments', 'cae-sandboxes'), '2025-01-01', 'Full').identity.principalId, '')]" },
 		"backupAccount": { "type": "string", "value": "[variables('account')]" },
 		"vault": { "type": "string", "value": "[variables('vault')]" }
 	}

@@ -7,7 +7,7 @@ import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts
 // A tool step's input may name what an earlier tool step answered, and `when` runs a step only on a matching answer
 // (packages/runner/fake-cli.ts), as an agent reads one result before it writes its next call.
 type Ref = { $answer: number; path: (string | number)[] };
-type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } };
+type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } } | { sh: string };
 type Request = { task_type: string; prompt: string };
 // What a session knows besides its briefing: the virtual time it starts at and its entity, as the runner holds them.
 type Session = { now: number; entity: string };
@@ -246,14 +246,27 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		];
 	},
 	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it claims its
-	// task's ticket, names its merge request, and reports ticket.fix, which control accepts only for that ticket once it is
-	// in review, with the regression test failing before the fix and passing after it, and CI green. The fake CLI opens no
-	// merge request at the fake GitLab, so the one it names is the session's own word.
+	// task's ticket, commits a regression test and its fix in the cloned repository and pushes them with a merge request,
+	// the project's first, names that merge request, and reports ticket.fix, which control accepts only for that ticket once
+	// it is in review, with the regression test failing before the fix and passing after it, and CI green.
 	"developer.fix_s1_ticket": (r) => {
 		const { ticket } = taskInput(r.prompt);
 		return [
 			{ tool: "query", input: { view: "ticket" } },
 			{ tool: "submit", input: { record: { kind: "ticket.claim", ticket } } },
+			{
+				sh: [
+					"cd repo",
+					"git switch -q -c fix/download-link",
+					"mkdir -p src test",
+					`echo 'export const mail = (order) => "Your download: " + order.link;' > src/delivery.js`,
+					`echo 'import test from "node:test"; import assert from "node:assert"; import { mail } from "../src/delivery.js"; test("a paid order mail carries its download link", () => assert.match(mail({ link: "https://example.com/d/1" }), /example/));' > test/delivery.test.js`,
+					"git add -A",
+					`git commit -q -m "fix: a paid order's mail carries its download link"`,
+					`git push -q -u origin HEAD -o merge_request.create -o merge_request.title="A paid order's mail carries its download link"`,
+					"git log --oneline -1",
+				].join(" && "),
+			},
 			{ tool: "submit", input: { record: { kind: "ticket.open_review", ticket, pull_request: "!1" } } },
 			{ tool: "report", input: { kind: "ticket.fix", body: { ticket, pull_request: `!1 fixes ${String(ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } }, when: { $answer: 2, path: ["ok"], includes: "true" } },
 		];

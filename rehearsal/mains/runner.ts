@@ -1,17 +1,19 @@
 // The night's runner (lead decision L23). It reads packages/runner/main.ts's environment, plus OFFICE_CLOCK_FILE, and
 // starts the runner on the offset clock with packages/runner/fake-cli.ts as its CLI: the night never runs a real agent
 // CLI, so a RUNNER_CLI naming anything else stops it. Its one ready line is the entry's runner.started line.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Environment } from "../../packages/core/connector/manifest.ts";
 import type { LegalEntityId } from "../../packages/core/ids.ts";
 import type { AccountConfig } from "../../packages/runner/ledger.ts";
-import { controlMint, controlRequest, startRunner } from "../../packages/runner/main.ts";
+import { controlMint, controlRelay, controlRequest, startRunner } from "../../packages/runner/main.ts";
 import { parseRegistry } from "../../packages/runner/registry.ts";
-import { PINS, pinDir } from "../../packages/runner/third-party.ts";
+import { sandboxAt } from "../../packages/runner/sandbox/client.ts";
+import { HOST_KEY } from "../../packages/runner/sandbox/host-fixture.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
 import { scripted } from "../agents/scripts.ts";
+import { fakePins } from "../agents/third-party.ts";
 import { loopClock, offsetClock } from "../clock.ts";
 import { answer, need } from "./ipc.ts";
 
@@ -23,14 +25,7 @@ if (process.env.RUNNER_CLI && process.env.RUNNER_CLI !== CLI) {
 }
 const control = need("OFFICE_CONTROL_URL");
 const file = JSON.parse(readFileSync(need("RUNNER_SETUP"), "utf8")) as { thirdPartyRoot: string; registry: string; accounts: AccountConfig[]; transcripts: string; timeoutMs?: number; pollMs?: number };
-// The image's pinned third-party copies (L29). Production's image build fetches each pin at its commit with
-// packages/runner/third-party.ts --install, which needs the network the night lacks, so the night makes a fake copy of
-// each at start, in the same <root>/<name>/<commit>/<path> folder. Its CLI is a fake and never loads a plugin.
-for (const p of PINS) {
-	const dir = join(pinDir(file.thirdPartyRoot, p), p.path);
-	mkdirSync(dir, { recursive: true });
-	writeFileSync(join(dir, "README.md"), `# The night's fake copy of ${p.name}\n\nThe rehearsal made this folder at start in place of ${p.source} at ${p.commit}. The night's CLIs are fakes and never load it.\n`);
-}
+fakePins(file.thirdPartyRoot);
 // control's run request, checked against its key, with the night's script for the task type appended
 // (rehearsal/agents). Each request's answer is logged, so the night's runner.log shows every task the runner asked for
 // and how control answered.
@@ -60,6 +55,8 @@ const runner = await startRunner(
 			// A sandboxed task's project token through control's port, which the executor mints on the venture's
 			// project with tokens.create at the fake GitLab (L30), as the production entry's runner asks for it.
 			mint: controlMint(control, readFileSync(need("INTERNAL_KEY"), "utf8").trim()),
+			// Its session runs on the night's sandbox host (mains/sandbox.ts), and this runner carries its calls to control.
+			sandbox: sandboxAt({ url: need("SANDBOX_URL"), key: HOST_KEY, control: controlRelay(control) }),
 		},
 	},
 );

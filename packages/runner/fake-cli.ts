@@ -29,6 +29,7 @@ type Step =
 	| { fail: true }
 	| { ls: true }
 	| { cat: string }
+	| { sh: string }
 	| { env: true };
 
 const argv = process.argv.slice(2);
@@ -167,6 +168,7 @@ for (const s of steps) {
 	else if ("fail" in s) failed = true;
 	else if ("ls" in s) emit({ type: "fake", files: (readdirSync(".", { recursive: true, withFileTypes: true }) as { name: string; parentPath: string; isFile(): boolean }[]).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() });
 	else if ("cat" in s) emit({ type: "fake", file: s.cat, text: existsSync(s.cat) ? readFileSync(s.cat, "utf8") : null });
+	else if ("sh" in s) emit({ type: "fake", sh: s.sh, out: spawnSync("sh", ["-c", `${s.sh} 2>&1`], { encoding: "utf8" }).stdout });
 	else if ("env" in s) emit({ type: "fake", env: Object.keys(process.env).sort() });
 }
 office.close();

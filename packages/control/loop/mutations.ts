@@ -132,6 +132,9 @@ const all: Mutation[] = [
 	m("L132: Take back grants", CONSOLE, 'const revoked = what === "withdraw";', "const revoked = false;", "the owner signs what each role may decide", "permissions"),
 	m("L132: Approvals does not say that roles wait on the owner", CONSOLE, "${waitingRoles(deciders)}${waitingAccounts", "${waitingAccounts", "the owner signs what each role may decide", "permissions"),
 	m("L132: the page hides what the owner took back", PERMISSIONS, "const open = [...d.waiting, ...d.withdrawn];", "const open = d.waiting;", "the owner signs what each role may decide", "permissions"),
+	// L139: a sandboxed session keeps the internal GitLab's VM up.
+	m("L139: a finished sandboxed run still holds the VM", "packages/control/delivery/gitlab-work.ts", " and sandbox and finished_at is null)", " and sandbox)", "^L139: control's dispatch minute", "main"),
+	m("L139: a session with no shell holds the VM", "packages/control/delivery/gitlab-work.ts", " and sandbox and finished_at is null)", " and finished_at is null)", "^L139: control's dispatch minute", "main"),
 	// L138: the vendors, prices and card limit only the owner records.
 	m("L138: a card number is taken as a payment method's name", AUTH, 'if (/\\d(?:[ -]?\\d){11}/.test(r.payment_ref)) return { ok: false, reason: "card_number" };', "", "the owner adds a vendor account and its price", "permissions"),
 	m("L138: a vendor's payment details are given twice without an approval", AUTH, 'if (await one(c, "select from payment_details where entity = $1 and vendor = $2 limit 1", [entity, r.vendor])) return refuse("vendor_exists");', "", "the owner adds a vendor account and its price", "permissions"),

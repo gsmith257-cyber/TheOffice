@@ -16,6 +16,9 @@ name: deploy
 #   CONTAINER_APPS                                             the Container Apps apps that run the office image, separated
 #                                                              by spaces: control, the executor and the console
 #   BRAIN_APP, RUNNER_APP                                      the brain worker's app and the runner's app
+#   SANDBOX_APP                                                the resource id of the sandbox host's app, infra/gitlab's
+#                                                              sandboxApp output, which runs the runner image. Empty until
+#                                                              that template has made it, and the deploy then says so
 #   AUDIT_JOB                                                  the resource ids of the Container Apps jobs that run the office
 #                                                              image's audit job, separated by spaces: infra/audit's five
 #                                                              audit-<task> jobs, which live in the audit resource group
@@ -23,9 +26,9 @@ name: deploy
 # checked-out commit, the one the gate passed, with that commit in each revision label, and pushes each to its repository
 # tagged with the commit. Each digest comes from that push's own output, so every app and job gets an image built here
 # from this commit, by digest: the office apps and the audit jobs the office image's, BRAIN_APP the brain image's and
-# RUNNER_APP the runner image's (L108). The office apps also get COMMIT and IMAGE_DIGEST, which a production control
+# RUNNER_APP and SANDBOX_APP the runner image's (L108, L139). The office apps also get COMMIT and IMAGE_DIGEST, which a production control
 # refuses to start without and records in platform.deployed (L27). No variable holds a digest. Every step that reads a
-# variable refuses before its first az or docker call when that variable is empty.
+# variable but SANDBOX_APP refuses before its first az or docker call when that variable is empty.
 
 on:
   workflow_dispatch:
@@ -89,6 +92,7 @@ jobs:
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
           BRAIN_APP: ${{ vars.BRAIN_APP }}
           RUNNER_APP: ${{ vars.RUNNER_APP }}
+          SANDBOX_APP: ${{ vars.SANDBOX_APP }}
           AUDIT_JOB: ${{ vars.AUDIT_JOB }}
         run: |
           missing=""
@@ -111,7 +115,13 @@ jobs:
               exit 1
             fi
           done
-          echo "configured: deploying $GITHUB_SHA: $IMAGE_REPOSITORY to$(printf ' %s' $CONTAINER_APPS $AUDIT_JOB), $BRAIN_IMAGE_REPOSITORY to $BRAIN_APP, and $RUNNER_IMAGE_REPOSITORY to $RUNNER_APP"
+          if [ -z "$SANDBOX_APP" ]; then
+            echo "no sandbox: the repository variable SANDBOX_APP is empty, so no developer, designer or QA session can run (docs/runbooks/first-pilot.md)."
+          elif ! [[ "$SANDBOX_APP" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.App/containerApps/[a-z][a-z0-9-]*$ ]]; then
+            echo "refused: the repository variable SANDBOX_APP must be the sandbox app's resource id, /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.App/containerApps/<name>. Nothing was deployed."
+            exit 1
+          fi
+          echo "configured: deploying $GITHUB_SHA: $IMAGE_REPOSITORY to$(printf ' %s' $CONTAINER_APPS $AUDIT_JOB), $BRAIN_IMAGE_REPOSITORY to $BRAIN_APP, and $RUNNER_IMAGE_REPOSITORY to $RUNNER_APP $SANDBOX_APP"
       # Migrations stay the owner's step, run from a checkout of the deployed commit before the deploy (lead decision D14,
       # option a; L117 D-1 a). The input says how far the owner migrated, and the deploy goes on only when that is this
       # commit's highest migration, so a commit whose code needs an unapplied migration never reaches an app.
@@ -164,6 +174,7 @@ jobs:
       # az containerapp update (Azure CLI reference, https://learn.microsoft.com/cli/azure/containerapp, read 20 December
       # 2026): --image sets the container image, and --set-env-vars adds or updates the named variables and leaves the
       # others as they are. The command waits for the update unless --no-wait is given. Each update makes a new revision.
+      # --ids names an app by its resource id, so the sandbox's stays in its own resource group.
       # az containerapp job update (https://learn.microsoft.com/cli/azure/containerapp/job, read 21 December 2026):
       # --image sets a Container Apps job's image, which its next execution runs, and --ids names the job by its resource
       # id, so the audit jobs stay in their own resource group.
@@ -176,6 +187,7 @@ jobs:
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
           BRAIN_APP: ${{ vars.BRAIN_APP }}
           RUNNER_APP: ${{ vars.RUNNER_APP }}
+          SANDBOX_APP: ${{ vars.SANDBOX_APP }}
           AUDIT_JOB: ${{ vars.AUDIT_JOB }}
           IMAGE_DIGEST: ${{ steps.image.outputs.office }}
           BRAIN_DIGEST: ${{ steps.image.outputs.brain }}
@@ -198,6 +210,11 @@ jobs:
           echo "updating $RUNNER_APP"
           az containerapp update --name "$RUNNER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \
             --image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST" --query "$query" --output tsv
+          if [ -n "$SANDBOX_APP" ]; then
+            echo "updating $SANDBOX_APP"
+            az containerapp update --ids "$SANDBOX_APP" \
+              --image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST" --query "$query" --output tsv
+          fi
           for job in $AUDIT_JOB; do
             echo "updating $job"
             az containerapp job update --ids "$job" --image "$IMAGE_REPOSITORY@$IMAGE_DIGEST" --query name --output tsv

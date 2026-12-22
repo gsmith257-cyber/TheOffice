@@ -1067,11 +1067,13 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const [ticket] = await w.q("select id, state from ticket where p0_task = $1", [task]);
 		if (ticket?.state !== "in_review") throw new Error(`the S1 ${String(ticket?.id)} is ${String(ticket?.state)}, not in review: its sessions triage it, claim it and name its merge request`);
 		const moves = (await Promise.all(["triaged", "in_progress", "in_review"].map((to) => log("ticket.transitioned", [`"ticket": "${String(ticket.id)}"`, `"to": "${to}"`], 10.5 * DAY, `no session moved the S1 to ${to}`)))).flat();
+		const mr = (await w.executor("mergeRequest", { business: w.operating, iid: 1 })) as { title: string; state: string; changed: string[] } | null;
+		if (!mr || !mr.changed.includes("test/delivery.test.js")) throw new Error(`the developer's session pushed no fix with its regression test to ${w.operating}'s project: ${JSON.stringify(mr)}`);
 		const runs = await w.q("select id, outcome from agent_run where task = $1 order by started_at, id", [task]);
 		const reported = (await w.q("select run from task_report where task = $1 and kind = 'ticket.fix' order by recorded_at, run", [task]))[0]?.run;
 		if (!reported) throw new Error(`the S1's P0 task ${task} has ${runs.length} run(s) and no ticket.fix report`);
 		const judged = await log("task.judged", [`"task": "${task}"`, '"via": "check"', '"accepted": true'], FIX.request * DAY, "control's ticket.fix check accepted no report");
-		return [...moves, ...runs.map((r) => `agent_run ${String(r.id)} ${String(r.outcome)}`), `task_report ticket.fix of ${String(reported)}`, ...judged, ...(await log("task.done", task, FIX.request * DAY, "the accepted fix closed no task"))];
+		return [...moves, `merge request !1 (${mr.state}) "${mr.title}" changes ${mr.changed.join(", ")}`, ...runs.map((r) => `agent_run ${String(r.id)} ${String(r.outcome)}`), `task_report ticket.fix of ${String(reported)}`, ...judged, ...(await log("task.done", task, FIX.request * DAY, "the accepted fix closed no task"))];
 	});
 
 	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a

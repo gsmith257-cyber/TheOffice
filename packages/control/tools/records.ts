@@ -11,7 +11,8 @@ import { badReport, type Registry, typeNamed } from "../../core/tasks/registry.t
 import { type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CATEGORIES } from "../../core/treasury/policy.ts";
-import { KINDS as LIBRARY_KINDS } from "../../core/library/library.ts";
+import { type Kind, KINDS as LIBRARY_KINDS, TAGGED, tagFile } from "../../core/library/library.ts";
+import { templateSha } from "../../core/infra/plan.ts";
 import { BREAKS, KINDS as TICKET_KINDS, SEVERITIES, SOURCES } from "../../core/tickets/tickets.ts";
 import { ventureLifecycle, type VentureEvent, type VentureRow } from "../../core/ventures/lifecycle.ts";
 import { CITING, citable, recordCitation } from "../../audit/transcripts.ts";
@@ -24,7 +25,8 @@ import { checkOffer, fileOffer } from "../compliance/launch.ts";
 import { LAUNCH } from "../compliance/playbook.ts";
 import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
-import type { Library } from "../library/library.ts";
+import { type Library, PLAYBOOKS, TEXTS, textSha } from "../library/library.ts";
+import { loadLibrary } from "../compliance/library.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "../research/capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, OUTCOMES, reviewReadiness } from "../research/incubate.ts";
@@ -122,6 +124,27 @@ async function holder(c: Call) {
 	return { kind: "department" as const, department: DEPARTMENT[await title(c)]! };
 }
 const title = async (c: Call): Promise<RoleTitle> => (await pool(c).query("select name from role where id = $1", [c.by.role])).rows[0].name;
+
+// A library version's files as control pins them: an agent names a file or gives its text and never a digest, which a
+// session with no shell could not work out.
+function submitted(kind: string, files: unknown, x: Record<string, any>): Refused | { files: { path: string; sha256: string }[]; texts?: Record<string, string> } {
+	if (TAGGED.includes(kind as Kind) || kind === "infra") {
+		if (files !== undefined) return refuse("bad_input", "files: a design or code item's file is its tag, and an infra item's is its template");
+		if (kind !== "infra") return { files: [tagFile(x.slug, x.version, x.commit ?? "")] };
+		try {
+			return { files: [{ path: "template.json", sha256: templateSha(x.template) }] };
+		} catch {
+			return refuse("bad_input", "template: an infra item holds one JSON template, whose numbers are whole");
+		}
+	}
+	const texts = TEXTS.includes(kind as Kind);
+	if (!Array.isArray(files) || !files.every((f) => typeof f?.path === "string" && Object.keys(f).every((k) => k === "path" || (texts && k === "text")) && (!texts || typeof f.text === "string")))
+		return refuse("bad_input", `files is a list of ${texts ? "{ path, text }" : "{ path }, each under playbooks/"}`);
+	if (texts) return { files: files.map((f) => ({ path: f.path, sha256: textSha(f.text) })), texts: Object.fromEntries(files.map((f) => [f.path, f.text])) };
+	const templates = new Map([...loadLibrary().templates.values()].map((t) => [`${PLAYBOOKS}${t.file}`, textSha(t.text)]));
+	const unknown = files.find((f) => !templates.has(f.path));
+	return unknown ? refuse("bad_input", `files: ${unknown.path} is no template of the legal register, which are ${[...templates.keys()].join(", ")}`) : { files: files.map((f) => ({ path: f.path, sha256: templates.get(f.path)! })) };
+}
 
 // An operation that takes a client runs in a savepoint of the call, under the chain heads.
 async function inTx<T>(c: Call, body: (db: pg.PoolClient) => Promise<T>): Promise<T> {
@@ -523,12 +546,13 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	"library.submit": {
 		by: ANYONE,
 		does: "submit a version of a library item for its review. You search the library before you submit a new item, and say what the search found in your report",
-		fields: { item_kind: oneOf(LIBRARY_KINDS), slug: text(80), version: text(40), title: text(200), description: text(), license: text(100), files: own("[{ path, sha256 }]"), from: list(id("library_item")) },
-		optional: { business: id("business"), owner_role: id("role"), terms_case: id("compliance_case"), variables: list(text(100)), fits: own("{ dimension: [values] }"), commit: text(40), states_policy: flag, dependencies: own("[{ name, version, license, terms_case? }]"), template: own("an infra item's JSON template") },
+		fields: { item_kind: oneOf(LIBRARY_KINDS), slug: text(80), version: text(40), title: text(200), description: text(), license: text(100), from: list(id("library_item")) },
+		optional: { files: own("[{ path, text }], which a brand, vendor or support item needs, or [{ path }] under playbooks/, which a legal one needs. A design or code item's file is its tag at `commit`, and an infra item's is its template"), business: id("business"), owner_role: id("role"), terms_case: id("compliance_case"), variables: list(text(100)), fits: own("{ dimension: [values] }"), commit: text(40), states_policy: flag, dependencies: own("[{ name, version, license, terms_case? }]"), template: own("an infra item's JSON template") },
 		run: async (c) => {
 			const { item_kind: kind, from, business, owner_role, files, ...x } = c.x;
-			if (!Array.isArray(files) || files.some((f) => typeof f?.path !== "string" || typeof f?.sha256 !== "string")) return refuse("bad_input", "files is a list of { path, sha256 }");
-			return c.cfg.library.submit({ ...(x as any), files, kind, business: business ?? null, owner_role: owner_role ?? "", role: c.by.role, provenance: { task: c.by.task, from }, at: c.at });
+			const held = submitted(kind, files, x);
+			if (!("files" in held)) return held;
+			return c.cfg.library.submit({ ...(x as any), ...held, kind, business: business ?? null, owner_role: owner_role ?? "", role: c.by.role, provenance: { task: c.by.task, from }, at: c.at });
 		},
 	},
 	"library.use": {

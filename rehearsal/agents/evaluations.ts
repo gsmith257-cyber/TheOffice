@@ -24,7 +24,7 @@ export function nightEvaluations(rolesDir: string, registry: unknown, tool: Tool
 		const t = types.get(name);
 		const b = t ? bindingFor(bindings, t.tier, tool) : null;
 		if (!t || !b) throw new Error(`the night scripts ${name}, which has no task type or no ${tool} binding`);
-		const key = evaluationKey(rolesDir, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: t.tools }, b);
+		const key = evaluationKey(rolesDir, { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: t.tools, sandbox: t.sandbox }, b);
 		return STAGES.map((stage) => ({ subject: name, evaluation: { key, stage, passed: true, cases: [] } }));
 	});
 }

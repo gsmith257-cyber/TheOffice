@@ -34,6 +34,5 @@
 	"packages/executor/infra/power.ts power().backups": "Lets a test read the backups in memory. Production records each one through `record`.",
 	"packages/executor/mail/apps.ts mailApps().apps": "Lets a test read the loaded apps. Production loads and sends through the same object.",
 	"packages/executor/main.ts executorPorts().effects": "Lets a test and the rehearsal ask for the feeds at once. In production the executor's own timer reads them.",
-	"packages/runner/main.ts startRunner().settled": "Lets a test wait for the runner's work in flight.",
-	"packages/runner/sandbox/sandbox.ts allows": "States a sandbox's egress rule for the tests. The definition's own `network` list carries it to the host."
+	"packages/runner/main.ts startRunner().settled": "Lets a test wait for the runner's work in flight."
 }

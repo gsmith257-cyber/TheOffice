@@ -31,7 +31,8 @@ import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { Inputs, Result } from "./subscription.ts";
 
-const DIR = fileURLToPath(new URL(".", import.meta.url));
+const CHILD = fileURLToPath(new URL("./child.ts", import.meta.url));
+const DIR = join(CHILD, "..");
 // The files the sandboxed process loads, with the Node version that runs them. Their SHA-256 is the code version a run
 // records, so a rerun under another Node is not taken as the same code.
 const CODE = ["child.ts", "subscription.ts"] as const;

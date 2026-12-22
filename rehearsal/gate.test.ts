@@ -182,6 +182,7 @@ const VARS = {
 	CONTAINER_APPS: "control-a executor-a console-a",
 	BRAIN_APP: "brain-a",
 	RUNNER_APP: "runner-a",
+	SANDBOX_APP: "/subscriptions/s-a/resourceGroups/gitlab-a/providers/Microsoft.App/containerApps/sandbox",
 	AUDIT_JOB: ["segments", "verify"].map((t) => `/subscriptions/s-a/resourceGroups/audit-a/providers/Microsoft.App/jobs/audit-${t}`).join(" "),
 };
 const DIGEST = { office: `sha256:${"e".repeat(64)}`, brain: `sha256:${"b".repeat(64)}`, runner: `sha256:${"c".repeat(64)}` };
@@ -202,7 +203,7 @@ function fakes() {
 // The names a step's `env:` block gives its script.
 const envOf = (step: readonly string[]) => step.flatMap((l) => /^ {10}([A-Z_]+): \$\{\{ .+ \}\}$/.exec(l)?.[1] ?? []);
 
-test("deploy.yml signs in with azure/login pinned by commit, then updates the office apps, the brain app, the runner app and the audit jobs once each, by their own image's digest (PR-18a, L108)", () => {
+test("deploy.yml signs in with azure/login pinned by commit, then updates the office apps, the brain app, the runner app, the sandbox app and the audit jobs once each, by their own image's digest (PR-18a, L108, L139)", () => {
 	const all = steps(under(workflow("deploy.yml").split("\n"), "deploy", 2));
 	const login = all.findIndex((s) => s.some((l) => /^ {6}[- ] uses: azure\/login@/.test(l)));
 	assert.ok(login > 0, "a sign-in step follows the checkout");
@@ -226,9 +227,14 @@ test("deploy.yml signs in with azure/login pinned by commit, then updates the of
 			office("console-a"),
 			`${app("brain-a", `brain@${DIGEST.brain}`)} ${query}`,
 			`${app("runner-a", `runner@${DIGEST.runner}`)} ${query}`,
+			`az containerapp update --ids ${VARS.SANDBOX_APP} --image reg.azurecr.io/runner@${DIGEST.runner} ${query}`,
 			job("audit-segments"),
 			job("audit-verify"),
 		]);
+		const all7 = f.calls();
+		writeFileSync(join(f.dir, "calls"), "");
+		assert.equal(bash(script(all[update]!)!, { ...f.env, ...VARS, ...DIGESTS, SANDBOX_APP: "" }).status, 0);
+		assert.deepEqual(f.calls(), all7.filter((c) => !c.includes(VARS.SANDBOX_APP)), "with no sandbox app yet, the rest still deploys");
 	} finally {
 		rmSync(f.dir, { recursive: true, force: true });
 	}
@@ -244,7 +250,8 @@ test("deploy.yml refuses before any az or docker call when a variable it reads i
 	for (const s of later) {
 		const names = envOf(s);
 		assert.ok(names.length, s[0]);
-		for (const name of names) {
+		// The first deploy comes before the template that makes the sandbox's app.
+		for (const name of names.filter((n) => n !== "SANDBOX_APP")) {
 			const f = fakes();
 			try {
 				const r = bash(script(s)!, { ...f.env, ...VARS, ...DIGESTS, [name]: "" });
@@ -262,6 +269,12 @@ test("deploy.yml refuses before any az or docker call when a variable it reads i
 		assert.notEqual(r.status, 0, name);
 		assert.match(r.stdout, new RegExp(`refused: the repository variable ${name} must be <registry>\\.azurecr\\.io/<name>`));
 	}
+	const bare = bash(script(all[check]!)!, { ...VARS, SANDBOX_APP: "sandbox" });
+	assert.notEqual(bare.status, 0, "a bare app name names no resource group");
+	assert.match(bare.stdout, /refused: the repository variable SANDBOX_APP must be the sandbox app's resource id/);
+	const none = bash(script(all[check]!)!, { ...VARS, SANDBOX_APP: "" });
+	assert.equal(none.status, 0);
+	assert.match(none.stdout, /no sandbox: the repository variable SANDBOX_APP is empty, so no developer, designer or QA session can run/);
 	const named = bash(script(all[check]!)!, { ...VARS, AUDIT_JOB: `${VARS.AUDIT_JOB} audit-purge` });
 	assert.notEqual(named.status, 0, "a bare job name names no resource group");
 	assert.match(named.stdout, /refused: the repository variable AUDIT_JOB must hold the audit jobs' resource ids/);

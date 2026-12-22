@@ -13,7 +13,7 @@ import { OwnerStopped } from "./send.ts";
 import { jobOf, runnerImage, registerRunner, world } from "./world.ts";
 
 // A minute control has no GitLab work for.
-const NO_WORK = { fixes: [], exceptions: [] };
+const NO_WORK = { fixes: [], exceptions: [], sandboxed: false };
 
 test("PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it", async () => {
 	const template = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as { resources: { type: string; name: string }[] };
@@ -220,7 +220,7 @@ test("L138: while the VM runs, the dispatch minute sets each venture's license e
 		},
 		setExceptions: async (b, list) => void did.push(`exceptions ${b} ${list.join(",")}`),
 	});
-	const work = { fixes: [fix("biz_a", "tkt_a"), fix("biz_other", "tkt_c"), fix("biz_b", "tkt_b")], exceptions: [{ business: "biz_a" as BusinessId, exceptions: ["readline-gpl@2.0.0"] }] };
+	const work = { fixes: [fix("biz_a", "tkt_a"), fix("biz_other", "tkt_c"), fix("biz_b", "tkt_b")], exceptions: [{ business: "biz_a" as BusinessId, exceptions: ["readline-gpl@2.0.0"] }], sandboxed: false };
 	const heads = async () => ({ unread: [{ business: "biz_h", reason: "gitlab: the VM does not answer" }] });
 	const off = dispatchPort({ dispatch: async () => [] }, { state: () => "deallocated" }, heads as never, act);
 	assert.deepEqual(await off(work), { started: [], running: false });
@@ -234,7 +234,7 @@ test("L138: while the VM runs, the dispatch minute sets each venture's license e
 	assert.deepEqual(did, ["exceptions biz_a readline-gpl@2.0.0", "fix biz_b tkt_b !4 aaaaaaa"]);
 	stopped = true;
 	did.length = 0;
-	assert.deepEqual((await on({ fixes: work.fixes, exceptions: [] })).unread, [{ business: "biz_h", reason: "gitlab: the VM does not answer" }], "the stop is no failure");
+	assert.deepEqual((await on({ fixes: work.fixes, exceptions: [], sandboxed: false })).unread, [{ business: "biz_h", reason: "gitlab: the VM does not answer" }], "the stop is no failure");
 	assert.deepEqual(did, []);
 });
 

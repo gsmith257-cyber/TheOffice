@@ -53,9 +53,10 @@ import type { Reconciled } from "./infra/reconcile.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from "./infra/record.ts";
 import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
-import { librarySend } from "./library/tags.ts";
+import type { FilesPort, LibraryFiles } from "../control/library/library.ts";
+import { librarySend, libraryTags } from "./library/tags.ts";
 import { dispatchPort, gitlabWorker, headReads, runners, venturesOf } from "./infra/runners.ts";
-import { COMPUTE, DEPLOYMENTS, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
+import { COMPUTE, DEPLOYMENTS, type Direct, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
 import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
 import type { BankRead } from "../core/connector/bank.ts";
 import { accountVerifier } from "./verify.ts";
@@ -233,6 +234,8 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
 	// An approved library.publish's capability (B3), which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
+	// A design or code version's files at the commit its card pins, for the session that reviews or reuses it.
+	const libraryFiles: FilesPort = (x) => post<LibraryFiles>("/library/files", x);
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of each business app the executor serves.
@@ -252,7 +255,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
 	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
 	const bankFeed = () => post<BankRead>("/bank/feed");
-	return { backfill, versions, dispatch, effects, rollback, preview, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
+	return { backfill, versions, dispatch, effects, rollback, preview, sandboxToken, execute, libraryPublish, libraryFiles, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -442,6 +445,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
 		let dispatch: DispatchPort = async () => ({ started: [], running: false });
+		let sandboxed = false;
 		let versions: GitLabPort = async () => [];
 		const stopped = toolsStopped({ pool, entity: env.ENTITY });
 		const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
@@ -524,7 +528,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				})
 			: null;
 		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
-		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: (record) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record }) });
+		const librarySender = (record: Direct["record"]) => librarySend(glAdapter, transport, { vault: (ref) => vault(PROCESS_SCOPE, ref), stopped, record });
+		const publishLibrary = libraryPublisher({ pool, entity: env.ENTITY, controlKey, now, send: librarySender });
+		const readLibrary = libraryTags(librarySender(undefined)).read;
 		if (env.GITLAB_VM) {
 			const armSend = direct(COMPUTE, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: COMPUTE.provider }) });
 			const policy = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning;
@@ -539,7 +545,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * MINUTE_MS },
 				record: backupRecord({ pool, entity: env.ENTITY, tool: "gitlab", vm: env.GITLAB_VM }),
 				lastBackup: await latestBackup({ pool, entity: env.ENTITY, tool: "gitlab" }),
-				busy: ci.busy,
+				// A sandboxed session clones and pushes while it runs, and control says each minute whether one does.
+				busy: () => ci.busy() || sandboxed,
 			});
 			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
 			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
@@ -600,7 +607,10 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			{
 				"/backfill": () => backfill(),
 				"/versions": () => versions(),
-				"/dispatch": (b) => dispatch({ fixes: (b.fixes ?? []) as FixRead[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"] }),
+				"/dispatch": (b) => {
+					sandboxed = b.sandboxed === true;
+					return dispatch({ fixes: (b.fixes ?? []) as FixRead[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"], sandboxed });
+				},
 				"/bank/feed": () => bankFeed(),
 				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),
 				"/egress": () => egress(),
@@ -637,6 +647,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					// The library group lives on the company GitLab too, so the tag's calls hold its VM (L45).
 					return inUse("library_publish", () => publishLibrary(signed, stored));
 				},
+				// A library version's files, read at the commit its card pins, on the same VM.
+				"/library/files": (b) => inUse("library_files", () => readLibrary({ slug: String(b.slug), commit: String(b.commit), ...(typeof b.path === "string" ? { path: b.path } : {}) })),
 				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of changes whose
 				// answer was lost (L45, L48).
 				// One hosted checkout session on a Stripe connector this executor serves, through its `call`, for control's

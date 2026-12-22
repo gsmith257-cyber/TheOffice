@@ -1,5 +1,5 @@
-# The runner's image (build plan PR-18a, images/README.md, L93): the office image's layout with the runner main's import
-# graph and roles/, Claude Code and Codex at the exact versions images/runner/package-lock.json locks, roles/third-party.json's
+# The runner's image (build plan PR-18a, images/README.md, L93), which the sandbox host's app runs too, with its own
+# command (packages/runner/sandbox/host.ts, L139): the office image's layout with both mains' import graph and roles/, Claude Code and Codex at the exact versions images/runner/package-lock.json locks, roles/third-party.json's
 # pins under /opt/third-party, and the sandbox hooks' managed settings. Build it from the repository's root at the commit
 # it deploys, with the proxy flags the office image's header gives:
 #   docker build -f images/runner.Dockerfile --build-arg REVISION=<40-hex commit> -t <repository>:<commit> .
@@ -33,6 +33,16 @@ RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bund
 RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
     cd images/runner && NODE_EXTRA_CA_CERTS=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem npm ci --no-audit --no-fund && \
     mv node_modules /opt/clis
+# impeccable's engine for the sandbox, whose IMPECCABLE_BIN names it (packages/runner/sandbox/sandbox.ts), so nothing
+# downloads it at run time. Its digest is the one the pinned skill's own list gives.
+RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
+    set -- $(grep ' impeccable-linux-x64 ' /opt/third-party/impeccable/*/.claude/skills/impeccable/scripts/engine-checksums.txt) && [ "$#" = 3 ] && \
+    mkdir -p /opt/impeccable/bin && \
+    curl -fsSL --cacert /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem -o /opt/impeccable/bin/impeccable "https://github.com/pbakaus/impeccable/releases/download/engine-v$1/$2" && \
+    echo "$3  /opt/impeccable/bin/impeccable" | sha256sum -c - && \
+    chmod 755 /opt/impeccable/bin/impeccable
+# npm and corepack's pnpm and yarn, with which a sandboxed session installs and tests a venture's code.
+RUN corepack enable
 # The managed settings that install the sandbox hooks, at Claude Code's managed-settings path on Linux (the runner
 # README's Live step 6).
 RUN mkdir -p /etc/claude-code && node packages/runner/sandbox.ts 'node /app/packages/control/tools/hook.ts' > /etc/claude-code/managed-settings.json
@@ -40,7 +50,8 @@ RUN mkdir -p /etc/claude-code && node packages/runner/sandbox.ts 'node /app/pack
 FROM mcr.microsoft.com/azurelinux/base/core:3.0.20261207@sha256:3d80808f5246bec33b0ba1c13c11ae5639fb322520b4781a8ca8e061e3817cf9
 RUN --mount=type=secret,id=ca,target=/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem \
     tdnf install -y git-2.45.4-4.azl3 && tdnf clean all
-COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /usr/local/bin /usr/local/bin
+COPY --from=build /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=build /out /app
 COPY --from=build /opt /opt
 COPY --from=build /etc/claude-code /etc/claude-code

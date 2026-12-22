@@ -5,18 +5,18 @@
 // with room (usage.ts, G-56), or for a worker none on its hire's route or no room left in its allowance. A started
 // run always finishes: its transcript streams through the redactor into the transcript store, and a run whose
 // transcript did not store fails (G-72).
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import type { DataClass } from "../core/authority/kinds.ts";
 import { newId } from "../core/ids.ts";
 import { redact } from "../core/redact/redact.ts";
 import { type AccountConfig, type Ledger, spent } from "./ledger.ts";
-import { builtinsLoaded, checkLaunch, type Launch, launchFor, MCP_SERVER, type Session } from "./launch.ts";
-import { type Binding, bindingFor, pstackModels, type Registry, type Tier } from "./registry.ts";
-import { loadSkill, loadThirdParty, mayRun, Refused, sha256, stage } from "./skills.ts";
+import { builtinsLoaded } from "./launch.ts";
+import { type Binding, bindingFor, type Registry, type Tier } from "./registry.ts";
+import type { Sandbox } from "./sandbox/sandbox.ts";
+import { type LocalPlace, localPlace, type OpenSession, type Place } from "./session.ts";
+import { loadSkill, loadThirdParty, mayRun, Refused, sha256 } from "./skills.ts";
 import { read, type Seen } from "./stream.ts";
 import type { TranscriptStore } from "./transcript.ts";
 import { type Account, type AccountId, type PlanUsagePolicy, place, type Priority, type Tool } from "./usage.ts";
@@ -51,27 +51,20 @@ export type RunRequest = {
 // canary takes. canary_full waits for the verdicts of those, and the other two refuse the run.
 export type Evaluated = { ok: true; canaryRuns: number | null } | { ok: false; reason: "no_evaluation" | "canary_failed" | "canary_full" };
 
-export type Deps = {
-	rolesDir: string;
-	thirdPartyRoot: string;
-	// Where each run's working directory and private files live while it runs; both are deleted when it ends.
-	scratch: string;
+export type Deps = LocalPlace & {
 	registry: Registry;
 	accounts: readonly AccountConfig[];
 	policy: PlanUsagePolicy;
-	bins: { "claude-code": string; codex: string };
-	host: Readonly<Record<string, string | undefined>>;
 	ledger: Ledger;
 	store: TranscriptStore;
 	evaluated(key: string): Promise<Evaluated>;
-	// How a session starts the company's MCP server: the bridge command, given the run's id and key.
-	mcp(run: string, key: string): { command: string; args: readonly string[]; env: Readonly<Record<string, string>> };
-	// Lays files into the run's working folder before the session starts: a replay's case (replay.ts).
-	lay?(workDir: string): void;
+	// Where a sandboxed session runs, and the venture's repository and token it gets, null in a replay. Without it a
+	// sandboxed run is refused: a session with a shell never runs beside the runner's own credentials.
+	sandbox?: { place: Place; for: Sandbox | null };
+	// Files laid in the repository's place before a sandboxed session starts: a replay's case (replay.ts).
+	files?: Readonly<Record<string, string>>;
 	now(): number;
 	timeoutMs: number;
-	// The command line builder; tests replace it to show that the start check holds whoever builds the command.
-	build?: typeof launchFor;
 };
 
 export type RunOutcome =
@@ -82,13 +75,14 @@ export type RunOutcome =
 // G-36: an evaluation record is keyed by everything the run would load: roles/COMMON.md, the skill, the task type with
 // the content hash of its files (its own file with both schemas, its playbook and its evaluation set), the tools it
 // grants, the tier binding's tool, model, agent model, effort, context size and data terms, and the pins of the
-// third-party skills the skill uses with the command each opens the session with. A change to any of them runs only
+// third-party skills the skill uses with the command each opens the session with, and for a sandboxed run
+// roles/SANDBOX.md. A change to any of them runs only
 // after its own evaluation passes.
-export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "task_type_sha256" | "tier" | "tools">, b: Binding): string {
+export function evaluationKey(rolesDir: string, r: Pick<RunRequest, "skill" | "task_type" | "task_type_sha256" | "tier" | "tools" | "sandbox">, b: Binding): string {
 	const skill = loadSkill(rolesDir, r.skill);
 	const pins = loadThirdParty(rolesDir).filter((t) => skill.uses.includes(t.name)).map((t) => [t.name, t.commit, t.path, t.invoke]);
 	const common = sha256(readFileSync(join(rolesDir, "COMMON.md"), "utf8"));
-	return sha256(JSON.stringify([common, skill.sha256, r.task_type, r.task_type_sha256, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins]));
+	return sha256(JSON.stringify([common, skill.sha256, r.task_type, r.task_type_sha256, [...r.tools].sort(), r.tier, b.tool, b.model, b.agent_model, b.effort, b.context_tokens, [...b.data_classes].sort(), pins, ...(r.sandbox ? [sha256(readFileSync(join(rolesDir, "SANDBOX.md"), "utf8"))] : [])]));
 }
 
 // A placement can lose a race to another run's start, which then places the run again (ledger.ts).
@@ -168,39 +162,26 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (!key && why === "canary_failed") return { kind: "refused", reason: why, message: `evaluation key ${keys[0]} failed its canary, so ${req.task_type} runs again only once its files change and pass` };
 	if (!key) return { kind: "refused", reason: why, message: `no passing replay and shadow records for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
 
+	const where = req.sandbox ? d.sandbox?.place : localPlace(d);
+	if (!where) return { kind: "refused", reason: "no_sandbox", message: `${req.task_type} runs in a sandbox, and this runner has none` };
 	const run = newId("agent_run");
 	const runKey = randomBytes(32).toString("hex");
-	const base = join(d.scratch, run);
-	const workDir = join(base, "work");
-	const own = join(base, "run");
+	const opened = await where.open({
+		run,
+		key: runKey,
+		tool: placed.tool,
+		binding,
+		accountHome: d.accounts.find((a) => a.id === placed.account)!.home,
+		skill: req.skill,
+		identity: req.identity,
+		prompt: req.prompt,
+		maxTurns: req.maxTurns,
+		files: d.files ?? {},
+		sandboxed: req.sandbox,
+		sandbox: req.sandbox ? (d.sandbox?.for ?? null) : null,
+	});
+	if (!opened.ok) return { kind: "refused", reason: opened.reason, message: opened.message };
 	try {
-		mkdirSync(own, { recursive: true, mode: 0o700 });
-		const staged = stage({ rolesDir: d.rolesDir, workDir, skill, identity: req.identity, tool: placed.tool, thirdPartyRoot: d.thirdPartyRoot, thirdParty });
-		d.lay?.(workDir);
-		const mcp = d.mcp(run, runKey);
-		writeFileSync(join(own, "instructions.md"), staged.instructions, { mode: 0o600 });
-		writeFileSync(join(own, "mcp.json"), JSON.stringify({ mcpServers: { [MCP_SERVER]: { type: "stdio", ...mcp } } }), { mode: 0o600 });
-		if (staged.opensWith?.startsWith("/pstack:")) {
-			mkdirSync(join(workDir, ".claude", "rules"), { recursive: true });
-			writeFileSync(join(workDir, ".claude", "rules", "pstack-models.md"), pstackModels(binding));
-		}
-		const session: Session = {
-			tool: placed.tool,
-			sandbox: req.sandbox,
-			binding,
-			workDir,
-			accountHome: d.accounts.find((a) => a.id === placed.account)!.home,
-			mcp,
-			mcpConfigFile: join(own, "mcp.json"),
-			instructionsFile: join(own, "instructions.md"),
-			plugins: staged.plugins,
-			prompt: staged.opensWith ? `${staged.opensWith} ${req.prompt}` : req.prompt,
-			maxTurns: req.maxTurns,
-		};
-		const launch = (d.build ?? launchFor)(session, d.bins, d.host);
-		const bad = checkLaunch(launch, session);
-		if (bad) return { kind: "refused", reason: bad.slice(0, bad.indexOf(":")), message: bad };
-
 		const started = { run, task: req.task, role: req.role, entity: req.entity, business: req.business };
 		const holds = (now: Account[]) => {
 			const p = place(routed(now), work(placed.tool), d.policy, d.now());
@@ -223,7 +204,7 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 			holds,
 		);
 		if (!began) return null;
-		const ended = await session_(launch, placed.tool, req.sandbox, run, d);
+		const ended = await stream(opened.session, placed.tool, req.sandbox, run, d);
 		const outcome = ended.reason ? "failed" : "succeeded";
 		await d.ledger.finish({
 			...started,
@@ -242,16 +223,13 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 			},
 		});
 		return { kind: "finished", run, account: placed.account, outcome, reason: ended.reason, transcript: ended.transcript };
-	} catch (e) {
-		if (e instanceof Refused) return { kind: "refused", reason: e.reason, message: e.message };
-		throw e;
 	} finally {
-		rmSync(base, { recursive: true, force: true });
+		await opened.session.close();
 	}
 }
 
 // Runs the session and streams its output to the store. Resolves with the failure reason, or null when it succeeded.
-async function session_(l: Launch, tool: Tool, sandbox: boolean, run: string, d: Deps): Promise<{ reason: string | null; transcript: { sha256: string; bytes: number } | null; seen: Seen }> {
+async function stream(session: OpenSession, tool: Tool, sandbox: boolean, run: string, d: Deps): Promise<{ reason: string | null; transcript: { sha256: string; bytes: number } | null; seen: Seen }> {
 	const seen: Seen = { signals: [], result: null };
 	let writer;
 	try {
@@ -260,24 +238,14 @@ async function session_(l: Launch, tool: Tool, sandbox: boolean, run: string, d:
 		return { reason: "transcript_unstored", transcript: null, seen };
 	}
 	let reason: string | null = null;
-	const child = spawn(l.command, l.args, { cwd: l.cwd, env: l.env, stdio: ["ignore", "pipe", "pipe"] });
 	const stop = (why: string) => {
 		reason ??= why;
-		child.kill("SIGTERM");
+		session.stop();
 	};
 	const timer = setTimeout(() => stop("timed_out"), d.timeoutMs);
-	child.stderr.resume();
-	const exited = new Promise<number | null>((resolve) => {
-		child.on("error", () => {
-			reason ??= "session_failed";
-			resolve(null);
-		});
-		child.on("close", (code) => resolve(code));
-	});
-	for await (const line of createInterface({ input: child.stdout })) {
-		const clean = redact(line, "transcript");
+	const code = await session.run(async (line) => {
 		try {
-			await writer.write(`${clean}\n`);
+			await writer.write(`${redact(line, "transcript")}\n`);
 		} catch {
 			stop("transcript_unstored");
 		}
@@ -285,13 +253,12 @@ async function session_(l: Launch, tool: Tool, sandbox: boolean, run: string, d:
 		try {
 			event = JSON.parse(line);
 		} catch {
-			continue;
+			return;
 		}
 		read(tool, event, seen);
 		const builtins = builtinsLoaded(event);
 		if (!sandbox && builtins?.length) stop(`builtin_tools_loaded: ${builtins.join(", ")}`);
-	}
-	const code = await exited;
+	});
 	clearTimeout(timer);
 	let transcript: { sha256: string; bytes: number } | null = null;
 	try {

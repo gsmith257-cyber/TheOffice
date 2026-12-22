@@ -26,6 +26,7 @@ import type { Venture } from "../compliance/venture.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { delivery } from "../delivery/delivery.ts";
+import { gitlabWork } from "../delivery/gitlab-work.ts";
 import { authority } from "../authority/authority.ts";
 import { library } from "../library/library.ts";
 import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
@@ -1281,6 +1282,18 @@ test("L106: control's minute hands an approved library version's publish to the 
 	} finally {
 		await st.c.stop();
 	}
+});
+
+test("L139: control's dispatch minute says whether a sandboxed session of its entity runs, which keeps the internal GitLab's VM up", async () => {
+	const entity = await world();
+	const { run } = await officeRun(entity, "platform_lead", "developer.fix_ticket");
+	const says = async () => (await gitlabWork(s.control, entity, new Date().toISOString() as Instant)).sandboxed;
+	assert.equal(await says(), false, "a session with no shell needs no GitLab");
+	await s.admin.query("update agent_run set sandbox = true where id = $1", [run]);
+	assert.equal(await says(), true);
+	assert.equal((await gitlabWork(s.control, newId("legal_entity"), new Date().toISOString() as Instant)).sandboxed, false, "another entity's");
+	await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+	assert.equal(await says(), false);
 });
 
 test("L65: the approval opens Compliance's compliance.contact_confirmation, whose mail.send with no body, decided by its routed approver, control's dispatch hands to the executor bound to the old address and the masked confirmation", async () => {

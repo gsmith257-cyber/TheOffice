@@ -109,7 +109,7 @@ test("the executor process starts, answers Graph's validation, serves control's 
 		assert.equal(await v.text(), "token a+b");
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		assert.deepEqual(await ports.effects(new Date(T0 - 86_400_000).toISOString() as never, new Date(T0).toISOString() as never), []);
-		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [] }), { started: [], running: false });
+		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [], sandboxed: false }), { started: [], running: false });
 		assert.deepEqual(await ports.versions(), []);
 		const anyone = await fetch(`${x.internal}/effects`, { method: "POST", body: "{}" });
 		assert.equal(anyone.status, 401);
@@ -467,7 +467,7 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 	try {
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		await ports.versions();
-		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [] }), { started: [], running: true });
+		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [], sandboxed: false }), { started: [], running: true });
 	} finally {
 		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;
@@ -1249,6 +1249,49 @@ test("L45: with the company GitLab's VM deallocated, an approved gitlab.create_p
 		assert.ok(out.ok, JSON.stringify(out));
 		assert.deepEqual([seen[0], seen.slice(1).every((l) => l === "gitlab running")], ["arm start", true], seen.join("; "));
 	} finally {
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+});
+
+test("L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops", async () => {
+	const ent = await entity();
+	const { path } = await gitlabWorld(ent);
+	const virtual = virtualClock(new Date().toISOString());
+	const azure = new FakeAzure(virtual, "arm-token-a");
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a", libraryToken: "glpat-library-a" });
+	gl.reachable = () => azure.runningSince("vm-gitlab") !== null;
+	const files = { "index.html": "<h1>Hello</h1>\n", "package.json": '{ "name": "starter" }\n' };
+	const starter = gl.libraryProject("site-starter", files);
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(Math.floor(Date.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	azure.addVm("vm-gitlab", "deallocated");
+	// Only the VM's own minute is driven: it is the one tick that calls Azure here.
+	const minutes: (() => void)[] = [];
+	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
+	const x = await startExecutor(
+		{ ...envOf(ent, path), GITLAB_VM: vm, GITLAB_LOCATION: "eastus2" },
+		{ clock: { ...virtual, every: (ms: number, fn: () => void) => (ms === 60_000 && minutes.push(fn), () => {}) } as MainClock, fetchFn: identity, transports: { "management.azure.com": azure, "gitlab.office.internal": gl }, runnerTokens: async () => undefined },
+	);
+	const minute = async () => {
+		virtual.advance(31 * 60_000);
+		for (const tick of minutes) tick();
+		await new Promise((r) => setTimeout(r, 300));
+		return azure.power("vm-gitlab");
+	};
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		assert.equal(azure.power("vm-gitlab"), "deallocated");
+		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit, path: "*" }), { ok: true, files });
+		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit }), { ok: true, files: { "index.html": null, "package.json": null } });
+		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit, path: "none.txt" }), { ok: false, reason: "not_in_library" });
+		await port.dispatch({ fixes: [], exceptions: [], sandboxed: true });
+		assert.equal(await minute(), "running", "a session clones and pushes while it runs");
+		await port.dispatch({ fixes: [], exceptions: [], sandboxed: false });
+		assert.equal(await minute(), "deallocated", "with no session, idle means idle");
+	} finally {
+		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;
 		delete process.env.IDENTITY_ENDPOINT;
 	}

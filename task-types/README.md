@@ -39,9 +39,9 @@ A change to a task type's hashed files runs only after its evaluation passes, as
 | `passed` | whether the replay passed its evaluation set's `pass_bps` |
 | `cases` | the number of cases it ran, which is the evaluation set's |
 | `recorded_at` | when it ran, as an ISO 8601 time |
-| `roles` | the SHA-256 of `roles/<skill>/SKILL.md` and of `roles/COMMON.md`, each by its path, as they were when it ran |
+| `roles` | the SHA-256 of `roles/<skill>/SKILL.md`, of `roles/COMMON.md` and, for a sandboxed type, of `roles/SANDBOX.md`, each by its path, as they were when it ran |
 
-`node tools/check-replay.ts --pr` lists every task type whose own file, playbook, evaluation set, skill's `SKILL.md` or `roles/COMMON.md` a pull request changes. It fails each one with no committed result for its new content hash that passed, ran every case, and holds the role files' hashes at the PR's head. CI runs it on every pull request. It fails the PR only when the repository variable `REPLAY_GATE` is `on`, which the operator sets once the evaluation runner runs in the operator's environment. Until then it prints what would fail and passes. `adhoc` has no evaluation set and borrows another type's records, so the check does not list it.
+`node tools/check-replay.ts --pr` lists every task type whose own file, playbook, evaluation set, skill's `SKILL.md`, `roles/COMMON.md` or, for a sandboxed type, `roles/SANDBOX.md` a pull request changes. It fails each one with no committed result for its new content hash that passed, ran every case, and holds the role files' hashes at the PR's head. CI runs it on every pull request. It fails the PR only when the repository variable `REPLAY_GATE` is `on`, which the operator sets once the evaluation runner runs in the operator's environment. Until then it prints what would fail and passes. `adhoc` has no evaluation set and borrows another type's records, so the check does not list it.
 
 ## Adding one
 

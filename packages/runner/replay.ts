@@ -9,7 +9,7 @@
 // evaluations/<type>/<sha256>.json (packages/control/tasks/replay.ts). A type that fails writes nothing. Exit 0 when
 // every type passed, 1 when one failed, 2 when a replay could not run to its end, such as with no room on an account.
 import { createHash, timingSafeEqual } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -28,6 +28,7 @@ import type { AccountConfig, Ledger } from "./ledger.ts";
 import { executable } from "./main.ts";
 import { bindingFor, parseRegistry, type Registry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
+import { localPlace } from "./session.ts";
 import { loadSkill, loadThirdParty } from "./skills.ts";
 import { localStore } from "./transcript.ts";
 import { type Account, type AccountId, applySignal, type PlanUsagePolicy, type Tool } from "./usage.ts";
@@ -179,6 +180,9 @@ export async function replayType(t: TaskType, tool: Tool, x: ReplayDeps): Promis
 				tools.open(run, { key, world, type: of, task, business });
 				return { command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: url, OFFICE_RUN: run, OFFICE_RUN_KEY: key } };
 			};
+		// A sandboxed session runs here too: this process holds no database, internal key or sandbox token, and the case's
+		// files stand in for the venture's repository.
+		const world = (m: Deps["mcp"]): Pick<Deps, "mcp" | "sandbox"> => ({ mcp: m, sandbox: { place: localPlace({ ...base, mcp: m }), for: null } });
 		// The request control builds for a task of the type (tasks.ts `request`), with the case's briefing as its sections.
 		const requestFor = (of: TaskType, input: unknown, briefing: string | null, kind: "case" | "review"): RunRequest => {
 			const task = newId("task");
@@ -211,21 +215,15 @@ export async function replayType(t: TaskType, tool: Tool, x: ReplayDeps): Promis
 		const reviewed = async (c: EvalCase, run: string, output: unknown): Promise<string | null> => {
 			const input: ReviewInput = { run, task_type: t.name, tier: review!.tier, input: JSON.stringify(c.input), output: JSON.stringify(output) };
 			const r = requestFor(review!, input, c.replay!.briefing, "review");
-			const o = await runAgent(r, { ...base, mcp: mcp(review!, { briefing: null, answers: [], files: {}, expect: {} }, r.task, r.business), evaluated: async () => ({ ok: true, canaryRuns: null }) });
+			const o = await runAgent(r, { ...base, ...world(mcp(review!, { briefing: null, answers: [], files: {}, expect: {} }, r.task, r.business)), evaluated: async () => ({ ok: true, canaryRuns: null }) });
 			if (o.kind !== "finished") throw new Unfinished(`${t.name}: ${c.name}: the review ${o.kind}: ${o.reason}`);
 			const v = lastReport(o.run, review!) as ReviewVerdict | undefined;
 			if (o.outcome !== "succeeded" || v === undefined || validate(review!.output.schema, v).length || v.run !== run) return "the reviewer attached no verdict on the run";
 			return v.accepted ? null : `the reviewer rejected it: ${v.reason}`;
 		};
-		const run: (Case & { of: EvalCase; deps: Pick<Deps, "mcp" | "lay"> })[] = cases.map((c) => {
+		const run: (Case & { of: EvalCase; deps: Pick<Deps, "mcp" | "files" | "sandbox"> })[] = cases.map((c) => {
 			const request = requestFor(t, c.input, c.replay!.briefing, "case");
-			const lay = (workDir: string) => {
-				for (const [path, text] of Object.entries(c.replay!.files)) {
-					mkdirSync(dirname(join(workDir, path)), { recursive: true });
-					writeFileSync(join(workDir, path), text);
-				}
-			};
-			return { name: c.name, request, of: c, deps: { mcp: mcp(t, c.replay!, request.task, request.business), lay } };
+			return { name: c.name, request, of: c, deps: { ...world(mcp(t, c.replay!, request.task, request.business)), files: c.replay!.files } };
 		});
 		const evaluation = await evaluate({
 			stage: "replay",

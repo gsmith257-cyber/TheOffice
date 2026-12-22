@@ -33,9 +33,13 @@ export const MAINS = {
 	},
 } as const;
 
-// The runner's image (images/runner.Dockerfile): the runner's main, and the sandbox hook its managed settings run.
+// The runner's image (images/runner.Dockerfile): the runner's main, the sandbox host's, which runs in an app of its own,
+// the bridge and the library command its sessions run, and the hook its managed settings run.
 export const RUNNER_MAINS = {
 	runner: { main: "packages/runner/main.ts", args: [], refusal: /^main\.ts needs [A-Z_]+$/m },
+	sandbox: { main: "packages/runner/sandbox/host.ts", args: [], refusal: /^sandbox: PORT is unset$/m },
+	bridge: { main: "packages/control/tools/mcp.ts", args: [], refusal: /^mcp\.ts needs OFFICE_CONTROL_URL, /m },
+	library: { main: "packages/runner/sandbox/library.ts", args: [], refusal: /^library: this command runs in a sandboxed session$/m },
 	hook: { main: "packages/control/tools/hook.ts", args: [], refusal: /^denied: /m },
 } as const;
 // The brain worker's image (images/brain.Dockerfile): one Python main, which its app runs as `python /app/server.py` with
@@ -73,6 +77,8 @@ export const IMPORTED_FOREIGN: readonly string[] = [];
 const FOREIGN = /(\.test\.ts|\.fake\.ts|(^|\/)fixture\.ts|(^|\/)harness\.ts)$|^rehearsal\//;
 // import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url).
 const SPEC = /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\n])\s*import\s*["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/g;
+// A file a module runs or reads by its path from the repository's root, such as join(REPO, "packages/x/y.ts").
+const NAMED = /\bjoin\(\s*[A-Za-z_]\w*\s*,\s*["']((?:packages|spec)\/[^"']+\.ts)["']/g;
 // A Python module's `from x import ...` and `import x`. A name with a module file beside the importer is followed, as
 // Python resolves it from the main's folder; any other is the standard library or an installed package.
 const PY = /^[ \t]*(?:from[ \t]+(\w+)[ \t]+import\b|import[ \t]+(\w+))/gm;
@@ -93,7 +99,7 @@ function workspaces(root: string): Map<string, string> {
 }
 
 // The files reachable from `mains` (paths relative to `root`), through every relative import, every import of a
-// workspace package by name, and every file a module names with new URL(..., import.meta.url). A folder named that way
+// workspace package by name, and every file a module names with new URL(..., import.meta.url) or join(REPO, ...). A folder named that way
 // goes to `dirs`, unread. Any other bare specifier is a package, which node_modules provides.
 export function graph(root: string, mains: readonly string[]): Graph {
 	const named = workspaces(root);
@@ -122,7 +128,9 @@ export function graph(root: string, mains: readonly string[]): Graph {
 			continue;
 		}
 		if (!file.endsWith(".ts")) continue;
-		for (const m of readFileSync(join(root, file), "utf8").matchAll(SPEC)) {
+		const text = readFileSync(join(root, file), "utf8");
+		for (const m of text.matchAll(NAMED)) queue.push(m[1]!);
+		for (const m of text.matchAll(SPEC)) {
 			const spec = m[1] ?? m[2] ?? m[3] ?? m[4]!;
 			const pkg = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
 			if (spec.startsWith(".")) queue.push(posix.normalize(posix.join(posix.dirname(file), spec)));
@@ -499,15 +507,16 @@ function selfTest(): string[] {
 		write("w/package.json", '{ "name": "@x/w" }');
 		write("w/y.ts", "export const y = 1;\n");
 		write("a/main.ts", 'import pg from "pg";\nimport { b } from "./b.ts";\nimport { y } from "@x/w/y.ts";\nconst c = await import("../c/c.ts");\nconst d = new URL("../d.json", import.meta.url);\nconst e = new URL("../e/", import.meta.url);\n');
-		write("a/b.ts", 'export type { T } from "./t.ts";\nimport "node:fs";\nexport const b = 1;\n');
+		write("a/b.ts", 'export type { T } from "./t.ts";\nimport "node:fs";\nexport const b = join(REPO, "packages/z/z.ts");\n');
 		write("a/t.ts", "export type T = 1;\n");
+		write("packages/z/z.ts", "export const z = 1;\n");
 		write("c/c.ts", 'import { f } from "../rehearsal/f.fake.ts";\n');
 		write("rehearsal/f.fake.ts", "export const f = 1;\n");
 		write("d.json", "{}");
 		write("e/data.json", "{}");
 		write("a/unused.test.ts", "");
 		const g = graph(dir, ["a/main.ts"]);
-		const want = ["a/b.ts", "a/main.ts", "a/t.ts", "c/c.ts", "d.json", "rehearsal/f.fake.ts", "w/y.ts"];
+		const want = ["a/b.ts", "a/main.ts", "a/t.ts", "c/c.ts", "d.json", "packages/z/z.ts", "rehearsal/f.fake.ts", "w/y.ts"];
 		if (JSON.stringify(g.files) !== JSON.stringify(want)) failures.push(`graph read ${JSON.stringify(g.files)}, not ${JSON.stringify(want)}`);
 		if (JSON.stringify(g.dirs) !== '["e/"]') failures.push(`graph read the folders ${JSON.stringify(g.dirs)}, not ["e/"]`);
 		if (JSON.stringify(g.foreign) !== '["rehearsal/f.fake.ts"]' || JSON.stringify(g.packages) !== '["pg"]') failures.push("graph missed the foreign file or the package");

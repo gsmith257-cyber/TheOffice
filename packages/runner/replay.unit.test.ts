@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadTaskTypes } from "../control/tasks/load.ts";
-import { noReplay, resultPath } from "../control/tasks/replay.ts";
+import { noReplay, resultPath, roleFiles } from "../control/tasks/replay.ts";
 import type { TaskType } from "../core/tasks/registry.ts";
 import { bindingFor, parseRegistry } from "./registry.ts";
 import { caseTools, main, memoryLedger, type ReplayDeps, replayType, Unfinished } from "./replay.ts";
@@ -106,10 +106,10 @@ const review = (accepted: boolean) => (run: string): Step[] => [report("review.v
 test("a case's session gets its briefing, files and answers in order, and passes when its result is the one the case expects (G-36)", async () => {
 	const seen: { of: string; r: RunRequest }[] = [];
 	const t = typeOf("developer.fix_ticket");
-	const script = [{ cat: "src/receipt.ts" }, { tool: "query", input: { view: "ticket" } }, claim, claim, { tool: "submit", input: { record: { kind: "ticket.verify", ticket: TICKET } } }, report("ticket.fix", FIX)];
+	const script = [{ cat: "repo/src/receipt.ts" }, { tool: "query", input: { view: "ticket" } }, claim, claim, { tool: "submit", input: { record: { kind: "ticket.verify", ticket: TICKET } } }, report("ticket.fix", FIX)];
 	const { evaluation, problems } = await replayType(t, "claude-code", deps({ case: script }, seen));
 	assert.deepEqual([evaluation.passed, evaluation.stage, evaluation.cases.length, problems], [true, "replay", 1, []], "only the case that states its world is replayed");
-	assert.equal(evaluation.key, evaluationKey(join(repo, "roles"), { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: t.tools }, bindingFor(registry, t.tier, "claude-code")!), "the key is the one the runner asks for in production");
+	assert.equal(evaluation.key, evaluationKey(join(repo, "roles"), { skill: t.skill, task_type: t.name, task_type_sha256: t.sha256, tier: t.tier, tools: t.tools, sandbox: t.sandbox }, bindingFor(registry, t.tier, "claude-code")!), "the key is the one the runner asks for in production");
 	// The prompt is control's: the playbook, the task's input, then the case's briefing.
 	const p = seen[0]!.r.prompt;
 	assert.ok(p.startsWith(t.playbook.text) && p.indexOf(`"ticket":"${TICKET}"`) < p.indexOf("leaves out the tax line"));
@@ -215,6 +215,10 @@ test("the command writes a passing type's result with its key, adds a second bin
 	assert.match(noReplay(repo, t)!, /another roles\/COMMON.md/);
 	assert.equal(await run(["--type", t.name], good), 0);
 	assert.equal(read().evaluation_keys.length, 1);
+	// A type whose sessions have a shell also reads roles/SANDBOX.md, and no other type does (L139).
+	writeFileSync(join(repo, "roles", "SANDBOX.md"), `${readFileSync(join(repo, "roles", "SANDBOX.md"), "utf8")}\n- An edited rule.\n`);
+	assert.match(noReplay(repo, t)!, /another roles\/SANDBOX.md/);
+	assert.deepEqual([t, typeOf("gm.daily_review")].map((x) => roleFiles(x).includes("roles/SANDBOX.md")), [true, false]);
 	assert.equal(await run(["--type", "no.such"], good), 2);
 	assert.equal(await run([], good), 2, "it names its types, or --all");
 	assert.equal(await run(["--type", "ceo.capital_review"], good), 2);

@@ -26,8 +26,9 @@ export type ReplayResult = {
 };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-// The role files a task type's evaluation key reads (runner/run.ts evaluationKey): its skill and roles/COMMON.md.
-export const roleFiles = (t: Pick<TaskType, "skill">): string[] => [`roles/${t.skill}/SKILL.md`, "roles/COMMON.md"];
+// The role files a task type's evaluation key reads (runner/run.ts evaluationKey): its skill, roles/COMMON.md and, for a
+// sandboxed type, roles/SANDBOX.md.
+export const roleFiles = (t: Pick<TaskType, "skill" | "sandbox">): string[] => [`roles/${t.skill}/SKILL.md`, "roles/COMMON.md", ...(t.sandbox ? ["roles/SANDBOX.md"] : [])];
 // The files the task type's content hash covers, by their path in the repository: its own file, which holds both
 // schemas, its playbook and its evaluation set.
 export const typeFiles = (t: TaskType): string[] => [`task-types/${t.name.replace(".", "/")}.json`, `task-types/${t.playbook.file}`, `task-types/${t.eval_set.file}`];

@@ -204,7 +204,7 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			// The version read finds the VM running, as the executor's own minute tick would.
 			await ports.versions();
 			// Not merged yet: the newest green commit is read once, and again after ten minutes.
-			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], exceptions: [] });
+			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], exceptions: [], sandboxed: false });
 			assert.deepEqual((await minute()).fixes, [], "a read is not repeated within ten minutes");
 			await v.w.gl.api(AUTOMATION, "PUT", `/api/v4/projects/${encodeURIComponent(projectPath(b))}/merge_requests/2/merge`, {}, {});
 			await ports.preview({ business: b, app: v.app, commit: fixed, image: "registry.office.internal/pilot:fixed" });

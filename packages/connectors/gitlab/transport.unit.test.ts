@@ -11,7 +11,7 @@ import { type BusinessId, newId } from "../../core/ids.ts";
 import { type Credential, credentialProblem } from "../../executor/credential.ts";
 import { errorStatus, NoResponse, requestFor, urlOf } from "../../executor/connector.ts";
 import { direct } from "../../executor/infra/send.ts";
-import { calls, GitLabError, gitlab, HOST, MANIFEST, projectPath } from "./gitlab.ts";
+import { calls, GitLabError, gitlab, HOST, LIBRARY_SECRET, libraryCalls, MANIFEST, projectPath } from "./gitlab.ts";
 import { gitlabTransport } from "./transport.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
@@ -106,6 +106,15 @@ test("an answer outside 2xx throws GitLabError with its HTTP status and GitLab's
 		assert.ok(e instanceof GitLabError, `${status}`);
 		assert.deepEqual({ status: e.status, code: e.code }, { status, code });
 		assert.equal(errorStatus(e), status);
+	}
+});
+
+test("L139: a library file is its own text, a JSON file's included, and never GitLab's answer parsed", async () => {
+	const library = direct(manifest, transport, { credential: async () => ({ ref: LIBRARY_SECRET, secret: "fake-library-a" }), stopped: () => false, check: gitlab({ now: () => NOW }).check });
+	const files = { "package.json": '{\n\t"name": "kit"\n}\n', "src/app.css": "p {}\n", "empty.txt": "", "null.txt": "null" };
+	for (const [path, text] of Object.entries(files)) {
+		answers.set(`/api/v4/projects/${encodeURIComponent("library/kit")}/repository/files/${encodeURIComponent(path)}/raw`, (res) => res.writeHead(200, { "content-type": "text/plain" }).end(text));
+		assert.equal(await library(libraryCalls.file("kit", "a".repeat(40), path)), text, path);
 	}
 });
 

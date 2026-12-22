@@ -12,11 +12,13 @@
 // app's live revision.
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { type Environment, parseManifest } from "../../packages/core/connector/manifest.ts";
 import type { BusinessId, ConnectorId, CustomerId, LegalEntityId } from "../../packages/core/ids.ts";
 import { calls, gitlab, MANIFEST as GITLAB_MANIFEST, projectPath } from "../../packages/connectors/gitlab/gitlab.ts";
 import { FakeGitLab } from "../../packages/connectors/gitlab/fake.ts";
+import { gitOf } from "../../packages/connectors/gitlab/fake-git.ts";
 import { FakeGraph, GraphError } from "../../packages/connectors/m365-mail/fake.ts";
 import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
@@ -153,6 +155,9 @@ const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal", libraryTo
 if (existsSync(GITLAB_SAVED)) gl.load(readFileSync(GITLAB_SAVED, "utf8"));
 // The operator's step 3 of the library group (docs/runbooks/gitlab.md): the project of the company's first code item.
 else gl.libraryProject("site-starter", { "index.html": "<h1>{{business_name}}</h1>\n", ".gitlab-ci.yml": "pages: true\n" });
+// Its git side, which the night's sandboxed sessions clone from and push to (mains/sandbox.ts).
+const git = gitOf(gl);
+await new Promise<void>((r) => git.server.listen(0, "127.0.0.1", () => r()));
 // The entity's checking account, which the bank.feed cycle reads with the read-only token the vault holds (L121). The
 // bank keeps its transactions through a restart, as GitLab keeps its data.
 const BANK_SAVED = join(dirname(GITLAB_SAVED), "bank.json");
@@ -241,7 +246,7 @@ try {
 			]);
 		},
 	});
-	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress() }));
+	console.log(JSON.stringify({ type: "executor.started", url: x.url, internal: x.internal, refused: x.refused, failed: x.failed.map((f) => f.message), egress: await x.egress(), git: `http://127.0.0.1:${(git.server.address() as AddressInfo).port}/` }));
 	let mails = 0;
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 1 });
 	// The executor's internal port, with the internal key its vault holds, as control's ports reach it: a developer's
@@ -404,11 +409,19 @@ try {
 			if (p.status === "success") await gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
 			return { commit: p.sha, status: p.status };
 		},
+		// A venture's merge request at the fake GitLab, with the files its branch adds or changes. Null when there is none.
+		mergeRequest: async (a) => {
+			const p = [...gl.projects.values()].find((x) => projectPath(String(a.business) as BusinessId).endsWith(`/${x.path}`));
+			const mr = p && gl.mergeRequests.find((x) => x.project === p.id && x.iid === Number(a.iid));
+			if (!p || !mr) return null;
+			const [main, branch] = [p.branches.get("main") ?? {}, p.branches.get(mr.source_branch) ?? {}];
+			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== main[f]) };
+		},
 		live: async (a) => apps.live(String(a.app)),
 		// A transaction that settles in the entity's checking account now, as the owner's transfer does.
 		bankLine: async (a) => bank.add(String(a.id), Number(a.cents), new Date(c.nowMs()).toISOString(), String(a.counterparty)).id,
 	});
-	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), writeFileSync(BANK_SAVED, bank.save()), process.exit(0)));
+	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), writeFileSync(BANK_SAVED, bank.save()), git.close())).finally(() => process.exit(0));
 	process.once("SIGTERM", quit);
 	process.once("SIGINT", quit);
 } catch (err) {

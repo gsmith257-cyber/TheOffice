@@ -12,6 +12,7 @@ import { signDocument } from "../../core/authority/signed.ts";
 import { manifestFor } from "../../core/connector/account.ts";
 import { type BusinessId, ID_PREFIXES, type IdPrefix, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
+import { tagFile } from "../../core/library/library.ts";
 import { parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Schema } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
@@ -532,9 +533,33 @@ test("L126: any role asks the owner for an act by a deadline ahead, and the owne
 });
 
 test("L126: a role submits a library item, its kind's reviewer approves it, and a venture's run records that it uses it", async () => {
-	const kit = { item_kind: "brand", slug: "quiet-kit", version: "1.0.0", title: "Quiet kit", description: "Logo and colors.", license: "company-owned", owner_role: role.ceo, files: [{ path: "logo.svg", sha256: "a".repeat(64) }], from: [] };
+	const kit = { item_kind: "brand", slug: "quiet-kit", version: "1.0.0", title: "Quiet kit", description: "Logo and colors.", license: "company-owned", owner_role: role.ceo, files: [{ path: "logo.svg", text: "<svg/>" }], from: [] };
 	const { item } = done(await submit("platform_lead", "library.submit", kit)) as { item: string };
 	assert.deepEqual((await s.admin.query("select author, provenance from library_version where item = $1", [item])).rows, [{ author: role.platform_lead, provenance: { task: (await s.admin.query("select task from agent_run where id = $1", [runs.platform_lead.run])).rows[0].task, from: [] } }]);
+	// Control pins what the agent gave or named: a kept text, a legal template's, a tag's commit or an infra template.
+	const held = async (i: string) => (await s.admin.query("select files, texts from library_version where item = $1", [i])).rows[0];
+	assert.deepEqual(await held(item), { files: [{ path: "logo.svg", sha256: createHash("sha256").update("<svg/>").digest("hex") }], texts: { "logo.svg": "<svg/>" } });
+	const base = { version: "1.0.0", title: "T", description: "D.", license: "company-owned", owner_role: role.ceo, from: [] };
+	const path = "playbooks/templates/terms-of-service.md";
+	const legal = done(await submit("compliance", "library.submit", { ...base, item_kind: "legal", slug: "terms", files: [{ path }], variables: ["business_name"] })) as { item: string };
+	assert.deepEqual(await held(legal.item), { files: [{ path, sha256: createHash("sha256").update(readFileSync(new URL(`../../../${path}`, import.meta.url))).digest("hex") }], texts: null });
+	const template = { parameters: { name: { type: "string" } }, resources: [] };
+	const infra = done(await submit("platform_lead", "library.submit", { ...base, item_kind: "infra", slug: "app", template, variables: ["name"] })) as { item: string };
+	assert.equal((await held(infra.item)).files[0].path, "template.json");
+	const commit = "c".repeat(40);
+	const code = done(await submit("platform_lead", "library.submit", { ...base, item_kind: "code", slug: "starter", commit, dependencies: [] })) as { item: string };
+	assert.deepEqual((await held(code.item)).files, [tagFile("starter", "1.0.0", commit)]);
+	for (const [o, why] of [
+		[{ item_kind: "brand", files: [{ path: "a.md" }] }, /list of \{ path, text \}/],
+		[{ item_kind: "brand" }, /list of \{ path, text \}/],
+		[{ item_kind: "legal", files: [{ path: "playbooks/none.md" }] }, /no template of the legal register/],
+		[{ item_kind: "legal", files: [{ path, text: "my own terms" }] }, /each under playbooks/],
+		[{ item_kind: "code", commit, dependencies: [], files: [{ path: "a" }] }, /its tag/],
+	] as const) {
+		const a = await submit("platform_lead", "library.submit", { ...base, slug: "other", ...o });
+		assert.deepEqual([a.refused, why.test(a.message ?? "")], ["bad_input", true], `${JSON.stringify(o)}: ${a.message}`);
+	}
+	assert.equal((await submit("platform_lead", "library.submit", { ...base, item_kind: "brand", slug: "leak", files: [{ path: "a.md", text: "write to jane.doe@example.com" }] })).refused, "scan", "an item's own text is scanned too");
 	assert.equal((await submit("gm", "library.use", { item, version: "1.0.0", variables: {} })).refused, "not_reusable");
 	assert.equal((await decide("gm", item, { version: "1.0.0", outcome: "approved" })).refused, "not_reviewer");
 	done(await decide("ceo", item, { version: "1.0.0", outcome: "approved" }));
