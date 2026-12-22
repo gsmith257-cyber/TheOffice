@@ -27,7 +27,7 @@ const account = (a: AccountView, csrf: string): Html => h`<section class="panel"
 <p>${said(a)}</p>
 <dl class="item"><div><dt>Account</dt><dd>${a.vendor}</dd></div><div><dt>Login</dt><dd>${a.owner_login}</dd></div><div><dt>Recovery</dt><dd>${a.recovery_email}</dd></div></dl>
 ${form(a, null, a.state, csrf)}
-${a.businesses.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Business with an account here</th><th scope="col">Its account</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody>${a.businesses.map((b) => h`<tr><td>${b.name}</td><td>${said(b)}</td><td class="act">${a.state === "lost" ? null : form(a, b, b.state, csrf)}</td></tr>`)}</tbody></table></div>` : null}</section>`;
+${a.businesses.length ? h`<div class="table-wrap"><table class="logins"><thead><tr><th scope="col">Business with an account here</th><th scope="col">Its account</th><th scope="col"><span class="sr">Change</span></th></tr></thead><tbody>${a.businesses.map((b) => h`<tr><td>${b.name}</td><td>${said(b)}</td><td class="act">${a.state === "lost" ? null : form(a, b, b.state, csrf)}</td></tr>`)}</tbody></table></div>` : null}</section>`;
 
 export function accountsPage(accounts: AccountView[] | null, csrf: string): Html {
 	if (!accounts) return h`<p class="empty">No account directory is wired to this console.</p>`;

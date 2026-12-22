@@ -13,6 +13,8 @@ Mode: Operate. The owner comes to finish a task, so the layout, navigation and c
 
 The tokens are CSS custom properties at the top of `static/console.css`: `--paper`, `--panel`, `--ink`, `--ink-2`, `--line`, `--rail`, `--accent`, `--reserve`, `--committed`, `--free`, `--stop`, `--warn`. Colours are OKLCH.
 
+`--clear` (0.6rem, 9 px) is the gap round a button. Every button, and link drawn as one, keeps at least 8 px from its neighbours and from the card or table edge around it, and no page is wider than the window. `live/pages.live.ts` measures both at 1280 and 390 px.
+
 ## States
 
 - A stop in force puts a red banner on every page.
@@ -20,4 +22,4 @@ The tokens are CSS custom properties at the top of `static/console.css`: `--pape
 - Every list has an empty state that says what lands there.
 - Changed figures in the policy preview are bold in the accent colour.
 - On the Results page a field of a class the console may not show the owner is named with its class in muted text, never shown. Reject opens a reason box under the result; Accept needs no second step.
-- Below 760 px the rail becomes a top bar and the inbox rows stack.
+- Below 760 px the rail becomes a top bar, and a table that does not fit stacks each row into a card. A cell that loses its column header there names itself.

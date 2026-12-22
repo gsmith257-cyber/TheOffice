@@ -115,10 +115,10 @@ ${strip(d)}${figures(d)}</section>
 ${CATEGORIES.map((k) => h`<tr><td>${TITLE[k]}</td><td data-envelope="${k}">${money(d.envelopes[k])}</td></tr>`)}</tbody></table>
 <h3>Approval limits</h3><table class="num"><thead><tr><th scope="col">Approver</th><th scope="col">Up to</th></tr></thead><tbody>
 ${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}</td><td data-limit="${r}">${money(d.limits[r])}</td></tr>`)}</tbody></table></section>
-<section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table></div>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
+<section class="panel" aria-labelledby="biz"><h2 id="biz">Businesses</h2>${c.businesses.length ? h`<div class="table-wrap"><table class="businesses"><thead><tr><th scope="col">Business</th><th scope="col">Stage</th><th scope="col">Status</th><th scope="col"><span class="sr">Action</span></th></tr></thead><tbody>${c.businesses.map(row)}</tbody></table></div>` : h`<p class="empty">No businesses yet. A business appears here once the CEO funds one.</p>`}</section>
 <section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
 <p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>
-${c.businesses.length ? h`<form method="post" action="/stop" class="inline stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
+${c.businesses.length ? h`<form method="post" action="/stop" class="stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
 <div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>`;
 }
 
@@ -220,8 +220,8 @@ ${v.alerts.length ? h`<p class="meta">Oldest first. An alert stays open until a 
 }
 
 export function standingPage(rows: StandingRow[], businesses: { id: string; name: string }[], kinds: readonly string[], csrf: string): Html {
-	return h`<section class="panel"><h2>In force and past</h2>${rows.length ? h`<div class="table-wrap"><table><thead><tr><th scope="col">Covers</th><th scope="col">Business</th><th scope="col" class="n">Per action</th><th scope="col" class="n">Per period</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody>
-${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.businessName}</td><td class="n">${money(s.caps.per_action_cents)}</td><td class="n">${money(s.caps.period_cents)} / ${s.caps.period_days} d</td><td>${when(s.expiresAt)}</td><td>${s.live ? h`<span class="pill ok">Live</span>` : h`<span class="pill">Lapsed</span>`}</td></tr>`)}</tbody></table></div>` : h`<p class="empty">No standing authorizations. Sign one to approve a repeated spend without a per-request approval.</p>`}</section>
+	return h`<section class="panel"><h2>In force and past</h2>${rows.length ? h`<div class="table-wrap"><table class="standing"><thead><tr><th scope="col">Covers</th><th scope="col">Business</th><th scope="col" class="n">Per action</th><th scope="col" class="n">Per period</th><th scope="col">Expires</th><th scope="col">Status</th></tr></thead><tbody>
+${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td data-label="Business">${s.businessName}</td><td class="n" data-label="Per action">${money(s.caps.per_action_cents)}</td><td class="n" data-label="Per period">${money(s.caps.period_cents)} / ${s.caps.period_days} d</td><td data-label="Expires">${when(s.expiresAt)}</td><td data-label="Status">${s.live ? h`<span class="pill ok">Live</span>` : h`<span class="pill">Lapsed</span>`}</td></tr>`)}</tbody></table></div>` : h`<p class="empty">No standing authorizations. Sign one to approve a repeated spend without a per-request approval.</p>`}</section>
 <section class="panel"><h2>New standing authorization</h2><p class="meta">It approves requests that would route to you alone. Treasury still checks every envelope, ceiling and the velocity cap. It lapses after at most 90 days.</p>
 <form method="post" action="/standing/draft" class="grid">${csrfField(csrf)}
 <label>Business<select name="business" required>${businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label>
@@ -277,7 +277,7 @@ function flaggedTable(f: Flagged, csrf: string | null): Html {
 			? KEPT[kept]
 			: csrf && h`<form method="post" action="/reservations/release">${csrfField(csrf)}<input type="hidden" name="reservation" value="${u.reservation}"><button class="danger">Release</button></form>`;
 	};
-	return h`<table class="num"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${u.business === null ? "Company hosting" : name(u.business)}</td><td>${u.vendor}</td><td class="n">${money(u.amount)}</td><td>${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td>${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
+	return h`<table class="num flagged"><thead><tr><th scope="col">Business</th><th scope="col">Vendor</th><th scope="col" class="n">Reserved</th><th scope="col">Approved by</th><th scope="col">Would need</th><th scope="col"><span class="visually-hidden">Ends by</span></th></tr></thead><tbody>${f.rows.map((u) => h`<tr data-reservation="${u.reservation}"><td>${u.business === null ? "Company hosting" : name(u.business)}</td><td>${u.vendor}</td><td class="n" data-label="Reserved">${money(u.amount)}</td><td data-label="Approved by">${TITLE[u.approver === "standing" ? "owner" : u.approver]}</td><td data-label="Would need">${u.needs ? TITLE[u.needs] : "nobody's limit"}</td><td>${end(u)}</td></tr>`)}</tbody></table>`;
 }
 
 export function policyPage(document: unknown, version: number, csrf: string, errors: string[] | null, draft: string | null, inForce: Flagged | null = null): Html {
@@ -289,14 +289,14 @@ ${inForce?.rows.length ? h`<section class="panel" aria-labelledby="flagged"><h2 
 
 export function previewPage(p: Preview, businesses: { id: string; name: string }[], kept: ReadonlyMap<string, KeptOpen>, csrf: string, body: string, signer: Signer): Html {
 	const reviewed = p.reviewed;
-	const cell = (d: Derived | null, f: (d: Derived) => number, base: number) => {
-		if (!d) return h`<td class="n muted">n/a</td>`;
+	const cell = (column: string, d: Derived | null, f: (d: Derived) => number, base: number) => {
+		if (!d) return h`<td class="n muted" data-label="${column}">n/a</td>`;
 		const v = f(d);
-		return h`<td class="n${v !== base ? " changed" : ""}">${money(v)}</td>`;
+		return h`<td class="n${v !== base ? " changed" : ""}" data-label="${column}">${money(v)}</td>`;
 	};
 	return h`<section class="panel"><h2>Side by side</h2><p class="meta">Every number is treasury's own derive() over the same state. Envelopes and the reserve share move only at the next treasury review${reviewed.ok ? "" : h`, which would be refused now: ${reviewed.reason}`}.</p>
 <table class="num preview"><thead><tr><th scope="col">Figure</th><th scope="col" class="n">Current policy</th><th scope="col" class="n">Proposed, now</th><th scope="col" class="n">Proposed, after review</th></tr></thead><tbody>
-${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell(p.current, f, f(p.current))}${cell(p.proposed, f, f(p.current))}${cell(reviewed.ok ? reviewed.value : null, f, f(p.current))}</tr>`)}</tbody></table></section>
+${ROWS.map(([label, f]) => h`<tr><td>${label}</td>${cell("Current policy", p.current, f, f(p.current))}${cell("Proposed, now", p.proposed, f, f(p.current))}${cell("Proposed, after review", reviewed.ok ? reviewed.value : null, f, f(p.current))}</tr>`)}</tbody></table></section>
 <section class="panel" aria-labelledby="unapproved"><h2 id="unapproved">Open reservations this policy would not approve</h2>${
 		p.unapproved.length
 			? h`<p class="meta">Publishing cancels none of them. Once this policy is in force, the Policy page lists each one, and you can release a one-off there: its money is free at once, and its request can no longer execute. A subscription's months stay reserved until the subscription is cancelled.</p>${flaggedTable({ rows: p.unapproved, kept, businesses }, null)}`
@@ -325,10 +325,10 @@ function startVerdict(c: StartCheck): Html {
 export function decisionsPage(d: DecisionsRow, check: StartCheck, csrf: string, errors: string[] | null, draft: string | null): Html {
 	const current = d?.decisions ?? {};
 	return h`${startVerdict(check)}
-<section class="panel"><table><thead><tr><th scope="col">Decision</th><th scope="col">Answer</th><th scope="col">Decided</th><th scope="col">Review by</th></tr></thead><tbody>
+<section class="panel"><table class="decisions"><thead><tr><th scope="col">Decision</th><th scope="col">Answer</th><th scope="col">Decided</th><th scope="col">Review by</th></tr></thead><tbody>
 ${OWNER_DECISION_IDS.map((id) => {
 	const x = current[id];
-	return x ? h`<tr><td>${id}</td><td>${x.answer}</td><td>${x.decided_on}</td><td>${x.review_on}</td></tr>` : h`<tr><td>${id}</td><td colspan="3"><span class="pill stop">Missing</span></td></tr>`;
+	return x ? h`<tr><td>${id}</td><td>${x.answer}</td><td data-label="Decided">${x.decided_on}</td><td data-label="Review by">${x.review_on}</td></tr>` : h`<tr><td>${id}</td><td colspan="3"><span class="pill stop">Missing</span></td></tr>`;
 })}</tbody></table></section>
 ${errors ? h`<div class="banner refused" role="alert"><strong>Refused. This record cannot be signed:</strong><ul>${errors.map((e) => h`<li>${e}</li>`)}</ul></div>` : ""}
 <form method="post" action="/decisions/preview" class="editor">${csrfField(csrf)}<label for="document">Decisions, by id</label><textarea id="document" name="document" rows="20" spellcheck="false">${draft ?? JSON.stringify(current, null, 2)}</textarea><button class="primary">Review and sign</button></form>`;

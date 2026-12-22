@@ -24,6 +24,8 @@
 	--offline: oklch(60% 0.01 160);
 	--idle: oklch(84% 0.03 160);
 	--radius: 6px;
+	/* The clear space round a button, 9 px at the 15 px root (DESIGN.md). Gaps between controls take it. */
+	--clear: 0.6rem;
 	--font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
 	color-scheme: light;
 }
@@ -47,7 +49,7 @@ h3 { font-size: 0.95rem; margin: 1.5rem 0 0.4rem; }
 .rail a:hover { background: oklch(36% 0.05 165); color: var(--rail-ink); }
 .rail a[aria-current="page"] { background: oklch(40% 0.06 162); color: var(--rail-ink); font-weight: 600; }
 .rail :focus-visible { outline-color: var(--rail-ink); }
-.who { margin-top: auto; padding: 0 0.6rem; font-size: 0.85rem; color: var(--rail-dim); display: grid; gap: 0.25rem; }
+.who { margin-top: auto; padding: 0 0.6rem; font-size: 0.85rem; color: var(--rail-dim); display: grid; gap: var(--clear); }
 .who .link { color: var(--rail-ink); }
 main { padding: 2rem 2.5rem 4rem; max-width: 76rem; }
 
@@ -92,7 +94,10 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .danger { color: var(--stop); border-color: oklch(80% 0.07 28); }
 .danger:hover { background: var(--stop-tint); border-color: var(--stop); }
 button.link { background: none; border: 0; padding: 0; font-weight: 500; text-decoration: underline; text-underline-offset: 0.18em; }
-form.inline { display: inline; }
+/* A form that sits in a line of its own content: its buttons and fields keep the clear space and share a bottom edge. */
+form.inline { display: inline-flex; align-items: flex-end; gap: var(--clear); }
+/* A details that opens a form in a table cell starts the form below its summary. */
+td details[open] > summary { margin-bottom: var(--clear); }
 
 .pill { display: inline-block; font-size: 0.8rem; font-weight: 600; padding: 0.05rem 0.5rem; border-radius: 99px; background: oklch(92.5% 0.012 165); color: var(--ink-2); }
 .pill.stop { background: var(--stop-tint); color: var(--stop); }
@@ -110,14 +115,17 @@ form.inline { display: inline; }
 .panel > dl.item dd { margin: 0; }
 form.account { display: flex; flex-wrap: wrap; align-items: end; gap: 0.6rem; }
 form.account label { flex: 0 1 14rem; }
+form.account + .table-wrap { margin-top: 0.9rem; }
+/* A button on the same line as fields is as tall as they are. */
+:is(form.account, form.stop-class, td.read form) :is(label > :is(input, select), label ~ button) { height: 2.4rem; }
 pre.transcript + form { margin-top: 0.9rem; }
 .stops { list-style: none; padding: 0; margin: 0 0 1rem; display: grid; gap: 0.5rem; }
-.stops li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.5rem 0.75rem; border: 1px solid oklch(82% 0.07 28); background: var(--stop-tint); border-radius: var(--radius); }
+.stops li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: var(--clear) 0.75rem; border: 1px solid oklch(82% 0.07 28); background: var(--stop-tint); border-radius: var(--radius); }
 
 .timer { display: inline-flex; gap: 0.75rem; align-items: baseline; padding: 0.3rem 0.8rem; border-radius: var(--radius); background: var(--rail); color: var(--rail-ink); }
 .timer span { font-size: 0.85rem; color: var(--rail-dim); }
 .timer output { font-size: 1.2rem; font-weight: 700; }
-.batch { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem; }
+.batch { list-style: none; padding: 0; margin: 0 0 1.25rem; display: grid; gap: 0.5rem; }
 .batch li { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem 1rem; }
 .batch summary { display: grid; grid-template-columns: 1fr auto; gap: 1.25rem; align-items: center; cursor: pointer; }
 .batch .what { display: grid; }
@@ -128,7 +136,10 @@ pre.transcript + form { margin-top: 0.9rem; }
 .batch dl.item dt { color: var(--ink-2); font-weight: 600; }
 .batch dl.item dd { margin: 0; }
 .batch dd.question { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 65ch; }
-.batch label.answer { display: grid; gap: 0.3rem; max-width: 65ch; margin: 0 0 0.75rem; font-size: 0.9rem; font-weight: 600; }
+/* An item's form: its field on a row of its own, then the owner's clock beside Done. */
+.batch form.inline { display: grid; grid-template-columns: auto auto 1fr; align-items: center; justify-items: start; }
+.batch form.inline > label { grid-column: 1 / -1; justify-self: stretch; max-width: 65ch; }
+.batch label.answer { display: grid; gap: 0.3rem; max-width: 65ch; margin: 0; font-size: 0.9rem; font-weight: 600; }
 .batch label.answer textarea { font-family: inherit; font-size: 0.93rem; line-height: 1.5; }
 .stop-class { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; margin: 0 0 0.75rem; }
 .stop-class label { min-width: 12rem; }
@@ -149,7 +160,7 @@ pre.transcript + form { margin-top: 0.9rem; }
 .results .withheld { font-size: 0.85rem; color: var(--ink-2); margin: 0 0 0.5rem; max-width: 72ch; text-wrap: pretty; }
 .results .show { margin: 0 0 0.9rem; }
 .results .next { margin: 0 0 0.9rem; max-width: 72ch; text-wrap: pretty; }
-.results .decide { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 0.5rem 0.75rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
+.results .decide { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--clear) 0.75rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
 .results .reject > summary { list-style: none; font-size: 0.9rem; font-weight: 600; color: var(--stop); border: 1px solid oklch(80% 0.07 28); border-radius: var(--radius); padding: 0.4rem 0.85rem; cursor: pointer; transition: background 160ms ease-out, border-color 160ms ease-out; }
 .results .reject > summary::-webkit-details-marker { display: none; }
 .results .reject > summary:hover { background: var(--stop-tint); border-color: var(--stop); }
@@ -177,13 +188,19 @@ textarea { font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospa
 .statement + .table-wrap { margin-top: 1.5rem; }
 .statement-result { margin-bottom: 2.5rem; border-bottom: 1px solid var(--line); padding-bottom: 1.5rem; }
 .statement-result h3 { margin-top: 2rem; }
+/* The result ends in its own rule, so its last row draws none: two rules read as an empty row. */
+.statement-result > table:last-child tbody tr:last-child td { border-bottom: 0; }
+/* The browser's own file button, drawn like the console's, with clear space before the file's name. */
+input[type="file"]::file-selector-button { font: inherit; font-size: 0.85rem; font-weight: 600; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0.1rem 0.6rem; margin-inline-end: var(--clear); cursor: pointer; }
 .steps { margin: 0.5rem 0 1rem; padding-left: 1.4rem; max-width: 72ch; }
 .steps li { margin: 0.35rem 0; }
 .steps code { overflow-wrap: anywhere; }
 table.bank-lines td.posted, table.bank-lines .pill { white-space: nowrap; }
 table.bank-lines td.what { overflow-wrap: anywhere; }
 pre.doc { background: oklch(95.5% 0.01 165); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; white-space: pre-wrap; word-break: break-all; font-size: 0.8rem; max-height: 14rem; overflow: auto; }
-.signer-status { font-size: 0.9rem; color: var(--ink-2); margin-left: 0.5rem; }
+.signer-status { font-size: 0.9rem; color: var(--ink-2); }
+/* The status line keeps to a column beside its button, so it never runs on under it. */
+form[data-sign], form[data-enroll] { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: var(--clear); }
 
 body.signin { display: grid; place-items: center; min-height: 100vh; background: var(--rail); color: var(--rail-ink); }
 body.signin main { max-width: 26rem; padding: 2rem; }
@@ -195,7 +212,7 @@ body.signin .banner { color: oklch(38% 0.14 28); }
 .tasktypes-wrap { overflow-x: auto; }
 table.tasktypes .pill { white-space: nowrap; }
 table.tasktypes td.name, table.tasktypes td.business { overflow-wrap: anywhere; min-width: 8rem; }
-table.tasktypes td.name { font-weight: 600; }
+table.tasktypes td.name { font-weight: 600; min-width: 10rem; }
 table.tasktypes td.level { min-width: 10rem; }
 table.tasktypes td.next { min-width: 14rem; }
 table.tasktypes .label { display: none; }
@@ -251,7 +268,12 @@ table.requests td.when { white-space: nowrap; }
 	table.tasktypes td.business, table.tasktypes td.usage, table.tasktypes td.next { color: var(--ink-2); font-size: 0.85rem; }
 	table.tasktypes td.next.warn { color: var(--warn); }
 	table.tasktypes .label { display: inline; }
+	table.inbox td.n { text-align: left; }
+	table.inbox td.act { padding-top: var(--clear); }
+	table.statement-lines td:first-child { grid-area: 3 / 1; color: var(--ink-2); font-size: 0.85rem; }
+	table.statement-lines td:first-child::before { content: attr(data-label) " "; }
 	.batch dl.item div { grid-template-columns: 1fr; gap: 0; }
+	.stop-class label { flex: 1 1 100%; }
 	.staffing-wrap thead { display: none; }
 	.staffing-wrap tr { display: grid; grid-template-columns: 1fr auto; gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
 	.staffing-wrap td { border: 0; padding: 0; min-width: 0; text-align: left; }
@@ -268,9 +290,28 @@ table.requests td.when { white-space: nowrap; }
 	table.requests td.when { color: var(--ink-2); font-size: 0.85rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
-.passkeys { list-style: none; padding: 0; display: grid; gap: 0.5rem; }
+/* The other tables that did not fit a phone: a button or a column went off the screen, or a column was squeezed to a
+   word a line. Each row is a card here too. */
+@media (max-width: 760px) {
+	:is(table.businesses, table.logins, table.standing, table.decisions, table.flagged, table.preview) thead { display: none; }
+	:is(table.businesses, table.logins, table.standing, table.decisions, table.flagged, table.preview) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--clear) 0.75rem; align-items: center; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
+	:is(table.businesses, table.logins, table.standing, table.decisions, table.flagged, table.preview) td { border: 0; padding: 0; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+	:is(table.businesses, table.logins) td.act { grid-column: 1 / -1; }
+	:is(table.standing, table.preview) td:first-child { grid-column: 1 / -1; font-weight: 600; }
+	table.preview tr { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+	table.preview td:first-child { overflow-wrap: normal; }
+	table.decisions tr { grid-template-columns: 3.5rem minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+	table.decisions td:nth-child(2) { grid-column: 2 / -1; }
+	table.decisions td:nth-child(3) { grid-column: 2; }
+	table.flagged td:first-child { font-weight: 600; }
+	table.flagged td:last-child { grid-column: 1 / -1; }
+	:is(table.flagged, table.preview) td:not(:first-child) { text-align: left; white-space: normal; }
+	:is(table.standing, table.decisions, table.flagged, table.preview) td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+}
+.passkeys { list-style: none; padding: 0; display: grid; gap: var(--clear); }
 .passkeys li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
 .passkeys code { overflow-wrap: anywhere; }
+form[data-enroll] > .meta { grid-column: 1 / -1; margin-top: var(--clear); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Ventures (build plan PR-12d): the portfolio table and each venture's board. Severity uses the stop, warn and reserve
@@ -282,6 +323,8 @@ table.requests td.when { white-space: nowrap; }
 .views a + a { border-left: 1px solid var(--line); }
 .views a[aria-current] { background: var(--ok-tint); color: var(--ink); }
 .views a:hover { color: var(--ink); }
+/* Inside: the switch clips what leaves its rounded box, the focus ring too. */
+.views a:focus-visible { outline-offset: -3px; }
 .late { color: var(--stop); font-weight: 600; }
 .id { color: var(--ink-2); font-size: 0.8rem; overflow-wrap: anywhere; }
 .table-wrap { overflow-x: auto; scrollbar-color: var(--line) transparent; }
@@ -308,7 +351,7 @@ tbody th { font-size: 0.93rem; font-weight: 600; color: var(--ink); border-botto
 .columns { display: grid; grid-template-columns: repeat(5, minmax(11.5rem, 1fr)); gap: 0.75rem; overflow-x: auto; padding-bottom: 0.25rem; scrollbar-color: var(--line) transparent; }
 .column { background: var(--paper); border-radius: var(--radius); padding: 0.6rem; min-width: 0; }
 .column h3 { margin: 0 0 0.5rem; font-size: 0.88rem; }
-.column ol { display: grid; gap: 0.5rem; max-height: 42rem; overflow-y: auto; padding: 2px; scrollbar-color: var(--line) transparent; }
+.column ol { display: grid; gap: 0.5rem; max-height: 42rem; overflow-y: auto; padding: 3px; scrollbar-color: var(--line) transparent; }
 .column .empty { font-size: 0.85rem; margin: 0; }
 .ticket { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.5rem 0.65rem; }
 .ticket:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -435,7 +478,8 @@ table.timeline td[data-label="Task"], .handoffs li { overflow-wrap: anywhere; }
 }
 
 /* The audit view: the two chains side by side where they fit, and a transcript as the CLI wrote it. */
-.audit-chains { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem; }
+.audit-chains { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1.25rem; margin-bottom: 1.25rem; }
+.audit-chains > .panel { margin: 0; }
 code.hash { font-size: 0.85rem; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
 	/* The header row is hidden here, so each row's reference spans the card and each cell after it names its column.
@@ -468,8 +512,9 @@ table.limits .pill { white-space: nowrap; }
    each role is a card, and each cell names its column. */
 table.permissions :is(td, th) { vertical-align: top; }
 table.permissions td.name { font-weight: 600; }
-table.permissions td.acts { text-align: end; }
-table.permissions td.acts form { display: inline-block; margin: 0 0 0.35rem 0.35rem; }
+table.permissions td.acts { text-align: end; white-space: nowrap; }
+table.permissions td.acts form { display: inline-block; margin-left: var(--clear); }
+table.vendors td { vertical-align: top; }
 ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li + li { margin-top: 0.3rem; }
 .sign-all { margin: 0 0 1rem; }
@@ -480,6 +525,6 @@ ul.plain li + li { margin-top: 0.3rem; }
 	:is(table.permissions, table.vendors) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.75rem 0; }
 	:is(table.permissions, table.vendors) td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
 	table.permissions td.name, table.permissions td.acts, table.vendors td.name, table.vendors td.act { grid-column: 1 / -1; text-align: start; }
-	table.permissions td.acts form { margin: 0 0.35rem 0 0; }
+	table.permissions td.acts form { margin: 0 var(--clear) 0 0; }
 	:is(table.permissions, table.vendors) td[data-label]:not(.name)::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
 }

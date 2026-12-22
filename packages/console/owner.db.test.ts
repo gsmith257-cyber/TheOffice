@@ -155,7 +155,7 @@ test("The policy preview flags each open reservation the proposed policy would n
 	assert.match(same.html, /No open reservation needs a higher approver under this policy\./);
 	const lower = { ...policy, single_action_limits: { ...policy.single_action_limits, gm: { ...policy.single_action_limits.gm, max_cents: 1500 } } };
 	const flagged = await c.post("/policy/preview", { document: JSON.stringify(lower) });
-	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n">\\$20\\.00</td><td>GM</td><td>Director</td>`));
+	assert.match(flagged.html, new RegExp(`<tr data-reservation="${reserved.value.reservation}"><td>Ledgerline Templates</td><td>example-domains</td><td class="n" data-label="Reserved">\\$20\\.00</td><td data-label="Approved by">GM</td><td data-label="Would need">Director</td>`));
 });
 
 test("The owner releases by hand a one-off reservation the policy in force would not approve, and the console shows a subscription's months without a Release (05-treasury)", async () => {
