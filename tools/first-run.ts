@@ -67,7 +67,8 @@ function evaluate(events: Event[], expected: string, playbookHeading: string): {
 	const reply = turn.filter((e) => e.type === "assistant").flatMap(blocks).filter((b) => b.type === "text").at(-1)?.text ?? "";
 	const amount = new RegExp(`\\${expected.replace(".", "\\.")}(?![\\d,]|\\.\\d*[1-9])`);
 	checks.reply_states_expected_amount = amount.test(reply);
-	return { checks, date: (events[start].timestamp ?? "").slice(0, 10), client: events[start].version ?? "" };
+	const first = events[start]!;
+	return { checks, date: (first.timestamp ?? "").slice(0, 10), client: first.version ?? "" };
 }
 
 function record(transcript: string, configDir: string, root: string, out: string): boolean {

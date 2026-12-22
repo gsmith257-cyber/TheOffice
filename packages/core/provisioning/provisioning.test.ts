@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
+import { accountReaders } from "../connector/account.ts";
 import { exceptionsOf } from "./license.ts";
 import { check, itemKind, type Limits, nextSteps, parsePlan, type ProvisioningPlan, type StepState, teardownOrder } from "./plan.ts";
 import { addMonths, LIFECYCLE, noticeDeadline, type Registered, review, SUBSCRIPTION_STATES, transition } from "./subscription.ts";
@@ -14,6 +15,8 @@ const limits: Limits = {
 	max_owner_minutes_per_launch: operating.provisioning.max_owner_minutes_per_launch,
 	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
 	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
+	// The registry's readers only: the example's data_account step carries its draft manifest (L87, L89).
+	account_readers: accountReaders(),
 };
 const plans = { example: read("spec/provisioning/example.json") as ProvisioningPlan, gitlab: read("spec/provisioning/company-gitlab.json") as ProvisioningPlan };
 const parsed = (raw: unknown): ProvisioningPlan => {
@@ -83,8 +86,9 @@ test("teardown takes every step down after each step that needs it", () => {
 test("the lifecycle is the table of 18 and nothing more", () => {
 	assert.deepEqual(
 		LIFECYCLE.map((r) => `${r.from} ${r.trigger} ${r.to}`),
-		["active review_opened renewal_due", "renewal_due renew active", "renewal_due cancel cancelled", "renewal_due deadline_cancel cancelled", "renewal_due deadline_renew active", "active cancel cancelled", "cancelled term_ended ended"],
+		["active review_opened renewal_due", "renewal_due renew active", "renewal_due cancel cancelled", "renewal_due deadline_cancel cancelled", "renewal_due deadline_renew active", "active cancel cancelled", "cancelled term_ended ended", "active unbought ended", "renewal_due unbought ended"],
 	);
+	for (const s of SUBSCRIPTION_STATES) assert.equal(transition(s, "unbought") === "ended", s === "active" || s === "renewal_due");
 	for (const s of SUBSCRIPTION_STATES) assert.equal(transition(s, "term_ended") === null, s !== "cancelled");
 	assert.equal(transition("ended", "renew"), null);
 	assert.equal(transition("active", "deadline_cancel"), null);

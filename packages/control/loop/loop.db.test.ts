@@ -23,7 +23,7 @@ import { dayOf, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { moneyProblems } from "./money.ts";
-import { type Clock, loop, type LoopConfig, loopStatus, UNEXPLAINED_TASK_TYPE, type UpgradeDue, watchEvery } from "./store.ts";
+import { type Clock, loop, type LoopConfig, loopStatus, noProjects, recordNoProject, UNEXPLAINED_TASK_TYPE, type UpgradeDue, watchEvery } from "./store.ts";
 import { LANDING_SECONDS, limitsOf } from "./watchdog.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -1035,8 +1035,58 @@ async function claimedProject(w: Awaited<ReturnType<typeof world>>, executor: pg
 		claim: () => run.called({ kind: "gitlab.create_project", business: w.biz, request, operation: "projects.create", call_sha256: "b".repeat(64), claim: { capability, nonce } }),
 		// The receipt a run cut off after its claim records (L49).
 		cutOff: () => run.executed({ business: w.biz, request, capability, result: { operation: "gitlab.create_project", answer: "refused", status: 503, effect: null, trigger: "no_effect_confirmed", left: { project: null, runner: null } } }),
+		// The receipt of a run that made the project, as infra/project.ts records it.
+		made: () => run.executed({ business: w.biz, request, capability, result: { operation: "projects.create", answer: "effect", effect: null, trigger: "effect_confirmed", project: 7, runner: 9, reused: false, exceptions: [] } }),
 	};
 }
+
+test("L75: a mail subscription the latest run skipped alerts the Platform lead once per connector, unless a revoke or an open hold explains it", async () => {
+	const w = await world();
+	const [lost, revoked, held] = [newId("connector"), newId("connector"), newId("connector")] as ConnectorId[];
+	for (const [k, state] of [[lost, "live"], [revoked, "revoked"], [held, "live"]] as const) await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'm365-mail', $3)", [k, w.biz, state]);
+	await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'connector', $2, 'compliance', 'fixture')", [newId("hold"), held]);
+	const skipped = [lost, revoked, held].map((connector) => ({ connector, business: w.biz }));
+	const subs = async (t: number) => {
+		const r = await w.l.watch(at(t));
+		return { raised: r.raised.filter((a) => a.check === "subscriptions").map((a) => [a.key, a.to]), cleared: r.cleared.filter((k) => k.startsWith("subscriptions/")) };
+	};
+	const key = `subscriptions/skipped/${lost}`;
+	assert.equal((await w.l.complete("mail.subscriptions", null, at(NOW - H), { renewed: 0, created: 0, skipped }, at(NOW - H + 60_000))).ok, true);
+	assert.deepEqual(await subs(NOW), { raised: [[key, [{ title: "platform_lead", business: null }]]], cleared: [] });
+	assert.equal((await w.l.complete("mail.subscriptions", null, at(NOW), { renewed: 0, created: 0, skipped }, at(NOW + 60_000))).ok, true);
+	assert.deepEqual(await subs(NOW + 2 * 60_000), { raised: [], cleared: [] }, "a later run that skips it again raises nothing new");
+	assert.equal((await w.l.complete("mail.subscriptions", null, at(NOW + H), { renewed: 1, created: 0 }, at(NOW + H + 60_000))).ok, true);
+	assert.deepEqual(await subs(NOW + H + 2 * 60_000), { raised: [], cleared: [key] }, "a run that serves it again clears it");
+});
+
+test("L79: the watchdog's sandbox check keeps a venture's no_project record open, raising nothing new, until a gitlab.create_project for it executes with its effect confirmed, then clears it", async () => {
+	const w = await world();
+	const executor = new pg.Pool({ connectionString: Object.assign(new URL(s.url), { username: "office_executor" }).toString(), max: 1 });
+	const sandbox = async (t: number) => {
+		const r = await w.l.watch(at(t));
+		return { raised: r.raised.filter((a) => a.check === "sandbox").map((a) => a.key), cleared: r.cleared.filter((k) => k.startsWith("sandbox/")) };
+	};
+	try {
+		const key = `sandbox/no_project/${w.biz}`;
+		assert.equal(await recordNoProject(s.control, w.entity, w.biz), true);
+		assert.equal(await recordNoProject(s.control, w.entity, w.biz), false, "recorded once");
+		assert.deepEqual(await sandbox(NOW), { raised: [], cleared: [] });
+		// A run that confirmed no effect made no project: the record stands.
+		const failed = await claimedProject(w, executor);
+		await failed.claim();
+		await failed.cutOff();
+		assert.deepEqual(await sandbox(NOW + 60_000), { raised: [], cleared: [] });
+		assert.deepEqual(await noProjects(s.control, w.entity), [w.biz]);
+		const made = await claimedProject(w, executor);
+		await made.claim();
+		await made.made();
+		assert.deepEqual(await sandbox(NOW + 120_000), { raised: [], cleared: [key] });
+		assert.deepEqual(await noProjects(s.control, w.entity), []);
+		assert.deepEqual((await events(w.entity, "watchdog.alert")).filter((p) => p.key === key).map((p) => p.state), ["open", "cleared"]);
+	} finally {
+		await close(executor);
+	}
+});
 const stuck = async (w: Awaited<ReturnType<typeof world>>, t: number) => {
 	const r = await w.l.watch(at(t));
 	return { raised: r.raised.filter((a) => a.check === "actions").map((a) => [a.key, a.to, a.subject]), cleared: r.cleared.filter((k) => k.startsWith("actions/")) };

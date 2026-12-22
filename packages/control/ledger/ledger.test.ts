@@ -14,6 +14,7 @@ import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
 import { close } from "../treasury/fixture.ts";
 import { openTreasury, treasury, within } from "../treasury/treasury.ts";
 import { type AccountCode, CHART } from "./chart.ts";
+import { statementImport } from "./upload.ts";
 import { closePeriod, closePeriodIn, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
 import { type IsoDate, parseStatement, type StatementLine } from "./statement.ts";
 
@@ -106,6 +107,46 @@ async function books() {
 	return { ...b, ctx, owner: { owner: b.controller, deadline: DEADLINE } };
 }
 type Books = Awaited<ReturnType<typeof books>>;
+
+// I24 (L99): the owner's upload on the console's Statement page, which control's statement.import runs.
+test("I24 (L99): the owner's statement upload imports as the Controller, records statement.imported with the owner's session, and answers each line and each skipped row, and a second upload records nothing new", async () => {
+	const b = await books();
+	const owner = newId("role") as RoleId;
+	await su.query("insert into role values ($1, null, 'owner')", [owner]);
+	const port = statementImport({ pool: control, entity: b.entity, controller: b.controller as RoleId, owner, policyVersion: async () => b.policy });
+	const session = { id: "sess-statement-a", oid: "owner-oid-a", signed_in_at: "2026-11-10T00:00:00Z" as Instant };
+	const csv = "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n";
+	const first = await port.import(session, { bank: "synthetic", csv });
+	assert.ok(first.ok, JSON.stringify(first));
+	assert.deepEqual(first.lines.map((l) => [l.row, l.amount_cents, l.outcome]), [[2, -450, "suspense"], [4, 200, "suspense"]]);
+	assert.deepEqual(first.skipped, [{ row: 3, reason: "not cleared: Pending" }]);
+	// An event's actor is the role, then `@` and the database user that wrote it.
+	const roleOf = (actor: string) => actor.split("@")[0];
+	const ledgerActors = (await su.query("select distinct actor from event where entity = $1 and type in ('suspense.opened', 'journal.posted')", [b.entity])).rows.map((r) => roleOf(r.actor));
+	assert.deepEqual(ledgerActors, [b.controller], "every ledger record of the upload names the Controller");
+	const record = async () => (await su.query("select actor, payload from event where entity = $1 and type = 'statement.imported' order by seq", [b.entity])).rows;
+	const [one] = await record();
+	assert.deepEqual([roleOf(one.actor), one.payload.session, one.payload.bank, one.payload.lines, one.payload.matched, one.payload.suspense, one.payload.duplicates, one.payload.skipped], [owner, session, "synthetic", 2, 0, 2, 0, 1]);
+	// A second upload of the same lines records nothing new in the books: each line is a duplicate. Only the feed's sync
+	// moves to the later export.
+	const synced = () => count("select count(*) as n from event where entity = $1 and type = 'feed.synced'", b.entity);
+	const kept = async () => [await entries(b.entity), await count("select count(*) as n from statement_line where entity = $1", b.entity), await count("select count(*) as n from event where entity = $1 and type not in ('statement.imported', 'feed.synced')", b.entity)];
+	const before = await kept();
+	const syncs = await synced();
+	const again = await port.import(session, { bank: "synthetic", csv });
+	assert.deepEqual(again.ok && again.lines.map((l) => [l.row, l.outcome]), [[2, "duplicate"], [4, "duplicate"]]);
+	assert.deepEqual([...(await kept()), await synced()], [...before, syncs + 1]);
+	assert.deepEqual((await record()).map((r) => [r.payload.suspense, r.payload.duplicates]), [[2, 0], [0, 2]]);
+	// A file the import cannot take is refused whole, with each reason, and records nothing.
+	assert.deepEqual(await port.import(session, { bank: "other-bank", csv }), { ok: false, reason: "unknown_bank", errors: [{ row: null, reason: 'no bank is mapped as "other-bank"; the mapped banks are synthetic' }] });
+	const big = `Date,Description,Amount,Status\n${"2026-11-03,PAPER SUPPLY CO,-1.00,Posted\n".repeat(7_000)}`;
+	assert.ok(Buffer.byteLength(big) > 256 * 1024);
+	assert.deepEqual(await port.import(session, { bank: "synthetic", csv: big }), { ok: false, reason: "too_large", errors: [{ row: null, reason: "the file is larger than 256 KB" }] });
+	assert.deepEqual(await port.import(session, { bank: "synthetic", csv: "Date,Description,Amount,Status\n11/03/2026,PAPER SUPPLY CO,-1.00,Posted\n" }), { ok: false, reason: "unreadable", errors: [{ row: 2, reason: '"11/03/2026" is not a YYYY-MM-DD date' }] });
+	const late = await port.import(session, { bank: "synthetic", csv: "Date,Description,Amount,Status\n2099-01-04,PAPER SUPPLY CO,-1.00,Posted\n" });
+	assert.equal(!late.ok && late.reason, "refused");
+	assert.deepEqual([...(await kept()), (await record()).length], [...before, 2]);
+});
 
 // A purchase that PR-05's settle would leave behind: a request naming its ledger account and the
 // merchant its bank line carries, the vendor's receipt on the day it paid, and a settled

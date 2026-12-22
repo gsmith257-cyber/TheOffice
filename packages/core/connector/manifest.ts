@@ -238,6 +238,8 @@ export function parseManifest(raw: unknown): Parsed<Manifest> {
 	const errors: string[] = [];
 	for (const [name, op] of Object.entries(m.operations)) {
 		if (!m.endpoints.includes(op.host)) errors.push(`manifest.operations.${name}: ${op.host} is not one of the endpoints`);
+		// The account read (account.ts) only reads: control counts its answer as the account's existence.
+		if (name === "account.read" && (op.effect !== "read" || op.method !== "GET")) errors.push(`manifest.operations.${name}: an account read is a GET with effect read`);
 		if (sendsMoney(op.method, op.path)) errors.push(`manifest.operations.${name}: ${op.method} ${op.path} moves money, which no connector may do (G-57)`);
 		else if (isBank(m) && !bankAllows(op.method, op.path)) errors.push(`manifest.operations.${name}: the bank connector allows reads and card operations only, not ${op.method} ${op.path} (G-57)`);
 	}

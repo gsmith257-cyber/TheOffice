@@ -1,0 +1,79 @@
+// The runner main's plants: each breaks one rule in place and must fail a named test. Run it from a `git archive`
+// snapshot with node_modules installed, never in a worktree a test run reads, with DATABASE_URL set. RED_DIR, if set,
+// keeps each plant's red log.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/runner/mutations.ts [name...]
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { caught, type Failure, failsSuite, failure, judged } from "../core/mutants.ts";
+
+type Plant = { name: string; file: string; from: string; to: string; test: string };
+const MAIN = "packages/runner/main.ts";
+const MAIN_TEST = "packages/runner/main.db.test.ts";
+const QUEUE = "where ${DUE_SQL} and t.priority is not null";
+const PLANTS: readonly Plant[] = [
+	{ name: "L79: the runner reads control's no_project as no_sandbox", file: MAIN, from: 'if ("ok" in a && a.reason === "no_project") return { ok: false, reason: "no_project" };', to: "", test: "packages/runner/mint.unit.test.ts" },
+	{ name: "the runner leaves its child running at stop", file: MAIN, from: "\t\t\tawait inFlight.catch(() => []);\n\t\t\tawait pool.end();", to: "\t\t\tawait pool.end();", test: MAIN_TEST },
+	{ name: "the runner takes an answer control did not sign", file: MAIN, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) return', to: "if (false) return", test: MAIN_TEST },
+	{ name: "the runner starts a round for every tick a clock jump fires", file: MAIN, from: "\t\tif (t - last < pollMs) return;\n", to: "", test: MAIN_TEST },
+	{ name: "PR-17: the runner reads its plan usage from the signed policy version", file: MAIN, from: "{ ...OPERATING.plan_usage, p0_reserved_bps: OPERATING.p0_reserved_bps }", to: '{ ...(await pool.query("select document from policy_version where entity = $1 order by version desc limit 1", [env.ENTITY])).rows[0]?.document.plan_usage, p0_reserved_bps: undefined as unknown as number }', test: MAIN_TEST },
+	{ name: "R3i: a failed round stops every round after it", file: MAIN, from: "inFlight = inFlight.then(next, next);", to: "inFlight = inFlight.then(next);", test: MAIN_TEST },
+	{ name: "the runner claims a task a run already took", file: MAIN, from: "if (!(await lock.query(`select from task t where t.id = $1 and ${RUNS_SQL} = $3 and ${DUE_SQL}`, [req.task, OPERATING.loop.max_runs_per_task, runs])).rowCount) return null;", to: "", test: MAIN_TEST },
+	{ name: "L70: the runner's queue takes no task with a run", file: MAIN, from: QUEUE, to: `${QUEUE} and \${RUNS_SQL} < least($2, 1)`, test: MAIN_TEST },
+	{ name: "L70: the runner's queue ignores loop.max_runs_per_task", file: MAIN, from: "(await pool.query(QUEUE, [env.ENTITY, OPERATING.loop.max_runs_per_task]))", to: "(await pool.query(QUEUE, [env.ENTITY, 1000]))", test: MAIN_TEST },
+	{ name: "L70: the runner logs control's not_due as a refusal", file: MAIN, from: 'else if (r.reason !== "not_due") ran.push', to: "else ran.push", test: MAIN_TEST },
+	// L82: the queue reads 14's redo rule (control/tasks/due.ts), as office_runner may.
+	{ name: "L82: the queue takes a task waiting for its verdict", file: MAIN, from: QUEUE, to: "where t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and ${RUNS_SQL} < $2 and t.priority is not null", test: MAIN_TEST },
+	{ name: "L82: the queue redoes an accepted task", file: "packages/control/tasks/due.ts", from: " and not exists (select from task_acceptance x where x.task = t.id and x.accepted)\";", to: '";', test: MAIN_TEST },
+	{ name: "L82: the runner reads task_report.body", file: "packages/db/grants.sql", from: "grant select (run, kind) on table task_report to office_runner;", to: "grant select on table task_report to office_runner;", test: MAIN_TEST },
+	// L66, L82: settled() resolves only once no round is in flight, so the night's driver never jumps past a session.
+	{ name: "L66: settled() resolves before a round ends", file: MAIN, from: "\t\t\t\tawait p.catch(() => []);\n\t\t\t\tif (p === inFlight) return;", to: "\t\t\t\treturn;", test: MAIN_TEST },
+	{ name: "L66: settled() waits only for the round in flight when it is asked", file: MAIN, from: "\t\t\t\tif (p === inFlight) return;", to: "\t\t\t\treturn;", test: MAIN_TEST },
+	{ name: "L82: the runner writes no outcome", file: "packages/runner/ledger.ts", from: "transcript_sha256 = $2, outcome = $3 where id = $1", to: "transcript_sha256 = $2 where id = $1 and $3::text is not null", test: MAIN_TEST },
+];
+
+// A child `node --test` that inherits NODE_TEST_CONTEXT reports to a parent runner that is not there, runs nothing and
+// exits 0, so the child's environment drops it.
+const env = { ...process.env };
+delete env.NODE_TEST_CONTEXT;
+const tests = (file: string): Failure | null => {
+	try {
+		execFileSync(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", join(process.cwd(), file)], { encoding: "utf8", stdio: "pipe", timeout: 600_000, maxBuffer: 64 << 20, env });
+		return null;
+	} catch (e) {
+		return failure(e);
+	}
+};
+
+const only = process.argv.slice(2);
+const chosen = PLANTS.filter((x) => !only.length || only.includes(x.name));
+const lines: string[] = [];
+// The unmutated baseline: each suite must pass as it stands, or a red run below proves nothing.
+for (const file of new Set(chosen.map((p) => p.test))) {
+	const started = performance.now();
+	const f = await judged(async () => tests(file));
+	if (f) {
+		console.log(`BROKEN baseline ${file}: fails unmutated, ${f.text}; it ends: ${f.output.slice(-1500)}`);
+		process.exit(1);
+	}
+	console.log(`ok   baseline ${file}: passes unmutated in ${((performance.now() - started) / 1000).toFixed(1)} s`);
+}
+for (const p of chosen) {
+	const text = readFileSync(p.file, "utf8");
+	const n = text.split(p.from).length - 1;
+	if (n !== 1) {
+		lines.push(`BROKEN ${p.name}: its target occurs ${n} times in ${p.file}`);
+		continue;
+	}
+	writeFileSync(p.file, text.replace(p.from, () => p.to));
+	try {
+		const f = await judged(async () => tests(p.test));
+		if (f && process.env.RED_DIR) writeFileSync(join(process.env.RED_DIR, `${p.name.replaceAll(/[^a-z0-9]+/gi, "-")}.log`), f.output);
+		lines.push(f ? caught(p.name, f) : `FAIL ${p.name}: no test failed`);
+	} finally {
+		writeFileSync(p.file, text);
+	}
+}
+for (const l of lines) console.log(l);
+console.log(lines.some(failsSuite) ? `${lines.filter(failsSuite).length} of ${chosen.length} plants survived or broke` : `all ${chosen.length} plants caught`);
+process.exit(lines.some(failsSuite) ? 1 : 0);

@@ -125,14 +125,17 @@ export type ProjectMaker = ReturnType<typeof projectMaker>;
 // asks for one on its port for a task it checked, and the executor, which alone holds the automation token, mints it on
 // that venture's own project, Developer at most, with the sandbox's scopes, expiring within SANDBOX_TOKEN_DAYS, named
 // for the task. A business of another entity is refused before any call. Nothing keeps the token: control relays it to
-// the runner, whose sandbox holds it.
+// the runner, whose sandbox holds it. GitLab's 404 to the mint, and only that answer, means the venture has no project
+// yet: the mint answers `no_project` (L79), and every other failure still throws.
 export type SandboxToken = { project: string; value: string; expires_at: string };
+export type NoProject = { ok: false; reason: "no_project" };
 export function sandboxTokenMinter(cfg: { pool: pg.Pool; entity: LegalEntityId; send: Send; now: () => number; use?: <T>(holder: string, body: () => Promise<T>) => Promise<T> }) {
-	return async (x: { business: BusinessId; task: string }): Promise<SandboxToken> => {
+	return async (x: { business: BusinessId; task: string }): Promise<SandboxToken | NoProject> => {
 		if (!(await cfg.pool.query("select from business where id = $1 and entity = $2", [x.business, cfg.entity])).rowCount) throw new Error(`${x.business} is no venture of ${cfg.entity}`);
 		const expires = new Date(cfg.now() + SANDBOX_TOKEN_DAYS * 86_400_000).toISOString().slice(0, 10);
-		const mint = () => cfg.send(calls.sandboxToken(x.business, `sandbox-${x.task}`, expires));
-		const t = (await (cfg.use ? cfg.use("sandbox_token", mint) : mint())) as { token: string };
+		const mint = () => cfg.send(calls.sandboxToken(x.business, `sandbox-${x.task}`, expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)));
+		const t = (await (cfg.use ? cfg.use("sandbox_token", mint) : mint())) as { token: string } | null;
+		if (t === null) return { ok: false, reason: "no_project" };
 		return { project: projectPath(x.business), value: t.token, expires_at: expires };
 	};
 }

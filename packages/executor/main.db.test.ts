@@ -291,10 +291,33 @@ test("G-70: a company tool's call records its provider.called row only for a too
 		await pool.end();
 	}
 	// Every listed operation is one its manifest names, and none is a write only a capability may make.
-	const manifests: Record<string, string> = { "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json" };
+	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json" };
 	const ops = async (provider: string) => Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations);
 	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
 	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
+});
+
+test("L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled", async () => {
+	const ent = await entity();
+	const virtual = virtualClock(new Date().toISOString());
+	const azure = new FakeAzure(virtual, "arm-token-a");
+	const identity: typeof fetch = async () => new Response(JSON.stringify({ access_token: "arm-token-a", expires_on: String(Math.floor(Date.now() / 1000) + 3600) }), { status: 200, headers: { "content-type": "application/json" } });
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const x = await startExecutor(envOf(ent, vaultFile()), { clock: { ...virtual, every: () => () => {} }, fetchFn: identity, transports: { "management.azure.com": azure } });
+	try {
+		const verify = () => executorPorts(x.internal, async () => "internal-key-a").verifyAccount({ provider: "azure", business: null, packet: {} });
+		assert.deepEqual(await verify(), { ok: false, reason: "not_found" }, "a subscription list with none enabled names no account");
+		azure.addSubscription("00000000-0000-4000-8000-0000000000a1", "Office company");
+		assert.deepEqual(await verify(), { ok: true, account: { provider: "azure", id: "00000000-0000-4000-8000-0000000000a1", merchant: "Microsoft Azure" } });
+		const rows = (await s.admin.query("select payload from event where entity = $1 and type = 'provider.called' order by seq", [ent])).rows;
+		assert.deepEqual(rows.map((r) => [r.payload.tool, r.payload.operation, r.payload.connector ?? null]), [["azure", "account.read", null], ["azure", "account.read", null]]);
+		assert.equal(azure.received.filter((r) => r.method === "GET" && r.path === "/subscriptions").length, 2, "each read is sent once, after its row");
+	} finally {
+		await x.stop();
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
 });
 
 test("G-70: the executor with the company GitLab records each tool call's provider.called row before it sends it", async () => {
@@ -1019,6 +1042,72 @@ test("A14: control's /execute port runs an approved gitlab.create_project in GIT
 	}
 });
 
+test("L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vault under its business's scope, with its managed identity, and no event or receipt holds it, and without it or any keeper a create_project is refused no_token_store", async () => {
+	const ent = await entity();
+	const { path, business, approved } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
+	const a: ActionOf<"gitlab.create_project"> = { kind: "gitlab.create_project", entity: ent, business, expires_at: in1d(), project: business.toLowerCase(), exceptions: [] };
+	// The fake Key Vault's Set Secret and Get Secret, behind the fake identity endpoint's token.
+	const kv = new Map<string, { value: string; tags?: unknown }>();
+	const asked: string[] = [];
+	const fetchFn: typeof fetch = async (input, init) => {
+		const url = new URL(String(input));
+		const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+		if (url.host === "identity.local") return json(200, { access_token: `kv-token-${url.searchParams.get("resource") === "https://vault.azure.net" ? "a" : "x"}`, expires_on: String(Math.floor(Date.now() / 1000) + 3600) });
+		const name = /^\/secrets\/([^/]+)$/.exec(url.pathname)?.[1] ?? "";
+		asked.push(`${init?.method ?? "GET"} ${url.host}${url.pathname}?${url.searchParams}`);
+		if (new Headers(init?.headers).get("authorization") !== "Bearer kv-token-a") return json(401, { error: { code: "Unauthorized" } });
+		if (init?.method === "PUT") kv.set(name, JSON.parse(String(init.body)));
+		const s = kv.get(name);
+		return s ? json(200, { ...s, id: `https://kv-a.vault.azure.net/secrets/${name}/1` }) : json(404, { error: { code: "SecretNotFound" } });
+	};
+	process.env.AZURE_CLIENT_ID = "00000000-0000-4000-8000-0000000000c1";
+	process.env.IDENTITY_ENDPOINT = "http://identity.local/msi/token";
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id, KEY_VAULT_URL: "https://kv-a.vault.azure.net/" }, { clock: wall, fetchFn, transports: { "gitlab.office.internal": gl } });
+	const bare = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, fetchFn, transports: { "gitlab.office.internal": gl } });
+	try {
+		const first = await approved(a);
+		assert.deepEqual(await executorPorts(bare.internal, async () => "internal-key-a").execute(first.signed), { ok: false, reason: "no_token_store" });
+		assert.equal(gl.projects.size, 0, "an executor with no keeper sends nothing");
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const second = await approved(a);
+		const made = (await port.execute(second.signed)) as unknown as { ok: boolean; project?: number };
+		assert.ok(made.ok, JSON.stringify(made));
+		const token = gl.runners[0]?.token ?? "";
+		const name = `${business.replace(/_/g, "-")}--gitlab-runner-token`;
+		assert.deepEqual([...kv], [[name, { value: token, tags: { environment: "development" } }]]);
+		const at = `kv-a.vault.azure.net/secrets/${name}?api-version=2025-07-01`;
+		assert.deepEqual(asked, [`GET ${at}`, `PUT ${at}`]);
+		const held = (await s.admin.query("select (select count(*)::int from event where payload::text like '%' || $1 || '%') + (select count(*)::int from receipt where result::text like '%' || $1 || '%') as n", [token])).rows[0].n;
+		assert.equal(held, 0, "no event or receipt holds the runner's token");
+		// L49: under a new approval Key Vault's token stands for the runner, so no second runner is made.
+		const third = await approved(a);
+		assert.deepEqual(await port.execute(third.signed), { ok: true, project: made.project, runner: null });
+		assert.deepEqual([gl.runners.length, kv.size], [1, 1]);
+	} finally {
+		await Promise.all([x.stop(), bare.stop()]);
+		delete process.env.AZURE_CLIENT_ID;
+		delete process.env.IDENTITY_ENDPOINT;
+	}
+});
+
+test("L67: control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value", async () => {
+	const path = vaultFile();
+	const x = await startExecutor(envOf(await entity(), path), { clock: clock() });
+	try {
+		const shop = "con_vault_a" as ConnectorId;
+		const kept = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+		const held = { connector: shop, ref: "sendgrid/api-key", environment: "development", secret: "SG.fixture-held-a" };
+		writeFileSync(path, JSON.stringify([...kept, held, { ...held, ref: "sendgrid/webhook-key", environment: "production" }, { ...held, connector: "con_other_a", ref: "sendgrid/sender" }]));
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const names = ["sendgrid/api-key", "sendgrid/webhook-key", "sendgrid/sender"];
+		assert.deepEqual(await port.vaultAbsent({ connector: shop, names }), { absent: ["sendgrid/webhook-key", "sendgrid/sender"] });
+		assert.deepEqual(await port.vaultAbsent({ connector: shop, names: [] }), { absent: [] });
+	} finally {
+		await x.stop();
+	}
+});
+
 test("L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business", async () => {
 	const ent = await entity();
 	const { path, business, approved } = await gitlabWorld(ent);
@@ -1029,6 +1118,7 @@ test("L30: control's /sandbox/token port mints a project token on the venture's 
 		const port = executorPorts(x.internal, async () => "internal-key-a");
 		assert.ok(((await port.execute(signed)) as unknown as { ok: boolean }).ok);
 		const t = await port.sandboxToken({ business, task: "task_sandbox_a" });
+		assert.ok(!("ok" in t), JSON.stringify(t));
 		assert.equal(t.project, projectPath(business));
 		const days = (Date.parse(`${t.expires_at}T00:00:00Z`) - Date.now()) / 86_400_000;
 		assert.ok(days > 0 && days <= SANDBOX_TOKEN_DAYS, t.expires_at);
@@ -1038,6 +1128,28 @@ test("L30: control's /sandbox/token port mints a project token on the venture's 
 		assert.deepEqual(called.map((r) => r.payload.tool), ["gitlab"]);
 		assert.ok(!JSON.stringify(called).includes(t.value), "the record names no token");
 		await assert.rejects(port.sandboxToken({ business: newId("business") as BusinessId, task: "task_sandbox_b" }), /is no venture of/);
+	} finally {
+		await x.stop();
+	}
+});
+
+test("L79: the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500", async () => {
+	const ent = await entity();
+	const { path, business } = await gitlabWorld(ent);
+	const gl = new FakeGitLab({ automationToken: "glpat-automation-a" });
+	const x = await startExecutor({ ...envOf(ent, path), GITLAB_VENTURES_GROUP: gl.group.id }, { clock: wall, transports: { "gitlab.office.internal": gl }, runnerTokens: async () => undefined });
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		// No gitlab.create_project ran for the business, so GitLab answers the mint 404.
+		assert.deepEqual(await port.sandboxToken({ business, task: "task_sandbox_a" }), { ok: false, reason: "no_project" });
+		const body = JSON.stringify({ business, task: "task_sandbox_a" });
+		const raw = await fetch(`${x.internal}/sandbox/token`, { method: "POST", headers: { authorization: "Bearer internal-key-a", "content-type": "application/json" }, body });
+		const text = await raw.text();
+		assert.deepEqual([raw.status, JSON.parse(text)], [409, { code: "no_project" }]);
+		assert.equal(raw.headers.get(MAC_HEADER), macOf("internal-key-a", "/sandbox/token", text), "the refusal is signed as every answer is");
+		// GitLab not answering is no missing project.
+		gl.reachable = () => false;
+		await assert.rejects(port.sandboxToken({ business, task: "task_sandbox_b" }), /answered \/sandbox\/token with 500/);
 	} finally {
 		await x.stop();
 	}

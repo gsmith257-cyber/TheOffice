@@ -1,17 +1,71 @@
 // The results that wait on the owner's acceptance (docs/spec/14-operating-loop.md#results-the-owner-accepts): one query,
-// which the console's Results page reads as office_console, and the owner's recorded read of a waiting result's
-// withheld fields, which control makes (L70). Spec 04's data-flow table names the owner, through this read only, for a
-// waiting result's customer personal data and payment references.
+// which control runs both for the console's Results page, served on its /console routes with every withheld value
+// null (L73, L88), and for the owner's recorded read of a waiting result's withheld fields (L70). office_console cannot
+// read task_report.body. Spec 04's data-flow table names the owner, through `showResult` only, for a waiting result's
+// customer personal data and payment references.
 import type pg from "pg";
 import type { DataClass } from "../../core/authority/kinds.ts";
 import { type AgentRunId, type BusinessId, newId, type TaskId } from "../../core/ids.ts";
 import type { Registry } from "../../core/tasks/registry.ts";
 import type { Schema } from "../../core/tasks/schema.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import type { OwnerSession } from "../authority/authority.ts";
 import { TASK_ENTITY } from "../briefings/load.ts";
 
-// The classes the console withholds from a waiting result and the owner reads only through `showResult`.
+// The classes the Results page withholds from a waiting result and the owner reads only through `showResult`.
 export const VIEWABLE: ReadonlySet<DataClass> = new Set(["customer_personal", "payment_reference"]);
+// The classes spec 04's data-flow table lets the owner read on the page: public data, a business's internal data, whose
+// supervisors the owner heads, and the owner's own. A field with no declared class fails closed.
+export const SHOWN: ReadonlySet<DataClass> = new Set(["public", "business_internal", "owner_private"]);
+
+// One leaf of a waiting result as the console receives it: its path, its declared class, and its text when that class
+// is shown, else null.
+export type Field = { path: string; dataClass: DataClass | null; value: string | null };
+export type Waiting = {
+	task: TaskId;
+	// The run whose result the page shows. The owner's post names it, so a decision covers exactly what the page showed.
+	run: AgentRunId;
+	business: BusinessId | null;
+	businessName: string | null;
+	taskType: string;
+	recordedAt: Instant;
+	fields: Field[];
+	// What accepting it runs next, said without running it.
+	next: string;
+};
+
+// What a person-accepted type's acceptance runs, in control's taskControl onAccept (packages/control/loop/main.ts
+// `accepting`), as a sentence over the result. results.db.test.ts checks that every hook a person-accepted type has
+// is here.
+export const NEXT: Readonly<Record<string, (result: Record<string, unknown>) => string>> = {
+	"mail.inbound": (r) => {
+		const order = (r.contact_change as { order?: unknown } | undefined)?.order;
+		return typeof order === "string"
+			? `Accepting opens Compliance's contact-change task for the customer whose sale names order ${order}, with this message as its lead.`
+			: "Accepting opens nothing else. The answer's own requests wait on their approvers either way.";
+	},
+};
+const NOTHING = "Accepting opens nothing else.";
+
+// Each leaf of the result against its schema, with its text only when its class is shown.
+function fieldsOf(schema: Schema | null, value: unknown): Field[] {
+	return leavesOf(schema, value).map((f) => ({ path: f.path, dataClass: f.dataClass, value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null }));
+}
+
+// The results that wait on the owner, as control serves them to the console: a withheld field's value is null before it
+// leaves control, so only Show's recorded read returns it.
+export async function waitingResults(db: pg.Pool, entity: string, registry: Registry): Promise<Waiting[]> {
+	return (await waiting(db, entity, registry)).map((x) => ({
+		task: x.task,
+		run: x.run,
+		business: x.business,
+		businessName: x.business_name,
+		taskType: x.type,
+		recordedAt: new Date(x.recorded_at).toISOString() as Instant,
+		fields: fieldsOf(registry.types.get(x.type)?.output.schema ?? null, x.body),
+		next: (NEXT[x.type] ?? (() => NOTHING))((x.body ?? {}) as Record<string, unknown>),
+	}));
+}
 // What the owner reads them for, which result.viewed names: judging that waiting result, and nothing else.
 export const PURPOSE = "judge_waiting_result";
 

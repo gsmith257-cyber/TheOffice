@@ -54,7 +54,9 @@ Each process runs under its own Postgres role and its own Entra managed identity
 | `control` | ledger, envelopes, reservations, decisions, capabilities, lifecycle rows | capability signing key |
 | `runner` | its own task notes and artifacts, action requests | model provider API keys |
 | `executor` | receipts, provider sync cursors | provider credentials, scoped per business |
-| `console` | nothing directly. Owner commands go through `control`. | owner session only |
+| `console` | nothing directly. Owner commands, and the reads only `control` makes, go through `control`'s `/console` routes. | owner session, the Entra app's secret and the console key only |
+
+The split is by credential (D11 b, L88). The console is the one process on a public ingress, so it holds the least: the `office_console` pool, which only reads and cannot read a result's body, the Entra settings, and a console key that opens only `control`'s 18 `/console` routes. It never holds the internal key, because that key opens `control`'s runner, signup, checkout, release and mail routes and the executor's port, so a compromised console would reach capabilities and provider credentials. `control` keeps the signing key, the owner's public key and `office_control`, takes the console's session as the console's claim that the owner signed in, and verifies every passkey-signed document the console forwards itself.
 
 The core signatures:
 

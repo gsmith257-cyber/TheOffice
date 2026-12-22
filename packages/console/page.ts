@@ -48,6 +48,7 @@ export type Shell = { title: string; path: string; owner: string; csrf: string; 
 export type Signer = { rpId: string; credentials: string[] };
 const NAV = [
 	["/", "Cash"],
+	["/statement", "Statement"],
 	["/office", "Office"],
 	["/approvals", "Approvals"],
 	["/results", "Results"],
@@ -193,6 +194,9 @@ const CHECK: Record<CheckName, string> = {
 	backups: "Backups",
 	audit: "Audit",
 	actions: "Stuck action",
+	sandbox: "No GitLab project",
+	subscriptions: "Skipped mail subscription",
+	tickets: "Ticket past its due time",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,

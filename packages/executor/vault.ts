@@ -10,7 +10,7 @@
 //              Microsoft Learn 17 December 2026)
 import { readFile } from "node:fs/promises";
 import type { Environment } from "../core/connector/manifest.ts";
-import type { ConnectorId } from "../core/ids.ts";
+import type { BusinessId, ConnectorId } from "../core/ids.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Vault = (connector: ConnectorId, ref: string) => Promise<Credential>;
@@ -55,8 +55,9 @@ export const KEY_VAULT_API = "2025-07-01";
 export const KEY_VAULT_RESOURCE = "https://vault.azure.net";
 
 // A secret's name in Key Vault, which allows only letters, digits and dashes, 127 at most: the scope, two dashes, then
-// the reference, with each other character a dash, as spec 07 tells the operator who writes the secret.
-export const secretName = (connector: ConnectorId, ref: string): string => `${connector}--${ref}`.replace(/[^0-9A-Za-z-]/g, "-");
+// the reference, with each other character a dash, as spec 07 tells the operator who writes the secret. The scope is a
+// connector's, the executor's own, or a business's, where the keeper writes its runner token.
+export const secretName = (scope: string, ref: string): string => `${scope}--${ref}`.replace(/[^0-9A-Za-z-]/g, "-");
 
 export function keyVault(o: { url: string; token: () => Promise<string>; environment: Environment; fetchFn?: typeof fetch }): Vault {
 	const get = o.fetchFn ?? fetch;
@@ -74,4 +75,56 @@ export function keyVault(o: { url: string; token: () => Promise<string>; environ
 		if (typeof environment !== "string") throw new VaultRefused(ref, `${ref} has no environment tag`);
 		return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);
 	};
+}
+
+// The names among `refs` that the vault does not hold as a secret the executor may use in the connector's scope, which
+// the owner's clear of the connector's vault exception asks first (L67, L82): missing, or refused, such as one tagged
+// for another environment. Each secret is read and only whether it came back is kept, so the answer names references,
+// never a value. A failure that is not the vault's refusal, such as a lost answer, throws.
+export async function absentOf(vault: Vault, connector: ConnectorId, refs: readonly string[]): Promise<string[]> {
+	const absent: string[] = [];
+	for (const ref of refs) if (!(await vault(connector, ref).then(() => true, (e: unknown) => (e instanceof VaultRefused ? false : Promise.reject(e))))) absent.push(ref);
+	return absent;
+}
+
+// The runner token's reference in its business's scope (L17, docs/spec/18-venture-infrastructure.md).
+export const RUNNER_TOKEN = "gitlab-runner-token";
+
+// A keeper's write or read that Key Vault refused. It names the business, the status and Key Vault's error code, never
+// the token or Key Vault's message.
+export class KeeperRefused extends Error {}
+
+// The keeper of each venture runner's registration token, in Key Vault under the business's scope (L17, A14):
+//   keep  Key Vault's Set Secret: PUT {vault}/secrets/{name}?api-version=2025-07-01 with a bearer token for
+//         https://vault.azure.net and the body {value, tags}, which needs the secrets/set permission. A secret that
+//         exists gets a new version. The answer is a SecretBundle that echoes the value, or a KeyVaultError
+//         {error: {code, message}} ("Set Secret", Key Vault REST API, read on Microsoft Learn 20 December 2026).
+//   held  Get Secret on the same name: 200 holds it, 404 holds none.
+// The token is tagged with the executor's environment, as every secret the executor reads must be (spec 07). No answer's
+// body is kept, so no value reaches a log, an event or an error.
+export function keyVaultKeeper(o: { url: string; token: () => Promise<string>; environment: Environment; fetchFn?: typeof fetch }) {
+	const send = o.fetchFn ?? fetch;
+	const at = (business: BusinessId) => `${o.url.replace(/\/+$/, "")}/secrets/${secretName(business, RUNNER_TOKEN)}?api-version=${KEY_VAULT_API}`;
+	const refused = async (r: Response, business: BusinessId, what: string): Promise<KeeperRefused> => {
+		const code = ((await r.json().catch(() => null)) as { error?: { code?: unknown } } | null)?.error?.code;
+		return new KeeperRefused(`Key Vault answered ${r.status} ${typeof code === "string" && /^[A-Za-z]{1,64}$/.test(code) ? code : ""} to ${what} of ${business}'s runner token`);
+	};
+	const keep = async (business: BusinessId, token: string): Promise<void> => {
+		const r = await send(at(business), {
+			method: "PUT",
+			headers: { authorization: `Bearer ${await o.token()}`, "content-type": "application/json" },
+			body: JSON.stringify({ value: token, tags: { environment: o.environment } }),
+			signal: AbortSignal.timeout(30_000),
+		});
+		if (!r.ok) throw await refused(r, business, "the set");
+		await r.body?.cancel();
+	};
+	const held = async (business: BusinessId): Promise<boolean> => {
+		const r = await send(at(business), { headers: { authorization: `Bearer ${await o.token()}` }, signal: AbortSignal.timeout(30_000) });
+		if (r.status === 404) return false;
+		if (!r.ok) throw await refused(r, business, "the read");
+		await r.body?.cancel();
+		return true;
+	};
+	return { keep, held };
 }

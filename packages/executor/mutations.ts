@@ -14,6 +14,7 @@ const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
 const SUITES = {
 	vault: ["packages/executor/vault.unit.test.ts"],
+	verify: ["packages/executor/verify.unit.test.ts"],
 	arm: ["packages/executor/arm.unit.test.ts"],
 	route: ["packages/executor/route.unit.test.ts"],
 	send: ["packages/executor/infra/send.unit.test.ts"],
@@ -58,6 +59,7 @@ const HEADS_DONE = "r.result ->> 'trigger' = 'effect_confirmed' order by 1";
 const HEAD_UNREAD = "out.unread.push({ business, reason: e instanceof Error ? e.message : String(e) });";
 const IN_USE = "L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
+const NO_PROJECT = "L79: the mint for a venture with no GitLab project answers 409 no_project, and every other GitLab failure still answers 500";
 const THIRD_PARTY_TEST = "the image's install fetches each pin at its commit, and the check refuses a copy at another commit or without its path (L29)";
 const PILOT_ROUTES = "PR-17: the executor's port previews a CI-green commit on the venture's own app, reads CI and a fix, and installs CI, and refuses a venture with no Container Apps connector";
 const LAUNCH_TESTS = "A13: an incubating venture's approved partner connector runs its launch test's call, loaded after the start, and an operating venture's or another provider's does not";
@@ -154,13 +156,26 @@ const PROJECT_SWAPPED = "L56: a project at the path that is not the one an earli
 const PROJECT_UNRECORDED = "L56: a project an earlier run of the business made, but whose receipt is missing, is reused under a new approval";
 const CI_UPDATED = "L56: a second approval updates each CI license input in place and never deletes one, so no pipeline finds it missing";
 const CI_VARIABLE_RULES = "L56: a license input is created, then updated in place with only its value, protected and masked, and never deleted";
+const KEEPER = "L17: the keeper sets a venture runner's token in Key Vault under its business's scope, tagged with the environment, says whether it holds one, and never writes the token into a log or an error";
+const KEEPER_MAIN = "L17: with KEY_VAULT_URL the executor keeps a new runner's token in Key Vault under its business's scope, with its managed identity, and no event or receipt holds it, and without it or any keeper a create_project is refused no_token_store";
+const VAULT_ABSENT = "L67: absentOf names each reference the vault lacks or refuses in the connector's scope, holds none it cannot return, and throws a failure that is not the vault's";
+const VAULT_ABSENT_ROUTE = "L67: control's /vault/absent port names each secret a connector's vault scope lacks, or holds only for another environment, and answers no value";
 const RUNNER_ORPHAN = "L56: a runner a crashed run registered before its keeper stored the token is deleted before the new one, and a runner the office did not make is left alone";
 
+const VERIFY = "packages/executor/verify.ts";
+const VERIFIED = "each provider's account read is sent once, and its answer names the account and the merchant";
+const SUBSCRIPTION_READ = "L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled";
 const all: Mutation[] = [
+	// L82 D1 a: the account verify reads the provider before it names an account.
+	m("L82: verify answers true with no provider read", VERIFY, "answer = await src.send({ operation: ACCOUNT_READ, params: src.params, query: {}, body: null, key: null });", 'answer = { value: [{ subscriptionId: x.provider, state: "Enabled" }], id: `acct_${x.provider}`, user_id: 1 };', "verify", VERIFIED),
+	m("L82: verify counts a provider's refusal as the account", VERIFY, "if (absent(e)) return { ok: false, reason: \"not_found\" };", "if (absent(e)) return { ok: true, account: { provider: x.provider, id: \"refused\" } };", "verify", "an answer that names no account, an absent account and no source are not_found, and a provider with no reader reads nothing"),
+	// L82 D1 a, through the executor's main: the company subscription's read is a listed tool operation, recorded first.
+	m("L82: the company subscription's read is not a listed tool operation", "packages/db/migrations/0058_subscription_unbought.sql", "insert into tool_operation (provider, operation) values ('azure', 'account.read');", "", "maindb", SUBSCRIPTION_READ),
+	m("L82: the company subscription's read is sent unrecorded", MAIN, "const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: SUBSCRIPTION.provider }) });", "const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped });", "maindb", SUBSCRIPTION_READ),
 	m("the file vault accepts another environment's credential", VAULT, "return checked({ ref, environment: e.environment as Environment, secret: e.secret }, environment);", "return { ref, environment: e.environment as Environment, secret: e.secret };", "vault", "the file vault refuses another environment's credential and a live key in development"),
 	m("Key Vault accepts another environment's credential", VAULT, "return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);", "return { ref, environment: environment as Environment, secret: body.value };", "vault", "Key Vault refuses another environment's credential and an untagged secret"),
 	m("the file vault reads another scope's secret", VAULT, "x?.connector === connector && x.ref === ref", "x?.ref === ref", "vault", "the file vault returns a scope's secret with its environment tag"),
-	m("a Key Vault name makes a run of other characters one dash", VAULT, "`${connector}--${ref}`.replace(/[^0-9A-Za-z-]/g, \"-\")", "`${connector}--${ref}`.replace(/[^0-9A-Za-z-]+/g, \"-\")", "vault", "Key Vault answers a scope's secret by its name, with the identity's token"),
+	m("a Key Vault name makes a run of other characters one dash", VAULT, "`${scope}--${ref}`.replace(/[^0-9A-Za-z-]/g, \"-\")", "`${scope}--${ref}`.replace(/[^0-9A-Za-z-]+/g, \"-\")", "vault", "Key Vault answers a scope's secret by its name, with the identity's token"),
 	m("an ARM error drops its code", ARM, 'throw new ArmError(res.status, typeof code === "string" ? code : "");', 'throw new ArmError(res.status, "");', "arm", "an ARM error answer throws its status and Resource Manager's code"),
 	m("an ARM token is never sent", ARM, "{ authorization: `Bearer ${r.credential}` }", "{}", "arm", "ARM receives the request with the identity's token, and its answer comes back"),
 	m("the identity's token is kept past its expiry", IDENTITY, "if (kept && o.now() < kept.until)", "if (kept)", "arm", "the managed identity's token is read with its header and client id, and kept until shortly before it expires"),
@@ -312,7 +327,17 @@ const all: Mutation[] = [
 	m("A14: the stored action's exceptions are not checked against the digest", PROJECT, 'v.value.kind !== "gitlab.create_project" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "gitlab.create_project" ||', "projectdb", PROJECT_REFUSED),
 	m("A14: a create with no token keeper goes ahead", PROJECT, "const keep = cfg.keep;", "const keep = cfg.keep ?? (async () => {});", "projectdb", PROJECT_REFUSED),
 	m("A14: /execute has no handler for gitlab.create_project", MAIN, 'if (kind !== "deploy.release" && kind !== "gitlab.create_project") return', 'if (kind !== "deploy.release") return', "maindb", PROJECT_EXECUTED),
-	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: deps.runnerTokens ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	m("A14: the executor hands its project maker no token keeper", MAIN, "keep: keeper?.keep ?? null,", "keep: null,", "maindb", PROJECT_EXECUTED),
+	// L17: the Key Vault keeper behind KEY_VAULT_URL.
+	m("L17: KEY_VAULT_URL turns on no keeper", MAIN, "? keyVaultKeeper({ url: env.KEY_VAULT_URL, token: vaultToken, environment, fetchFn })", "? null", "maindb", KEEPER_MAIN),
+	m("L17: the keeper writes a secret value into a log", VAULT, 'if (!r.ok) throw await refused(r, business, "the set");', 'console.log(`keeper: ${business} ${token}`);\n\t\tif (!r.ok) throw await refused(r, business, "the set");', "vault", KEEPER),
+	m("L17: the keeper answers ok when Key Vault refuses", VAULT, 'if (!r.ok) throw await refused(r, business, "the set");', "", "vault", KEEPER),
+	m("L17: the keeper's refusal carries Key Vault's message", VAULT, '?.error?.code;', '?.error?.message;', "vault", KEEPER),
+	// L67: the vault check before the owner's clear, names only.
+	m("L67: a held check answers true with no secret", VAULT, "(e: unknown) => (e instanceof VaultRefused ? false : Promise.reject(e))", "(e: unknown) => (e instanceof VaultMissing ? true : e instanceof VaultRefused ? false : Promise.reject(e))", "vault", VAULT_ABSENT),
+	m("L67: /vault/absent returns a value", MAIN, '"/vault/absent": async (b) => ({ absent: await absentOf(', '"/vault/absent": async (b) => ({ values: await Promise.all((Array.isArray(b.names) ? b.names : []).map((n) => vault(String(b.connector) as ConnectorId, String(n)).then((c) => c.secret, () => null))), absent: await absentOf(', "maindb", VAULT_ABSENT_ROUTE),
+	m("L67: /vault/absent asks another connector's scope", MAIN, "absentOf(vault, String(b.connector) as ConnectorId,", "absentOf(vault, PROCESS_SCOPE,", "maindb", VAULT_ABSENT_ROUTE),
+	m("L17: the keeper's read takes Key Vault's 404 for a refusal", VAULT, "if (r.status === 404) return false;", "", "vault", KEEPER),
 	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
 	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? (", "const atPath = false ? (", "projectdb", PROJECT_CUT),
 	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;", "const found = (await send(calls.project(a.business)).catch(() => null)) as { id: number } | null;", "projectdb", PROJECT_OUTSIDE),
@@ -330,7 +355,7 @@ const all: Mutation[] = [
 	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
 	m("L49: a create refused at its claim records a receipt for the run that holds it", PROJECT, "if (claim !== null) {", "if (false) {", "projectdb", PROJECT_MADE),
-	m("L49: the executor hands its project maker no keeper read", MAIN, "held: deps.runnerTokenHeld,", "held: undefined,", "maindb", PROJECT_EXECUTED),
+	m("L49: the executor hands its project maker no keeper read", MAIN, "held: keeper?.held,", "held: undefined,", "maindb", PROJECT_EXECUTED),
 	m("B3: a library publish claims no capability", PUBLISH, "let claim: { capability: string; nonce: string } | null = { capability, nonce };", "let claim: { capability: string; nonce: string } | null = null;", "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library publish runs an action its capability's digest does not cover", PUBLISH, 'v.value.kind !== "library.publish" || v.value.digest !== digestOf(a) ||', 'v.value.kind !== "library.publish" ||', "maindb", LIBRARY_PUBLISHED),
 	m("B3: a library call is sent with no provider.called row", PUBLISH, 'await run.called({ kind: "library.publish", business: a.business, request, operation: c.operation, call_sha256: requestDigest(r), claim });', "", "maindb", LIBRARY_PUBLISHED),
@@ -358,6 +383,10 @@ const all: Mutation[] = [
 	m("L40: a loaded fake drops the saved tokens and runners", GITLAB_FAKE, "mine.splice(0, mine.length, ...theirs);", "void theirs;", "gitlab", GITLAB_SAVED),
 	m("L40: a loaded fake reuses the saved ids", GITLAB_FAKE, "this.next = s.next;", "void s.next;", "gitlab", GITLAB_SAVED),
 	m("L30: tokens.create is no tool operation", "packages/db/migrations/0055_sandbox_token.sql", "values ('gitlab', 'tokens.create')", "values ('gitlab', 'tokens.list')", "maindb", SANDBOX_TOKEN),
+	m("L75: the entry names the wrong business", ENTRY, "select s.id, s.connector, k.business, s.mailbox", "select s.id, s.connector, (select min(business) from connector) as business, s.mailbox", "entry", "L75: the entry names each subscription with its own connector's business, a connector of another entity's business included"),
+	m("L79: the mint's 404 still answers 500", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null", "expires)).catch((e: unknown) => (errorStatus(e) === 0 ? null", "maindb", NO_PROJECT),
+	m("L79: every mint failure answers no_project", "packages/executor/infra/project.ts", "expires)).catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)))", "expires)).catch(() => null)", "maindb", NO_PROJECT),
+	m("L79: the port answers no_project 200", "packages/executor/main.ts", "new StatusAnswer(409, { code: t.reason })", "new StatusAnswer(200, { code: t.reason })", "maindb", NO_PROJECT),
 	// L39: the dispatch minute's read of each venture's default-branch head.
 	m("L39: the dispatch minute reads no heads", RUNNERS, "const unread = (await heads?.())?.unread ?? [];", "const unread: HeadReads[\"unread\"] = [];", "runners", HEAD_READS),
 	m("L39: a deallocated VM's minute reads heads", RUNNERS, "if (!running) return { started: [], running };", "if (!running) return heads ? heads().then(() => ({ started: [], running })) : { started: [], running };", "runners", HEAD_READS),

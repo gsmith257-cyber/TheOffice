@@ -32,6 +32,12 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	// audit/broken/<chain>/<seq>/<reason> and audit/unexplained/<ref>: a broken chain, and effects the trail misses.
 	audit: { segments: 2, change: "Find the writer that broke the chain or the provider effects the trail does not record, and fix it." },
 	actions: { segments: 2, change: "Find why the executor left the action without an outcome, and make the run record its receipt when a call fails." },
+	// sandbox/no_project/<business>: one venture's missing project.
+	// subscriptions/skipped/<connector>: one connector the executor stopped serving with nothing to explain it.
+	subscriptions: { segments: 3, change: "Find why the executor stopped serving the mail connector with no revoke or hold, and restore it or record why." },
+	sandbox: { segments: 3, change: "Find why the venture's sandboxed work came before its GitLab project, and have its GM approve gitlab.create_project before such work opens." },
+	// tickets/<business>/<ticket>/<due>: one venture's tickets that pass their due times.
+	tickets: { segments: 2, change: "Find why the venture's tickets pass their due times, and change triage, staffing or the fix path so they close in time." },
 };
 
 export const alertKey = (a: Pick<Alert, "check" | "key" | "to">): string =>

@@ -609,12 +609,26 @@
 			"review_gated": true
 		},
 		{
-			"id": "PR-18",
-			"change": "First live pilot runbook",
+			"id": "PR-18a",
+			"change": "The deploy workflow's live steps: OpenID Connect sign-in to Azure, the office image built and pushed by commit, and an update of each Container Apps app to its digest",
 			"depends_on": [
 				"PR-17"
 			],
-			"depends_text": "PR-17, after seven passing nights in a row",
+			"may_touch": [
+				".github/workflows/deploy.yml",
+				".github/workflows/images.yml",
+				"images/"
+			],
+			"review_gated": true
+		},
+		{
+			"id": "PR-18",
+			"change": "First live pilot runbook",
+			"depends_on": [
+				"PR-17",
+				"PR-18a"
+			],
+			"depends_text": "PR-17, after seven passing nights in a row, and PR-18a",
 			"may_touch": [
 				"docs/runbooks/"
 			],

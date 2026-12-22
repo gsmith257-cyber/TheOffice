@@ -12,7 +12,6 @@ import type { RestoreRecord } from "./drills/restore.ts";
 import { FakeStripe } from "../packages/connectors/processor/fake.ts";
 import { verify } from "../packages/connectors/processor/webhook.ts";
 import { blame, CONTACT_SQL, type Ctx, cyclesOnTime, evidence, HOUR, idleOf, refundWebhooks, restartFailures, restoreInOrder, type RestoreSteps, SALE_SQL, scriptSteps } from "./night.ts";
-import { pollRounds } from "./rounds.ts";
 import { advance, type Driver } from "./run.ts";
 
 const FINDINGS = ["cycle reconcile.daily: no code runs the bank feed sync's reconciliation yet", "port rollback: ExecutorPorts has none"];
@@ -210,12 +209,23 @@ test("L66: a session the virtual clock starts at a cycle's planned time finishes
 		await new Promise((r) => setTimeout(r, 1000));
 		ended.push(runnerClock.nowMs());
 	};
-	const rounds = pollRounds(runnerClock, round, 60_000, () => {});
-	const d: Driver = { clock, procs: [], cron: [], maxJump: HOUR, quietMs: 20_000, stops: [planned], idle: idleOf({ settled: async (main) => (main === "runner" ? rounds.settled() : undefined), idle: async () => true }) };
+	// The runner main's answer to `settled` (mains/runner.ts): it fires every tick due by now, then runs one round, then
+	// waits on the runner's settled(), here the rounds its ticks started, one after another as startRunner runs them.
+	// packages/runner/main.db.test.ts tests startRunner's own settled().
+	let inFlight: Promise<void> = Promise.resolve();
+	const cancel = runnerClock.every(60_000, () => {
+		inFlight = inFlight.then(round);
+	});
+	const settled = async () => {
+		await runnerClock.advanceTo(runnerClock.now());
+		inFlight = inFlight.then(round);
+		await inFlight;
+	};
+	const d: Driver = { clock, procs: [], cron: [], maxJump: HOUR, quietMs: 20_000, stops: [planned], idle: idleOf({ settled: async (main) => (main === "runner" ? settled() : undefined), idle: async () => true }) };
 	try {
 		await advance(d, planned + 3 * HOUR, new Map());
 	} finally {
-		rounds.cancel();
+		cancel();
 	}
 	assert.equal(ended.length, 1, "the session ran once");
 	assert.ok(ended[0]! - planned < 60_000, `the session ended ${Math.round((ended[0]! - planned) / 60_000)} virtual minutes after its planned time, so the driver jumped while it ran`);

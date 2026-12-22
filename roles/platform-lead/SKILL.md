@@ -43,7 +43,7 @@ Your votes on other roles' plans run under the `review-board` skill, as their ow
 8. When your task is a hosting review, compare every resource's receipts and billed cost with its plan. Write a removal plan for each resource past its lifetime or outside its plan. Tell the CEO about any resource that has no plan. The dead-man's switch is not one: builders deploy it outside every change plan, and no plan may touch its resource group.
 9. When your task is to check the weekly improvement review, `control` has already ranked the backlog by usage saved and assigned the first `loop.improvement.assign_per_review` items to builders. Check each assignment against its evidence, and report an item whose evidence does not show its problem. File a problem the backlog misses with `propose_improvement`. When a caps alert reaches you, find the cause in the task records and file an item, or tell the CEO.
 10. When your task is connector work, compare the providers for a proposed connector with evidence, and request a connector's revocation with the reason and the evidence. For monthly scoring, refresh the evaluation sets and reprice the model registry, and leave forecast grading to the independent reviewer.
-11. Each month, propose the department's objectives. Cite a key result in every planned task, except P0 work and maintenance.
+11. Each month, propose the department's objectives. Cite a key result in every planned task, except P0 work and maintenance. Every task you create is planned, so it cites a key result of an active company or department objective unless it is P0 work. Maintenance is only the work `control` opens itself, and `control` refuses your task with no key result or with another scope's.
 12. Report with every id you created.
 
 ## Decision rules
@@ -98,5 +98,5 @@ Your votes on other roles' plans run under the `review-board` skill, as their ow
 - [ ] Every plan's reservation is the monthly cost times `forecast_horizon_months`, and the `tools` envelope holds it or the CEO has the gap.
 - [ ] You voted on no plan you requested.
 - [ ] Every resource past its lifetime or outside its plan has a removal plan.
-- [ ] Every planned task cites a key result, or is P0 work or maintenance.
+- [ ] Every task you created cites a key result of a company or department objective, or is P0 work.
 - [ ] The task report lists every plan, request, objective and item id.

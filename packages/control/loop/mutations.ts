@@ -27,6 +27,8 @@ const SUITES = {
 	compliance: ["packages/control/compliance/compliance.db.test.ts"],
 	// L46: the request lifecycle past ready, which control's tick drives through authority's advance.
 	lifecycle: ["packages/control/authority/lifecycle.db.test.ts"],
+	// G-54: the watchdog's ticket read, dueTickets.
+	store: ["packages/control/loop/store.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -102,6 +104,8 @@ const all: Mutation[] = [
 	// Batch 6, the main.ts wiring: the tick's release tasks and connector moves, the developer's preview, the signup
 	// forward, and the wind-down notice.
 	m("A15: control's tick opens no release task", MAIN, "opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));", "", "A15", "main"),
+	// The tick's order (14's scheduler): the fulfillment opener before the cycles and the dispatch (L69, L112).
+	m("L69: control's tick runs its cycles beside the fulfillment opener", MAIN, "void track(opened.then(() => write(t)).catch(failed));", "void track(Promise.resolve().then(() => write(t)).catch(failed));", "^L69: ", "main"),
 	m("A13: control's tick moves no connector", MAIN, "moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));", "", "A13", "main"),
 	m("A11: control's tool server serves no preview", MAIN, "delivery: { checkPreview: rel.checkPreview, preview }", "delivery: { checkPreview: rel.checkPreview }", "A11", "main"),
 	m("A11: an executor that fails a preview fails the call unrecorded", MAIN, '.catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }))', "", "A11", "main"),
@@ -124,7 +128,7 @@ const all: Mutation[] = [
 	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
 	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
 	// L41: a campaign asks the launch gate about the business's latest registered offer, which control's authority wires.
-	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV) });", " });", "^L41: ", "main"),
+	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent", ", ...(deps.ports.vaultAbsent", "^L41: ", "main"),
 	m("L41: the offer registry keeps only each document's template", "packages/control/compliance/offers.ts", "const terms = { renewal: o.renewal, documents: o.documents };", "const terms = { renewal: o.renewal, documents: Object.fromEntries(Object.entries(o.documents).map(([k, d]) => [k, d.template])) };", "^L41: ", "compliance"),
 	m("L41: the launch source answers for the business's first registered offer", "packages/control/compliance/gate.ts", "order by registered_at desc, id desc limit 1", "order by registered_at, id limit 1", "^L41: ", "compliance"),
 	// L41: the wind-down notice task names each customer's latest order, so the notice to that customer is transactional.
@@ -164,6 +168,20 @@ const all: Mutation[] = [
 	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
 	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
 	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
+	// G-54: a ticket at its due time alerts its GM, and an S1 the CEO too, once per due time.
+	m("G-54: a ticket past its due time raises nothing", WATCH, ".filter((t) => t.due <= s.now)", ".filter((t) => t.due > s.now)", "^G-54: ", "unit"),
+	m("G-54: dueTickets returns a closed ticket", STORE, "t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2", "t.due_at <= $2", "^G-54: dueTickets", "store"),
+	m("G-54: one ticket raises two alerts for one due time", WATCH, "key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,", "key: `tickets/${t.business}/${t.id}/${iso(s.now)}`,", "^G-54: ", "unit"),
+	m("G-54: an S1 past its due time never reaches the CEO", WATCH, 't.severity === "S1" ? [at("gm", t.business), at("ceo")] :', 'false ? [at("gm", t.business), at("ceo")] :', "^G-54: ", "unit"),
+	// L75: a skipped mail subscription with nothing to explain it.
+	m("L75: a skipped subscription is silent", WATCH, "return (s.skipped ?? []).map((k) => ({", "return [].map((k: { connector: string; business: string | null }) => ({", "^L75: ", "loop"),
+	m("L75: a held connector's skip still alerts", STORE, "and not exists (select from hold h where h.released_at is null and (h.scope = 'connector' and h.scope_ref = k ->> 'connector'", "and not exists (select from hold h where false and (h.scope = 'connector' and h.scope_ref = k ->> 'connector'", "^L75: ", "loop"),
+	m("L75: a revoked connector's skip still alerts", STORE, "where not exists (select from connector c where c.id = k ->> 'connector' and c.state = 'revoked')", "where true", "^L75: ", "loop"),
+	m("L75: the check reads the oldest run", STORE, "and loop = 'mail.subscriptions' and state = 'completed' order by planned_at desc limit 1", "and loop = 'mail.subscriptions' and state = 'completed' order by planned_at limit 1", "^L75: ", "loop"),
+	// L79: the sandbox check keeps a venture's no_project record until a gitlab.create_project made its project.
+	m("L79: the pass clears the no_project record at once", WATCH, "return (s.noProject ?? []).map(noProjectAlert);", "return [];", "^L79: ", "loop"),
+	m("L79: a create_project that confirmed no effect clears the record", STORE, "and x.payload ->> 'trigger' = 'effect_confirmed'", "", "^L79: ", "loop"),
+	m("L79: the record is raised twice", STORE, "if ((await noProjects(c, entity, business)).length) return false;", "", "^L79: ", "loop"),
 	// L56: the stuck-action check, on the snapshot's query and the pure check.
 	m("L56: a claimed action whose outcome control has not applied raises no alert", STORE, "and (q.state in ('ready', 'executing', 'ambiguous') or not exists", "and (not exists", "^L56: ", "loop"),
 	m("L56: a stuck action alerts before the landing bound has passed", WATCH, ".filter((x) => s.now > x.expires + LANDING_SECONDS * 1000)", ".filter((x) => s.now > x.expires)", "^L56: ", "unit", "loop"),

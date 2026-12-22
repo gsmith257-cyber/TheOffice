@@ -11,6 +11,7 @@ import { isDeepStrictEqual } from "node:util";
 import type pg from "pg";
 import { above } from "../../core/accountability/followups.ts";
 import { ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
+import type { Account } from "../../core/connector/account.ts";
 import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER, parseManifest } from "../../core/connector/manifest.ts";
 import type { ChangePlanBody } from "../../core/infra/plan.ts";
@@ -63,9 +64,10 @@ export type Config = {
 	roles: CompanyRoles;
 	// The operating policy's `provisioning` keys and treasury's forecast horizon.
 	limits: Limits & ReviewLimits;
-	// Whether the account an owner exception's packet names exists at the provider, as the owner made it. Production reads
-	// the provider through the executor and adds the vendor to the registry; tests use a fake.
-	verify: (r: { plan: ProvisioningPlanId; step: string; packet: unknown }) => Promise<boolean>;
+	// Whether the account an owner exception asked for exists at the provider its packet names, as the owner made it, and
+	// which account that is. Production reads it with the provider's account read, through the executor's
+	// /verify/account (L82 D1 a); tests use a fake.
+	verify: (r: { plan: ProvisioningPlanId; step: string; business: BusinessId | null; provider: string; packet: unknown }) => Promise<{ verified: true; account: Account } | { verified: false; reason: string }>;
 };
 
 export type Refusal =
@@ -306,8 +308,11 @@ export function provisioning(cfg: Config) {
 	// records say changed, and a connector moves only as a landed call allows. Returns each connector it moved from a
 	// landed call and where to.
 	async function connectors(r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
+		// It also advances each running plan with a started owner exception step whose exception the owner cleared, so the
+		// account is verified at its provider and the step is done (L82 D1 a).
 		const changing = await pool.query(
-			"select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id where p.entity = $1 and p.state = 'running' and s.kind = 'change_plan' and s.state = 'started' order by p.id",
+			`select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id left join owner_exception o on o.id = s.owner_exception where p.entity = $1
+				and ((p.state = 'running' and s.kind = 'change_plan' and s.state = 'started') or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)) order by p.id`,
 			[entity],
 		);
 		for (const { id } of changing.rows) await advance({ plan: id, at: r.at });
@@ -333,10 +338,14 @@ export function provisioning(cfg: Config) {
 		if (!before) return refuse("unknown_plan");
 		// An account the owner made is verified at the provider before any lock is taken: the port may write too. A
 		// caller's transaction already holds the chain heads, so there the next advance verifies it.
-		const verified = new Set<string>();
+		// Only a cleared exception is read, and only an account the provider named completes its step.
+		const verified = new Map<string, Account>();
 		for (const s of db ? [] : before.steps.values())
-			if (s.kind === "owner_exception" && s.state === "started" && (await pool.query("select from owner_exception where id = $1 and cleared_at is not null", [s.owner_exception])).rowCount)
-				if (await cfg.verify({ plan: r.plan, step: s.step, packet: stepOf(before, s.step)?.packet })) verified.add(s.step);
+			if (s.kind === "owner_exception" && s.state === "started" && (await pool.query("select from owner_exception where id = $1 and cleared_at is not null", [s.owner_exception])).rowCount) {
+				const packet = stepOf(before, s.step)?.packet;
+				const v = await cfg.verify({ plan: r.plan, step: s.step, business: before.business, provider: packet?.provider ?? "", packet });
+				if (v.verified) verified.set(s.step, v.account);
+			}
 		return tx(async (c) => {
 			const p = (await load(c, r.plan, true))!;
 			for (const s of p.steps.values()) {
@@ -353,13 +362,28 @@ export function provisioning(cfg: Config) {
 					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
 					if (sub) await finish(c, p, s, "done", null);
 					else if (["rejected", "expired", "returned", "failed"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
-				} else if (s.kind === "owner_exception" && verified.has(s.step)) await finish(c, p, s, "done", null);
+				} else if (s.kind === "owner_exception" && verified.has(s.step)) {
+					const account = verified.get(s.step)!;
+					await finish(c, p, s, "done", null, { verified: { provider: account.provider, account: account.id } });
+					await recordVendor(c, p, s, account, r.at);
+				}
 			}
 			const next = nextSteps(p.body, states(p));
 			for (const id of next.blocked) await finish(c, p, p.steps.get(id)!, "blocked", `a step it needs failed: ${stepOf(p, id)!.needs.filter((n) => ["failed", "blocked"].includes(p.steps.get(n)!.state)).join(", ")}`);
 			if (p.state === "running") for (const id of next.exceptions) await openException(c, p, p.steps.get(id)!, r.at);
 			return { ok: true as const, value: { states: Object.fromEntries(states(p)), ready: nextSteps(p.body, states(p)).ready } };
 		}, db);
+	}
+
+	// The vendor registry's entry for an account verified at its provider (docs/spec/07-security.md#untrusted-input, L82),
+	// in the transaction of the step it completes, so neither commits without the other. The provider is the vendor's key,
+	// recorded once: authority's registerVendor writes the same rows. Its first payment details come with it only when the
+	// provider's answer names them, and later ones only through the owner's vendor.update_payment_details.
+	async function recordVendor(c: pg.ClientBase, p: Loaded, s: StepRow, a: Account, at: Instant): Promise<void> {
+		const merchant = a.merchant ?? stepOf(p, s.step)!.packet!.vendor;
+		if (!(await c.query("insert into vendor (entity, key, merchant) values ($1, $2, $3) on conflict do nothing", [entity, a.provider, merchant])).rowCount) return;
+		if (a.checkout_domain && a.payment_ref) await c.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from) values ($1, $2, $3, $4, $5)", [entity, a.provider, a.checkout_domain, a.payment_ref, at]);
+		await append(c, "vendor.recorded", null, { vendor: a.provider, merchant, usable_from: at, verified: { plan: p.id, step: s.step, account: a.id } });
 	}
 
 	// One owner exception with its onboarding packet. advance opens a plan's exceptions in one transaction.
@@ -654,6 +678,28 @@ export function provisioning(cfg: Config) {
 		return registered;
 	}
 
+	// A purchase's subscription starts when treasury reserves it, and its step is done then, so the step path never sees a
+	// request that ends afterwards with nothing bought (R4a gap 4). A subscription whose buying request, the request of its
+	// first month, ended failed, expired or returned was never bought: the review ends it on the day it runs, answers its
+	// open tasks, and releaseMonths releases its open months. A change plan's subscription is left to its plan's removal.
+	async function endUnbought(at: Instant, today: string): Promise<string[]> {
+		const UNBOUGHT = `exists (select from reservation r join action_request q on q.id = r.action_request where r.subscription = s.id and r.month = 1
+			and q.action ->> 'kind' <> 'infra.change' and q.state in ('failed', 'expired', 'returned'))`;
+		const found = await pool.query(`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.state in ('active', 'renewal_due') and ${UNBOUGHT} order by s.id`, [entity]);
+		const ended: string[] = [];
+		for (const { id } of found.rows)
+			await tx(async (c) => {
+				const s = await lockSub(c, id);
+				if (!s || !["active", "renewal_due"].includes(s.state)) return;
+				const q = (await c.query("select q.id, q.state from reservation r join action_request q on q.id = r.action_request where r.subscription = $1 and r.month = 1", [id])).rows[0];
+				await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);
+				await closeTasks(c, s, [s.review_task, s.cancel_task]);
+				await append(c, "subscription.ended", s.business, { subscription: id, at, request: q.id, reason: `purchase request ${q.id} is ${q.state}` });
+				ended.push(id);
+			});
+		return ended;
+	}
+
 	// The daily subscription review, the loop's subscription.daily_review cycle (G-76). On the run's local day: the
 	// register of subscriptions bought outside a plan, review tasks for renewals near their notice deadline,
 	// on_no_decision for reviews nobody decided by it, ends of cancelled terms, and a cancel task for each subscription
@@ -670,7 +716,7 @@ export function provisioning(cfg: Config) {
 		);
 		// A task open the task path refuses is recorded here and tried again on the next run; the review goes on.
 		const refused: { subscription: string; task: "renewal" | "idle"; reason: string }[] = [];
-		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: [] as string[], refused };
+		const out = { registered: await registerOffPlan(r.at, today), renewal_due: [] as string[], cancel: [] as string[], no_decision: [] as string[], ended: await endUnbought(r.at, today), refused };
 		const subs = (await pool.query(SUB, [entity])).rows as (Sub & Registered)[];
 		for (const due of reviewDay(subs, today, cfg.limits)) {
 			await tx(async (c) => {

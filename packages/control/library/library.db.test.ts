@@ -566,6 +566,19 @@ test("L48: an infra item holds its JSON template, pinned by its one file's SHA-2
 	await assert.rejects(s.control.query("update library_version set template = '{}' where item = $1", [item]), /permission denied/);
 });
 
+test("PR-13a: control's submit refuses an infra item whose Container Apps app lacks the office-business tag set to the template's business parameter, app_untagged, and approves a tagged one", async () => {
+	const w = await world(s, types.dir);
+	const app = (tags?: Record<string, string>) => ({ type: "Microsoft.App/containerApps", apiVersion: "2024-03-01", name: "[parameters('appName')]", location: "[resourceGroup().location]", ...(tags ? { tags } : {}) });
+	const templateOf = (resources: unknown[]) => ({ $schema: "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#", parameters: { appName: { type: "string" }, business: { type: "string" } }, resources });
+	const of = (slug: string, template: Record<string, unknown>) =>
+		({ role: w.role("platform-lead"), kind: "infra", slug, business: null, version: "1.0.0", title: "Venture app", description: "A venture's app on Container Apps, scaled to zero.", owner_role: w.role("platform-lead"), license: "company-owned", files: [{ path: "template.json", sha256: templateSha(template) }], variables: ["business", "appName"], template, provenance: { task: null, from: [] }, at: AT }) as never;
+	const untagged = { ok: false, reason: "app_untagged", errors: ["[parameters('appName')]"] };
+	assert.deepEqual(await w.lib.submit(of("untagged", templateOf([app()]))), untagged);
+	assert.deepEqual(await w.lib.submit(of("fixed-tag", templateOf([app({ "office-business": "venture-a" })]))), untagged);
+	const item = okOf(await w.lib.submit(of("tagged", templateOf([app({ "office-business": "[parameters('business')]" })])))).item;
+	okOf(await w.lib.approve({ role: w.role("controller"), item, version: "1.0.0", at: AT }));
+});
+
 test("G-82: at submit, control stores the three nearest other items of its kind on the version, and the card shows them to the reviewer", async () => {
 	const w = await world(s, types.dir);
 	const written = new Map<string, string>();

@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { accountReaders } from "../../packages/core/connector/account.ts";
 import { BROKEN } from "./broken.ts";
 import { checkPlan, runOrder, totals, type Limits, type Plan } from "./plan.ts";
 
@@ -15,6 +16,9 @@ const limits: Limits = {
 	max_owner_minutes_per_launch: operating.provisioning.max_owner_minutes_per_launch,
 	self_hosted_idle_minutes_before_stop: operating.provisioning.self_hosted_idle_minutes_before_stop,
 	self_hosted_security_patch_days: operating.provisioning.self_hosted_security_patch_days,
+	// The registry's readers only. The example's data provider is a vendor the registry does not hold: its owner
+	// exception's packet carries the draft manifest that declares its account read (lead decisions L82 D1 a, L87, L89).
+	account_readers: accountReaders(),
 };
 const example: Plan = read("spec/provisioning/example.json");
 const gitlab: Plan = read("spec/provisioning/company-gitlab.json");

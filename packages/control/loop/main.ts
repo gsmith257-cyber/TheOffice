@@ -6,7 +6,8 @@
 // never a silent skip.
 //   OFFICE_ENV=production DATABASE_URL=postgresql://office_control@.../office ENTITY=ent_... ENTITY_TZ=America/Denver \
 //   PORT=8443 EXECUTOR_INTERNAL=http://executor:8444 OWNER_PUBLIC_KEY=<pem> SIGNING_KEY=<pem> INTERNAL_KEY=<file> \
-//   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> \
+//   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
+//   [TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net] \
 //   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
@@ -16,6 +17,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
 import { type ConnectorId, type LegalEntityId, type MemoryClaimId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
@@ -63,6 +65,12 @@ import { type Heartbeat, heartbeats } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
 import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from "./store.ts";
 import { limitsOf } from "./watchdog.ts";
+import { azureStore, type BlobStore } from "../../audit/store.ts";
+import { readTranscript } from "../../audit/transcripts.ts";
+import { showResult, waitingResults } from "../tasks/waiting.ts";
+import { ownerCapitalLimits } from "../ventures/limits.ts";
+import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
+import { statementImport } from "../ledger/upload.ts";
 
 const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 
@@ -111,7 +119,9 @@ async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string
 // owner: the owner's public key. signing: control's capability signing key. internal: the key the executor's internal
 // port and control's port share. unsubscribe: the key that signs unsubscribe and confirmation links, the executor's
 // executor/unsubscribe-key.
-export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer };
+// `console` is the console key (CONSOLE_KEY, a file path, D11 b): it opens only the /console routes, and without it they
+// all answer 404.
+export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer; console?: string };
 // `propose`, when present, is the process's publisher's, which the agent tool propose_claim calls.
 export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"] };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
@@ -206,6 +216,9 @@ export type ControlDeps = {
 	// daily reconcile posts sales and releases holdbacks: the Stripe manifest's unless the rehearsal gives its fake's.
 	disputeDays?: number;
 	log?: (line: string) => void;
+	// The transcript store the owner's transcript reads on the /console routes come from, the audit job's azureStore in
+	// production. Without it they answer not_stored.
+	transcripts?: BlobStore;
 };
 export type Control = { url: string; findings: readonly string[]; settled(): Promise<void>; stop(): Promise<void> };
 
@@ -261,7 +274,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
 	try {
 		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
-		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV) });
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
 		if (refusals.length) throw new StartRefused(refusals);
@@ -276,6 +289,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const board = parseBoardPolicy(OPERATING.review_board);
 		if (!staffingPolicy.ok || !board.ok) lacking.push("operating_policy_invalid");
 		lacking.push(...deployRefusals(env));
+		// The console key must not open the internal routes, so it may not be the internal key.
+		if (keys.console !== undefined && keys.console === keys.internal) lacking.push("console_key_is_internal_key");
 		if (lacking.length || !treasuryPolicy?.ok || !staffingPolicy.ok || !board.ok) throw new StartRefused(lacking);
 		if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);
 		const r = role as Record<(typeof NEEDED)[number], RoleId> & { research_lead?: RoleId };
@@ -308,9 +323,13 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			infra: inf,
 			tasks,
 			roles: company,
-			limits: { forecast_horizon_months: treasuryPolicy.value.forecast_horizon_months, ...OPERATING.provisioning },
-			// The provider read that verifies an account the owner made goes through the executor, which has no port for it yet.
-			verify: async () => false,
+			limits: { forecast_horizon_months: treasuryPolicy.value.forecast_horizon_months, ...OPERATING.provisioning, account_readers: accountReaders() },
+			// The executor reads the account an owner exception asked for at its provider (L82 D1 a). Without its port, or
+			// while it does not answer, nothing verifies.
+			verify: async (r) => {
+				const v = (await deps.ports.verifyAccount?.({ provider: r.provider, business: r.business, packet: r.packet })) ?? { ok: false, reason: "executor_unavailable" };
+				return v.ok ? { verified: true, account: v.account } : { verified: false, reason: v.reason };
+			},
 		});
 		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open });
 		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });
@@ -557,32 +576,44 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// minute as the last plans nothing: a jump of the rehearsal's clock fires a tick for each minute it skips, all at
 		// one instant, and planning is the tick's whole cost.
 		let minute = Number.NaN;
-		function tick(): void {
-			const t = Date.parse(clock.now());
-			if (Math.floor(t / 60_000) === minute) return;
-			minute = Math.floor(t / 60_000);
+		// The tick's second step: the dispatch of approved actions and each cycle's runs planned up to `t`, settled together.
+		function write(t: number): Promise<unknown> {
+			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
+			const runs: Promise<unknown>[] = [releasing];
 			for (const c of wired) {
 				if (busy.has(c.name)) continue;
 				// A business cycle is planned once a period here; its producer starts the run of each business.
 				const all = plan(c.scope === "business" ? { ...c, scope: "entity" } : c, tz, next.get(c.name) ?? start - BACK_MS, t + 1).filter((p) => p.deadline > t);
 				const due = (c.coalesce ? all.slice(-1) : all).map((p) => p.planned);
-				if (due.length) void track(runDue(c, due, t));
+				if (due.length) runs.push(track(runDue(c, due, t)));
 				else next.set(c.name, t + 1);
 			}
+			return Promise.allSettled(runs);
+		}
+		// The tick runs in two steps, the second once the first has settled, failed or not (14's scheduler):
+		// 1. each stored sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order
+		//    (L66), before any cycle acts on the sale: reconcile.daily posts it only after its task opened (L69);
+		// 2. the cycle runs and the dispatch of approved actions.
+		// The launch plan's and each release's tasks open beside them, from the records each waits on (16's releases), so
+		// evidence a cycle or the dispatch writes opens its task at the next tick. Run after them, the first gm.launch_tests
+		// opened on the reconcile's posting before the delivery, and row 2.08 failed in the night (L112).
+		// The tick's other steps read no record a cycle or the dispatch writes in the same tick, so they start at once.
+		function tick(): void {
+			const t = Date.parse(clock.now());
+			if (Math.floor(t / 60_000) === minute) return;
+			minute = Math.floor(t / 60_000);
+			const opened = (fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null)));
+			void track(opened.then(() => write(t)).catch(failed));
+			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
 			inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));
-			// The launch plan's and each release's tasks, from the records each waits on (16's releases), and each connector a
-			// provisioning step made moved on from its first call that landed (18's connectors).
-			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
-			// Each posted sale of a digital offer opens its venture.fulfill_order task once, so its customer gets the order (L66).
-			fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null));
+			// Each connector a provisioning step made moves on from its first call that landed (18's connectors).
 			moving ??= track(prov.connectors({ at: clock.now() }).catch(failed)).finally(() => (moving = null));
 			// Each delegated change plan's next change, through the executor's /infra/apply once reconciliation settled the
 			// changes whose answer was lost (L45, L48).
 			if (deps.ports.infraApply) applying ??= track(inf.drive({ port: deps.ports.infraApply, at: clock.now() }).then((d) => d.applied.forEach((x) => log(`control: change ${x.plan} ${x.resource}: ${x.result}`))).catch(failed)).finally(() => (applying = null));
-			releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
@@ -610,6 +641,17 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const stops = [clock.every(60_000, tick), watchEvery(watchdog as Pick<typeof l, "watch">, OPERATING.loop.watchdog_interval_minutes, clock, failed)];
 		tick();
 
+		// The console's own process calls these with the console key (D11 b, L88), with the owner's role where a read
+		// records one.
+		if (keys.console && !deps.transcripts) findings.push("console: no transcript store is given, so the owner's transcript reads answer not_stored");
+		const serveConsole = consoleListener(keys.console, {
+			authority: a,
+			statement: statementImport({ pool, entity, controller: r.controller, owner: r.owner, policyVersion }),
+			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },
+			capital: ownerCapitalLimits({ pool, entity, ownerKey: keys.owner }),
+			results: { waiting: () => waitingResults(pool, entity, registry), accept: (x) => tasks.acceptByPerson(x) },
+			withheld: { read: (by, task, run) => showResult(pool, registry, entity, { task, run, by: r.owner, session: by }) },
+		});
 		const server = createServer((req, res) => void serve(req, res).catch((e) => (failed(e), res.headersSent || res.writeHead(500).end())));
 		async function serve(req: IncomingMessage, res: ServerResponse): Promise<void> {
 			const path = new URL(req.url ?? "/", "http://control").pathname;
@@ -631,6 +673,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				const [status, out] = path === "/tool" ? [200, await agentTools.call(call)] : await agentTools.hook(call).then((h) => [h.allowed ? 200 : 403, h] as const);
 				return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(out));
 			}
+			if (path.startsWith(CONSOLE_PREFIX)) return serveConsole(path, req, res);
 			const handler = path === "/confirm" ? confirmEndpoint : path === "/unsubscribe" ? unsubscribeEndpoint : null;
 			if ((!handler && path !== "/signup" && path !== "/checkout" && path !== "/runner/request" && path !== "/runner/mint" && path !== "/releases/recheck") || req.method !== "POST") return void res.writeHead(404).end();
 			if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();
@@ -724,7 +767,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
 		internal: readFileSync(need("INTERNAL_KEY"), "utf8").trim(),
 		unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
+		...(e.CONSOLE_KEY ? { console: readFileSync(e.CONSOLE_KEY, "utf8").trim() } : {}),
 	};
+	// The owner's transcript reads, from the transcripts account with control's managed identity, as the audit job reads.
+	const transcripts = e.TRANSCRIPTS_ACCOUNT_URL
+		? azureStore((url, init) => fetch(url, init), { audit: e.AUDIT_ACCOUNT_URL ?? "", transcripts: e.TRANSCRIPTS_ACCOUNT_URL }, async () => (await import("../../audit/job.ts")).storageToken(e, fetch))
+		: undefined;
 	// The nightly rehearsal's compressed clock, when it names its offset file; else the system clock.
 	const clock: Clock = e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock;
 	const beat = e.HEARTBEAT_CONTAINER ? heartbeats(fetch, e.HEARTBEAT_CONTAINER, async () => (await import("../../audit/job.ts")).storageToken(e, fetch)) : undefined;
@@ -736,7 +784,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
 				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
 				: {};
-		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}) });
+		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);

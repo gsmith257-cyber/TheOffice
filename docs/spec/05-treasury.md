@@ -183,7 +183,7 @@ The launch has one business checking account and one human-created virtual card.
 - Agents cannot send ACH transfers or wires at launch. An outbound transfer is an owner action.
 - Refunds go through the merchant processor to the original payment method. No refund goes to a new destination. A refund names a charge the processor reported for the same business, for no more than it has left to refund, and the processor connector sends that charge and the amount, nothing else.
 - The processor pays out to the operating account on its own schedule. No connector creates a payout.
-- The accounting role has a read-only bank feed. A CSV import that the owner uploads is acceptable at launch.
+- The accounting role has a read-only bank feed. At launch the owner uploads the bank's daily CSV export on the console's Statement page: one bank and one file of at most 256 KB, which the page states and a larger file is refused with. `control`'s `statement.import` imports it as the Controller and records `statement.imported` with the owner's session, and the page lists each line as matched, in suspense or already imported, and each row refused or skipped with its reason. A line uploaded again records nothing.
 
 ## Ledger
 

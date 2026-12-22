@@ -45,7 +45,7 @@ The template's `price` metadata, from East US list prices the Azure Retail Price
 
 From the executor's [list of what later pull requests do](../../packages/executor/README.md#left-to-later-pull-requests):
 
-- Wiring the Azure applier, `power` and the two cycle ports, `runners.dispatch` and `self_hosted.version_check`, into the running executor. PR-17 runs the executor as a deployed process. Until then nothing starts, stops, backs up or patches the VM, so most of the runbook's [Live checks](../../docs/runbooks/gitlab.md#live-checks-for-pr-12h) wait for it.
+- The Live checks, which wait on the operator's Azure, not on code. `packages/executor/main.ts` imports and wires the Azure applier, `power` and the two cycle ports, `runners.dispatch` and `self_hosted.version_check`, into the running executor. Nothing starts, stops, backs up or patches the VM until the operator deploys the executor on Azure with its managed identity, so most of the runbook's [Live checks](../../docs/runbooks/gitlab.md#live-checks-for-pr-12h) wait for that.
 - The reconciliation job that runs the applier's `lookup` over change attempts with no result. The lookup is built, and tells a deployment still running from one that never landed.
 - A `provider.called` row for each call on the `Send` seam. The seam already checks the owner stop before each call.
 - Rotating each venture's runner token into its job's secret, and sending `runners.register`'s `runners.create` under a capability. PR-12e registers venture runners.

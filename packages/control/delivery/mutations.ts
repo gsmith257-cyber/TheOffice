@@ -146,15 +146,21 @@ const all: Mutation[] = [
 	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
 	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
 	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')", "q.action ->> 'kind' = 'deploy.release'", "authority"),
+	// I17 (L67, L82): the clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
+	m("i17a the clear skips the vault check", "packages/control/authority/authority.ts", "if (cfg.vaultAbsent) {", "if (false) {", "authority"),
+	m("i17b the clear passes when one named secret is absent", "packages/control/authority/authority.ts", 'if (absent.length) return { ok: false, reason: "vault_missing", missing: absent };', 'if (absent.length > 1) return { ok: false, reason: "vault_missing", missing: absent };', "authority"),
 	// L30 and L76: control asks the executor for a sandbox token only for an open sandboxed task of its entity that is
 	// due its next run, and once per run.
 	m("sb1 a sandbox token for a task type outside a sandbox", SBX, "if (!SANDBOXED.has(t.name)) return refuse(", "if (false) return refuse(", "release"),
+	// L79: a venture with no GitLab project, recorded once.
+	m("L79: no_project is asked again each minute", SBX, "if ((await noProjects(cfg.pool, cfg.entity, t.business)).length) return none();", "", "release"),
+	m("L79: no alert is raised on no_project", SBX, "await recordNoProject(cfg.pool, cfg.entity, t.business);", "", "release"),
 	m("sb2 a sandbox token for a task that is not due", SBX, "const runs = await dueRuns(cfg.pool, task);", "const runs = Number((await cfg.pool.query(\"select count(*) from agent_run where task = $1\", [task])).rows[0].count);", "release"),
 	m("sb4 a sandbox token only for a task with no run, as before L76", SBX, "const runs = await dueRuns(cfg.pool, task);", "const runs = (await cfg.pool.query(\"select from agent_run where task = $1\", [task])).rowCount ? null : await dueRuns(cfg.pool, task);", "release"),
-	m("sb5 every ask for a sandbox token reaches the executor", SBX, "if (held?.runs === runs) return held.token;", "", "release"),
-	m("sb6 a sandbox token is kept per task, not per run", SBX, "if (held?.runs === runs) return held.token;", "if (held) return held.token;", "release"),
+	m("sb5 every ask for a sandbox token reaches the executor", SBX, "if (next?.runs !== runs) {", "if (true) {", "release"),
+	m("sb6 a sandbox token is kept per task, not per run", SBX, "if (next?.runs !== runs) {", "if (!next) {", "release"),
 	m("sb3 a sandbox token for another entity's task", SBX, 'where t.id = $1 and b.entity = $2", [task, cfg.entity]', 'where t.id = $1 and $2::text is not null", [task, cfg.entity]', "release"),
-	m("sb7 a failed sandbox mint is kept, so its run never gets a token", SBX, "next.token.catch(() => minted.get(task) === next && minted.delete(task));", "next.token.catch(() => undefined);", "release"),
+	m("sb7 a failed sandbox mint is kept, so its run never gets a token", SBX, "made.token.catch(() => minted.get(task) === made && minted.delete(task));", "made.token.catch(() => undefined);", "release"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

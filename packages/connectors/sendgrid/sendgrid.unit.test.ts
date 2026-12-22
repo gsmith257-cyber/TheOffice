@@ -41,10 +41,10 @@ const withBody = (r: Request, edit: (b: Record<string, any>) => void): Request =
 };
 const refusedFor = (r: Request, why: RegExp, a: Action | null = action()) => assert.throws(() => checked(r, a), (e: unknown) => e instanceof Disallowed && why.test(e.message));
 
-test("the manifest parses, may go live once the owner verifies recovery, and declares only the send and the Email Activity lookup", () => {
+test("the manifest parses, may go live once the owner verifies recovery, and declares only the account read, the send and the Email Activity lookup", () => {
 	const m = parseManifest({ ...MANIFEST, ...DEV });
 	assert.ok(m.ok);
-	assert.deepEqual(Object.keys(m.value.operations).sort(), ["mail.send", "messages.lookup"]);
+	assert.deepEqual(Object.keys(m.value.operations).sort(), ["account.read", "mail.send", "messages.lookup"]);
 	assert.deepEqual(liveProblems(m.value, "development"), []);
 	const shipped = parseManifest(MANIFEST);
 	assert.ok(shipped.ok);

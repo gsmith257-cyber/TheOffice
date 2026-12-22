@@ -17,7 +17,7 @@ export type Act =
 	| { act: "controller_task"; effect: { ref: string; connector: string; kind: string } }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions" | "tickets";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
@@ -59,6 +59,13 @@ export type Snapshot = {
 	// Each action whose capability the executor claimed and that has not ended (store.ts stuckActions): it has no receipt,
 	// or control has not yet moved it past `ready`, `executing` or `ambiguous`. outcome: whether it has a receipt.
 	actions?: readonly { request: string; kind: string; state: string; expires: number; outcome: boolean }[];
+	// The ventures control recorded the executor found no GitLab project for, and no gitlab.create_project has made one
+	// since (store.ts noProjects, L79).
+	noProject?: readonly string[];
+	// The connectors the latest mail.subscriptions run skipped that no revoke or open hold explains (store.ts, L75).
+	skipped?: readonly { connector: string; business: string | null }[];
+	// Each open ticket of the entity's ventures with a due time, by when it is due (store.ts dueTickets, G-54).
+	tickets?: readonly { id: string; business: string; severity: string; due: number }[];
 };
 export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
@@ -276,6 +283,48 @@ function actions(s: Snapshot): Alert[] {
 		}));
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions };
+// L79: a venture the executor found no GitLab project for, so its sandboxed tasks wait. control's sandbox port raises
+// this alert once, as its record (store.ts recordNoProject); the pass keeps it while the record stands, and clears it
+// once a gitlab.create_project has made the project.
+export const noProjectAlert = (business: string): Alert => ({
+	check: "sandbox",
+	key: `sandbox/no_project/${business}`,
+	to: [at("platform_lead")],
+	subject: `venture ${business} has no GitLab project, so its sandboxed tasks wait until a gitlab.create_project makes it`,
+	acts: [],
+});
+function sandbox(s: Snapshot): Alert[] {
+	return (s.noProject ?? []).map(noProjectAlert);
+}
+
+// L75: a mail connector whose subscription the latest mail.subscriptions run skipped, because the executor no longer
+// serves it, when no revoke or open hold explains why. One alert per connector, cleared once a run no longer skips it or
+// a revoke or hold explains it.
+function subscriptions(s: Snapshot): Alert[] {
+	return (s.skipped ?? []).map((k) => ({
+		check: "subscriptions",
+		key: `subscriptions/skipped/${k.connector}`,
+		to: [at("platform_lead")],
+		subject: `the mail subscriptions run skipped connector ${k.connector}${k.business ? ` of ${k.business}` : ""}, which the executor no longer serves, and no revoke or hold explains it`,
+		acts: [],
+	}));
+}
+
+// G-54 (docs/spec/16-objectives-and-delivery.md): an open ticket at its due time alerts its venture's GM, and an S1 that
+// passes it alerts the CEO too. One alert per ticket per due time: its key names the due time, so a reopening that
+// restarts the due time raises a new alert, and the alert clears once the ticket leaves the open states.
+function tickets(s: Snapshot): Alert[] {
+	return (s.tickets ?? [])
+		.filter((t) => t.due <= s.now)
+		.map((t) => ({
+			check: "tickets",
+			key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,
+			to: t.severity === "S1" ? [at("gm", t.business), at("ceo")] : [at("gm", t.business)],
+			subject: `${t.severity} ticket ${t.id} of ${t.business} passed its due time, ${iso(t.due)}, still open`,
+			acts: [],
+		}));
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions, tickets };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

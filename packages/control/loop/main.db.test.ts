@@ -398,6 +398,53 @@ test("A2: reconcile.daily holds the policy's dispute_days to the window control 
 	assert.deepEqual(await x.posted(), ["evt_r1"], "under the fake's 7 days the sale posts");
 });
 
+// The fulfillment opener's session lock, held by the test so the opener is slow on purpose: the order the test asks for
+// must not depend on which of the tick's steps is faster.
+test("L69: in a tick with a new paid sale of a digital offer and a due reconcile.daily, control opens the sale's venture.fulfill_order before the reconcile posts the sale, even when the opener is slow", async () => {
+	const entity = await world();
+	const x = await storedSales(entity);
+	const business = (await s.admin.query("select business from connector where id = $1", [x.connector])).rows[0].business as string;
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), business]);
+	const digest = "d".repeat(64);
+	await s.admin.query("insert into offer (business, digest, kind, name, price_cents, refund_window_days, delivery_days, terms, registered_at) values ($1, $2, 'digital', 'digital offer', 2900, 14, 0, '{}', now())", [business, digest]);
+	const midnight = zoned("2026-12-21", "00:00", TZ);
+	let t = midnight - 30_000;
+	const ticks: (() => void)[] = [];
+	const log: string[] = [];
+	const c = await startControl(env(entity, "development"), { clock: { now: () => at(t), every: (_ms, f) => (ticks.push(f), () => undefined) }, keys, ports: fakePorts, log: (l) => void log.push(l) });
+	// One read of both records, so a posting with no task is seen as it is.
+	const state = async () =>
+		(
+			await s.admin.query(
+				"select (select count(*)::int from event where entity = $1 and type = 'journal.posted' and payload ->> 'processor_event' = $2) as posted, (select count(*)::int from task t join task_type y on y.id = t.task_type where y.name = 'venture.fulfill_order' and t.business = $3 and t.input ->> 'order' = 'ord_l69') as tasks",
+				[entity, `${x.connector}/evt_l69`, business],
+			)
+		).rows[0] as { posted: number; tasks: number };
+	const held = new pg.Client({ connectionString: s.url });
+	await held.connect();
+	try {
+		await c.settled();
+		// Paid after the start's tick, so midnight's tick is the first to see it, and the day's reconcile is due then.
+		await s.admin.query(
+			"insert into processor_event (connector, id, entity, business, type, charge, amount_cents, country, occurred_at, customer, offer, order_ref) values ($1, 'evt_l69', $2, $3, 'charge.succeeded', 'ch_l69', 2900, 'US', $4, $5, $6, 'ord_l69')",
+			[x.connector, entity, business, at(midnight - 60 * MIN), newId("customer"), digest],
+		);
+		await held.query("select pg_advisory_lock(hashtext('theoffice fulfillment'))");
+		t = midnight + 30_000;
+		ticks[0]?.();
+		// Up to 3 s for the reconcile to post while the opener waits on the lock.
+		let seen = await state();
+		for (const end = Date.now() + 3000; seen.posted === 0 && Date.now() < end; seen = await state()) await new Promise((r) => setTimeout(r, 50));
+		await held.query("select pg_advisory_unlock(hashtext('theoffice fulfillment'))");
+		await c.settled();
+		assert.ok(!(seen.posted > 0 && seen.tasks === 0), `the reconcile posted the sale before its venture.fulfill_order opened (L69): ${JSON.stringify(seen)}\n${log.join("\n")}`);
+		assert.deepEqual(await state(), { posted: 1, tasks: 1 }, log.join("\n"));
+	} finally {
+		await held.end();
+		await c.stop();
+	}
+});
+
 // A control process on a clock that moves only when the test ticks it.
 async function stepped(entity: LegalEntityId, t0: number, deps: Partial<ControlDeps> = {}) {
 	let t = t0;

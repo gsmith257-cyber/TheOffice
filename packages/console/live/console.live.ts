@@ -10,14 +10,15 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { newId } from "../../core/ids.ts";
 import { harness, type Vendor } from "../harness.ts";
 
-type Locator = { click(): Promise<void>; fill(v: string): Promise<void>; first(): Locator; nth(i: number): Locator; locator(selector: string): Locator; textContent(): Promise<string | null>; waitFor(): Promise<void>; selectOption(v: string): Promise<unknown> };
+type Locator = { click(): Promise<void>; fill(v: string): Promise<void>; first(): Locator; nth(i: number): Locator; locator(selector: string): Locator; textContent(): Promise<string | null>; waitFor(): Promise<void>; selectOption(v: string): Promise<unknown>; setInputFiles(path: string): Promise<void> };
 type Cdp = { send(method: string, params?: object): Promise<Record<string, unknown>> };
 type Page = {
 	goto(url: string): Promise<unknown>;
@@ -305,11 +306,29 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'task.judged' and correlation = $1 and payload->'session' ? 'oid'", [mail.task]), 1);
 	await shot("25-result-accepted", "accepted: control recorded the owner's acceptance, with the owner's session, and the result left the page");
 
+	// I24 (L99): the owner uploads one bank's daily CSV on the Statement page, and control imports it as the Controller.
+	const csv = join(tmpdir(), `statement-${process.pid}.csv`);
+	writeFileSync(csv, "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n");
+	const upload = async (p: Page) => {
+		await p.locator('input[type="file"]').setInputFiles(csv);
+		await p.getByRole("button", { name: "Upload statement" }).click();
+		await p.locator(".statement-result").waitFor();
+	};
+	await page.goto(`${w.base}/statement`);
+	await shot("26-statement", "the Statement page states the 256 KB limit and the 24-hour feed before the upload");
+	await upload(page);
+	assert.equal(await count("select count(*)::int as n from event where type = 'statement.imported' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
+	await shot("27-statement-imported", "imported as the Controller: each line's outcome, and each row not imported with its reason");
+
 	const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage();
 	await phone.goto(`${w.base}/signin`);
 	await phone.waitForURL(/\/$/);
 	await phone.screenshot({ path: join(shots, "19-cash-phone.png"), fullPage: true });
 	steps.push("19-cash-phone: the cash view and every stop at phone width");
+	await phone.goto(`${w.base}/statement`);
+	await upload(phone);
+	await phone.screenshot({ path: join(shots, "28-statement-phone.png"), fullPage: true });
+	steps.push("28-statement-phone: the same file uploaded again at phone width, each line already imported and nothing recorded");
 
 	assert.deepEqual(errors, [], "no script errors in the pages");
 	console.log(JSON.stringify({ chromium: browser.version(), screenshots: shots, steps }, null, 2));

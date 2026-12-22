@@ -370,7 +370,7 @@ const all: Mutation[] = [
 	{ name: "f3: the database opens a venture for an idea still in Pitch", file: "db/migrations/0041_incubate.sql", from: "where i.business = new.id and i.stage = 'incubate' and (", to: "where i.business = new.id and (" },
 	{ name: "f1: a draft manifest of another provider passes", file: I, from: "const m = parseManifest(k.manifest);\n\tif (!m.ok || m.value.provider !== provider)", to: "const m = parseManifest(k.manifest);\n\tif (!m.ok)" },
 	{ name: "f1: a draft manifest may claim the owner's date", file: I, from: 'if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);', to: "" },
-	{ name: "f1: a pending partner is recorded verified", file: I, from: "recovery: m.value.recovery, verified_at: null };", to: 'recovery: m.value.recovery, verified_at: "2026-01-01T00:00:00.000Z" as Instant };' },
+	{ name: "f1: a pending partner is recorded verified", file: I, from: "recovery: m.recovery, verified_at: null };", to: 'recovery: m.recovery, verified_at: "2026-01-01T00:00:00.000Z" as Instant };' },
 	{ name: "f1: the launch ignores a pending partner", file: "control/ventures/ventures.ts", from: '[x.business])).rowCount ? "partner_unrecoverable" : null;', to: '[x.business])).rowCount ? null : null;' },
 	{ name: "f1: any connector state verifies a pending partner", file: "control/ventures/ventures.ts", from: "k.provider = i.provider and k.state = 'live')", to: "k.provider = i.provider)" },
 	{ name: "f1: the launched row drops the recovery guard", file: "core/ventures/lifecycle.ts", from: '["partners_recoverable", "first_paid_order", "launch_tested", "connectors_live"]', to: '["first_paid_order", "launch_tested", "connectors_live"]' },

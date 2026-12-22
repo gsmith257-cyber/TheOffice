@@ -15,6 +15,7 @@ import type { Environment } from "../core/connector/manifest.ts";
 import type { BusinessId, LegalEntityId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Clock as LoopClock } from "../control/loop/store.ts";
+import { DUE_SQL, RUNS_SQL } from "../control/tasks/due.ts";
 import { type AccountConfig, dbLedger, passedEvaluation } from "./ledger.ts";
 import { parseRegistry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
@@ -27,29 +28,31 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const OPERATING = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 export type RunnerEnv = { OFFICE_ENV: Environment; DATABASE_URL: string; ENTITY: LegalEntityId };
 export type Refusal = { ok: false; reason: string; message: string };
+export type NoProject = { ok: false; reason: "no_project" };
 // What a host configures beyond the contract. Without it the runner claims nothing, and says so when it starts.
 export type RunnerSetup = Pick<Deps, "rolesDir" | "thirdPartyRoot" | "registry" | "accounts" | "store" | "mcp" | "timeoutMs"> & {
 	// control's run request for a task, with its briefing.
 	request(task: string): Promise<RunRequest | Refusal>;
 	// The executor's project token for a sandboxed task's venture (PR-12e), through control's port (controlMint, L30); a
-	// sandboxed task waits without it.
-	mint?: (business: BusinessId, task: string) => Promise<SandboxToken>;
+	// sandboxed task waits without it, and waits refused `no_project` while the venture has no GitLab project (L79).
+	mint?: (business: BusinessId, task: string) => Promise<SandboxToken | NoProject>;
 	passedEvaluation?: Deps["passedEvaluation"];
 	pollMs?: number;
 };
 export type Ran = { task: string; outcome: RunOutcome | Refusal };
 
-// The queue (14's redo rule): the entity's open tasks with a priority class, none of whose runs is going, with fewer
-// runs than loop.max_runs_per_task. The runner reads no verdicts, so control's request decides the rest and refuses
-// `not_due` a task whose newest run waits for its verdict or was accepted; the runner passes over it quietly.
-const RUNS = "(select count(*) from agent_run r where r.task = t.id)::int";
-const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null)";
-const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS} as runs from task t
-	where ${IDLE} and t.priority is not null and ${RUNS} < $2
+// The queue: the entity's tasks with a priority class that 14's redo rule makes due a run (control/tasks/due.ts, L82),
+// so the runner asks control for none that waits for its verdict or was accepted. control's request checks the same
+// rule as the authority and refuses `not_due` a task a verdict reached since the queue read it; the runner passes over
+// that quietly.
+const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS_SQL}::int as runs from task t
+	where ${DUE_SQL} and t.priority is not null
 	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
 const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
 
-export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<{ stop(): Promise<void>; round(): Promise<Ran[]> }> {
+export type Runner = { stop(): Promise<void>; round(): Promise<Ran[]>; settled(): Promise<void> };
+
+export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<Runner> {
 	const log = deps.log ?? ((l: string) => process.stderr.write(`${l}\n`));
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
 	const setup = deps.setup;
@@ -72,20 +75,22 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		: null;
 	if (!d) log(`runner ${env.OFFICE_ENV}: no run setup, so no task is claimed`);
 
-	// `runs`: the task's runs when the queue read it. Under the lock, a task another runner ran since, or that closed, or
-	// whose run is going, is not run again.
+	// `runs`: the task's runs when the queue read it. Under the lock, a task another runner ran since, or that is no
+	// longer due, is not run again.
 	async function claimAndRun(req: RunRequest, run: Deps, runs: number): Promise<RunOutcome | Refusal | null> {
 		const lock = await pool.connect();
 		try {
 			if (!(await lock.query(`select pg_try_advisory_lock(${LOCK}) as got`, [req.task])).rows[0].got) return null;
 			try {
-				if (!(await lock.query(`select from task t where t.id = $1 and ${IDLE} and ${RUNS} = $2`, [req.task, runs])).rowCount) return null;
+				if (!(await lock.query(`select from task t where t.id = $1 and ${RUNS_SQL} = $3 and ${DUE_SQL}`, [req.task, OPERATING.loop.max_runs_per_task, runs])).rowCount) return null;
 				if (req.sandbox) {
 					const kind = SANDBOX_KINDS.find((k) => k === req.skill) as SandboxKind | undefined;
 					const mint = setup?.mint;
 					if (!kind || !req.business || !mint) return { ok: false, reason: "no_sandbox", message: `${req.task} needs a ${req.skill} sandbox for ${req.business}, which this runner cannot open` };
 					try {
-						await openSandbox((b) => mint(b, req.task), { kind, business: req.business as BusinessId }, now);
+						const token = await mint(req.business as BusinessId, req.task);
+						if ("ok" in token) return { ok: false, reason: token.reason, message: `${req.task}'s ${req.skill} sandbox for ${req.business} waits: the venture has no GitLab project yet` };
+						await openSandbox(async () => token, { kind, business: req.business as BusinessId }, now);
 					} catch (e) {
 						return { ok: false, reason: "no_sandbox", message: `${req.task}'s ${req.skill} sandbox for ${req.business} did not open: ${(e as Error).message}` };
 					}
@@ -117,11 +122,20 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 			const outcome = await claimAndRun(requests.get(decision.task)!, d, queue.find((t) => t.id === decision.task)!.runs);
 			if (outcome) ran.push({ task: decision.task, outcome });
 		}
-		for (const r of ran) log(`runner: ${r.task} ${"kind" in r.outcome ? r.outcome.kind : "refused"} ${"reason" in r.outcome ? (r.outcome.reason ?? "") : ""}`);
+		for (const r of ran) {
+			// A task still waiting on its venture's GitLab project, as it did last round, is logged once.
+			const waits = !("kind" in r.outcome) && r.outcome.reason === "no_project";
+			if (waits && waiting.has(r.task)) continue;
+			if (waits) waiting.add(r.task);
+			else waiting.delete(r.task);
+			log(`runner: ${r.task} ${"kind" in r.outcome ? r.outcome.kind : "refused"} ${"reason" in r.outcome ? (r.outcome.reason ?? "") : ""}`);
+		}
 		return ran;
 	}
 
 	let stopping = false;
+	// The tasks whose last refusal was `no_project`.
+	const waiting = new Set<string>();
 	let inFlight: Promise<Ran[]> = Promise.resolve([]);
 	// A round that fails, such as a deadlock's victim, ends only itself: the next round starts after it all the same.
 	const next = () => (stopping ? [] : roundIn());
@@ -141,6 +155,14 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 	});
 	return {
 		round,
+		// Resolves once no round is in flight, including one that a tick started while an earlier round ran, so a driver
+		// that waits on it never jumps its clock past a session the clock started (L66). It fires no tick itself.
+		async settled() {
+			for (let p = inFlight; ; p = inFlight) {
+				await p.catch(() => []);
+				if (p === inFlight) return;
+			}
+		},
 		// No new round starts; the one in flight finishes its session, so no child outlives the runner.
 		async stop() {
 			stopping = true;
@@ -165,7 +187,8 @@ export function controlRequest(control: string, key: string, fetchFn: typeof fet
 
 // A sandboxed task's project token, from control's port (POST /runner/mint, L30): the runner's only egress is control,
 // which checks the task and asks the executor to mint the token on the task's venture's project. An answer the key did
-// not sign, a refusal, or a token for another project throws, and the task waits.
+// not sign, any other refusal, or a token for another project throws, and the task waits. control's `no_project`
+// resolves as itself (L79).
 export function controlMint(control: string, key: string, fetchFn: typeof fetch = fetch): NonNullable<RunnerSetup["mint"]> {
 	const path = "/runner/mint";
 	return async (business, task) => {
@@ -173,6 +196,7 @@ export function controlMint(control: string, key: string, fetchFn: typeof fetch 
 		const text = await r.text();
 		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw new Error(`control's answer to ${path} does not carry the key (${r.status})`);
 		const a = (r.ok ? JSON.parse(text) : { ok: false, reason: `control answered ${r.status}` }) as SandboxToken | Refusal;
+		if ("ok" in a && a.reason === "no_project") return { ok: false, reason: "no_project" };
 		if ("ok" in a) throw new Error(`control refused ${task}'s sandbox token: ${a.reason}`);
 		if (a.project !== projectPath(business)) throw new Error(`control's token for ${task} is on ${a.project}, not ${projectPath(business)}`);
 		return a;

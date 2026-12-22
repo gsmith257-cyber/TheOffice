@@ -30,6 +30,8 @@ export type Finished = {
 	task: string;
 	account: AccountId;
 	transcript_sha256: string | null;
+	// The run's end, which 14's redo rule reads (control/tasks/due.ts, L82 D2).
+	outcome: "succeeded" | "failed";
 	used_bps: number;
 	signals: readonly Signal[];
 	payload: Record<string, unknown>;
@@ -137,7 +139,7 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 		},
 		async finish(f) {
 			await tx(pool, async (c) => {
-				await c.query("update agent_run set finished_at = now(), transcript_sha256 = $2 where id = $1", [f.run, f.transcript_sha256]);
+				await c.query("update agent_run set finished_at = now(), transcript_sha256 = $2, outcome = $3 where id = $1", [f.run, f.transcript_sha256, f.outcome]);
 				await c.query("update plan_usage set used_bps = $2 where run = $1", [f.run, f.used_bps]);
 				if (f.signals.length) {
 					const r = (await c.query("select a.*, 0 as agent_bps, 0 as since_report_bps from plan_account a where id = $1 for update", [f.account])).rows[0];

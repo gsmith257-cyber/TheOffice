@@ -83,7 +83,7 @@ async function workerFor(dir: string): Promise<Worker> {
 	if (!python) return fakeWorker(dir);
 	const index = mkdtempSync(join(tmpdir(), "brain-index-"));
 	const server = fileURLToPath(new URL("../../brain/server.py", import.meta.url));
-	const p: ChildProcess = spawn(python, [server, "--repo", dir, "--index", index, "--port", "0", "--no-auth"], {
+	const p: ChildProcess = spawn(python, [server, "--repo", dir, "--index", index, "--port", "0", "--no-auth", "--hash-embedder", "256"], {
 		stdio: ["ignore", "pipe", "inherit"],
 		// No bytecode cache in packages/brain: the test leaves the tree as it found it.
 		env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },

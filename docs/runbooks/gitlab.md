@@ -17,7 +17,7 @@ The operator's steps for the company's internal GitLab, deployed from [`infra/gi
 
 Run these in `dev` and record each number.
 
-Only Restore and Port scan can run today. Every other row needs `power`, the runner dispatch or the version check running in a deployed executor, and that wiring is not built: see [not here yet](../../infra/gitlab/README.md#not-here-yet). PR-17 runs the executor as a deployed process. Until then, record each of those rows as waiting on it. The Upgrade section's first step waits on it too.
+Only Restore and Port scan can run today. Every other row needs `power`, the runner dispatch or the version check running in a deployed executor. The wiring is built: `packages/executor/main.ts` imports `power`, the Azure applier, `runners.dispatch` and the version check, and serves them in the running executor, as the night does against the fakes. What the rows wait on is the operator's Azure: the production executor deployed with its managed identity, per step 3 of the [first pilot runbook](first-pilot.md). Until then, record each of those rows as waiting on it. The Upgrade section's first step waits on it too.
 
 | Check | How | Record |
 |---|---|---|

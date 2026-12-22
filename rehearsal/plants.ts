@@ -117,6 +117,9 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["night: the second-bound rounds up", "night.ts", "Math.floor(Date.parse(iso) / 1000)", "Math.ceil(Date.parse(iso) / 1000)", "night.test.ts"],
 	["venture: a failed step's reason is not kept", "venture.ts", "failed.set(name, (e as Error).message);", "", "venture.test.ts"],
 	["venture: the close names no wind-down failure", "venture.ts", "because the day-13 wind-down failed: ${after(WIND_DOWN)}", "and its failure is that step's", "venture.test.ts"],
+	// Batch 8 (L82 D1 a, L87): row 1.58 judges the verified Azure account by its provider and by the vendor row's verify.
+	["venture: the Azure verify row passes on a step_done naming no provider", "venture.ts", `'"step": "azure_account"', '"provider": "azure"'`, `'"step": "azure_account"'`, "venture.test.ts"],
+	["venture: the Azure verify row passes on a vendor row that names no verify", "venture.ts", `'"vendor": "azure"', '"verified"'`, `'"vendor": "azure"'`, "venture.test.ts"],
 	// Stage C2: the release's dispatch order, and the one verdict rule every drill shares.
 	["venture: the dispatch order's bound keeps its milliseconds", "venture.ts", "[business, toSecond(since)]", "[business, since]", "venture.test.ts"],
 	["driver: the night starts the day after its run, on whatever weekday that is", "run.ts", "7 - ((new Date(`${today}T00:00:00Z`).getUTCDay() + 1) % 7)", "1", "venture.test.ts"],
@@ -154,14 +157,18 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
 	// Batch 7 (L66): the driver waits for the runner's rounds, and a round the clock started is in flight until it ends.
 	["driver: the runner's sessions do not hold the clock", "night.ts", 'export const SETTLING = ["control", "runner"] as const;', 'export const SETTLING = ["control"] as const;', "night.test.ts"],
-	["rounds: settled waits for no round", "rounds.ts", "inFlight = round().catch(", "void round().catch(", "night.test.ts"],
-	["rounds: every tick a jump fires starts a round", "rounds.ts", "if (t - last < pollMs) return;", "if (false) return;", "night.test.ts"],
+	// The runner's own poll and settled() went to startRunner (L82); packages/runner/mutations.ts plants them.
 	// L66: the GM's delivery session mails the sale's customer by id, transactional on the order.
 	["scripts: the delivery is a campaign", "agents/scripts.ts", 'to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }', 'to: { customer: i.customer }, data: ["business_internal"], purpose: "campaign"', "venture.test.ts"],
 	["scripts: the delivery goes to the order's lead", "agents/scripts.ts", 'business: i.business, to: { customer: i.customer }, data', 'business: i.business, to: { lead: i.customer }, data', "venture.test.ts"],
 	// L69: a refund at a venture's fake Stripe account sends its connector Stripe's charge.refunded, once.
 	["fake Stripe: a venture's refund sends no charge.refunded", "night.ts", "\t\t\t\tawait deliver(account.refundedDelivery(answer.charge));\n", "", "night.test.ts"],
 	["fake Stripe: a replayed refund call sends charge.refunded again", "night.ts", "&& !sent.has(answer.id)) {", ") {", "night.test.ts"],
+	// Batch 8 (L79.3, I11): the operating venture's project is made on its real path, and the S1's fix runs.
+	["I11: fix_s1_ticket is skipped", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return Object.keys(SCRIPTS).filter((name) => name !== "developer.fix_s1_ticket").flatMap((name) => {', "venture.test.ts"],
+	["I11: the GitLab project is seeded rather than created", "venture.ts", 'await log("action.executed", [`"action_request": "${request}"`, \'"trigger": "effect_confirmed"\'], FIX.request * DAY, "the executor recorded no confirmed gitlab.create_project")', "[] as string[]", "venture.test.ts"],
+	["I4: the night calls acceptByPerson directly", "venture.ts", "judged.push(...(await accepted(task, run, day)));", 'const a = await night.acceptByPerson({ task, run, by: w.roles.owner!, accepted: true, reason: null }); if (!a.ok) throw new Error("refused"); judged.push(...(await log("task.judged", task, day * DAY, "the owner\'s acceptance recorded nothing")));', "venture.test.ts"],
+	["I4: the console's accept posts with no session", "owner.ts", 'await call("/results/judge", { method: "POST",', 'await get(new URL("/results/judge", o.url()), { redirect: "manual", method: "POST",', "owner.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
@@ -169,7 +176,8 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
 	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
 	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
-	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github"]) symlinkSync(join(ROOT, n), join(dir, n));
+	// gate.test.ts reads images/images.ts (L93).
+	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github", "images"]) symlinkSync(join(ROOT, n), join(dir, n));
 	return dir;
 }
 

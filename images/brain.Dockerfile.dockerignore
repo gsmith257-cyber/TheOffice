@@ -1,0 +1,4 @@
+*
+!packages/brain/
+**/__pycache__
+**/.venv

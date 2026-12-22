@@ -224,6 +224,17 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "report", input: { kind: "effect.explained", body: { ref: taskInput(r.prompt).ref, cause: "a charge made by hand in the processor's dashboard, outside the trail", evidence: `the effect.unexplained event for ${String(taskInput(r.prompt).ref)}`, owner_told: true } } },
 		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },
 	],
+	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it reads its
+	// task and reports ticket.fix for the ticket its input names, which control's ticket.fix check accepts only for that
+	// ticket, with the regression test failing before the fix and passing after it, and CI green. The fake CLI opens no
+	// merge request at the fake GitLab, so the pull request it names is the report's own.
+	"developer.fix_s1_ticket": (r) => {
+		const i = taskInput(r.prompt);
+		return [
+			{ tool: "query", input: { view: "task" } },
+			{ tool: "report", input: { kind: "ticket.fix", body: { ticket: i.ticket, pull_request: `!1 fixes ${String(i.ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } } },
+		];
+	},
 };
 
 // What a Claude Code session reports first: its account's seven-day limit, how much of the week is used and when it

@@ -49,15 +49,17 @@ import { azureApplier } from "./infra/applier.ts";
 import { infraPort } from "./infra/apply.ts";
 import type { Reconciled } from "./infra/reconcile.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from "./infra/record.ts";
-import { projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
+import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import { librarySend } from "./library/tags.ts";
 import { dispatchPort, headReads, runners, venturesOf } from "./infra/runners.ts";
-import { COMPUTE, DEPLOYMENTS, direct, RELEASES } from "./infra/send.ts";
+import { COMPUTE, DEPLOYMENTS, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
+import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
+import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
-import { fileVault, KEY_VAULT_RESOURCE, keyVault, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultRefused } from "./vault.ts";
 
 // The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
 export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
@@ -95,6 +97,10 @@ export type ExecutorEnv = {
 	M365_DENY?: readonly string[];
 	M365_OUTSIDE?: readonly string[];
 	M365_SCOPE_CHANGED_AT?: string;
+	// The Key Vault where the keeper writes each venture runner's registration token under its business's scope, with the
+	// executor's managed identity (L17, vault.ts keyVaultKeeper). Without it, and with no keeper in deps, every
+	// gitlab.create_project is refused as no_token_store.
+	KEY_VAULT_URL?: string;
 };
 
 export type ExecutorDeps = {
@@ -106,7 +112,8 @@ export type ExecutorDeps = {
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
 	// Keeps a new venture runner's token in the executor's vault scope for its business (A14, spec 18). Tests and the
-	// rehearsal pass a fake keeper. Without one, every gitlab.create_project is refused as no_token_store.
+	// rehearsal may pass a fake keeper. Without one, KEY_VAULT_URL's keeper keeps it, and without that, every
+	// gitlab.create_project is refused as no_token_store.
 	runnerTokens?: (business: BusinessId, token: string) => Promise<void>;
 	// Whether that keeper holds a runner token for the business, so a gitlab.create_project under a new approval makes no
 	// second runner (L49). Without it, every run makes its runner.
@@ -149,6 +156,15 @@ export class StartRefused extends Error {}
 export const egressList = (manifests: readonly Manifest[]): string[] => [...new Set(manifests.flatMap((m) => m.endpoints))].sort();
 
 export type Route = (body: Record<string, unknown>) => Promise<unknown>;
+// A route's typed refusal: the port answers it with its own status, such as the mint's 409 `no_project` (L79).
+export class StatusAnswer {
+	readonly status: number;
+	readonly value: unknown;
+	constructor(status: number, value: unknown) {
+		this.status = status;
+		this.value = value;
+	}
+}
 
 async function readBody(req: IncomingMessage): Promise<string | null> {
 	let text = "";
@@ -175,7 +191,9 @@ export function internalServer(key: string, routes: Readonly<Record<string, Rout
 			const text = await readBody(req);
 			if (text === null) return answer(413, { error: "too large" });
 			const body = text ? JSON.parse(text) : {};
-			answer(200, await route(typeof body === "object" && body !== null ? body : {}));
+			const value = await route(typeof body === "object" && body !== null ? body : {});
+			if (value instanceof StatusAnswer) answer(value.status, value.value);
+			else answer(200, value);
 		})().catch((e: unknown) => {
 			failed(e);
 			if (!res.headersSent) answer(500, { error: e instanceof Error ? e.message : String(e) });
@@ -186,11 +204,14 @@ export function internalServer(key: string, routes: Readonly<Record<string, Rout
 // Control's client for the internal port (packages/control/loop/store.ts's ports). It sends the key and refuses an
 // answer whose signature is not the key's for that route.
 export function executorPorts(base: string, key: () => Promise<string>, fetchFn: typeof fetch = fetch) {
-	const post = async <T>(path: string, body: object = {}): Promise<T> => {
+	// refused: a route's typed refusal, read from its own status and body; any other error answer throws.
+	const post = async <T>(path: string, body: object = {}, refused?: (status: number, value: unknown) => T | undefined): Promise<T> => {
 		const k = await key();
 		const r = await fetchFn(`${base.replace(/\/+$/, "")}${path}`, { method: "POST", headers: { authorization: `Bearer ${k}`, "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10 * MINUTE_MS) });
 		const text = await r.text();
 		if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(k, path, text))) throw new Error(`the executor's answer to ${path} does not carry the key`);
+		const typed = r.ok ? undefined : refused?.(r.status, JSON.parse(text));
+		if (typed !== undefined) return typed;
 		if (!r.ok) throw new Error(`the executor answered ${path} with ${r.status}: ${text}`);
 		return JSON.parse(text) as T;
 	};
@@ -207,7 +228,8 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const readFix = (r: { business: string; ticket: string; merge_request: number; commit: string }) => post<{ fixed: boolean; merge_commit: string | null }>("/deploy/fix", r);
 	const installCi = (r: { business: string; exceptions: readonly string[] }) => post<{ installed: string; exceptions: string[] }>("/deploy/install", r);
 	// A sandboxed task's project token on its venture's project, for the runner's sandbox (L30).
-	const sandboxToken = (r: { business: string; task: string }) => post<SandboxToken>("/sandbox/token", r);
+	const sandboxToken = (r: { business: string; task: string }) =>
+		post<SandboxToken | NoProject>("/sandbox/token", r, (status, v) => (status === 409 && (v as { code?: unknown }).code === "no_project" ? { ok: false, reason: "no_project" } : undefined));
 	const execute = (capability: SignedCapability) => post<Deployed>("/execute", { capability });
 	// An approved library.publish's capability (B3), which the executor runs once.
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
@@ -222,7 +244,13 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 		apply: (call: ApplyCall) => post<Applied>("/infra/apply", { call }),
 		reconcile: (attempts: readonly { call: ApplyCall; started_at: number }[]) => post<Reconciled[]>("/infra/reconcile", { attempts }),
 	};
-	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout };
+	// provisioning's verify of an owner exception's account (L82 D1 a). The packet stays in control: the executor reads the
+	// provider's account with the provider's own credential. An executor that does not answer verifies nothing.
+	const verifyAccount = (x: { provider: string; business: BusinessId | null; packet: unknown }) =>
+		post<AccountVerified>("/verify/account", { provider: x.provider, business: x.business }).catch((): AccountVerified => ({ ok: false, reason: "executor_unavailable" }));
+	// The names among a connector's vault secrets that the executor's vault does not hold, never a value (L67, L82).
+	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
+	return { backfill, versions, dispatch, effects, rollback, preview, readCi, readFix, installCi, sandboxToken, execute, libraryPublish, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -308,7 +336,14 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const environment = env.OFFICE_ENV;
 	const now = () => clock.now();
 	const iso = (ms: number) => new Date(ms).toISOString() as Instant;
-	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn }), environment, fetchFn }) : fileVault(env.VAULT, environment);
+	const vaultToken = managedIdentity({ resource: KEY_VAULT_RESOURCE, now, fetchFn });
+	const vault: Vault = /^https:\/\//.test(env.VAULT) ? keyVault({ url: env.VAULT, token: vaultToken, environment, fetchFn }) : fileVault(env.VAULT, environment);
+	// The runner tokens' keeper (L17): a fake one from deps, else Key Vault's under KEY_VAULT_URL, else none.
+	const keeper = deps.runnerTokens
+		? { keep: deps.runnerTokens, held: deps.runnerTokenHeld }
+		: env.KEY_VAULT_URL
+			? keyVaultKeeper({ url: env.KEY_VAULT_URL, token: vaultToken, environment, fetchFn })
+			: null;
 	const own = async (ref: string) => (await vault(PROCESS_SCOPE, ref)).secret;
 	const refused = (e: unknown): never => {
 		throw e instanceof VaultRefused ? new StartRefused(`executor: ${e.message}`) : e;
@@ -416,6 +451,20 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			stop: toolsStop({ pool, entity: env.ENTITY }),
 			now,
 		});
+		// The account verify behind control's provisioning (L82 D1 a): the company subscription under the managed identity,
+		// recorded as the executor's own call, and a business's account through the business's connector this executor
+		// serves, whose call the core records. The answer names the account, never a credential.
+		const subscriptionRead = direct(SUBSCRIPTION, transport, { credential: armToken, stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: SUBSCRIPTION.provider }) });
+		const verifyAccount = accountVerifier(async (provider, business) => {
+			if (provider === SUBSCRIPTION.provider) return { send: subscriptionRead, params: {} };
+			if (!manifestOf(provider)?.operations[ACCOUNT_READ]) return "no_reader";
+			const k = business
+				? ((await pool.query(`select c.id from connector c join business b on b.id = c.business where c.business = $1 and b.entity = $2 and c.provider = $3 and ${SERVES} order by c.id limit 1`, [business, env.ENTITY, provider])).rows[0]?.id as ConnectorId | undefined)
+				: undefined;
+			if (!k) return null;
+			const mailbox = provider === "m365-mail" ? ((await mail.load(), mail.mailboxOf(k)) ?? "") : null;
+			return { send: async (c) => ((a) => (a.ok ? a.answer : undefined))(await ex.call(k, c)), params: mailbox === null ? {} : { mailbox } };
+		});
 		const glAdapter = gitlab({ now });
 		const glManifest = manifestOf("gitlab") ?? glAdapter.parsed;
 		const glSend = direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: glAdapter.check, record: toolCalled({ pool, entity: env.ENTITY, tool: "gitlab" }) });
@@ -459,8 +508,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 					namespace: env.GITLAB_VENTURES_GROUP,
 					gitlab: (record, action) => direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: (r) => glAdapter.check?.(r, action), record }),
 					allowed: OPEN_SOURCE_ALLOWED,
-					keep: deps.runnerTokens ?? null,
-					held: deps.runnerTokenHeld,
+					keep: keeper?.keep ?? null,
+					held: keeper?.held,
 				})
 			: null;
 		// B3: an approved library.publish, through the library group's own token, each call recorded under the request.
@@ -536,7 +585,11 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/deploy/preview": (b) => deployed().preview({ business: String(b.business) as BusinessId, app: String(b.app), commit: String(b.commit), image: String(b.image) }),
 				"/deploy/ci": (b) => deployed().readCi(String(b.business) as BusinessId, String(b.commit)),
 				// A sandboxed task's project token, which control asks for once it checked the task (L30).
-				"/sandbox/token": (b) => mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) }),
+				// A venture with no GitLab project yet answers 409 `no_project` (L79).
+				"/sandbox/token": async (b) => {
+					const t = await mintSandbox({ business: String(b.business) as BusinessId, task: String(b.task) });
+					return "ok" in t ? new StatusAnswer(409, { code: t.reason }) : t;
+				},
 				"/deploy/fix": (b) => deployed().readFix({ business: String(b.business) as BusinessId, ticket: String(b.ticket), merge_request: Number(b.merge_request), commit: String(b.commit) }),
 				// The CI template and its license inputs on the venture's project: the allowed licenses from the operating
 				// policy, and the exceptions control's decided license_exception cases allow (core/provisioning/license.ts).
@@ -579,6 +632,11 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				// Without the mail connector there is nothing to keep.
 				"/mail/subscriptions": (b) => (inbound ? keepSubscriptions(inbound, String(b.at) as Instant) : Promise.resolve({ renewed: 0, created: 0 })),
 				"/mail/isolation": (b) => isolated(String(b.at) as Instant),
+				// Whether the account an owner exception asked for answers at its provider (L82 D1 a).
+				"/verify/account": (b) => verifyAccount({ provider: String(b.provider), business: typeof b.business === "string" ? (b.business as BusinessId) : null }),
+				// Which of a connector's vault secrets the vault does not hold, before the owner clears its vault exception (L67,
+				// L82). It answers names only, never a value.
+				"/vault/absent": async (b) => ({ absent: await absentOf(vault, String(b.connector) as ConnectorId, Array.isArray(b.names) ? b.names.map(String) : []) }),
 			},
 			failed,
 		);
@@ -621,6 +679,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		...(e.M365_SCOPE_CHANGED_AT ? { M365_SCOPE_CHANGED_AT: e.M365_SCOPE_CHANGED_AT } : {}),
 		...(e.M365_DENY ? { M365_DENY: e.M365_DENY.split(",").filter(Boolean) } : {}),
 		...(e.M365_OUTSIDE ? { M365_OUTSIDE: e.M365_OUTSIDE.split(",").filter(Boolean) } : {}),
+		...(e.KEY_VAULT_URL ? { KEY_VAULT_URL: e.KEY_VAULT_URL } : {}),
 	};
 	try {
 		const x = await startExecutor(env, { clock });

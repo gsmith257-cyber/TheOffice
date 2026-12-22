@@ -13,7 +13,6 @@ import { PINS, pinDir } from "../../packages/runner/third-party.ts";
 import { localStore } from "../../packages/runner/transcript.ts";
 import { scripted } from "../agents/scripts.ts";
 import { loopClock, offsetClock } from "../clock.ts";
-import { pollRounds } from "../rounds.ts";
 import { answer, need } from "./ipc.ts";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
@@ -42,12 +41,11 @@ const request = async (task: string) => {
 	return scripted(r, clock.nowMs(), need("ENTITY"));
 };
 const clock = offsetClock(need("OFFICE_CLOCK_FILE"));
-// The runner's rounds start from this main's poll (rehearsal/rounds.ts, L66), not from startRunner's own tick, which
-// keeps its round to itself, so the driver can wait for a session the virtual clock started.
+// The runner polls on its own tick, on the offset clock, as in production.
 const runner = await startRunner(
 	{ OFFICE_ENV: need("OFFICE_ENV") as Environment, DATABASE_URL: need("DATABASE_URL"), ENTITY: need("ENTITY") as LegalEntityId },
 	{
-		clock: { now: loopClock(clock).now, every: () => () => {} },
+		clock: loopClock(clock),
 		cli: CLI,
 		setup: {
 			rolesDir: join(REPO, "roles"),
@@ -65,11 +63,11 @@ const runner = await startRunner(
 		},
 	},
 );
-const rounds = pollRounds(clock, () => runner.round(), file.pollMs ?? 60_000, (line) => console.error(line));
 console.log(JSON.stringify({ type: "runner.started", entity: process.env.ENTITY, control }));
-answer({ settled: async () => (await rounds.settled(), true) });
-for (const sig of ["SIGTERM", "SIGINT"] as const)
-	process.once(sig, () => {
-		rounds.cancel();
-		void runner.stop().then(() => process.exit(0));
-	});
+// The driver asks `settled` before it jumps (L66). Its last jump reaches this process through a watch on the offset
+// file, so the answer first fires every tick due by now, then runs one round, then waits until the runner has no round
+// in flight. In production the runner polls again within its interval after control's minute tick opens a task. At one
+// virtual instant the night's runner tick can read its queue before control's tick opens one, so every settle polls
+// once more, and the driver never reads a step's log while a task control opened waits unrun (R3, row 2.08).
+answer({ settled: async () => (await clock.advanceTo(clock.now()), await runner.round(), await runner.settled(), true) });
+for (const sig of ["SIGTERM", "SIGINT"] as const) process.once(sig, () => void runner.stop().then(() => process.exit(0)));

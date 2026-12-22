@@ -2,7 +2,7 @@
 	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
 	"contentVersion": "1.0.0.0",
 	"metadata": {
-		"description": "The brain's storage and its worker (docs/spec/09-memory.md#storage): an Azure Files share holding the brain's bare git repository, mounted read-write by control (storage definition brain-rw) and read-only by the brain worker (brain-ro); the worker's container app, with internal ingress only and its indexes on replica-local disk; and a versioned blob container for the nightly git bundle. infra/brain/README.md is the runbook.",
+		"description": "The brain's storage and its worker (docs/spec/09-memory.md#storage): an Azure Files share holding the brain's bare git repository, mounted read-write by control (storage definition brain-rw) and read-only by the brain worker (brain-ro); a second share, models, holding the bound embedding model, mounted read-only by the worker alone (models-ro); the worker's container app, with internal ingress only and its indexes on replica-local disk; and a versioned blob container for the nightly git bundle. infra/brain/README.md is the runbook.",
 		"price": "Azure Retail Prices API (https://prices.azure.com/api/retail/prices), read 10 December 2026 at 16:56 UTC, region eastus, USD, product 'Files v2', sku 'Hot LRS': 'Hot LRS Data Stored' 0.0287 per GB a month, 'LRS Metadata' 0.0297 per GB a month, 'Hot LRS Write Operations' and 'Hot LRS List Operations' 0.065 per 10,000, 'Hot Read Operations' and 'Hot Other Operations' 0.0052 per 10,000. A 1 GB brain with a thousand claim writes a month, each about 20 file operations, costs under 0.25 a month. The worker's container app runs in the control plane's Container Apps environment and is priced with it (build plan PR-18). The bundle container was not priced."
 	},
 	"parameters": {
@@ -28,7 +28,18 @@
 		},
 		"workerImage": {
 			"type": "string",
-			"metadata": { "description": "The brain worker's image: packages/brain with its pinned requirements and the embedding tier's open-weight model." }
+			"metadata": { "description": "The brain worker's image (images/README.md): packages/brain's worker with its hash-pinned requirements and git, on an mcr Debian Python 3.13 base by digest. It holds no embedding model: the operator binds the embedding tier's model (O-15). The worker reads the bound model from the models share, mounted read-only at /models, named with --model-dir and pinned with --model-sha256 (the embeddingModel and embeddingModelSha256 parameters)." }
+		},
+		"embeddingModel": {
+			"type": "string",
+			"minLength": 1,
+			"metadata": { "description": "The bound embedding model's folder on the models share. The worker reads it at /models/<embeddingModel> with --model-dir." }
+		},
+		"embeddingModelSha256": {
+			"type": "string",
+			"minLength": 64,
+			"maxLength": 64,
+			"metadata": { "description": "The SHA-256 of that folder's manifest.json, in hex, from the deploy-time registry's binding. The worker gets it as --model-sha256 and refuses to start when manifest.json's differs." }
 		},
 		"location": {
 			"type": "string",
@@ -38,6 +49,7 @@
 	"variables": {
 		"account": "[concat('brain', uniqueString(resourceGroup().id))]",
 		"share": "brain",
+		"models": "models",
 		"bundles": "bundles",
 		"smbMiAdmin": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'a235d3ee-5935-4cfb-8cc5-a3303ad5995e')]"
 	},
@@ -70,6 +82,13 @@
 			"name": "[format('{0}/default/{1}', variables('account'), variables('share'))]",
 			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
 			"properties": { "accessTier": "Hot", "enabledProtocols": "SMB", "shareQuota": 100 }
+		},
+		{
+			"type": "Microsoft.Storage/storageAccounts/fileServices/shares",
+			"apiVersion": "2025-01-01",
+			"name": "[format('{0}/default/{1}', variables('account'), variables('models'))]",
+			"dependsOn": ["[resourceId('Microsoft.Storage/storageAccounts', variables('account'))]"],
+			"properties": { "accessTier": "Hot", "enabledProtocols": "SMB", "shareQuota": 10 }
 		},
 		{
 			"type": "Microsoft.Storage/storageAccounts/blobServices",
@@ -118,11 +137,24 @@
 			"properties": { "azureFile": { "accountName": "[variables('account')]", "identity": "system", "shareName": "[variables('share')]", "accessMode": "ReadOnly" } }
 		},
 		{
+			"type": "Microsoft.App/managedEnvironments/storages",
+			"apiVersion": "2026-03-02-preview",
+			"name": "[format('{0}/models-ro', parameters('environmentName'))]",
+			"dependsOn": [
+				"[resourceId('Microsoft.Storage/storageAccounts/fileServices/shares', variables('account'), 'default', variables('models'))]",
+				"[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts', variables('account')), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts', variables('account')), parameters('environmentPrincipalId'), variables('smbMiAdmin')))]"
+			],
+			"properties": { "azureFile": { "accountName": "[variables('account')]", "identity": "system", "shareName": "[variables('models')]", "accessMode": "ReadOnly" } }
+		},
+		{
 			"type": "Microsoft.App/containerApps",
 			"apiVersion": "2023-05-01",
 			"name": "brain",
 			"location": "[parameters('location')]",
-			"dependsOn": ["[resourceId('Microsoft.App/managedEnvironments/storages', parameters('environmentName'), 'brain-ro')]"],
+			"dependsOn": [
+				"[resourceId('Microsoft.App/managedEnvironments/storages', parameters('environmentName'), 'brain-ro')]",
+				"[resourceId('Microsoft.App/managedEnvironments/storages', parameters('environmentName'), 'models-ro')]"
+			],
 			"properties": {
 				"managedEnvironmentId": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]",
 				"configuration": {
@@ -135,10 +167,11 @@
 							"name": "brain",
 							"image": "[parameters('workerImage')]",
 							"command": ["python", "/app/server.py"],
-							"args": ["--repo", "/brain/brain.git", "--index", "/index", "--host", "0.0.0.0", "--port", "8080", "--auth-tenant", "[subscription().tenantId]", "--auth-audience", "[parameters('workerAudience')]", "--auth-caller", "[parameters('controlPrincipalId')]"],
+							"args": ["--repo", "/brain/brain.git", "--index", "/index", "--host", "0.0.0.0", "--port", "8080", "--auth-tenant", "[subscription().tenantId]", "--auth-audience", "[parameters('workerAudience')]", "--auth-caller", "[parameters('controlPrincipalId')]", "--model-dir", "[format('/models/{0}', parameters('embeddingModel'))]", "--model-sha256", "[parameters('embeddingModelSha256')]"],
 							"resources": { "cpu": 1, "memory": "2Gi" },
 							"volumeMounts": [
 								{ "volumeName": "brain", "mountPath": "/brain" },
+								{ "volumeName": "models", "mountPath": "/models" },
 								{ "volumeName": "index", "mountPath": "/index" }
 							]
 						}
@@ -146,6 +179,7 @@
 					"scale": { "minReplicas": 1, "maxReplicas": 1 },
 					"volumes": [
 						{ "name": "brain", "storageType": "AzureFile", "storageName": "brain-ro" },
+						{ "name": "models", "storageType": "AzureFile", "storageName": "models-ro" },
 						{ "name": "index", "storageType": "EmptyDir" }
 					]
 				}

@@ -52,7 +52,7 @@ jobs:
       - name: Build the brain worker's venv
         run: |
           python -m venv .venv
-          .venv/bin/pip install --require-hashes -r packages/brain/requirements.txt
+          .venv/bin/pip install --require-hashes --no-deps -r packages/brain/requirements.txt
       - name: Build the rehearsal's Postgres image and print its libfaketime's sha256
         run: |
           docker build --progress=plain -t office-rehearsal-pg rehearsal/postgres

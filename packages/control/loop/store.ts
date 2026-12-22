@@ -4,7 +4,8 @@
 import pg from "pg";
 import type { SignedCapability } from "../../core/authority/capability.ts";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
-import { type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
+import type { AccountVerified } from "../../core/connector/account.ts";
+import { type BusinessId, type ConnectorId, type CycleRunId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Check } from "../../connectors/m365-mail/isolation.ts";
 import type { CheckoutPort } from "../compliance/checkout.ts";
@@ -20,7 +21,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { moneyProblems } from "./money.ts";
 import { readAccounts } from "../../runner/ledger.ts";
 import { usedBps, weekStart } from "../../runner/usage.ts";
-import { type Alert, type AuditOpen, type Limits, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
+import { type Alert, type AuditOpen, type Limits, noProjectAlert, pass, type Priority, type Run, type Snapshot, when } from "./watchdog.ts";
 
 export type LoopConfig = {
 	// office_control's pool. Each cycle run also opens one session of its own with these settings, for its claim.
@@ -96,12 +97,19 @@ export type ExecutorPorts = {
 	execute(capability: SignedCapability): Promise<unknown>;
 	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
 	// task (L30, packages/control/delivery/sandbox.ts).
-	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string }>;
+	// A venture with no GitLab project yet answers `no_project` (L79).
+	sandboxToken?(x: { business: string; task: string }): Promise<{ project: string; value: string; expires_at: string } | { ok: false; reason: "no_project" }>;
 	// The executor's run of one resource's change of a delegated plan, and its lookups of changes whose answer was lost,
 	// for control/infra's minute driver (L45, L48).
 	infraApply?: InfraPort;
 	// A customer's hosted checkout session, which control's checkoutEndpoint asks for once the gate passed (L61 B).
 	checkout?: CheckoutPort;
+	// Whether the account an owner exception asked for answers at its provider, by the provider's manifest's account read
+	// (L82 D1 a). Provisioning's verify asks it; without it, no owner exception's step is done.
+	verifyAccount?(x: { provider: string; business: BusinessId | null; packet: unknown }): Promise<AccountVerified>;
+	// The names among a connector's vault secrets that the executor's vault does not hold, names only and never a value,
+	// which the owner's clear of the connector's vault exception asks first (L67, L82).
+	vaultAbsent?(x: { connector: ConnectorId; names: string[] }): Promise<{ absent: string[] }>;
 };
 
 // How far back a pass looks for runs: a week for the second-miss rule, and a day more.
@@ -138,6 +146,76 @@ export async function reviewMissed(db: pg.Pool | pg.ClientBase, x: { entity: str
 		[x.entity, x.business, iso(zoned(day, "00:00", x.tz)), iso(zoned(addDays(day, 1), "00:00", x.tz))],
 	);
 	return (r.rowCount ?? 0) > 0;
+}
+
+// L79: the ventures the executor found no GitLab project for. control's sandbox port records one as the open alert of
+// the watchdog's `sandbox` check, once per business, and the pass keeps that alert open until a gitlab.create_project
+// for the business executes with its effect confirmed after it, then clears it. Both events are on the general chain,
+// so their seq orders them. business: only that venture's record, if any.
+const NO_PROJECT = "sandbox/no_project/";
+export async function noProjects(db: pg.Pool | pg.ClientBase, entity: string, business: string | null = null): Promise<string[]> {
+	const rows = (
+		await db.query(
+			`select a.business from (
+				select distinct on (payload ->> 'key') substr(payload ->> 'key', ${NO_PROJECT.length + 1}) as business, payload ->> 'state' as state, seq from event
+				where entity = $1 and type = 'watchdog.alert' and starts_with(payload ->> 'key', '${NO_PROJECT}') order by payload ->> 'key', seq desc
+			) a where a.state = 'open' and ($2::text is null or a.business = $2) and not exists (
+				select from event x join action_request r on r.id = x.payload ->> 'action_request'
+				where x.entity = $1 and x.type = 'action.executed' and x.business = a.business and x.seq > a.seq
+				and r.action ->> 'kind' = 'gitlab.create_project' and x.payload ->> 'trigger' = 'effect_confirmed'
+			) order by 1`,
+			[entity, business],
+		)
+	).rows;
+	return rows.map((r) => String(r.business));
+}
+
+// G-54: each open ticket of the entity's ventures whose due time has come by `now` (watchdog.ts tickets). The open states
+// are the ones 0025's S1 hold counts.
+export async function dueTickets(db: pg.Pool | pg.ClientBase, entity: string, now: number): Promise<{ id: string; business: string; severity: string; due: number }[]> {
+	const r = await db.query(
+		`select t.id, t.business, t.severity, t.due_at from ticket t join business b on b.id = t.business
+			where b.entity = $1 and t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2 order by t.id`,
+		[entity, new Date(now).toISOString()],
+	);
+	return r.rows.map((t) => ({ id: String(t.id), business: String(t.business), severity: String(t.severity), due: new Date(t.due_at).getTime() }));
+}
+
+// L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
+// revoke explains, by the connector's state, or an open hold on the connector or its business.
+async function skippedSubscriptions(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ connector: string; business: string | null }[]> {
+	const rows = (
+		await db.query(
+			`select k ->> 'connector' as connector, k ->> 'business' as business
+			from (select output from cycle_run where entity = $1 and loop = 'mail.subscriptions' and state = 'completed' order by planned_at desc limit 1) r,
+				jsonb_array_elements(coalesce(r.output -> 'skipped', '[]'::jsonb)) k
+			where not exists (select from connector c where c.id = k ->> 'connector' and c.state = 'revoked')
+			and not exists (select from hold h where h.released_at is null and (h.scope = 'connector' and h.scope_ref = k ->> 'connector' or h.scope = 'business' and h.scope_ref = k ->> 'business'))
+			order by 1`,
+			[entity],
+		)
+	).rows;
+	return rows.map((r) => ({ connector: String(r.connector), business: r.business == null ? null : String(r.business) }));
+}
+
+// Records a venture with no GitLab project, once: under the watchdog's lock, so a pass sees it or not at all, the
+// sandbox alert to the Platform lead and its improvement item, timed by the database's clock. False when an open
+// record already names the business.
+export async function recordNoProject(pool: pg.Pool, entity: string, business: string): Promise<boolean> {
+	return tx(pool, async (c) => {
+		await c.query("select pg_advisory_xact_lock(hashtext('theoffice watchdog'), hashtext($1))", [entity]);
+		if ((await noProjects(c, entity, business)).length) return false;
+		const a = noProjectAlert(business);
+		const at = ((await c.query("select now() as at")).rows[0].at as Date).toISOString();
+		await c.query("select lock_chain_heads()");
+		await c.query("select append_event($1, 'watchdog.alert', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [
+			newId("event"),
+			entity,
+			{ key: a.key, state: "open", check: a.check, to: a.to, subject: a.subject, acts: [] },
+		]);
+		await fileAlerts(c, entity, [a], at);
+		return true;
+	});
 }
 
 export function loop(cfg: LoopConfig) {
@@ -434,6 +512,9 @@ export function loop(cfg: LoopConfig) {
 			ran: await ranSinceGoodBackup(db, now),
 			audit: await auditOpen(db, entity),
 			actions: await stuckActions(db, entity),
+			noProject: await noProjects(db, entity),
+			skipped: await skippedSubscriptions(db, entity),
+			tickets: await dueTickets(db, entity, now),
 		};
 	}
 

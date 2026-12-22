@@ -14,6 +14,7 @@ import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
 import { openReleaseTasks } from "./release-tasks.ts";
+import { noProjects } from "../loop/store.ts";
 import { sandboxTokens } from "./sandbox.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
@@ -253,4 +254,29 @@ test("L30: control asks the executor for a sandbox token only for an open sandbo
 	assert.equal(((await mint(qa)) as { reason: string }).reason, "not_due");
 	assert.equal(((await sandboxTokens({ pool: s.control, entity, mint: undefined })(await opened("qa.release_check", role.qa, { business, commit: COMMIT, revision: "sandbox-web--0123456789ac" }))) as { reason: string }).reason, "no_mint");
 	assert.equal(minted.length, 1);
+});
+
+// Last in the file: it leaves the business recorded with no project.
+test("L79: a venture the executor finds no GitLab project for is recorded once and alerts the Platform lead once, and control asks the executor for none of its tokens again", async () => {
+	const asked: string[] = [];
+	const mint = sandboxTokens({ pool: s.control, entity, mint: async (x) => (asked.push(x.task), { ok: false, reason: "no_project" }) });
+	const opened = async (revision: string) => {
+		const r = await tc.open({ type: "qa.release_check", entity, business, owner: role.qa, creator: null, input: { business, commit: COMMIT, revision }, deadline: new Date(Date.now() + 86_400_000).toISOString() });
+		assert.ok(r.ok, JSON.stringify(r));
+		return r.task as string;
+	};
+	const [a, b] = [await opened("sandbox-web--0123456789b1"), await opened("sandbox-web--0123456789b2")];
+	// Three minutes of asks for two tasks of the venture.
+	const answers = [];
+	for (let minute = 0; minute < 3; minute++) answers.push(await mint(a), await mint(b));
+	assert.deepEqual(new Set(answers.map((r) => (r as { reason: string }).reason)), new Set(["no_project"]));
+	assert.deepEqual(asked, [a], "the executor is asked once for the venture");
+	const alerts = (await s.admin.query("select payload from event where entity = $1 and type = 'watchdog.alert' order by seq", [entity])).rows.map((r) => r.payload);
+	assert.deepEqual(
+		alerts.map((p) => [p.key, p.state, p.check, p.to]),
+		[[`sandbox/no_project/${business}`, "open", "sandbox", [{ title: "platform_lead", business: null }]]],
+	);
+	const items = (await s.admin.query("select count(*)::int as n from improvement_item where entity = $1 and source = 'watchdog_alert'", [entity])).rows[0].n;
+	assert.equal(items, 1, "one improvement item for the venture's missing project");
+	assert.deepEqual(await noProjects(s.control, entity), [business]);
 });

@@ -50,6 +50,9 @@ const keys: ControlKeys = {
 	signing: createPrivateKey(readFileSync(need("SIGNING_KEY"), "utf8")),
 	internal: readFileSync(need("INTERNAL_KEY"), "utf8").trim(),
 	unsubscribe: Buffer.from(readFileSync(need("UNSUBSCRIBE_KEY"), "utf8").trim(), "utf8"),
+	// The console key (L88), as control's main reads CONSOLE_KEY: it opens only the /console routes the night's console
+	// process calls.
+	...(process.env.CONSOLE_KEY ? { console: readFileSync(process.env.CONSOLE_KEY, "utf8").trim() } : {}),
 };
 
 // The brain: with BRAIN_PYTHON, a Python with packages/brain/requirements.txt, the worker packages/brain/server.py runs
@@ -59,7 +62,7 @@ async function brainWorker(python: string): Promise<{ BRAIN_DIR: string; BRAIN_W
 	const paths = brainPaths(need("OFFICE_CLOCK_FILE"));
 	mkdirSync(paths.bundles, { recursive: true });
 	if (!(await repo(paths.dir).exists())) await repo(paths.dir).init();
-	const p = spawn(python, [fileURLToPath(new URL("../../packages/brain/server.py", import.meta.url)), "--repo", paths.dir, "--index", paths.index, "--port", "0", "--no-auth"], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
+	const p = spawn(python, [fileURLToPath(new URL("../../packages/brain/server.py", import.meta.url)), "--repo", paths.dir, "--index", paths.index, "--port", "0", "--no-auth", "--hash-embedder", "256"], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" } });
 	process.once("exit", () => p.kill());
 	const port = await new Promise<string>((resolve, reject) => {
 		p.stdout.on("data", (b: Buffer) => {

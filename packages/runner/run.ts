@@ -206,22 +206,24 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 		);
 		if (!began) return null;
 		const ended = await session_(launch, placed.tool, req.sandbox, run, d);
+		const outcome = ended.reason ? "failed" : "succeeded";
 		await d.ledger.finish({
 			...started,
 			account: placed.account,
 			transcript_sha256: ended.transcript?.sha256 ?? null,
+			outcome,
 			used_bps: req.estimate_bps,
 			signals: ended.seen.signals,
 			payload: {
 				run,
-				outcome: ended.reason ? "failed" : "succeeded",
+				outcome,
 				...(ended.reason ? { reason: ended.reason } : {}),
 				usage: { estimate_bps: req.estimate_bps, reported: ended.seen.result?.usage ?? {} },
 				transcript_sha256: ended.transcript?.sha256 ?? null,
 				transcript_bytes: ended.transcript?.bytes ?? null,
 			},
 		});
-		return { kind: "finished", run, account: placed.account, outcome: ended.reason ? "failed" : "succeeded", reason: ended.reason, transcript: ended.transcript };
+		return { kind: "finished", run, account: placed.account, outcome, reason: ended.reason, transcript: ended.transcript };
 	} catch (e) {
 		if (e instanceof Refused) return { kind: "refused", reason: e.reason, message: e.message };
 		throw e;

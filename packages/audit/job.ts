@@ -12,8 +12,10 @@
 //   DATABASE_URL=postgresql://office_audit@... AUDIT_ENTITY=ent_... OFFICE_ENV=production AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net \
 //   TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AZURE_CLIENT_ID=<audit-job client id> \
 //   node packages/audit/job.ts <task>
-// Outside production the trail lives in `fileStore` under AUDIT_STORE_DIR, and the nightly rehearsal sets
-// OFFICE_CLOCK_FILE to its offset file (rehearsal/clock.ts), so the job and its store's retention run on virtual time.
+// Container Apps sets IDENTITY_ENDPOINT and IDENTITY_HEADER for the job's managed identity. Outside production the trail
+// lives in `fileStore` under AUDIT_STORE_DIR, and the nightly rehearsal sets OFFICE_CLOCK_FILE to its offset file
+// (rehearsal/clock.ts), so the job and its store's retention run on virtual time. The job refuses to start while a
+// variable it needs is unset (NEEDS), naming each one, before it connects anywhere.
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -130,9 +132,27 @@ export function storeFor(env: Record<string, string | undefined>, retention: Par
 	return fileStore(env.AUDIT_STORE_DIR, retentionOf(retention), now);
 }
 
+// The variables the job needs, by OFFICE_ENV, which is production when unset, as storeFor reads it.
+export const NEEDS = {
+	production: ["DATABASE_URL", "AUDIT_ENTITY", "AUDIT_ACCOUNT_URL", "TRANSCRIPTS_ACCOUNT_URL", "AZURE_CLIENT_ID", "IDENTITY_ENDPOINT", "IDENTITY_HEADER"],
+	development: ["DATABASE_URL", "AUDIT_ENTITY", "AUDIT_STORE_DIR"],
+} as const;
+
+// The variables of NEEDS that `env` leaves unset. Any other OFFICE_ENV needs none here, and storeFor refuses it.
+export function unsetOf(env: Record<string, string | undefined>): string[] {
+	const environment = env.OFFICE_ENV ?? "production";
+	const needs: readonly string[] = Object.hasOwn(NEEDS, environment) ? NEEDS[environment as keyof typeof NEEDS] : [];
+	return needs.filter((name) => !env[name]);
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	const task = process.argv[2] as Task;
 	if (!TASKS.includes(task)) throw new Error(`usage: node packages/audit/job.ts ${TASKS.join("|")}`);
+	const unset = unsetOf(process.env);
+	if (unset.length) {
+		console.error(`audit: unset: ${unset.join(", ")}`);
+		process.exit(2);
+	}
 	// The operating policy's audit section, from the file as the console and the other control jobs read their
 	// sections (G-30). A signed policy_version document holds only treasury keys, so there is no audit section to read.
 	const audit = JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")).audit;

@@ -55,7 +55,7 @@ const approve = (expires_at: Instant = WEEK): DecisionOutcome => ({ outcome: "ap
 
 // One entity with a funded treasury, one business, a role per title, an owner-signed delegation for every agent
 // approver, and a registered vendor with a dated quote.
-async function world(opts: { cents?: number; claims?: Map<MemoryClaimId, Claim> } = {}) {
+async function world(opts: { cents?: number; claims?: Map<MemoryClaimId, Claim>; vaultAbsent?: Parameters<typeof authority>[0]["vaultAbsent"] } = {}) {
 	const entity = newId("legal_entity") as LegalEntityId;
 	const business = newId("business") as BusinessId;
 	const task = newId("task") as TaskId;
@@ -72,7 +72,7 @@ async function world(opts: { cents?: number; claims?: Map<MemoryClaimId, Claim> 
 	await openTreasury(s.control, entity);
 	await fund({ entity, t: treasury(s.control, entity) } as World, opts.cents ?? 2_000_000, T0);
 	const claims = opts.claims ?? new Map();
-	const a: Authority = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => claims });
+	const a: Authority = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => claims, ...(opts.vaultAbsent ? { vaultAbsent: opts.vaultAbsent } : {}) });
 	const delegation = (r: RoleId, kind: string, version = 1, revoked = false, key = owner.privateKey) => signDocument({ role: r, kind, scope: { entity }, limits: {}, version, revoked }, key);
 	for (const t of TITLES) if (t !== "owner") for (const k of ["spend", "data", "scope"]) ok(await a.delegate(delegation(role[t], k)));
 	const vendor = "example-hosting" as VendorKey;
@@ -878,6 +878,46 @@ test("The owner stops and resumes one action class, one business, the entity or 
 		const hold = ok(await w.a.stop({ scope: scope as never, owner: w.role.owner, at: T1 }));
 		ok(await w.a.releaseHold({ hold, by: w.role.owner, at: T1 }));
 	}
+});
+
+// A connector's vault exception as provisioning opens it (L61 C): the owner exception, and its owner.exception_opened
+// event naming the connector and, when given, the secrets the operator puts in the vault.
+async function vaultException(w: { entity: LegalEntityId; business: BusinessId }, secrets?: string[]) {
+	const ox = newId("owner_exception") as OwnerExceptionId;
+	const connector = newId("connector");
+	const act = "put the connector's secrets in the vault";
+	await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', $3)", [ox, w.business, act]);
+	const payload = { owner_exception: ox, act, connector, ...(secrets ? { secrets } : {}) };
+	await s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, null, null)", [newId("event"), w.entity, w.business, payload]);
+	return { ox, connector };
+}
+
+test("I17 (L67, L82): the clear of a vault exception asks the executor's vault for the secrets it names, refuses vault_missing naming each absent one and never a value, clears once all are present, and never asks for an exception that names none", async () => {
+	const asked: unknown[] = [];
+	let absent = ["stripe/webhook-secret"];
+	const w = await world({ vaultAbsent: async (x) => (asked.push(x), { absent }) });
+	const secrets = ["stripe/restricted-key", "stripe/webhook-secret"];
+	const { ox, connector } = await vaultException(w, secrets);
+	const open = () => count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]);
+	assert.deepEqual(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 5, at: T1 }), { ok: false, reason: "vault_missing", missing: ["stripe/webhook-secret"] });
+	assert.deepEqual(asked, [{ connector, names: secrets }], "the vault is asked for the exception's connector and secret names");
+	assert.equal(await open(), 1, "a refused clear clears nothing");
+	absent = [];
+	ok(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 5, at: T1 }));
+	assert.equal(await open(), 0, "the vault holds every secret, so the clear clears");
+	// An owner exception that names no secrets clears without asking the vault.
+	asked.length = 0;
+	absent = ["stripe/restricted-key"];
+	const plain = await vaultException(w);
+	ok(await w.a.clearException({ exception: plain.ox, owner: w.role.owner, minutes: 2, at: T1 }));
+	assert.deepEqual(asked, [], "an exception with no secrets never asks");
+});
+
+test("I17: a control built without the vault port clears a vault exception unchecked", async () => {
+	const w = await world();
+	const { ox } = await vaultException(w, ["sendgrid/api-key"]);
+	ok(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 3, at: T1 }));
+	assert.equal(await count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]), 0);
 });
 
 test("Only the owner clears an owner exception, once, with a whole number of minutes of at least one", async () => {

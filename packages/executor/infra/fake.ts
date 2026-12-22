@@ -33,6 +33,11 @@ export class FakeAzure implements Transport {
 		this.token = token;
 	}
 
+	readonly subscriptions: { subscriptionId: string; displayName: string; state: "Enabled" | "Disabled" }[] = [];
+	addSubscription(subscriptionId: string, displayName: string, state: "Enabled" | "Disabled" = "Enabled"): void {
+		this.subscriptions.push({ subscriptionId, displayName, state });
+	}
+
 	addVm(name: string, power: Power = "deallocated"): void {
 		this.vms.set(name.toLowerCase(), { power, until: 0 });
 	}
@@ -52,6 +57,8 @@ export class FakeAzure implements Transport {
 	async send(r: Request): Promise<unknown> {
 		this.received.push(r);
 		if (r.credential !== this.token) throw new ArmError(401, "InvalidAuthenticationToken");
+		// The subscriptions the managed identity can see (subscription.json's account.read).
+		if (r.method === "GET" && r.path === "/subscriptions") return { value: this.subscriptions.map((s) => ({ ...s })) };
 		const vm = /\/providers\/Microsoft\.Compute\/virtualMachines\/([^/]+)(\/.*)$/.exec(r.path);
 		if (vm) return this.compute(decodeURIComponent(vm[1]!), vm[2]!, r);
 		const job = /\/providers\/Microsoft\.App\/jobs\/([^/]+)\/(start|executions)$/.exec(r.path);
