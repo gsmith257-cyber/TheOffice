@@ -16,6 +16,7 @@ import { transcriptName } from "../../audit/transcripts.ts";
 import { verifyAll, writeSegments } from "../../audit/trail.ts";
 import { improvementControl } from "../../control/improvement/improvement.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
+import { softPasskey } from "../../core/authority/soft-passkey.ts";
 import { newId } from "../../core/ids.ts";
 import { syncRegistry } from "../../core/metrics/registry.ts";
 import { seed } from "../board/fixture.ts";
@@ -302,10 +303,22 @@ async function rich(): Promise<void> {
 			await page.getByRole("button", { name: "Preview" }).click();
 			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
 		});
+		await see("policy-waiting", null, async () => {
+			await run(page, "navigator.credentials.get = () => new Promise(() => {})");
+			await page.getByRole("button", { name: "Sign with passkey" }).click();
+			await page.getByText("Confirm with your passkey").waitFor();
+		});
 		await sign(w, page, "/policy/publish");
 		await see("policy-published", null);
 
 		await see("passkey", "/passkey");
+		// A second passkey, so the list has two rows, then the line a waiting prompt puts beside a button.
+		assert.ok((await w.a.enrollPasskey(w.operatorSigns(softPasskey("localhost", w.base, w.entity).record))).ok);
+		await see("passkey-two", "/passkey", async () => {
+			await run(page, "navigator.credentials.get = () => new Promise(() => {})");
+			await page.getByRole("button", { name: "Remove", exact: true }).first().click();
+			await page.getByText("Confirm with your passkey").waitFor();
+		});
 
 		// Stops last, so only the pages below carry the stop banner.
 		await see("cash-stopped", "/", async () => {
