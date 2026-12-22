@@ -668,24 +668,28 @@ export function brain(cfg: Config) {
 				const dirs = new Set(seen.filter((x) => parentOf(x.path) !== c.dir).map((x) => under(c.dir, x.path).split("/")[0] ?? ""));
 				return readme(c.dir, inDir, [...dirs], c.at);
 			}),
-		// One claim by path. Historical mode reads every state; any other mode reads as current and refuses a claim that is
+		// One claim by its path or its clm_ id, which records cite. Historical mode reads every state; any other mode reads as current and refuses a claim that is
 		// not current. A proposed claim shows only to its author and the scope's verifiers. A reader whose grant holds per
 		// claim (a GM in roles/worker) learns nothing of a claim it may not read, not even that it exists: a missing claim
 		// and a hidden one take the same steps, the head's cached index and the author lookup, and get the same refusal.
+		// By its id, a claim the reader may not see answers as one that does not exist, whatever its scope (L154).
 		// cited_by comes from decision_citation.
 		read: (c: { role: RoleId; path: string; mode: Mode; at: Instant }) =>
 			run(async () => {
-				const where = parseClaimPath(c.path) ?? refuse("invalid_claim");
+				const byId = parseId("memory_claim", c.path).ok;
 				const reader = await readerOf(c.role);
+				const index = await claimIndex(await snapshot());
+				const path = byId ? (index.byId.get(c.path as MemoryClaimId)?.path ?? refuse("unknown_claim")) : c.path;
+				const where = parseClaimPath(path) ?? refuse("invalid_claim");
 				const perClaim = !mayRead(reader, where.scope);
-				if (perClaim && !mayReadByAuthor(reader, where.scope)) refuse("forbidden_scope");
-				const found = (await claimIndex(await snapshot())).byPath.get(c.path);
+				if (perClaim && !mayReadByAuthor(reader, where.scope)) refuse(byId ? "unknown_claim" : "forbidden_scope");
+				const found = index.byPath.get(path);
 				const author = await authorOf(found?.claim);
-				if (!found || !shows(reader, where.scope, found.claim, author)) return refuse(perClaim ? "forbidden_scope" : "unknown_claim");
+				if (!found || !shows(reader, where.scope, found.claim, author)) return refuse(perClaim && !byId ? "forbidden_scope" : "unknown_claim");
 				const { claim } = found;
 				if (c.mode !== "historical" && !isCurrent(claim, c.at)) refuse("not_current");
 				if (c.mode !== "historical") await retrieved([claim.id], c.at);
-				return { path: c.path, claim, cited_by: await citing(claim.id) };
+				return { path, claim, cited_by: await citing(claim.id) };
 			}),
 		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`. The
 		// worker returns a proposed claim only from a scope the caller verifies, or one the caller wrote, so a hidden

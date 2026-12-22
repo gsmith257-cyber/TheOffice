@@ -41,6 +41,8 @@ const all: Mutation[] = [
 	{ name: "a session must name its task's business", file: SERVER, from: "if (draft.business === undefined) draft.business =", to: "if (draft.business === 0) draft.business =", tests: M },
 	{ name: "a draft's own company is replaced, not judged", file: SERVER, from: "draft = { entity: run.entity, ...draft };", to: "draft = { ...draft, entity: run.entity };", tests: M },
 	{ name: "a refused draft names no field", file: SERVER, from: 'if (!parsed.ok) return refuse("invalid_draft"', to: 'if (!parsed.ok && !again && again) return refuse("invalid_draft"', tests: M },
+	{ name: "L155: a memo's idea shows a test nobody graded", file: "control/tools/views.ts", from: "from experiment x where x.idea = i.id and x.graded_at is not null order", to: "from experiment x where x.idea = i.id and x.graded_at is null order", tests: Q },
+	{ name: "L150: a venture's site has no address", file: "control/tools/views.ts", from: "address: v.cfg.site?.(s.app) ?? null", to: "address: null", tests: Q },
 	{ name: "L153: a removed resource still stands", file: "control/tools/hosting.ts", from: "last where change <> 'remove' order", to: "last order", tests: Q },
 	{ name: "L153: a change that failed counts", file: "control/tools/hosting.ts", from: " and c.outcome = 'succeeded'", to: "", tests: Q },
 	{ name: "L153: a venture's role reads another venture's hosting", file: "control/tools/hosting.ts", from: " and ($2::text[] is null or p.business = any ($2))", to: " and ($2::text[] is null or true)", tests: Q },

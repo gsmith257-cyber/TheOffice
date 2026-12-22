@@ -87,7 +87,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus" }, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, site: (app) => `https://${app}.sites.example`, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus" }, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -559,6 +559,11 @@ test("L125: a role that plans tasks reads each type's input and who may own one,
 	for (const [n, subject] of [idea, idea, biz.a].entries()) await put("forecast", { id: `fct_0000000000000000000000000${n}`, entity: w.entity, subject, kind: "memo", prediction: { p: 0.5 }, made_by: t.quant.role, made_at: `2026-12-0${n + 1}T00:00:00Z` });
 	const f = (await read(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "forecasts")).forecasts;
 	assert.deepEqual(f.map((x: { forecast: string; earliest: boolean; outcome: { stage?: string; state?: string } | null }) => [Number(x.forecast.at(-1)), x.earliest, x.outcome?.stage ?? x.outcome?.state ?? null]), [[2, true, "incubating"], [1, false, "archived"], [0, true, "archived"]]);
+	assert.equal(f[1].outcome.test, null, "its test was never graded");
+	const graded = { hypothesis: "h", registration: {}, false_fail_bps: 860, false_pass_bps: 930, registered_at: "2026-12-04T00:00:00Z", registered_by: t.lead.role };
+	await put("experiment", { id: "exp_00000000000000000000000001", idea, business: biz.c, ...graded, observed: { paid_orders: 9, spend_cents: 20_000, notes: "n" }, passed: true, graded_at: "2026-12-05T00:00:00Z", graded_by: t.reviewer.role });
+	const again = (await read(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "forecasts")).forecasts;
+	assert.deepEqual([again[1].outcome.test.passed, again[1].outcome.test.observed.paid_orders], [true, 9], "L155: what a memo's idea came to is its graded test");
 });
 
 test("L144: who sets an objective reads every registered metric with its unit and its scope's latest reading, before any objective names one", async () => {
@@ -612,6 +617,12 @@ test("L125: a lead reads what it may hire with, the board every change plan, and
 	assert.deepEqual([all[0].facts.reason, all[0].holds, all[0].playbooks.some((p: { playbook: string }) => p.playbook === `${trigger!.id}@${trigger!.version}`), all[0].history], [trigger!.trigger, [ours.hold], true, []]);
 	assert.deepEqual((await read(gm, "case")).cases.map((c: { case: string }) => c.case), [ours.case]);
 	assert.equal((await query(gm, "case", { case: theirs.case })).refused, "unknown_case");
+});
+
+test("L150: a venture's site has the address a customer opens", async () => {
+	const { site } = await read(await running(role.gm, "views.smoke", {}, biz.a), "venture");
+	assert.deepEqual([site.app, site.address], ["site", "https://site.sites.example"]);
+	assert.equal((await read(await running(role.gmB, "views.smoke", {}, biz.b), "venture")).site, null);
 });
 
 test("L153: hosting names where a resource goes, what stands now with the plan behind it, and the dated prices", async () => {

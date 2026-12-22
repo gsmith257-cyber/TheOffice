@@ -651,6 +651,21 @@ test("Unit: a GM reads and verifies only roles/worker claims that a worker of it
 	assert.equal(reason(await b.read({ role: role.workerA, path, mode: "current", at: T0 })), "ok", "a member of the role");
 });
 
+test("L154: a claim is read by the id a record cites it by, and a hidden one answers as an id of no claim", async () => {
+	const { b } = await setup();
+	const path = "roles/worker/seal-lids.md";
+	const claim = value(await b.propose({ role: role.workerA, draft: draft(path, "roles/worker", "Seal lids after the wax sets", "Seal each candle lid after the wax sets."), at: T0 })).claim as MemoryClaimId;
+	const byId = (who: RoleId, id: string, mode: "current" | "historical" = "historical") => b.read({ role: who, path: id, mode, at: T0 });
+	const read = value(await byId(role.gmA, claim));
+	assert.deepEqual([read.path, read.claim.id, read.claim.status], [path, claim, "proposed"], "its verifier reads the proposal, with its path");
+	assert.equal(reason(await byId(role.gmA, claim, "current")), "not_current");
+	assert.equal(reason(await byId(role.gmA, newId("memory_claim"))), "unknown_claim", "an id of no claim");
+	assert.equal(reason(await byId(role.gmB, claim)), "unknown_claim", "another business's GM learns nothing");
+	const own = value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/a-lids.md`, A, "Lids seal late", "Lids seal late."), at: T0 })).claim as MemoryClaimId;
+	assert.equal(reason(await byId(role.gmA, own)), "ok");
+	assert.equal(reason(await byId(role.gmB, own)), "unknown_claim", "nor of a claim in a scope it may not read");
+});
+
 test("Unit: transition tells a role nothing of a claim it may not read: a missing id and a hidden claim are refused alike", async () => {
 	const { b } = await setup();
 	const proposed = value(await b.propose({ role: role.gmA, draft: draft(`${A}/offer/hidden-proposed.md`, A, "Hidden proposed", "Candle note one."), at: T0 })).claim as MemoryClaimId;

@@ -48,6 +48,8 @@ export type ViewsConfig = {
 	wip: Readonly<Record<string, number>>;
 	// Each route's weekly share for workers, in basis points, which the staffing allowances split.
 	workersShare: number;
+	// The address of a venture's app, when the ventures' domain is set.
+	site?: (app: string) => string;
 	// Where the company's Azure resources go (L153).
 	hosting?: Hosting;
 	// The review board's titles, which read every change plan.
@@ -155,7 +157,8 @@ async function venture(v: V): Promise<unknown> {
 		metrics: await rows(v, "select metric, jsonb_agg(jsonb_build_object('value', value, 'as_of', as_of) order by n) as readings from (select metric, value, as_of, row_number() over (partition by metric order by as_of desc, recorded_at desc) as n from metric_reading where business = $1) r where n <= 2 group by metric order by metric", one),
 		// The offers customers see: a message or a site promises nothing past them.
 		offers: await rows(v, "select distinct on (digest) kind, name, price_cents, refund_window_days, delivery_days, terms, registered_at from offer where business = $1 order by digest, id desc", one),
-		site: await row(v, "select payload ->> 'app' as app, payload ->> 'commit' as commit, payload ->> 'revision' as revision, at from event where business = $1 and type = 'release.deployed' order by seq desc limit 1", one),
+		// What serves now, with the address a customer opens.
+		site: await row(v, "select payload ->> 'app' as app, payload ->> 'commit' as commit, payload ->> 'revision' as revision, at from event where business = $1 and type = 'release.deployed' order by seq desc limit 1", one).then((s) => s && { ...s, address: v.cfg.site?.(s.app) ?? null }),
 		mail: await row(v, "select sender_name, disclosure, sender_email from mail_identity where business = $1 order by id desc limit 1", one),
 		connectors: await rows(v, "select id as connector, provider, state from connector where business = $1 order by provider, id", one),
 		ceilings: await rows(v, "select id as ceiling, kind, limit_cents, used_cents, experiment from ceiling where business = $1 order by id", one),
@@ -360,7 +363,7 @@ const forecasts = async (v: V): Promise<unknown> => ({
 		v,
 		`select f.id as forecast, f.subject, f.kind, f.prediction, f.made_by, f.made_at, row_number() over (partition by f.subject order by f.made_at, f.id) = 1 as earliest,
 			case when f.subject like 'exp\\_%' then (select jsonb_build_object('observed', x.observed, 'passed', x.passed, 'graded_at', x.graded_at) from experiment x where x.id = f.subject and x.graded_at is not null)
-				when f.subject like 'idea\\_%' then (select jsonb_build_object('stage', i.stage, 'archived_reason', i.archived_reason, 'business', i.business) from idea i where i.id = f.subject)
+				when f.subject like 'idea\\_%' then (select jsonb_build_object('stage', i.stage, 'archived_reason', i.archived_reason, 'business', i.business, 'test', (select jsonb_build_object('observed', x.observed, 'passed', x.passed, 'graded_at', x.graded_at) from experiment x where x.idea = i.id and x.graded_at is not null order by x.graded_at limit 1)) from idea i where i.id = f.subject)
 				when f.subject like 'biz\\_%' then (select jsonb_build_object('state', b.state, 'contribution_since_cents', (select coalesce(-sum(p.amount_cents), 0) from posting p join journal_entry j on j.id = p.entry where p.business = b.id and p.account between '4000' and '5400' and j.effective_on >= f.made_at::date)) from business b where b.id = f.subject)
 			end as outcome
 		from forecast f where f.entity = $1 order by f.made_at desc, f.id desc limit 200`,
@@ -444,7 +447,7 @@ async function claims(v: V): Promise<unknown> {
 	if (!brain) return refuse("unavailable", "control serves no brain here");
 	const { claim, dir, search, scope: scopes, historical = false } = v.ask;
 	const text = (x: unknown): x is string => typeof x === "string" && x !== "";
-	if ([claim, dir, search].filter((x) => x !== undefined).length !== 1 || ![claim, dir, search].some(text) || typeof historical !== "boolean") return refuse("bad_input", "name one of claim (a claim's path), dir (a directory of the brain) or search (words, with the scope to search)");
+	if ([claim, dir, search].filter((x) => x !== undefined).length !== 1 || ![claim, dir, search].some(text) || typeof historical !== "boolean") return refuse("bad_input", "name one of claim (a claim's path or its clm_ id), dir (a directory of the brain) or search (words, with the scope to search)");
 	const mode = historical ? "historical" : "current";
 	const role = v.caller.role;
 	const own = v.business ?? v.task.business;

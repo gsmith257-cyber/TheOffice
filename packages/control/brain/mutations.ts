@@ -73,6 +73,9 @@ const PLANTS: readonly Plant[] = [
 	{ name: "worker: control sends the worker no token", file: WORKER, from: "...(token ? { authorization: `Bearer ${await token()}` } : {})", to: "...{}", test: BRAIN_UNIT },
 	{ name: "worker: control keeps the worker's token past its expiry", file: WORKER, from: "if (cached && now() < cached.until) return cached.token;", to: "if (cached) return cached.token;", test: BRAIN_UNIT },
 	{ name: "worker: control keeps the token until it expires, not five minutes before", file: WORKER, from: "until: expires - 300_000", to: "until: expires", test: BRAIN_UNIT },
+	{ name: "L154: a claim's id finds no claim", file: BRAIN, from: 'const byId = parseId("memory_claim", c.path).ok;', to: "const byId = false;", test: BRAIN_DB },
+	{ name: "L154: an id tells a caller that a claim it may not read exists", file: BRAIN, from: 'refuse(byId ? "unknown_claim" : "forbidden_scope")', to: 'refuse("forbidden_scope")', test: BRAIN_DB },
+	{ name: "L154: an id tells a manager that a hidden claim of its role exists", file: BRAIN, from: 'perClaim && !byId ? "forbidden_scope"', to: 'perClaim ? "forbidden_scope"', test: BRAIN_DB },
 	{ name: "worker: the identity endpoint is asked without its header", file: WORKER, from: '{ headers: { "X-IDENTITY-HEADER": header } }', to: "{ headers: {} }", test: BRAIN_UNIT },
 ];
 

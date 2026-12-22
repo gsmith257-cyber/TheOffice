@@ -31,7 +31,7 @@
 						"type": "object",
 						"properties": {
 							"forecast": { "type": "string", "pattern": "^fct_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the forecast's id, as the forecasts view gives it", "x-data-class": "business_internal", "x-money": false },
-							"score_bps": { "type": "integer", "minimum": 0, "maximum": 10000, "description": "the forecast's score against its outcome", "x-data-class": "business_internal", "x-money": false }
+							"score_bps": { "type": "integer", "minimum": 0, "maximum": 10000, "description": "the chance the forecast gave to what happened, in basis points", "x-data-class": "business_internal", "x-money": false }
 						},
 						"required": ["forecast", "score_bps"],
 						"additionalProperties": false

@@ -444,10 +444,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			brain: mind?.transition ? { transition: mind.transition } : null,
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
-		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, workersShare: staffingPolicy.value.workers_share_bps, board: OPERATING.review_board.members, hosting: env, inbox: waits, environment: env.OFFICE_ENV, library: lib, libraryFiles: deps.ports.libraryFiles ?? null, web: deps.ports.web ?? null, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
+		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
+		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, workersShare: staffingPolicy.value.workers_share_bps, board: OPERATING.review_board.members, hosting: env, ...(env.SITES_DOMAIN ? { site } : {}), inbox: waits, environment: env.OFFICE_ENV, library: lib, libraryFiles: deps.ports.libraryFiles ?? null, web: deps.ports.web ?? null, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
 		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
-		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
 			const res = await fetchFn(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
 			return { status: res.status, body: await res.text() };
