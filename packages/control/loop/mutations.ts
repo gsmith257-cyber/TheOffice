@@ -33,6 +33,8 @@ const SUITES = {
 	accounts: ["packages/control/authority/accounts.db.test.ts", "packages/core/connector/directory.test.ts"],
 	// L132: the company's setup, what the owner delegates and where, a venture's GM and QA's title.
 	setup: ["packages/control/loop/setup.db.test.ts"],
+	// L162: the stop command and the steps a stop leaves to the owner.
+	stop: ["packages/control/loop/stop.db.test.ts"],
 	delegate: ["packages/control/authority/authority.db.test.ts", "packages/core/authority/delegations.unit.test.ts"],
 	permissions: ["packages/console/control.db.test.ts"],
 	owner: ["packages/console/owner.db.test.ts"],
@@ -64,6 +66,8 @@ const DIRECTORY_RULE = "packages/core/connector/directory.ts";
 const LAUNCHES = "packages/control/compliance/launch.ts";
 const GATE = "packages/control/compliance/gate.ts";
 const SETUP = "packages/control/loop/setup.ts";
+const STOP = "packages/control/loop/stop.ts";
+const STEPS = "packages/control/authority/stop-steps.ts";
 const DELEGATIONS = "packages/core/authority/delegations.ts";
 const DECIDERS = "packages/control/authority/delegations.ts";
 const PERMISSIONS = "packages/console/permissions.ts";
@@ -111,6 +115,28 @@ const all: Mutation[] = [
 	m("L133: Compliance is never asked to run the gate", "packages/control/tasks/inbox.ts", 'l.waits_on === "compliance"\n', "false\n", "^L133: the inbox", "inbox"),
 	m("L133: a GM runs its own gate", "packages/control/tools/records.ts", '	"case.launch_check": {\n		by: ["compliance"],', '	"case.launch_check": {\n		by: ["compliance", "gm"],', "^L133: a venture's GM files", "records"),
 	m("L133: the view hides what blocks checkout", "packages/control/tools/views.ts", "checkout_blocked_by: await launchBlockers(v.db, filedOffer(of, l.terms), v.cfg.environment)", "checkout_blocked_by: []", "^L133: the launch gate view", "views"),
+	m("L162: a stop asks for no step", "packages/control/authority/authority.ts", "await askStopSteps(c, stopSteps(c, r.owner, r.at));", "{}", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a business's stop asks for the company's card", "packages/control/authority/authority.ts", "if (r.scope.scope === \"entity\" || r.scope.scope === \"portfolio\") await ask", "if (r.scope.scope !== \"action_class\") await ask", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a second stop asks for each step again", STEPS, "&& !open.some((s) => s.step === step)", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a company with no card is asked to freeze one", STEPS, "(step !== \"card\" || card) && ", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a resume withdraws the steps while another stop is in force", STEPS, "limit 1\", [x.entity])).rowCount) return;", "limit 1\", [x.entity])).rowCount && false) return;", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a resume leaves the open steps on the batch", STEPS, "await withdraw(c, x, all.filter((s) => s.open && s.step !== \"card_back\"));", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a withdrawal is not on the log", STEPS, "await x.append(\"owner.exception_cleared\", { owner_exception: s.id, withdrawn: true, stop_step: s.step });", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: nobody asks for the frozen card back", STEPS, "await ask(c, x, \"card_back\");", "{}", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: the card is asked back though nobody froze it", STEPS, "?.open === false) await", "?.open !== undefined) await", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: only the first stop's card is asked back", STEPS, ".at(-1)?.open", ".at(0)?.open", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a new stop leaves the unfreeze on the batch", STEPS, "await withdraw(c, x, open.filter((s) => s.step === \"card_back\"));", "", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: a step names no page", STEPS, "{ owner_exception: ox, act, page, stop_step: step }", "{ owner_exception: ox, act, stop_step: step }", "a stop of the entity or the portfolio asks the owner", "stop"),
+	m("L162: the command stops the whole portfolio for one business", STOP, ": { scope: \"business\", business, except: [] };", ": { scope: \"portfolio\" };", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command's one action stops its business whole", STOP, "scope = kind ? {", "scope = false ? {", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command resumes a hold that is no stop", STOP, "if (!mine) throw", "if (false) throw", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command takes a scope with words after it", STOP, "if (act === \"entity\" && !name)", "if (act === \"entity\")", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the command hides what control refused", STOP, "if (!r.ok) throw new Error(`stop refused: ${r.reason}`);", "if (!r.ok) return { done: \"stopped\", stops: [], yours: [] };", "the owner stops the entity, the portfolio", "stop"),
+	m("L162: the Cash page lists another company's hold", "packages/console/read.ts", "(h.scope = 'portfolio' or h.scope_ref = $1 or b.entity = $1 or kb.entity = $1)", "true", "L162: the Cash page lists each hold in force", "owner"),
+	m("L162: the Cash page offers to release the audit hold", "packages/console/page.ts", "${x.class === \"audit\" ? \"\" : h`<form method=\"post\" action=\"/holds/release\"", "${false ? \"\" : h`<form method=\"post\" action=\"/holds/release\"", "L162: the Cash page lists each hold in force", "owner"),
+	m("L162: a hold is released without the owner's session", "packages/console/server.ts", "releaseHold({ hold: f.get(\"hold\") as HoldId, by: cfg.owner, at, session: by });\n\t\t\t\treturn back(\"/\", r, \"Released.", "releaseHold({ hold: f.get(\"hold\") as HoldId, by: cfg.owner, at });\n\t\t\t\treturn back(\"/\", r, \"Released.", "L162: the Cash page lists each hold in force", "owner"),
+	m("L162: a stop's steps wait below the rest of the batch", "packages/console/read.ts", "order by coalesce(step.stops, false) desc, overdue", "order by overdue", "L162: a stop of the entity says", "owner"),
+	m("L162: the batch does not say where a stop's step is done", "packages/console/read.ts", "\t\t\tpage: x.page,\n", "\t\t\tpage: null,\n", "L162: a stop of the entity says", "owner"),
 	m("L132: setup opens a second company", SETUP, "if (have && have.name !== x.name) throw", "if (false) throw", "a database holds one company", "setup"),
 	m("L132: setup works on a database of two companies", SETUP, 'if (other) throw new Error("this database holds more than one entity");', "", "a database holds one company", "setup"),
 	m("L132: setup signs the fixture's policy, for another entity", SETUP, "policy: { ...from.policy, entity } }", "policy: from.policy }", "three commands open the company", "setup"),

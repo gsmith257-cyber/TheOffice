@@ -89,6 +89,7 @@ In headless mode, pass the plugin's install folder with `--add-dir`, or the sess
 | `node <folder>/mutations.ts --check` | for any mutation suite: checks that each plant's target text appears exactly once in its file. It runs no test and needs no database |
 | `node packages/control/loop/setup.ts open "<legal name>"` | opens the company in a new database: its entity, roles and treasury. It prints what the owner has still to sign. `sign` and `record` do the rest, as the [pilot guide](docs/runbooks/first-pilot.md#2-choose-and-create-the-database) shows |
 | `node packages/control/loop/restore-brain.ts [bundle]` | restores the agents' memory from its nightly bundle into a new folder, as [a restore](docs/runbooks/rehearsal.md) needs |
+| `node packages/control/loop/stop.ts [entity \| portfolio \| business <name> [<kind>] \| resume <hold>]` | the owner stop without the console, as the [owner stop runbook](docs/runbooks/owner-stop.md) says. With no argument it lists what is stopped and changes nothing |
 | `node tools/check-links.ts` | checks every relative link and anchor in the tracked Markdown files |
 | `node tools/plan.ts` | checks `docs/spec/plan.json` against the build plan table and `.github/CODEOWNERS`. `--write` regenerates CODEOWNERS, and `--pr` checks a pull request's scope |
 | `node tools/spec-check.ts` | compares numbers quoted in the docs with their source files. `--pr` fails a change to a mapped folder without its spec document |

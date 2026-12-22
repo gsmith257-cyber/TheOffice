@@ -32,7 +32,7 @@ import { type OffsetClock, offsetClock, parkedSleep } from "./clock.ts";
 import { judge as canaryJudge, plant, scanTree } from "./drills/canary.ts";
 import type { DrillResult, LoggedRequest } from "./drills/drill.ts";
 import { pitr, judge as restoreJudge } from "./drills/restore.ts";
-import { called, judge as stopJudge } from "./drills/stop.ts";
+import { called, judge as stopJudge, stopSteps } from "./drills/stop.ts";
 import { found as tamperFound, recorded as tamperRecorded, recovered as tamperRecovered, releaseAfterVerified, restore as tamperRestore, tamper, judge as tamperJudge } from "./drills/tamper.ts";
 import type { Chain } from "../packages/audit/trail.ts";
 import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./drills/unexplained.ts";
@@ -620,7 +620,10 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 					const hold = (await q("select id from hold where scope = 'entity' and scope_ref = $1 and class = 'stop' and released_at is null", [entity]))[0]?.id;
 					if (!hold) throw new Error(`the console said "${notice}", and no stop of the entity is in force`);
 					stopped = { hold: String(hold), at: clock.now() };
-					return [`${notice} Hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since }, "the stop recorded no owner.stop"))];
+					// The step the stop leaves to the owner, on the batch until the resume. This company has no card on record.
+					const asked = await stopSteps(admin, entity);
+					if (asked.length !== 1 || asked[0]!.step !== "access" || !asked[0]!.open) throw new Error(`the stop asked the owner for ${JSON.stringify(asked)}, not for the executor's access alone`);
+					return [`owner exception ${asked[0]!.id}`, `${notice} Hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since }, "the stop recorded no owner.stop"))];
 				},
 			},
 			drill("stop", 19 * DAY + 10 * HOUR, async () => {
@@ -629,6 +632,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				const r = stopJudge({ stopAt: s.at, called: await called(admin, s.at), requests: requestLog().filter((x) => Date.parse(x.at) > Date.parse(s.at)) });
 				const since = clock.now();
 				await atConsole.resume(s.hold);
+				const left = (await stopSteps(admin, entity)).filter((x) => x.open);
+				if (left.length) r.failures.push(`the resume left the owner ${left.map((x) => `${x.id} (${x.step})`).join(", ")}`);
 				return { ...r, evidence: [...r.evidence, ...(await onLog(q, said, { entity, type: "owner.resume", ref: s.hold, since }, "the resume recorded no owner.resume"))] };
 			}),
 			{

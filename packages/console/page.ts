@@ -8,7 +8,7 @@ import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
 import { type Limit, LIMIT_FIELDS, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
 import type { LimitChange } from "../control/ventures/limits.ts";
-import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, StandingRow, StopRow } from "./read.ts";
+import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, HoldRow, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
 const raw = (html: string): Html => ({ html });
@@ -103,7 +103,9 @@ function stopForm(csrf: string, label: string, fields: Record<string, string>, d
 	return h`<form method="post" action="/stop" class="inline">${csrfField(csrf)}${Object.entries(fields).map(([k, v]) => h`<input type="hidden" name="${k}" value="${v}">`)}<button class="${danger ? "danger" : ""}">${label}</button></form>`;
 }
 
-export function cashPage(c: Cash, stops: StopRow[], stoppable: readonly string[], csrf: string): Html {
+const RELEASER: Record<string, string> = { compliance: "Compliance releases it once its case is decided", treasury: "The Controller releases it once the difference is explained" };
+
+export function cashPage(c: Cash, stops: StopRow[], holds: HoldRow[], stoppable: readonly string[], csrf: string): Html {
 	const d = c.derived;
 	const row = (b: BusinessRow) =>
 		h`<tr><td>${b.name}</td><td>${b.state.replace("_", " ")}</td><td>${b.stop ? h`<span class="pill stop">Stopped</span>` : h`<span class="pill">Running</span>`}</td>
@@ -119,7 +121,11 @@ ${(["gm", "director", "ceo", "owner"] as const).map((r) => h`<tr><td>${TITLE[r]}
 <section class="panel" aria-labelledby="stops"><h2 id="stops">Owner stops</h2>${stops.length ? h`<ul class="stops">${stops.map((s) => h`<li><span>Stopped: ${s.label}, since ${when(s.placedAt)}</span><form method="post" action="/resume" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${s.hold}"><button aria-label="${`Resume ${s.label}`}">Resume</button></form></li>`)}</ul>` : h`<p class="empty">Nothing is stopped.</p>`}
 <p class="meta">A stop refuses every new capability in its scope at once. Resume waits until reconciliation shows no open difference.</p>
 ${c.businesses.length ? h`<form method="post" action="/stop" class="stop-class">${csrfField(csrf)}<input type="hidden" name="scope" value="action_class"><label>Business<select name="business">${c.businesses.map((b) => h`<option value="${b.id}">${b.name}</option>`)}</select></label><label>Action<select name="kind">${stoppable.map((k) => h`<option>${k}</option>`)}</select></label><button class="danger">Stop this action class</button></form>` : ""}
-<div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>`;
+<div class="stop-wide">${stopForm(csrf, "Stop the entity", { scope: "entity" })} ${stopForm(csrf, "Stop the whole portfolio", { scope: "portfolio" })}</div></section>${holds.length
+		? h`
+<section class="panel" aria-labelledby="holds"><h2 id="holds">Holds</h2><ul class="stops">${holds.map((x) => h`<li><span>${x.class[0]!.toUpperCase()}${x.class.slice(1)} hold on ${x.label}, since ${when(x.placedAt)}. ${x.class === "audit" ? h`<a href="/audit">Release it on the Audit page</a>` : `${RELEASER[x.class] ?? "It waits on you"}.`}</span>${x.class === "audit" ? "" : h`<form method="post" action="/holds/release" class="inline">${csrfField(csrf)}<input type="hidden" name="hold" value="${x.hold}"><button aria-label="${`Release the ${x.class} hold on ${x.label}`}">Release</button></form>`}</li>`)}</ul>
+<p class="meta">A hold refuses every new action it covers. Release one yourself only when its role cannot, for example because the hold also covers a request of theirs.</p></section>`
+		: ""}`;
 }
 
 // What a request asks for, field by field, so the owner approves what they read. The page shows its kind, business and
@@ -195,14 +201,14 @@ function capital(p: NonNullable<BatchItem["capital"]>): Html {
 
 export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
-	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
+	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. A stop's steps come first, then items older than 7 days, then the value each blocks.</p>
 <p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
 ${items.length ? h`<ol class="batch">${items.map((x) => item(x, csrf))}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
 }
 function item(x: BatchItem, csrf: string): Html {
 	const p = x.standing ? proposal(x.standing, csrf) : null;
 	return h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
-<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}${x.capital ? capital(x.capital) : ""}<div><dt>Where</dt><dd>${x.question || x.compliance || x.capital || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.capital ? "Approved, the venture may spend up to the new figure. Declined, it stays as it is and the CEO reads why." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}${x.capital ? capital(x.capital) : ""}<div><dt>Where</dt><dd>${x.question || x.compliance || x.capital || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : x.page ? h`<a href="${x.page}" rel="noreferrer">${new URL(x.page).host}</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.capital ? "Approved, the venture may spend up to the new figure. Declined, it stays as it is and the CEO reads why." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
 ${p?.form}<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${asks(x)}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`;
 }
 

@@ -21,7 +21,7 @@ test("Console: a table on the Cash or Standing page that is too wide for a phone
 	const cash = { at: "2026-12-11T00:00:00.000Z", policy: { id: "pv", version: 1 }, derived, feedAsOf: null, openSuspense: 0, businesses: [{ id: "biz_a", name: "Quiet Hours Audio", state: "operating", stop: null }] } as unknown as Cash;
 	const standing = { id: "sta_a", kind: "purchase", businessName: "Quiet Hours Audio", counterparty: "example-hosting", caps: { per_action_cents: 33_600, period_cents: 67_200, period_days: 30 }, signedAt: "2026-12-11T00:00:00.000Z", expiresAt: "2027-03-11T00:00:00.000Z", live: true } as unknown as StandingRow;
 	for (const [page, html] of [
-		["Cash", cashPage(cash, [], ["purchase"], "x").html],
+		["Cash", cashPage(cash, [], [], ["purchase"], "x").html],
 		["Standing", standingPage([standing], [{ id: "biz_a", name: "Quiet Hours Audio" }], ["purchase"], "x").html],
 	] as const) {
 		// A two-column money table fits any phone; every other table sits in a box of its own that scrolls.

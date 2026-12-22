@@ -32,6 +32,7 @@ import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
 import { licenseExceptions } from "../delivery/gitlab-work.ts";
 import { vendorRows } from "./vendors.ts";
+import { askStopSteps, settleStopSteps } from "./stop-steps.ts";
 import { type OwnerCase, type OwnerCaseRefusal, ownerDecidesCase } from "../compliance/cases.ts";
 import { ownerAnswers } from "../tasks/consult.ts";
 import { releaseTranche, type TrancheRefusal } from "../ventures/tranche.ts";
@@ -1283,7 +1284,10 @@ export function authority(cfg: Config) {
 			if (h.class === "stop" && (await stateOn(c, entity, r.at)).state.suspense.size > 0) return refuse("open_suspense");
 			await c.query("update hold set released_at = $2, released_by = $3 where id = $1", [r.hold, r.at, r.by]);
 			await append(c, h.class === "stop" ? "owner.resume" : "hold.released", null, { hold: r.hold, ...withSession(r.session) }, r.by);
-			if (h.class === "stop") await openResumes(c, hold, r.at);
+			if (h.class === "stop") {
+				await openResumes(c, hold, r.at);
+				if (h.scope === "entity" || h.scope === "portfolio") await settleStopSteps(c, stopSteps(c, r.by, r.at));
+			}
 			return null;
 		}, db);
 	}
@@ -1362,7 +1366,10 @@ export function authority(cfg: Config) {
 		await record(c, { requester, task: p.task as TaskId, action, routed, at, supersedes });
 	}
 
-	// The owner stop: records owner.stop, and from then on no capability in scope is issued.
+	const stopSteps = (c: Db, owner: RoleId, at: Instant) => ({ entity, at, append: (type: string, payload: object) => append(c, type, null, payload, owner) });
+
+	// The owner stop: records owner.stop, and from then on no capability in scope is issued. A stop of the entity or the
+	// portfolio also asks the owner for the steps no process can take (stop-steps.ts).
 	async function stop(r: { scope: StopScope; owner: RoleId; at: Instant; session?: OwnerSession }): Promise<Result<HoldId>> {
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_a_releaser");
@@ -1371,6 +1378,7 @@ export function authority(cfg: Config) {
 			if (r.scope.scope === "action_class" && ACTION_KINDS[r.scope.kind].stopRunbook) return refuse("not_stoppable");
 			const id = await insertHold(c, r.scope, "stop", r.owner, null, r.at);
 			await append(c, "owner.stop", null, { hold: id, scope: r.scope, ...withSession(r.session) }, r.owner);
+			if (r.scope.scope === "entity" || r.scope.scope === "portfolio") await askStopSteps(c, stopSteps(c, r.owner, r.at));
 			return id;
 		});
 	}

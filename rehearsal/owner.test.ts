@@ -30,6 +30,7 @@ async function console_(waiting: { task: string; run: string }[], refuse?: strin
 		owner: "role_owner",
 		reads: {
 			stops: async () => [{ hold: "hold_stop", scope: "entity", ref: "ent_a", label: "the entity", placedAt: at }],
+			holds: async () => [],
 			batch: async () => [exception],
 			inbox: async () => [request],
 			deciders: async () => [],

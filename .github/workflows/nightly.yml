@@ -195,7 +195,7 @@ jobs:
           - suite: packages/core/tasks/mutations.ts
             minutes: 30
           - suite: packages/control/tasks/mutations.ts
-            minutes: 90
+            minutes: 60
           - suite: packages/runner/mutations.ts
             minutes: 60
           - suite: packages/console/mutations.ts

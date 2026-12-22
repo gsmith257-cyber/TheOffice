@@ -244,7 +244,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			const at = now();
 			switch (path) {
 				case "/":
-					return show("Cash", cashPage(await cfg.reads.cash(at), await cfg.reads.stops(), STOPPABLE, session.csrf));
+					return show("Cash", cashPage(await cfg.reads.cash(at), await cfg.reads.stops(), await cfg.reads.holds(), STOPPABLE, session.csrf));
 				case "/approvals": {
 					const t0 = performance.now();
 					const [rows, accounts, deciders] = await Promise.all([cfg.reads.inbox(), cfg.accounts?.list() ?? [], cfg.reads.deciders()]);
@@ -476,11 +476,16 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 									: null;
 				if (!s) return send(400, "text/plain", "unknown scope");
 				const r = await cfg.control.stop({ scope: s, owner: cfg.owner, at, session: by });
-				return back("/", r, "Stopped. No new capability in that scope will be issued.");
+				const yours = s.scope === "entity" || s.scope === "portfolio" ? " The steps only you can do are on the Weekly batch." : "";
+				return back("/", r, `Stopped. No new capability in that scope will be issued.${yours}`);
 			}
 			case "/resume": {
 				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
 				return back("/", r, "Resumed.");
+			}
+			case "/holds/release": {
+				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
+				return back("/", r, "Released. What it held is decided again.");
 			}
 			// The hold a broken chain placed, which only the owner releases (G-69).
 			case "/audit/release": {

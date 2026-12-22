@@ -236,12 +236,14 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
 
   **Approve the company's objective.** Once `control` runs, the CEO proposes the company's first objective, and it waits at the top of the Weekly batch page. Approve it, or turn it down with a reason and the CEO writes another. Until one is in force no department and no venture plans any work, and the CEO asks for the next one 14 days before it ends ([spec 16](../spec/16-objectives-and-delivery.md)).
 
+  **Practice the stop.** From your own machine, run `DATABASE_URL=<control's URL> node packages/control/loop/stop.ts`. It changes nothing and must print `"stops": []`. That shows you can [stop the company](owner-stop.md) on a day the console is down.
+
   Then let the GM launch one low-fixed-cost offer, with the 14-day refund (O-10) and a capped tranche. The GM files the offer and Compliance runs its [launch gate](../spec/11-legal-compliance.md#a-ventures-own-offer) without you. Counsel must have confirmed every source and template first, as the [operator steps](../../packages/control/compliance/README.md#operator-steps) say: until then the gate names each one and no checkout opens.
 - [ ] **Record.** The gate's `pass` line, the objective's id and deadline, the offer, the tranche's cap, and counsel's confirmations.
-- [ ] **Stop and roll back.** Stop the business from the Cash page. The stop pauses its billing or keeps delivering what customers paid for, as you choose, and refunds follow the offer's policy.
+- [ ] **Stop and roll back.** Stop the business from the Cash page, or without the console as the [owner stop runbook](owner-stop.md) says. An offer at launch takes one payment, so a stop has no billing to pause. Refunds follow the offer's policy once you resume, because a stop holds them too.
 
 ## 9. Exit test
 
 - [ ] **Do.** Wait for an unrelated customer to pay, receive the service, and appear in reconciled books. The GM reports the offer's all-in contribution and explains the cash difference.
 - [ ] **Record.** The payment's processor id, the delivery's record, the reconciliation that matched it, and the GM's report.
-- [ ] **Stop and roll back.** Use the owner stop, and its exit test: no provider charge or authenticated call after the stop's time, except the stop runbook's own actions.
+- [ ] **Stop and roll back.** Use the [owner stop](owner-stop.md), and its exit test: no provider charge or authenticated call after the stop's time, except the stop runbook's own actions.

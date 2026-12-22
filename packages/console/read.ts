@@ -36,6 +36,8 @@ export type BatchItem = {
 	deadline: Instant;
 	overdue: boolean;
 	link: string | null;
+	// Where outside the console the act is done, when its opener named it, such as an owner stop's steps (L162).
+	page: string | null;
 	resumes: string | null;
 	// The question the exception asks the owner, whole, and the title of the role that asked it.
 	question: { text: string; asked_by: string } | null;
@@ -53,6 +55,8 @@ export type BatchItem = {
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
 export type StopRow = { hold: HoldId; scope: string; ref: string | null; label: string; placedAt: Instant };
+// A hold in force that is no owner stop: which class, what it covers, and since when.
+export type HoldRow = { hold: HoldId; class: string; label: string; placedAt: Instant };
 export type StandingRow = { id: StandingAuthorizationId; kind: string; businessName: string; counterparty: string; caps: { per_action_cents: number; period_cents: number; period_days: number }; signedAt: Instant; expiresAt: Instant; live: boolean };
 export type PolicyRow = { id: string; version: number; document: unknown };
 // A cycle's last recorded run (docs/spec/14-operating-loop.md#cycles). The owner is the registry's; `reason` is set
@@ -134,6 +138,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, (ask.capital ->> 'commitment_cents')::bigint, 0)::bigint as blocked, ask.capital,
 				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type,
 				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card,
+				step.page,
 				(select jsonb_build_object('id', cc.id, 'activity', o.payload ->> 'activity', 'authorities', coalesce(o.payload -> 'authorities', '[]'), 'terms', o.payload ->> 'reason' = $3,
 					'referee', (select f.payload ->> 'to' from event f where f.type = 'case.referred' and f.payload ->> 'case' = cc.id order by f.seq desc limit 1))
 					from event e join compliance_case cc on cc.id = e.payload ->> 'case' and cc.state = 'referred' join event o on o.type = 'case.opened' and o.payload ->> 'case' = cc.id
@@ -146,12 +151,13 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			left join task t on t.id = r.task
 			left join task_type tt on tt.id = t.task_type
 			left join lateral (select e.payload -> 'owner_capital' as capital from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'owner_capital' limit 1) ask on true
+			left join lateral (select e.payload ->> 'page' as page, e.payload ? 'stop_step' as stops, e.seq from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id limit 1) step on true
 			left join consult k on k.owner_exception = x.id
 			left join role kr on kr.id = k.asked_by
 			left join task ktk on ktk.id = k.task
 			left join task_type kt on kt.id = ktk.task_type
 			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', k.entity, $1) = $1
-			order by overdue desc, blocked desc, x.opened_at, x.id collate "C"`,
+			order by coalesce(step.stops, false) desc, overdue desc, blocked desc, x.opened_at, step.seq, x.id collate "C"`,
 			[entity, now, VENDOR_TERMS],
 		);
 		return r.map((x) => ({
@@ -164,6 +170,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			deadline: at(x.deadline),
 			overdue: x.overdue,
 			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
+			page: x.page,
 			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : null,
 			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
 			card: x.card,
@@ -185,6 +192,21 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			scope: h.scope,
 			ref: h.scope_ref,
 			label: h.scope === "portfolio" ? "the whole portfolio" : h.scope === "entity" ? "the entity" : h.scope === "action_class" ? `${h.kind} at ${h.name ?? h.scope_ref}` : (h.name ?? h.scope_ref),
+			placedAt: at(h.placed_at),
+		}));
+	}
+
+	// The other holds in force on this entity, a business or a connector of it.
+	async function holds(): Promise<HoldRow[]> {
+		const r = await rows(
+			`select h.id, h.class, h.scope, h.kind, h.placed_at, coalesce(b.name, kb.name) as name, k.provider from hold h
+			left join business b on b.id = h.scope_ref left join connector k on k.id = h.scope_ref left join business kb on kb.id = k.business
+			where h.class <> 'stop' and h.released_at is null and (h.scope = 'portfolio' or h.scope_ref = $1 or b.entity = $1 or kb.entity = $1) order by h.placed_at, h.id collate "C"`,
+		);
+		return r.map((h) => ({
+			hold: h.id,
+			class: h.class,
+			label: h.scope === "portfolio" ? "the whole portfolio" : h.scope === "entity" ? "the entity" : h.scope === "connector" ? `${h.provider} at ${h.name}` : h.scope === "action_class" ? `${h.kind} at ${h.name}` : h.name,
 			placedAt: at(h.placed_at),
 		}));
 	}
@@ -259,6 +281,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		inbox,
 		batch,
 		stops,
+		holds,
 		standing,
 		decisions,
 		deciders: () => deciders(pool, entity),

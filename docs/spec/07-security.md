@@ -240,15 +240,19 @@ Every provider account is created by the owner. This rule closes the path where 
 
 ## The owner stop
 
-The owner can stop one action class, one business, one entity or the whole portfolio. The control is in the console, and a second path exists that works without the console: a CLI command against `control` that the owner runs from their own machine.
+The owner can stop one action class, one business, one entity or the whole portfolio. The control is in the console, and a second path works without it: a command the owner runs from their own machine, [`packages/control/loop/stop.ts`](../../packages/control/loop/stop.ts), with `control`'s database login. It needs neither the console nor `control` to run. The [owner stop runbook](../runbooks/owner-stop.md) gives the steps.
 
 The stop runs these steps in order:
 
 1. `control` records `owner.stop` and refuses every new capability in scope.
-2. The executor switches to stop mode. It accepts only capabilities for the stop runbook: pause customer billing and void its open invoices, pause ad campaigns, cancel scheduled sends. A paused subscription still retries invoices created before the pause unless they are voided. The owner chooses per business whether billing pauses or delivery continues to honor what customers paid for.
+2. The executor switches to stop mode. It accepts only capabilities for the stop runbook: pause customer billing and void its open invoices, pause ad campaigns, cancel scheduled sends. A paused subscription still retries invoices created before the pause unless they are voided. The owner chooses per business whether billing pauses or delivery continues to honor what customers paid for. At launch the runbook has nothing to act on: checkout sells one-time payments only, no ads connector exists, and an approved message is sent at once. Before the first offer that renews, ads connector or scheduled send goes live, `control` must open the runbook's requests at the stop.
 3. The executor checks the stop flag before each provider call and between the steps of a long call. An in-flight call that cannot be stopped is recorded as residual exposure.
-4. For a portfolio or entity stop, `control` disables the executor's service principals, removes their role assignments, scales the executor apps to zero, and revokes provider grants that the provider lets it revoke. Disabling a principal stops new tokens. Tokens already issued stay valid until they expire: 60 to 90 minutes for app tokens, and managed-identity tokens can stay cached for about 24 hours. Scaling to zero removes the processes that hold them.
-5. `control` opens an owner exception for each step only a person can do, such as freezing the card at the issuer, with a deep link.
+4. For a portfolio or entity stop, `control` opens an owner exception for each step only the owner can take, with the page it is done on (lead decision L162). These come first on the weekly batch:
+   - Freeze the card at its issuer, when a vendor holds the company's payment method or its limit is on record.
+   - When someone may have got in, cut the executor off in Azure and replace its providers' keys. Stopping its processes removes what holds the tokens. Removing its role assignments stops new access. A token already issued stays valid until it expires, which can take about 24 hours for a managed identity.
+
+   `control` takes neither step itself. The right to remove a role assignment is also the right to give one, so a break-in at `control` would gain more from it than a stop would save.
+5. Once no such stop is in force, the exceptions still open are withdrawn, and an owner who froze the card is asked to unfreeze it.
 
 The stop's exit test fails on any provider charge or authenticated call after the stop timestamp other than stop-runbook actions. It reads executor receipts and, where available, the provider's own logs. Reporting residual exposure does not pass the test.
 

@@ -69,6 +69,58 @@ test("The owner stops and resumes one action class, one business, the entity and
 	assert.equal((await rows("select count(*)::int as n from hold where class = 'stop' and released_at is null"))[0].n, 0);
 });
 
+test("L162: the Cash page lists each hold in force with its release, except an audit hold, which it sends to the Audit page, and the owner releases a hold whose own releaser is blocked by it", async () => {
+	const c = await signedIn();
+	assert.doesNotMatch((await c.get("/")).html, /id="holds"/, "no hold, no panel");
+	const place = async (scope: object, cls: "compliance" | "treasury" | "audit", by: string) => {
+		const r = await w.a.placeHold({ scope: scope as never, class: cls, by: by as never, at: new Date().toISOString() as never });
+		return r.ok ? r.value : assert.fail(JSON.stringify(r));
+	};
+	const connector = "con_00000000000000000000000001";
+	await rows("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'proposed')", [connector, w.businesses[0]]);
+	const [money, sale, account, trail] = [
+		await place({ scope: "entity", entity: w.entity }, "treasury", w.role.controller),
+		await place({ scope: "action_class", business: w.businesses[0], kind: "purchase" }, "compliance", w.role.controller),
+		await place({ scope: "connector", connector }, "compliance", w.role.controller),
+		await place({ scope: "entity", entity: w.entity }, "audit", w.role.controller),
+	];
+	// Another company's hold is not this one's.
+	await rows("insert into entity values ('ent_00000000000000000000000009', 'Other LLC')");
+	await rows("insert into hold (id, scope, scope_ref, class, placed_by) values ('hold_00000000000000000000000009', 'entity', 'ent_00000000000000000000000009', 'treasury', 'fixture')");
+	const panel = /<section class="panel" aria-labelledby="holds">.*?<\/section>/s.exec((await c.get("/")).html)?.[0] ?? assert.fail("no holds panel");
+	assert.deepEqual([...panel.matchAll(/<li><span>(.*?), since/g)].map((m) => m[1]), ["Treasury hold on the entity", "Compliance hold on purchase at Ledgerline Templates", "Compliance hold on stripe at Ledgerline Templates", "Audit hold on the entity"]);
+	assert.deepEqual([...panel.matchAll(/name="hold" value="([^"]+)"/g)].map((m) => m[1]), [money, sale, account], "each has its release, but the audit hold");
+	assert.match(panel, /<a href="\/audit">Release it on the Audit page<\/a>/);
+	// The Controller asked for something the entity's hold covers, so only the owner can release it (SOD-03).
+	const [q] = await rows("insert into action_request (id, task, requester, digest, action, state) values ('req_00000000000000000000000009', $1, $2, $3, $4, 'pending_approval') returning id", [w.task, w.role.controller, "9".repeat(64), { kind: "purchase", entity: w.entity, business: null }]);
+	const now = new Date().toISOString() as never;
+	const own = await w.a.releaseHold({ hold: money, by: w.role.controller as never, at: now });
+	assert.deepEqual(own, { ok: false, reason: "blocked_requester" });
+	for (const hold of [money, sale, account]) assert.match((await c.post("/holds/release", { hold })).html, /Released\. What it held is decided again\./);
+	const log = await rows("select payload from event where type = 'hold.released' order by seq");
+	assert.deepEqual(log.slice(-3).map((e) => [e.payload.hold, Boolean(e.payload.session?.oid)]), [money, sale, account].map((h) => [h, true]), "each on the log with the owner's session");
+	assert.match((await c.post("/holds/release", { hold: money })).html, /Control refused: wrong state/);
+	await c.post("/audit/release", { hold: trail });
+	assert.doesNotMatch((await c.get("/")).html, /id="holds"/);
+	await rows("delete from action_request where id = $1", [q.id]);
+});
+
+test("L162: a stop of the entity says the owner's own steps are on the Weekly batch, which links each to where it is done, and the resume takes them away", async () => {
+	const c = await signedIn();
+	assert.doesNotMatch((await c.post("/stop", { scope: "business", business: w.businesses[0] as string })).html, /Weekly batch\.<\/p>/, "a business's stop leaves the owner no step");
+	assert.match((await c.post("/stop", { scope: "entity" })).html, /Stopped\. No new capability in that scope will be issued\. The steps only you can do are on the Weekly batch\./);
+	const batch = (await c.get("/batch")).html;
+	// An item older than 7 days comes after the stop's two steps, the card's first.
+	const [old] = await rows("insert into owner_exception (id, business, deadline, act, opened_at) values ('ox_' || lpad('7', 26, '0'), $1, now(), 'Sign the old packet', now() - interval '9 days') returning id", [w.businesses[0]]);
+	const items = [...(await c.get("/batch")).html.matchAll(/<li class="[^"]*" data-exception="[^"]+"><details><summary><span class="what"><strong>(.{12})/g)].map((m) => m[1]);
+	assert.deepEqual(items.slice(0, 3), ["Freeze the c", "If someone m", "Sign the old"]);
+	await rows("update owner_exception set cleared_at = now() where id = $1", [old.id]);
+	assert.match(batch, /If someone may have got in, cut the executor off in Azure/);
+	assert.match(batch, /<dt>Where<\/dt><dd><a href="https:\/\/portal\.azure\.com\/" rel="noreferrer">portal\.azure\.com<\/a><\/dd>/);
+	for (const h of await rows("select id from hold where class = 'stop' and released_at is null")) await c.post("/resume", { hold: h.id });
+	assert.doesNotMatch((await c.get("/batch")).html, /cut the executor off in Azure/);
+});
+
 test("Every console command's event carries the owner's session: its id, the owner's object id and the sign-in time", async () => {
 	const c = await signedIn();
 	const req = await w.submit("example-storage");

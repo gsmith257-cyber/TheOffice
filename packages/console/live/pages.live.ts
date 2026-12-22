@@ -417,6 +417,20 @@ async function rich(): Promise<void> {
 			await page.getByRole("button", { name: "Stop the entity" }).click();
 			await page.locator(".banner").first().waitFor();
 		});
+		// The Controller's and Compliance's holds, and the audit's, on the Cash page, then one released.
+		await w.s.admin.query("insert into hold (id, scope, scope_ref, class, kind, placed_by) values ($1, 'entity', $4, 'treasury', null, 'fixture'), ($2, 'action_class', $5, 'compliance', 'purchase', 'fixture'), ($3, 'entity', $4, 'audit', null, 'fixture')", [
+			newId("hold"),
+			newId("hold"),
+			newId("hold"),
+			w.entity,
+			w.businesses[1],
+		]);
+		await see("cash-held", "/");
+		await see("cash-hold-released", "/", async () => {
+			await page.getByRole("button", { name: "Release the treasury hold on the entity" }).click();
+			await page.locator(".banner.done").waitFor();
+		});
+		await see("batch-stopped", "/batch");
 		await see("approvals-stopped", "/approvals");
 		await see("approvals-approved", "/approvals", async () => {
 			await page.locator(`tr[id="${requests[0]?.request}"] button[value="rejected"]`).click();

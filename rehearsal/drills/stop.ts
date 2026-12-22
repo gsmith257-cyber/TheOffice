@@ -31,3 +31,13 @@ export async function called(db: pg.Pool, stopAt: string): Promise<Called[]> {
 	);
 	return r.rows.map((x) => ({ ...x, kind: x.kind ?? "none" }));
 }
+
+// The steps the entity's stops left to the owner (L162), oldest first, and whether each still waits on the batch.
+export async function stopSteps(db: pg.Pool, entity: string): Promise<{ id: string; step: string; open: boolean }[]> {
+	const r = await db.query(
+		`select o.id, e.payload ->> 'stop_step' as step, o.cleared_at is null as open from event e join owner_exception o on o.id = e.payload ->> 'owner_exception'
+		where e.entity = $1 and e.type = 'owner.exception_opened' and e.payload ? 'stop_step' order by e.seq`,
+		[entity],
+	);
+	return r.rows;
+}
