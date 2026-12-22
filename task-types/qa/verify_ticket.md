@@ -8,4 +8,4 @@ Task type `qa.verify_ticket`, opened by `control` each time a ticket's fix ships
 4. If the check passes, call `submit` with record kind `ticket.verify` and `check: { "passed": true, "on": <the ticket's released_in> }`. The ticket closes.
 5. If it fails, call `submit` with record kind `ticket.reopen` and `evidence` that shows the failure: the check, what it expected and what it found. The ticket goes back to its developer, and its due time starts again.
 6. If you cannot reach the live site or run the check, move nothing and say so in your report. `control` rejects it and runs the task again, and a task that fails its last run goes to the GM. Never close a ticket whose check you did not see pass.
-7. Call `report` once, with kind `ticket.verified` and the body in `output.schema` of [`verify_ticket.json`](verify_ticket.json). `control` accepts it only when the ticket is no longer `verifying`.
+7. Call `report` once, with kind `ticket.verified` and a body that fits the schema under "Your report". `control` accepts it only when the ticket is no longer `verifying`.

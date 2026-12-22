@@ -50,9 +50,149 @@
 				"treasury_review": {
 					"type": "string",
 					"pattern": "^(evt_[0-9A-HJKMNP-TV-Z]{26}|none)$",
-					"description": "the treasury.reviewed event the memo starts from, or none",
+					"description": "the treasury review the draft names, or none",
 					"x-data-class": "business_internal",
 					"x-money": false
+				},
+				"options": {
+					"type": "array",
+					"maxItems": 100,
+					"description": "every option you ranked, exactly as you gave it to capital.draft",
+					"items": {
+						"type": "object",
+						"properties": {
+							"subject": {
+								"type": "string",
+								"pattern": "^(idea|biz)_[0-9A-HJKMNP-TV-Z]{26}$",
+								"x-data-class": "business_internal",
+								"x-money": false
+							},
+							"commitment_cents": {
+								"type": "integer",
+								"minimum": 1,
+								"x-data-class": "business_internal",
+								"x-money": true
+							},
+							"cases": {
+								"type": "object",
+								"description": "incremental operating cash over one forecast window; the three probabilities sum to 10000",
+								"properties": {
+									"low": {
+										"type": "object",
+										"properties": {
+											"cash_cents": {
+												"type": "integer",
+												"x-data-class": "business_internal",
+												"x-money": true
+											},
+											"probability_bps": {
+												"type": "integer",
+												"minimum": 0,
+												"x-data-class": "business_internal",
+												"x-money": false
+											}
+										},
+										"required": [
+											"cash_cents",
+											"probability_bps"
+										],
+										"additionalProperties": false
+									},
+									"base": {
+										"type": "object",
+										"properties": {
+											"cash_cents": {
+												"type": "integer",
+												"x-data-class": "business_internal",
+												"x-money": true
+											},
+											"probability_bps": {
+												"type": "integer",
+												"minimum": 0,
+												"x-data-class": "business_internal",
+												"x-money": false
+											}
+										},
+										"required": [
+											"cash_cents",
+											"probability_bps"
+										],
+										"additionalProperties": false
+									},
+									"high": {
+										"type": "object",
+										"properties": {
+											"cash_cents": {
+												"type": "integer",
+												"x-data-class": "business_internal",
+												"x-money": true
+											},
+											"probability_bps": {
+												"type": "integer",
+												"minimum": 0,
+												"x-data-class": "business_internal",
+												"x-money": false
+											}
+										},
+										"required": [
+											"cash_cents",
+											"probability_bps"
+										],
+										"additionalProperties": false
+									}
+								},
+								"required": [
+									"low",
+									"base",
+									"high"
+								],
+								"additionalProperties": false
+							},
+							"max_cash_at_risk_cents": {
+								"type": "integer",
+								"minimum": 0,
+								"x-data-class": "business_internal",
+								"x-money": true
+							},
+							"next_evidence_days": {
+								"type": "integer",
+								"minimum": 1,
+								"x-data-class": "business_internal",
+								"x-money": false
+							},
+							"research": {
+								"type": "object",
+								"description": "early research only",
+								"properties": {
+									"test_cost_cents": {
+										"type": "integer",
+										"minimum": 0,
+										"x-data-class": "business_internal",
+										"x-money": true
+									},
+									"prevented_commitment_cents": {
+										"type": "integer",
+										"minimum": 0,
+										"x-data-class": "business_internal",
+										"x-money": true
+									}
+								},
+								"required": [
+									"test_cost_cents",
+									"prevented_commitment_cents"
+								],
+								"additionalProperties": false
+							}
+						},
+						"required": [
+							"subject",
+							"commitment_cents",
+							"cases",
+							"max_cash_at_risk_cents",
+							"next_evidence_days"
+						],
+						"additionalProperties": false
+					}
 				},
 				"ranking": {
 					"type": "array",
@@ -86,6 +226,7 @@
 			},
 			"required": [
 				"treasury_review",
+				"options",
 				"ranking",
 				"limit_changes",
 				"memo"

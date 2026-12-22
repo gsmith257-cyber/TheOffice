@@ -13,4 +13,4 @@ Task type `controller.suspense`, a P0 task that `control` opens for the Controll
 4. Leave a line you cannot show in suspense. A guess lets the company spend against a number nobody knows. Name the question that would explain it and who can answer it. The watchdog tells the owner about a line that waits longer than a day.
 5. Call `report` once, with kind `suspense.explained` and the body below.
 
-The body has `cleared` and `unexplained`, and every line the view listed is in one of them. Its schema is `output.schema` in [`suspense.json`](suspense.json). A strong reviewer accepts it only when each clearing rests on evidence it names, and no line is missing.
+The body has `cleared` and `unexplained`, and every line the view listed is in one of them. Its schema is under "Your report". A strong reviewer accepts it only when each clearing rests on evidence it names, and no line is missing.

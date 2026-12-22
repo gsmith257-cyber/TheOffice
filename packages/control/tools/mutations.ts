@@ -25,6 +25,7 @@ const LAUNCH = "control/tools/launch.ts";
 const RECORDS = "control/tools/records.ts";
 const JOINED = "control/tools/joined.ts";
 const R = ["records.db.test.ts"];
+const P = ["report.db.test.ts"];
 const J = ["joined.db.test.ts"];
 const DELIVERY = "control/delivery/delivery.ts";
 const all: Mutation[] = [
@@ -133,7 +134,7 @@ const all: Mutation[] = [
 	// L126: the table of records and decisions (records.ts), and the pool that joins an operation to the call (joined.ts).
 	{ name: "r1: a record is filed whatever the run's title", file: RECORDS, tests: R, from: "return r.by.includes(t) ? run(by, db, onRollback, at, r, kind, x, null) : no(", to: "return true ? run(by, db, onRollback, at, r, kind, x, null) : no(" },
 	{ name: "r2: a decision takes a row of another title", file: RECORDS, tests: R, from: "const mine = rows.filter((r) => r.by.includes(t));", to: "const mine = rows;" },
-	{ name: "r3: a field the record does not hold passes", file: RECORDS, tests: R, from: "if (bad.length) return no(\"bad_input\", `${what}: ${bad.join(\"; \")}`);", to: "if (bad.some((b) => !b.endsWith(\"is not a field\"))) return no(\"bad_input\", `${what}: ${bad.join(\"; \")}`);" },
+	{ name: "r3: a field the record does not hold passes", file: RECORDS, tests: R, from: "return bad.length ? Promise.resolve(no(\"bad_input\", `${what}: ${bad.join(\"; \")}`)) : call(", to: "return bad.some((b) => !b.endsWith(\"is not a field\")) ? Promise.resolve(no(\"bad_input\", `${what}: ${bad.join(\"; \")}`);" },
 	{ name: "r4: an operation writes outside the call's transaction", file: RECORDS, tests: R, from: "return cfg.joined.within(db, async () => {", to: "return (async () => {" , and: [["\t\t\treturn no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);\n\t\t});", "\t\t\treturn no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);\n\t\t})();"]] },
 	{ name: "r5: a GM files for a venture of another GM", file: RECORDS, tests: R, from: "return asked === undefined || asked === c.business ? { ok: true, business: c.business } : refuse(\"not_your_venture\");", to: "return { ok: true, business: asked ?? c.business };" },
 	{ name: "r6: a pitch is challenged with no evidence on file", file: RECORDS, tests: R, from: "where run = $1 and kind = 'challenge.evidence'\", [c.by.id]", to: "where $1::text is not null\", [c.by.id]" },
@@ -149,6 +150,14 @@ const all: Mutation[] = [
 	{ name: "r16: a library version names no task that made it", file: RECORDS, tests: R, from: "provenance: { task: c.by.task, from }", to: "provenance: { task: null, from }" },
 	{ name: "r17: a server with no records files one", file: SERVER, tests: R, from: "if (!records || records.entity !== run.entity) return refuse(\"unavailable\", \"control serves no such record here\");", to: "if (!records || records.entity !== run.entity) return refuse(\"unknown_kind\", \"\");" },
 	{ name: "r18: the owner's exception names no task", file: RECORDS, tests: R, from: "act: c.x.act, task: c.by.task });", to: "act: c.x.act });" },
+	// L125 and L126: a report is checked against its type's schema, and files the record control keeps, once, whole and on
+	// its task's own idea.
+	{ name: "f1: a result that breaks its schema is attached", file: RECORDS, tests: P, from: 'if (bad) return no("bad_report", bad);', to: "" },
+	{ name: "f2: a refused filing's report is attached", file: SERVER, tests: P, from: "if (filed && !filed.ok) return filed;", to: "" },
+	{ name: "f3: a report files the cards before the one refused", file: RECORDS, tests: P, from: "await inTx(c, async () => {\n\t\tfor (const [n, x] of xs.entries()) {", to: "await (async (f: () => Promise<void>) => f())(async () => {\n\t\tfor (const [n, x] of xs.entries()) {" },
+	{ name: "f4: a run files its result twice", file: RECORDS, tests: P, from: "where run = $1 and kind = $2\", [by.id, kind])).rowCount)", to: "where run = $1 and kind = $2\", [by.id, kind])).rowCount && false)" },
+	{ name: "f5: a run files a record on another task's idea", file: RECORDS, tests: P, from: "if (other) return no(", to: "if (other && false) return no(" },
+	{ name: "f6: the capital memo cites whatever review the draft reads", file: RECORDS, tests: P, from: 'review: c.x.treasury_review === "none" ? null : c.x.treasury_review }', to: "review: null }" },
 	{ name: "j1: an operation's rollback keeps what it wrote", file: JOINED, tests: J, from: "await send(`rollback to savepoint ${name}`);", to: "" },
 	{ name: "j2: an operation's commit commits the call", file: JOINED, tests: J, from: "const r = await send(`release savepoint ${name}`);", to: "const r = await send(\"commit\");" },
 	{ name: "j3: work left running past its call reaches the connection", file: JOINED, tests: J, from: "if (!call.open) return Promise.reject(new Error(\"the tool call this work belongs to has ended\"));", to: "" },

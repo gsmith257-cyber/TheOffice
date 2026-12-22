@@ -113,6 +113,7 @@ test("a case's session gets its briefing, files and answers in order, and passes
 	// The prompt is control's: the playbook, the task's input, then the case's briefing.
 	const p = seen[0]!.r.prompt;
 	assert.ok(p.startsWith(t.playbook.text) && p.indexOf(`"ticket":"${TICKET}"`) < p.indexOf("leaves out the tax line"));
+	assert.ok(p.includes(`## Your report\n\nYour result is one \`report\` of kind \`ticket.fix\``) && p.includes(t.output.text), "and the schema its result must fit");
 	const o = evaluation.cases[0]!.outcome;
 	assert.ok(o.kind === "finished");
 	const said = readFileSync(join(tmp, "transcripts", `${o.run}.jsonl`), "utf8");
@@ -130,8 +131,13 @@ test("a result the case does not expect, a missing one, and one the type's check
 	};
 	assert.match(await why([report("ticket.fix", { ...FIX, ticket: "tkt_01JF6Q3M8V0000000000000002" })]), /about tkt_01JF6Q3M8V0000000000000002|and the task/);
 	assert.match(await why([{ print: "done" }]), /attached no ticket.fix/);
-	assert.match(await why([report("ticket.fix", { ...FIX, ci: "purple" })]), /ci/);
+	assert.match(await why([report("ticket.fix", { ...FIX, ci: "purple" })]), /attached no ticket.fix/, "a body that breaks the schema is no result");
 	assert.match(await why([report("ticket.fix", FIX), { fail: true }]), /session failed/);
+	// As in production, the session reads what its result breaks, and corrects it.
+	const fixed = await replayType(t, "claude-code", deps({ case: [report("ticket.fix", { ...FIX, ci: "purple" }), report("ticket.fix", FIX)] }));
+	assert.equal(fixed.evaluation.passed, true);
+	const run = (fixed.evaluation.cases[0]!.outcome as { run: string }).run;
+	assert.match(readFileSync(join(tmp, "transcripts", `${run}.jsonl`), "utf8"), /bad_report.*\$\.ci is not one of/);
 	const g = await replayType(typeOf("gm.release_approval"), "claude-code", deps({ case: [report("release.decided", { ...DECIDED, outcome: "rejected" })], review: review(true) }));
 	assert.match(g.problems[0]!.problem, /outcome is "rejected", and the case expects "approved"/);
 });
@@ -153,6 +159,9 @@ test("a type with no case that states its world, and a replay with no room on an
 	await assert.rejects(replayType(typeOf("ceo.capital_review"), "claude-code", deps({ case: [] })), (e) => e instanceof Unfinished && /no case a session can replay/.test(e.message));
 	const d = deps({ case: [{ rate_limit: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 3600, rateLimitType: "five_hour" } }, report("release.decided", DECIDED)], review: review(true) });
 	await assert.rejects(replayType(typeOf("gm.release_approval"), "claude-code", d), (e) => e instanceof Unfinished && /the review queued/.test(e.message));
+	// The case's own session finds no room either.
+	const full = { ...deps({ case: [report("ticket.fix", FIX)] }), policy: { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps, builder_reserve_bps: 10_000 } };
+	await assert.rejects(replayType(typeOf("developer.fix_ticket"), "claude-code", full), (e) => e instanceof Unfinished && /the session queued/.test(e.message));
 });
 
 test("the case tool server answers a run only with its own key, and only the tools its type grants", async () => {

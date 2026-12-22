@@ -10,4 +10,4 @@ Task type `developer.fix_s1_ticket`, the P0 task `control` opens for each S1 tic
 6. Name its merge request with `submit`, record kind `ticket.open_review` and `pull_request` as `!<iid>`. The ticket moves to `in_review`. `control` ships it when a release holds the merged fix, and QA then verifies it.
 7. Call `report` once, with kind `ticket.fix` and the body below, when CI on the pull request is green. If the fix will miss its due time, tell the GM at once.
 
-The body has `ticket`, `pull_request`, `regression_test`, `failed_before`, `passed_after` and `ci`. Its schema is `output.schema` in [`fix_s1_ticket.json`](fix_s1_ticket.json). The `ticket.fix` check accepts it only when it names this task's ticket, the ticket is in review, the test failed before the fix and passed after it, and CI is green.
+The body has `ticket`, `pull_request`, `regression_test`, `failed_before`, `passed_after` and `ci`. Its schema is under "Your report". The `ticket.fix` check accepts it only when it names this task's ticket, the ticket is in review, the test failed before the fix and passed after it, and CI is green.

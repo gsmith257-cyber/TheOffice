@@ -63,7 +63,8 @@ export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: 
 // ticket.<event>, as their actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
 // Both write on the call's own connection, after its agent.tool_called row, and commit with the call.
 // The ticket view (ticket.ts) answers the one ticket a run's own task names.
-// records: the records and decisions of records.ts, each with its fields, its titles and the operation it calls (L126).
+// records: the records and decisions of records.ts, each with its fields, its titles and the operation it calls (L126),
+// and what a report comes to: its schema's check and the records control files from it.
 // suspense: whether the Controller reads the bank lines in suspense with the suspense view and clears each with `decide`
 // on its key (packages/control/ledger/suspense.ts, docs/spec/05-treasury.md#reconciliation-and-close).
 export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
@@ -198,13 +199,18 @@ export function toolServer(cfg: {
 				if (typeof i.body !== "object" || i.body === null || Array.isArray(i.body)) return refuse("bad_input", "body is an object");
 				const body = JSON.stringify(i.body);
 				if (body.length > MAX_BODY) return refuse("bad_input", `body is over ${MAX_BODY} characters`);
-				return async (db) => {
+				const records = cfg.records;
+				if (records && records.entity !== run.entity) return refuse("unavailable", "control takes no report of this entity here");
+				const [kind, fields] = [i.kind, i.body as Record<string, unknown>];
+				return async (db, onRollback) => {
+					const filed = records ? await records.report(run, kind, fields, at, db, onRollback) : null;
+					if (filed && !filed.ok) return filed;
 					const r = await db.query(
 						`insert into task_report (run, n, task, kind, body, body_sha256)
 						select $1, coalesce(max(n), 0) + 1, $2, $3, $4, $5 from task_report where run = $1 returning n`,
-						[run.id, run.task, i.kind, body, sha256(body)],
+						[run.id, run.task, kind, body, sha256(body)],
 					);
-					return { ok: true, result: { task: run.task, report: r.rows[0].n, body_sha256: sha256(body) } };
+					return { ok: true, result: { task: run.task, report: r.rows[0].n, body_sha256: sha256(body), ...(filed ? { filed: filed.result } : {}) } };
 				};
 			}
 			case "request_action": {

@@ -402,6 +402,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			tz,
 			authority: a,
 			staffing: staff,
+			registry,
 			delivery: tickets,
 			library: lib,
 			ventures: ven,

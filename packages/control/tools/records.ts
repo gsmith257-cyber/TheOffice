@@ -7,6 +7,7 @@ import type pg from "pg";
 import { ACTION_KINDS, type RoleTitle } from "../../core/authority/kinds.ts";
 import { type AgentRunId, type BusinessId, ID_PREFIXES, type IdKind, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import { DEPARTMENTS, LEVELS } from "../../core/objectives/objectives.ts";
+import { badReport, type Registry, typeNamed } from "../../core/tasks/registry.ts";
 import { type Schema, validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CATEGORIES } from "../../core/treasury/policy.ts";
@@ -21,10 +22,10 @@ import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
 import type { Library } from "../library/library.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
-import { draftCapitalMemo } from "../research/capital.ts";
+import { draftCapitalMemo, fileCapitalMemo } from "../research/capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, OUTCOMES, reviewReadiness } from "../research/incubate.ts";
 import { type Ctx, moveIdea, registerExperiment } from "../research/research.ts";
-import { ASSUMPTIONS, gradeExperiment, type Holdbacks, overrideBudget, overrideOwnerMinutes, submitSimulation } from "../research/team.ts";
+import { ASSUMPTIONS, fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, type Holdbacks, overrideBudget, overrideOwnerMinutes, submitSimulation } from "../research/team.ts";
 import type { Staffing } from "../staffing/staffing.ts";
 import { within } from "../treasury/treasury.ts";
 import type { ventures } from "../ventures/ventures.ts";
@@ -38,6 +39,7 @@ export type RecordsConfig = {
 	joined: Joinable;
 	entity: LegalEntityId;
 	tz: string;
+	registry: Registry;
 	authority: Authority;
 	staffing: Staffing;
 	delivery: Pick<Delivery, "propose" | "approve" | "drop" | "file">;
@@ -615,6 +617,34 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 	],
 };
 
+// The results control files as records when `report` attaches them, by the task type whose result it is. `about` names
+// the fields a record takes from its task's input, so a run never files a record on another task's idea.
+type Filing = { about: readonly string[]; file: (c: Call) => Promise<Done | Refused> };
+export const FILINGS: Readonly<Record<string, Filing>> = {
+	"research.idea_card": { about: [], file: (c) => allOf(c, c.x.cards, (card) => fileIdeaCard(pool(c), c.ctx, card, c.at)) },
+	"research.pattern_card": { about: [], file: (c) => filePatternCard(pool(c), c.ctx, c.x, c.at) },
+	"research.evidence_pack": { about: ["idea"], file: (c) => fileEvidencePack(pool(c), c.ctx, c.x, c.at) },
+	"research.model_record": { about: ["idea"], file: (c) => fileModelRecord(pool(c), c.ctx, c.x, c.at) },
+	"research.simulation_report": { about: ["idea", "model"], file: (c) => fileSimulationReport(pool(c), c.ctx, c.cfg.research.policy, c.x, c.at) },
+	"ceo.capital_review": {
+		about: [],
+		file: (c) => fileCapitalMemo(pool(c), c.ctx, c.cfg.research.policy, { options: c.x.options, ranking: c.x.ranking, review: c.x.treasury_review === "none" ? null : c.x.treasury_review }, c.at),
+	},
+};
+// Several filings of one report: all of them or none.
+async function allOf(c: Call, xs: readonly unknown[], file: (x: unknown) => Promise<Done | Refused>): Promise<Done | Refused> {
+	let stop: Refused | null = null;
+	const value: unknown[] = [];
+	await inTx(c, async () => {
+		for (const [n, x] of xs.entries()) {
+			const r = await file(x);
+			if (!r.ok) throw (stop = { ...r, message: `item ${n + 1}` });
+			value.push(r.value);
+		}
+	}).catch((e) => (e === stop ? null : Promise.reject(e)));
+	return stop ?? { ok: true, value };
+}
+
 // The table's use -----------------------------------------------------------------------------------------------------
 
 export const isRecord = (kind: unknown): kind is string => typeof kind === "string" && Object.hasOwn(SUBMITS, kind);
@@ -648,13 +678,15 @@ export function recordsOf(t: RoleTitle) {
 export function records(cfg: RecordsConfig) {
 	const no = (refused: string, message: string): Answer => ({ ok: false, refused, message });
 
-	async function run(by: Caller, db: pg.PoolClient, onRollback: OnRollback, at: Instant, r: Verdict | Row, what: string, x: Record<string, unknown>, item: string | null): Promise<Answer> {
+	function run(by: Caller, db: pg.PoolClient, onRollback: OnRollback, at: Instant, r: Verdict | Row, what: string, x: Record<string, unknown>, item: string | null): Promise<Answer> {
 		const bad = problems(r, x);
-		if (bad.length) return no("bad_input", `${what}: ${bad.join("; ")}`);
+		return bad.length ? Promise.resolve(no("bad_input", `${what}: ${bad.join("; ")}`)) : call(by, db, onRollback, at, r.run, what, x, item);
+	}
+	function call(by: Caller, db: pg.PoolClient, onRollback: OnRollback, at: Instant, body: (c: Call & { item: string }) => Promise<Done | Refused>, what: string, x: Record<string, unknown>, item: string | null): Promise<Answer> {
 		return cfg.joined.within(db, async () => {
 			const policyVersion = (await cfg.joined.pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [by.entity])).rows[0]?.id;
 			const business = (await cfg.joined.pool.query("select business from role where id = $1", [by.role])).rows[0]?.business ?? null;
-			const done = await r.run({ x, cfg, by, business, ctx: { entity: by.entity, policyVersion, role: by.role }, at, db, onRollback, item: item ?? "" });
+			const done = await body({ x, cfg, by, business, ctx: { entity: by.entity, policyVersion, role: by.role }, at, db, onRollback, item: item ?? "" });
 			if (done.ok) {
 				const { ok: _, value, ...rest } = done;
 				return { ok: true, result: value === undefined ? rest : value };
@@ -668,6 +700,21 @@ export function records(cfg: RecordsConfig) {
 
 	return {
 		entity: cfg.entity,
+		// What a run's report comes to: a refusal, the records control filed from it, or null when it files none. A result
+		// that does not fit its schema is refused here, so the session corrects it while it still holds its work.
+		report: async (by: Caller, kind: string, body: Record<string, unknown>, at: Instant, db: pg.PoolClient, onRollback: OnRollback): Promise<Answer | null> => {
+			const t = (await db.query("select tt.name, t.input, a.role, a.skill from task t join task_type tt on tt.id = t.task_type left join adhoc_work a on a.task = t.id where t.id = $1", [by.task])).rows[0];
+			const type = typeNamed(cfg.registry, t.name, t.role ? { role: t.role, skill: t.skill } : null);
+			if (!type || type.output.kind !== kind) return null;
+			const bad = badReport(type, kind, body);
+			if (bad) return no("bad_report", bad);
+			const filing = Object.hasOwn(FILINGS, type.name) ? FILINGS[type.name]! : null;
+			if (!filing) return null;
+			const other = filing.about.find((k) => body[k] !== t.input?.[k]);
+			if (other) return no("not_your_task", `the report's ${other} is ${JSON.stringify(body[other])}, and your task's is ${JSON.stringify(t.input?.[other])}`);
+			if ((await db.query("select from task_report where run = $1 and kind = $2", [by.id, kind])).rowCount) return no("already_reported", `your run's ${kind} is filed, and a filed record never changes`);
+			return call(by, db, onRollback, at, filing.file, kind, body, null);
+		},
 		submit: async (by: Caller, kind: string, x: Record<string, unknown>, at: Instant, db: pg.PoolClient, onRollback: OnRollback): Promise<Answer> => {
 			const r = SUBMITS[kind]!;
 			const t = await titleOf(by, db);

@@ -16,12 +16,12 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { compose } from "../control/briefings/briefing.ts";
+import { compose, fixedPart } from "../control/briefings/briefing.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
 import { replayable, writeReplayResult } from "../control/tasks/replay.ts";
 import { newId } from "../core/ids.ts";
 import { CHECKS, REVIEW_TYPE, type ReviewInput, type ReviewVerdict } from "../core/tasks/accept.ts";
-import type { CaseReplay, EvalCase, Registry as TaskTypes, TaskType } from "../core/tasks/registry.ts";
+import { badReport, type CaseReplay, type EvalCase, type Registry as TaskTypes, type TaskType } from "../core/tasks/registry.ts";
 import { validate } from "../core/tasks/schema.ts";
 import { type Case, evaluate, type Evaluation } from "./eval.ts";
 import type { AccountConfig, Ledger } from "./ledger.ts";
@@ -90,6 +90,8 @@ export function caseTools(now: () => number) {
 		const input = raw as Record<string, unknown>;
 		if (tool === "report") {
 			if (typeof input.kind !== "string" || typeof input.body !== "object" || input.body === null || Array.isArray(input.body)) return refuse("bad_input", "a report has a kind and a body object");
+			const bad = badReport(s.type, input.kind, input.body);
+			if (bad) return refuse("bad_report", bad);
 			s.reports.push({ kind: input.kind, body: input.body });
 			return { ok: true as const, result: { task: s.task, report: s.reports.length, body_sha256: sha256(JSON.stringify(input.body)) } };
 		}
@@ -180,7 +182,7 @@ export async function replayType(t: TaskType, tool: Tool, x: ReplayDeps): Promis
 		// The request control builds for a task of the type (tasks.ts `request`), with the case's briefing as its sections.
 		const requestFor = (of: TaskType, input: unknown, briefing: string | null, kind: "case" | "review"): RunRequest => {
 			const task = newId("task");
-			const b = compose({ fixed: [of.playbook.text, `## Task ${task}\n\n${JSON.stringify(input)}`, ...(briefing ? [briefing] : [])], sections: [], cap: x.briefingCap });
+			const b = compose({ fixed: [...fixedPart(of, { id: task, input }), ...(briefing ? [briefing] : [])], sections: [], cap: x.briefingCap });
 			if (!b.ok) throw new Unfinished(`${of.name}: a case's briefing is ${b.tokens} tokens, over the cap of ${x.briefingCap}`);
 			const r: RunRequest = {
 				task,

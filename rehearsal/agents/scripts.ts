@@ -199,7 +199,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// The CEO's weekly capital review (capital.weekly_review): the memo starts from the treasury review control named.
 	"ceo.capital_review": (r) => [
 		{ tool: "query", input: { view: "task" } },
-		{ tool: "report", input: { kind: "capital.memo", body: { treasury_review: taskInput(r.prompt).treasury_review, ranking: [], limit_changes: [], memo: "No option changes this week: the night holds cash." } } },
+		{ tool: "report", input: { kind: "capital.memo", body: { treasury_review: taskInput(r.prompt).treasury_review, options: [], ranking: ["hold_cash"], limit_changes: [], memo: "No option changes this week: the night holds cash." } } },
 	],
 	// The Controller's monthly close (close.monthly): the month's package, with nothing left in suspense.
 	"controller.monthly_close": (r) => [

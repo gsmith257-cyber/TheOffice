@@ -13,6 +13,6 @@ Task type `qa.triage_ticket`, opened by `control` once for each `new` ticket of 
 5. Call `submit` with record kind `ticket.triage`, `severity`, `breaks` (`[]` unless it is an S1) and `owner`.
 6. If the evidence does not settle the severity between two levels, set the more severe one and say so in your report.
 7. Only the GM decides `wont_fix`. If the ticket should not be fixed, triage it and say so in your report.
-8. Call `report` once, with kind `ticket.triaged` and the body in `output.schema` of [`triage_ticket.json`](triage_ticket.json). `control` accepts it only when the ticket is no longer `new`.
+8. Call `report` once, with kind `ticket.triaged` and a body that fits the schema under "Your report". `control` accepts it only when the ticket is no longer `new`.
 
 If the ticket is no longer `new` when you read it, someone triaged it first. Move nothing, and report the state you found.

@@ -91,6 +91,7 @@ before(async () => {
 		joined,
 		entity,
 		tz: "UTC",
+		registry,
 		authority: a,
 		staffing: staffing({ pool, entity, authority: a, registry, policy: staff.value }),
 		delivery: delivery({ pool, tasks, policy: OPERATING }),
@@ -287,6 +288,9 @@ test("L126: the reviewer's challenge of a pitch takes its time and routes from t
 	await s.admin.query("update idea set stage = 'pitch' where id = $1", [idea]);
 	await s.admin.query("insert into pitch (entity, idea, name, stack_budget_cents, offer_kind, partners, filed_by, owner_minutes, packets, filed_at) values ($1, $2, 'Data digest', 500, 'digital', '{stripe}', $3, 10, '{}', now())", [entity, idea, role.research_lead]);
 	const challenge = () => submit("independent_reviewer", "pitch.challenge", { idea, changed_outcome: false });
+	// Neither a report of this run of another kind nor another run's evidence is this challenge's.
+	done(await ask("independent_reviewer", "report", { kind: "challenge.notes", body: { summary: "a start" } }));
+	done(await ask("qa", "report", { kind: "challenge.evidence", body: { summary: "another run's" } }));
 	assert.equal((await challenge()).refused, "no_evidence");
 	done(await ask("independent_reviewer", "report", { kind: "challenge.evidence", body: { summary: "three sources" } }));
 	assert.equal((await challenge()).refused, "no_route");

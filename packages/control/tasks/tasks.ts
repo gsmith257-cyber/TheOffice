@@ -9,13 +9,13 @@ import { type AgentRunId, type LegalEntityId, newId, type TaskId } from "../../c
 import { judge, REVIEW_TYPE, type ReviewInput, type Reviewer, type ReviewVerdict, SelfReview, type Verdict } from "../../core/tasks/accept.ts";
 import { adhocKey, borrowable, filesImprovement } from "../../core/tasks/adhoc.ts";
 import { type Effect, initialLevel, type LadderEvent, type LadderPolicy, type Level, type Rung, step } from "../../core/tasks/ladder.ts";
-import { type Priority, type Registry, type TaskType, taskClass, type Tier } from "../../core/tasks/registry.ts";
+import { type Priority, type Registry, type TaskType, taskClass, type Tier, typeNamed } from "../../core/tasks/registry.ts";
 import { validate } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import type { OwnerSession } from "../authority/authority.ts";
-import { compose, sections } from "../briefings/briefing.ts";
+import { compose, fixedPart, sections } from "../briefings/briefing.ts";
 import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
@@ -182,7 +182,7 @@ export function taskControl(cfg: {
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const now = cfg.now ?? Date.now;
 	const stamp = () => new Date(now()).toISOString();
-	const typeOf = (name: string, adhoc: { role: string; skill: string } | null): TaskType | null => (name === "adhoc" && adhoc ? registry.adhoc.type(adhoc) : (registry.types.get(name) ?? null));
+	const typeOf = (name: string, adhoc: { role: string; skill: string } | null) => typeNamed(registry, name, adhoc);
 
 	// The task-type row of each registered type and of adhoc, by name. A task names its type by this row.
 	async function sync(): Promise<Map<string, string>> {
@@ -417,7 +417,7 @@ export function taskControl(cfg: {
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
 		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
 		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);
-		const b = compose({ fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\n\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded), cap: cfg.briefingCap });
+		const b = compose({ fixed: fixedPart(t, { id: task, input: r.input }, [x.policy, research?.text ?? ""]), sections: sections(loaded), cap: cfg.briefingCap });
 		if (!b.ok) return refuse("briefing_over_cap", `the briefing's fixed part is ${b.fixed} tokens${b.tokens > b.fixed ? `, and ${b.tokens} with the note naming the sections left out` : ""}, over the cap of ${cfg.briefingCap}`);
 		return {
 			task,

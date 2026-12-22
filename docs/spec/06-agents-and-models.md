@@ -29,7 +29,7 @@ Runtime agents have these tools and no others:
 | `consult` | Ask a specialist role a question, or add a question to an open compliance case. A new case is opened with `submit`. |
 | `propose_claim` | Propose a memory claim with its source |
 | `propose_improvement` | File an item in the improvement backlog, with its evidence |
-| `report` | Attach an artifact or a result to the task |
+| `report` | Attach an artifact or a result to the task. A result ends the task, and `control` refuses one that does not fit the task type's output schema as `bad_report`, naming each problem, so the session corrects it while it still holds its work. A result `control` keeps as a record is filed in the same transaction, once per run, and only on the task's own idea: idea cards, a pattern card, an evidence pack, a model record, a simulation report and the capital memo |
 | `read_message` | Read the inbound customer message the task answers, and no other: its text redacted and labeled `untrusted`, and its sender as a customer id, never an address |
 
 No tool executes an external effect. See [authority](04-authority.md) and [security](07-security.md).

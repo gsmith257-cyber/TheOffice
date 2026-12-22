@@ -6,4 +6,4 @@ Task type `platform.self_hosted_upgrade`, which `control` opens for the Platform
 2. Write the upgrade as a change plan and file it with `submit`. It takes a backup of the tool's data, configuration and secrets first, upgrades to the task's `latest` version, and names the restore from that backup as its rollback.
 3. Call `report` once, with kind `self_hosted.upgrade` and the body below, when the plan is filed. If the plan cannot meet the task's deadline, tell the CEO at once.
 
-The body has `tool`, `version`, `change_plan`, `backup_first` and `restore_rollback`. Its schema is `output.schema` in [`self_hosted_upgrade.json`](self_hosted_upgrade.json). The `self_hosted.upgrade` check accepts it only when it names this task's tool, upgrades to the task's `latest` version, takes the backup first and rolls back by restoring it.
+The body has `tool`, `version`, `change_plan`, `backup_first` and `restore_rollback`. Its schema is under "Your report". The `self_hosted.upgrade` check accepts it only when it names this task's tool, upgrades to the task's `latest` version, takes the backup first and rolls back by restoring it.

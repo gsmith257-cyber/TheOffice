@@ -199,6 +199,8 @@ A proposed tranche is for an idea in Pitch or for expanding an `operating` ventu
 - the maximum cash at risk and the time to the next evidence
 - for early research, the cost of the test against the larger commitment its result could prevent
 
+In the run, the CEO submits its options as a `capital.draft` and `control` answers the ranking, which files nothing. The `capital.memo` report then carries the options and the ranking, and `control` computes the memo again from them as it files it, with the treasury review in force. A ranking out of the computed order, one without holding cash, or a review that is no longer the latest is refused by name, so the CEO drafts again.
+
 The CEO ranks options by expected incremental cash per dollar committed, then applies the downside, liquidity and concentration limits. Holding cash is always an option in the ranking. A funding decision above the materiality threshold gets an independent challenge first.
 
 The forecast archive is the Controller's, and `control` keeps it on the Controller's behalf. It archives each forecast in the transaction that files it: a memo's when the memo is imported, an experiment's when it is registered, and each option's when the CEO files the capital memo. Each forecast names the role that made it, and nothing can change one. When forecasts are graded, the Controller reads them from the archive and the independent reviewer grades each subject against its earliest forecast, since a later memo can forecast the same subject again. Research cannot revise its track record after the fact.

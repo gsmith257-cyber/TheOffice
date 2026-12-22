@@ -20,6 +20,13 @@ export type Briefing = { text: string; tokens: number; kept: SectionName[]; drop
 // differs, and PR-17's Live run records the two side by side.
 export const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text, "utf8") / 3);
 
+// The part no briefing drops: the playbook, what the company adds for the run, the task with its input, and the report
+// it ends with. A replayed case has the same parts, less the company's (packages/runner/replay.ts).
+export function fixedPart(t: { playbook: { text: string }; output: { kind: string; text: string } }, task: { id: string; input: unknown }, company: readonly string[] = []): string[] {
+	const report = `## Your report\n\nYour result is one \`report\` of kind \`${t.output.kind}\`. Its body fits this JSON schema, or control refuses it as \`bad_report\` and says why:\n\n${t.output.text}`;
+	return [t.playbook.text, ...company.filter((c) => c !== ""), `## Task ${task.id}\n\n${JSON.stringify(task.input)}`, report];
+}
+
 const note = (dropped: readonly SectionName[]) => `Left out to fit the briefing cap: ${dropped.join(", ")}. Call query for them.`;
 
 // The count of parts joined by a blank line: each part's tokens, and one more for each blank line, whose two bytes no

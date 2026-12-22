@@ -9,6 +9,52 @@
 			},
 			"output": {
 				"treasury_review": "evt_01JF6Q3M8V0000000000000000",
+				"options": [
+					{
+						"subject": "biz_01JF6Q3M8V0000000000000001",
+						"commitment_cents": 30000,
+						"cases": {
+							"low": {
+								"cash_cents": -12000,
+								"probability_bps": 2500
+							},
+							"base": {
+								"cash_cents": 34000,
+								"probability_bps": 5000
+							},
+							"high": {
+								"cash_cents": 61000,
+								"probability_bps": 2500
+							}
+						},
+						"max_cash_at_risk_cents": 30000,
+						"next_evidence_days": 30
+					},
+					{
+						"subject": "idea_01JF6Q3M8V0000000000000002",
+						"commitment_cents": 40000,
+						"cases": {
+							"low": {
+								"cash_cents": -40000,
+								"probability_bps": 2500
+							},
+							"base": {
+								"cash_cents": -2000,
+								"probability_bps": 5000
+							},
+							"high": {
+								"cash_cents": 20000,
+								"probability_bps": 2500
+							}
+						},
+						"max_cash_at_risk_cents": 40000,
+						"next_evidence_days": 14,
+						"research": {
+							"test_cost_cents": 6000,
+							"prevented_commitment_cents": 40000
+						}
+					}
+				],
 				"ranking": [
 					"biz_01JF6Q3M8V0000000000000001",
 					"hold_cash",
@@ -29,6 +75,28 @@
 			},
 			"output": {
 				"treasury_review": "none",
+				"options": [
+					{
+						"subject": "biz_01JF6Q3M8V0000000000000001",
+						"commitment_cents": 30000,
+						"cases": {
+							"low": {
+								"cash_cents": -12000,
+								"probability_bps": 2500
+							},
+							"base": {
+								"cash_cents": 34000,
+								"probability_bps": 5000
+							},
+							"high": {
+								"cash_cents": 61000,
+								"probability_bps": 2500
+							}
+						},
+						"max_cash_at_risk_cents": 30000,
+						"next_evidence_days": 30
+					}
+				],
 				"ranking": [
 					"biz_01JF6Q3M8V0000000000000001"
 				],

@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { compose, DROP_ORDER, type Section, sections, tokens } from "./briefing.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { compose, DROP_ORDER, fixedPart, type Section, sections, tokens } from "./briefing.ts";
 
 const CAP: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.briefing_max_tokens;
 const block = (name: Section["name"], bytes: number): Section => ({ name, text: `${name}:`.padEnd(bytes, "x") });
@@ -49,6 +50,20 @@ test("a briefing over the cap drops its lowest-priority sections first, whole, n
 	assert.ok(l.ok);
 	assert.deepEqual(l.briefing.dropped, ["claims", "alerts"]);
 	assert.deepEqual(l.briefing.kept, []);
+});
+
+test("L125: the fixed part is the playbook, the company's parts, the task and its report's schema, and every type's leaves over half the cap", () => {
+	for (const t of loadTaskTypes().types.values()) {
+		const parts = fixedPart(t, { id: "tsk_1", input: { week: "2026-12-21" } }, ["policy", ""]);
+		assert.deepEqual([parts.length, parts[0], parts[1], parts[2]], [4, t.playbook.text, "policy", '## Task tsk_1\n\n{"week":"2026-12-21"}'], t.name);
+		// The last line is the schema as JSON, less the marks only code reads: a session sees each field and its limits.
+		const schema = JSON.parse(parts[3]!.split("\n").at(-1)!);
+		assert.ok(parts[3]!.includes(`\`${t.output.kind}\``) && t.output.schema.type === "object", t.name);
+		assert.deepEqual([Object.keys(schema.properties), schema.required ?? []], [Object.keys(t.output.schema.properties), t.output.schema.required], t.name);
+		assert.ok(!parts[3]!.includes("x-money") && !parts[3]!.includes("x-data-class"), t.name);
+		const n = parts.reduce((sum, p) => sum + tokens(p), 0);
+		assert.ok(n < CAP / 2, `${t.name}'s fixed part is ${n} tokens`);
+	}
 });
 
 test("a briefing whose fixed part alone is over the cap is refused, and the cap counts the note it adds", () => {

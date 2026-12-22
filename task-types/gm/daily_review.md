@@ -8,4 +8,4 @@ Task type `gm.daily_review`, run by the GM after `reconciliation.daily`, due at 
 4. List hires and retirements, staffing requests by id, decisions you need from others, and progress on each key result. Add low-volume windows and any worker flagged for low acceptance.
 5. Call `report` once, with kind `venture.daily_report` and the body below. State the business's recorded state exactly. A report with another state, a missing part or an unregistered task type is rejected.
 
-The body has `state`, `feed_as_of`, `metric_changes`, `exceptions`, `tasks_planned`, `hires`, `retirements`, `staffing_requests`, `decisions_requested` and `key_results`, and may add `low_volume_windows` and `flagged_workers`. Its schema is `output.schema` in [`daily_review.json`](daily_review.json). Empty parts are empty lists, never left out.
+The body has `state`, `feed_as_of`, `metric_changes`, `exceptions`, `tasks_planned`, `hires`, `retirements`, `staffing_requests`, `decisions_requested` and `key_results`, and may add `low_volume_windows` and `flagged_workers`. Its schema is under "Your report". Empty parts are empty lists, never left out.

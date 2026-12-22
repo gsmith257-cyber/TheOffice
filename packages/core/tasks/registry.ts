@@ -48,7 +48,8 @@ export type TaskType = {
 	tools: readonly string[];
 	input: Schema;
 	// The report kind its result is attached as, and that report body's schema.
-	output: { kind: string; schema: Schema };
+	// `text` is the schema as a session reads it in its briefing: as the file writes it, less the marks only code reads.
+	output: { kind: string; schema: Schema; text: string };
 	acceptance: Acceptance;
 	eval_set: EvalSet;
 	playbook: { file: string; text: string };
@@ -128,11 +129,12 @@ function tools(v: unknown, ctx: Context): string[] {
 	for (const t of v as unknown[]) need(ctx.tools.includes(t as string), `${String(t)} is not an agent tool`);
 	return v as string[];
 }
+const plain = (v: unknown): unknown => (Array.isArray(v) ? v.map(plain) : isObj(v) ? Object.fromEntries(Object.entries(v).flatMap(([k, x]) => (k.startsWith("x-") ? [] : [[k, plain(x)]]))) : v);
 function output(v: unknown) {
 	need(isObj(v), "output is not an object");
 	const o = v as Record<string, unknown>;
 	need(typeof o.kind === "string" && /^[a-z_]+(\.[a-z_]+)*$/.test(o.kind), "output.kind is a dotted lower-case report kind");
-	return { kind: o.kind as string, schema: schema(o.schema, "output.schema") };
+	return { kind: o.kind as string, schema: schema(o.schema, "output.schema"), text: JSON.stringify(plain(o.schema)) };
 }
 function playbook(v: unknown, ctx: Context) {
 	need(typeof v === "string" && v.endsWith(".md"), "playbook names a Markdown file");
@@ -146,6 +148,17 @@ function touches(input: Schema, out: Schema, granted: readonly string[]): TaskTy
 	return { money: a.money || b.money || granted.some((t) => !NO_MONEY_TOOLS.includes(t)), customer_data: classes.some((c) => CUSTOMER.has(c)), data_classes: classes };
 }
 const contentHash = (files: readonly (readonly [path: string, text: string])[]) => createHash("sha256").update(JSON.stringify(files)).digest("hex");
+
+// The type a task's row names: a registered one, or adhoc work's, under the role and skill that took it. Null when the
+// registry holds it no longer.
+export const typeNamed = (r: Registry, name: string, adhoc: { role: string; skill: string } | null): TaskType | null => (name === "adhoc" && adhoc ? r.adhoc.type(adhoc) : (r.types.get(name) ?? null));
+
+// Why a report is not the type's result, or null when it fits or is of another kind, such as a challenge's evidence. A
+// session reads each way it breaks the schema, up to ten.
+export function badReport(t: Pick<TaskType, "output">, kind: string, body: unknown): string | null {
+	const bad = kind === t.output.kind ? validate(t.output.schema, body) : [];
+	return bad.length ? `the body does not fit your report's schema: ${bad.slice(0, 10).join("; ")}` : null;
+}
 
 // A case's replay. Its `expect` fits the output schema's own fields, and agrees with the case's output when that output
 // is an accepted one, so a replay never asks a session for a result the case itself does not hold.
