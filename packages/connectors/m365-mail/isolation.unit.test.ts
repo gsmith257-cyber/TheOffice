@@ -2,7 +2,7 @@
 // and each way isolation can break fails (G-27).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -235,8 +235,12 @@ function run(extra: string[] = [], env: Record<string, string> = {}): Promise<{ 
 
 const failed = (r: Awaited<ReturnType<typeof run>>) => (r.report?.checks ?? []).filter((c) => c.pass === false).map((c) => c.check);
 
+// This file's inputs are thousands, so they share one folder, which goes when the tests end.
+const inputs = mkdtempSync(join(tmpdir(), "m365-"));
+after(() => rmSync(inputs, { recursive: true, force: true }));
+let made = 0;
 function jsonFile(name: string, v: unknown): string {
-	const f = join(mkdtempSync(join(tmpdir(), "m365-")), name);
+	const f = join(inputs, `${++made}-${name}`);
 	writeFileSync(f, JSON.stringify(v));
 	return f;
 }

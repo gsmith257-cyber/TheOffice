@@ -104,8 +104,9 @@ async function workerFor(dir: string): Promise<Worker> {
 
 // A brain on a new repository, and the scopes control passed the worker on each search.
 async function setup(wrap: (w: Worker) => Worker = (w) => w): Promise<{ b: Brain; dir: string; asked: string[][] }> {
-	const dir = join(mkdtempSync(join(tmpdir(), "brain-repo-")), "brain.git");
-	stops.push(() => rmSync(dir, { recursive: true, force: true }));
+	const home = mkdtempSync(join(tmpdir(), "brain-repo-"));
+	const dir = join(home, "brain.git");
+	stops.push(() => rmSync(home, { recursive: true, force: true }));
 	await brain({ pool: s.control, entity: entity as never, dir, worker: fakeWorker(dir) }).open(T0);
 	const inner = wrap(await workerFor(dir));
 	const asked: string[][] = [];

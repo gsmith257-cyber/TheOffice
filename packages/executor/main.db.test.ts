@@ -6,7 +6,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/executor/main.db.test.ts
 import assert from "node:assert/strict";
 import { createHmac, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "../db/db-test.ts";
@@ -73,9 +73,12 @@ const clock = (): MainClock & { timers: number } => {
 };
 
 const PAYER = "payer-key-fixture-a";
+const vaults = mkdtempSync(join(tmpdir(), "executor-vault-"));
+after(() => rmSync(vaults, { recursive: true, force: true }));
+let made = 0;
 function vaultFile(entries: Partial<Record<string, Partial<FileEntry>>> = {}): string {
 	const own = (ref: string, secret: string): FileEntry => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret, ...entries[ref] });
-	const path = join(mkdtempSync(join(tmpdir(), "executor-vault-")), "vault.json");
+	const path = join(vaults, `${++made}.json`);
 	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, PUBLIC), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(PAYER_KEY, PAYER)]));
 	return path;
 }
