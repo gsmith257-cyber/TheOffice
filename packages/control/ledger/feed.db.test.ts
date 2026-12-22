@@ -56,7 +56,7 @@ test("L121: the feed imports each settled bank line once as the Controller, matc
 	const w = await world();
 	const c = await s.control.connect();
 	try {
-		await recordFinancing(c, w.ctx, "equity", 500_00 as Cents, "GRANT OWNER", day(3).slice(0, 10) as IsoDate);
+		await recordFinancing(c, w.ctx, "equity", 500_00 as Cents, "EXAMPLE OWNER", day(3).slice(0, 10) as IsoDate);
 	} finally {
 		c.release();
 	}
