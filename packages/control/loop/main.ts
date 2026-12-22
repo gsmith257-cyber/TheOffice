@@ -9,6 +9,7 @@
 //   UNSUBSCRIBE_KEY=<file> COMMIT=<40 hex> IMAGE_DIGEST=sha256:<64 hex> [CONSOLE_KEY=<file>] \
 //   [TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net] \
 //   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
+//   [VENTURE_APPS=<subscription>/<group> VENTURE_LOCATION=<region>] [GITLAB_VM=<resource id> GITLAB_LOCATION=<region>] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<container URL or directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -81,6 +82,7 @@ import { policySummary } from "../briefings/policy.ts";
 import { INBOX_TYPES, type InboxConfig, openInboxTasks, unsettled } from "../tasks/inbox.ts";
 import { reopen } from "../tasks/wait.ts";
 import { showResult, waitingResults } from "../tasks/waiting.ts";
+import { type Hosting, hostingRefusals } from "../tools/hosting.ts";
 import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
 import { bankFeed } from "../ledger/feed.ts";
@@ -104,7 +106,7 @@ export type ControlEnv = {
 	// which the start records as platform.deployed (17's code and deploys). A production start needs both.
 	COMMIT?: string;
 	IMAGE_DIGEST?: string;
-};
+} & Hosting;
 
 // Why the deploy's commit and image digest cannot be recorded: production needs both, a start that gives one needs the
 // other, and each must be well formed.
@@ -326,7 +328,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const staffingPolicy = parseStaffing(OPERATING);
 		const board = parseBoardPolicy(OPERATING.review_board);
 		if (!staffingPolicy.ok || !board.ok) lacking.push("operating_policy_invalid");
-		lacking.push(...deployRefusals(env));
+		lacking.push(...deployRefusals(env), ...hostingRefusals(env));
 		// The console key must not open the internal routes, so it may not be the internal key.
 		if (keys.console !== undefined && keys.console === keys.internal) lacking.push("console_key_is_internal_key");
 		if (lacking.length || !treasuryPolicy?.ok || !staffingPolicy.ok || !board.ok) throw new StartRefused(lacking);
@@ -442,7 +444,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			brain: mind?.transition ? { transition: mind.transition } : null,
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
-		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, workersShare: staffingPolicy.value.workers_share_bps, board: OPERATING.review_board.members, inbox: waits, environment: env.OFFICE_ENV, library: lib, libraryFiles: deps.ports.libraryFiles ?? null, web: deps.ports.web ?? null, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
+		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, workersShare: staffingPolicy.value.workers_share_bps, board: OPERATING.review_board.members, hosting: env, inbox: waits, environment: env.OFFICE_ENV, library: lib, libraryFiles: deps.ports.libraryFiles ?? null, web: deps.ports.web ?? null, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
 		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
@@ -891,6 +893,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		PORT: Number(need("PORT")),
 		EXECUTOR_INTERNAL: need("EXECUTOR_INTERNAL"),
 		...(e.SITES_DOMAIN ? { SITES_DOMAIN: e.SITES_DOMAIN } : {}),
+		...(e.VENTURE_APPS ? { VENTURE_APPS: e.VENTURE_APPS } : {}),
+		...(e.VENTURE_LOCATION ? { VENTURE_LOCATION: e.VENTURE_LOCATION } : {}),
+		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM } : {}),
+		...(e.GITLAB_LOCATION ? { GITLAB_LOCATION: e.GITLAB_LOCATION } : {}),
 		...(e.COMMIT ? { COMMIT: e.COMMIT } : {}),
 		...(e.IMAGE_DIGEST ? { IMAGE_DIGEST: e.IMAGE_DIGEST } : {}),
 	};

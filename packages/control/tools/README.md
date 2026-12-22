@@ -7,6 +7,7 @@
 | `tools.ts` | the eight tools and their input schemas, and the answer an agent gets |
 | `server.ts` | `toolServer`: serves `/tool` and `/hook` over HTTP on the control host, and writes each call's record before its effect, in one transaction |
 | `records.ts` | what `submit` files and `decide` decides besides an action request, and the records control files from a report, each a row of one table (L126) |
+| `hosting.ts` | the `hosting` view: where a new Azure resource goes, from `control`'s settings, the resources the applied change plans left standing, and the dated prices of `spec/provisioning/prices.json` (L153) |
 | `drafts.ts` | each action kind a session may ask for with `request_action`, with its fields, and the shapes of a change plan, a provisioning plan and a packet's manifest, as the `records` view lists them (L152) |
 | `joined.ts` | a pool whose clients are the call's own connection, so an operation built on a pool joins the call's transaction in a savepoint |
 | `views.ts` | the reads behind the views of `tools.ts`, by the run's own task and its role's scope (L125) |

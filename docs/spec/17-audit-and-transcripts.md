@@ -117,7 +117,7 @@ East US list prices from the Azure Retail Prices API, read on 29 November 2026: 
 | Transcripts | 3,000 runs a month at 200 KB compressed, about 0.6 GB held at a time | about $0.03, writes included |
 | Activity Log export | hourly blobs | a few cents |
 
-The total stays under $1 a month at launch volume. Immutability adds no capacity charge, per [immutable storage](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview#pricing). The costs go in the Azure resources connector manifest's `price` field.
+The total stays under $1 a month at launch volume. Immutability adds no capacity charge, per [immutable storage](https://learn.microsoft.com/azure/storage/blobs/immutable-storage-overview#pricing). `infra/audit/main.json` names this section in its `price` metadata.
 
 ## Policy
 

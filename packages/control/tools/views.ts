@@ -35,6 +35,7 @@ import { SEARCHES, type WebAnswer, type WebAsk, type WebPort } from "../../core/
 import { questionsOf } from "../tasks/consult.ts";
 import { type InboxConfig, inboxOf } from "../tasks/inbox.ts";
 import { stateOn } from "../treasury/treasury.ts";
+import { type Hosting, hostingView } from "./hosting.ts";
 import type { Joinable } from "./joined.ts";
 import { type Answer, type ReadView, type View, VIEWS } from "./tools.ts";
 
@@ -47,6 +48,8 @@ export type ViewsConfig = {
 	wip: Readonly<Record<string, number>>;
 	// Each route's weekly share for workers, in basis points, which the staffing allowances split.
 	workersShare: number;
+	// Where the company's Azure resources go (L153).
+	hosting?: Hosting;
 	// The review board's titles, which read every change plan.
 	board: readonly string[];
 	inbox: InboxConfig;
@@ -679,6 +682,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	requests,
 	staffing,
 	change_plan: changePlan,
+	hosting: async (v) => hostingView(v.db, v.cfg.hosting ?? {}, { entity: v.cfg.entity, business: v.business, may: await scope(v) }),
 	case: caseView,
 	transcript: transcriptView,
 	web: webView,

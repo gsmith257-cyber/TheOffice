@@ -87,7 +87,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus" }, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -612,6 +612,34 @@ test("L125: a lead reads what it may hire with, the board every change plan, and
 	assert.deepEqual([all[0].facts.reason, all[0].holds, all[0].playbooks.some((p: { playbook: string }) => p.playbook === `${trigger!.id}@${trigger!.version}`), all[0].history], [trigger!.trigger, [ours.hold], true, []]);
 	assert.deepEqual((await read(gm, "case")).cases.map((c: { case: string }) => c.case), [ours.case]);
 	assert.equal((await query(gm, "case", { case: theirs.case })).refused, "unknown_case");
+});
+
+test("L153: hosting names where a resource goes, what stands now with the plan behind it, and the dated prices", async () => {
+	const at = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers";
+	const app = `${at}/Microsoft.App/containerApps/pilot-web`, zone = `${at}/Microsoft.Network/dnszones/a.example`, other = `${at}/Microsoft.App/containerApps/other`, vm = `${at}/Microsoft.Compute/virtualMachines/tool`;
+	const terms = { period: "month", unit_cents: 300, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	const plan = async (business: string | null, id: string, change: string, size: string, applied_at: string, outcome = "succeeded") => {
+		const p = newId("change_plan");
+		await put("change_plan", { id: p, business, requester: role.gm, entity: w.entity, digest: randomBytes(32).toString("hex"), body: { entity: w.entity, business, provider: "azure", region: "westus3", resources: [{ id, change, size }], cost: { terms }, lifetime: { removal_condition: "the venture closes" }, data: ["public"], network: { public_endpoint: true, egress: [] } }, state: "applied", submitted_at: applied_at });
+		await put("change_result", { plan: p, resource: id.toLowerCase(), change, worker: role.dev, receipt: "r", outcome, applied_at });
+		return p;
+	};
+	await plan(biz.a, app, "create", "small", "2026-12-01T00:00:00.000Z");
+	const last = await plan(biz.a, app, "resize", "large", "2026-12-02T00:00:00.000Z");
+	await plan(biz.a, app, "resize", "huge", "2026-12-03T00:00:00.000Z", "failed");
+	await plan(biz.a, zone, "create", "zone", "2026-12-01T00:00:00.000Z");
+	await plan(biz.a, zone, "remove", "zone", "2026-12-02T00:00:00.000Z");
+	await plan(biz.b, other, "create", "small", "2026-12-01T00:00:00.000Z");
+	await plan(null, vm, "create", "D2as_v5", "2026-12-01T00:00:00.000Z");
+	const mine = await read(await running(role.gm, "views.smoke", {}, biz.a), "hosting");
+	assert.deepEqual(mine.resources.map((r: Record<string, unknown>) => [r.resource, r.change_plan, r.change, r.size, r.region, (r.terms as typeof terms).unit_cents]), [[app.toLowerCase(), last, "resize", "large", "westus3", 300]]);
+	assert.equal(mine.places.ventures.ids.app, `${at}/Microsoft.App/containerApps/<the app's name>`);
+	assert.equal(mine.places.ventures.region, "westus3");
+	assert.equal(mine.places.gitlab.ids.runner_job, `/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.App/jobs/job-${biz.a.slice(4).toLowerCase()}`);
+	assert.ok(mine.prices.items.length > 3 && /^\d{4}-\d{2}-\d{2}$/.test(mine.prices.read_on));
+	const all = await read(await running(role.controller, "views.smoke"), "hosting");
+	assert.deepEqual(all.resources.map((r: { resource: string }) => r.resource).sort(), [app, other, vm].map((x) => x.toLowerCase()).sort());
+	assert.match(all.places.gitlab.ids.runner_job, /job-<the business id/);
 });
 
 test("L133: the launch gate view shows the templates before an offer is filed, then its terms, its documents word for word and what still blocks it", async () => {
