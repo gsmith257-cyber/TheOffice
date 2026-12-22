@@ -552,7 +552,7 @@ test("the mail.send tool writes the drafted body into the mail_body store, keyed
 	const o = finished(await runAgent(gmRun([{ tool: "request_action", input: { draft, body } }]), deps()));
 	assert.equal(o.outcome, "succeeded");
 	assert.deepEqual((await s.admin.query("select body from mail_body where sha256 = $1", [sha256(body)])).rows, [{ body }]);
-	assert.deepEqual(mailDrafts, [{ ...draft, body_sha256: sha256(body) }]);
+	assert.deepEqual(mailDrafts, [{ entity: world.entity, ...draft, body_sha256: sha256(body) }]);
 	const wrong = finished(await runAgent(gmRun([{ tool: "request_action", input: { draft: { ...draft, body_sha256: "0".repeat(64) }, body } }]), deps()));
 	assert.match(transcriptOf(wrong.run), /body_mismatch/);
 	assert.equal(mailDrafts.length, 1);
