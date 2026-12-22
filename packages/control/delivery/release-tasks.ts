@@ -1,5 +1,5 @@
-// The tasks that carry a venture's launch plan and its release acts (docs/spec/16-objectives-and-delivery.md#releases),
-// opened from the records each waits on, as office_control:
+// The tasks that carry a venture's launch plan, its release acts (docs/spec/16-objectives-and-delivery.md#releases) and
+// its tickets' stages (#qa-and-tickets), opened from the records each waits on, as office_control:
 //   gm.launch_plan        for the GM of a venture in incubating that has no provisioning plan
 //   developer.release     for the venture's developer, when a commit's latest pipeline is green and it has no preview
 //   qa.release_check      for the venture's QA, once for each preview revision release.previewed records
@@ -7,9 +7,15 @@
 //   gm.release_approval   for the GM, when a deploy.release request waits on the GM
 //   gm.launch_tests       for the GM of a venture in incubating with a posted sale, when an area not on file has evidence
 //                         newer than the last such task's and no such task is open (G-43)
+//   qa.triage_ticket      for the venture's QA, or its GM while it has none, for each new ticket
+//   developer.fix_ticket  for the ticket's owner, each time an S2 to S4 becomes triaged. An S1 has its P0 task (delivery.ts)
+//   qa.verify_ticket      for a QA of the venture that is no fixer of the ticket, each time its fix ships
 // Each opener is a query for what is due and has no task yet, so a second call opens nothing (idempotent), and one
 // session lock makes concurrent calls take turns. A venture without the role a task needs opens nothing until it hires one.
+import { readFileSync } from "node:fs";
 import type pg from "pg";
+import type { Priority } from "../../core/tasks/registry.ts";
+import { dueAt, type TicketPolicy } from "../../core/tickets/tickets.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Delivery } from "./delivery.ts";
@@ -24,9 +30,22 @@ const NEWEST_UNTESTED = `select x.id from (${LAUNCH_AREAS.map(
 	(area) => `select id, at from (${EVIDENCE[area]("b.entity", "b.id")}) s where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')`,
 ).join(" union all ")}) x order by x.at desc, x.id collate "C" desc limit 1`;
 
-// Each opener's query answers rows of (business, owner, input) that are due. A row is already open when a task of the
-// type in that business has the same input field `key`, the one that tells its tasks apart.
-const OPENERS: readonly { type: string; key: string; due: string }[] = [
+// The ticket's latest move into its present state, whose event tells one round of a reopened ticket from the next.
+const ENTERED = "(select e.id from event e where e.type = 'ticket.transitioned' and e.business = t.business and e.payload ->> 'ticket' = t.id and e.payload ->> 'to' = t.state order by e.seq desc limit 1)";
+// An S1's work is P0, and an S2 to S4's is P2 (docs/spec/14-operating-loop.md#scheduling-and-usage).
+const TICKET = `${ENTERED} as entered, case t.severity when 'S1' then 'P0' else 'P2' end as priority, t.due_at`;
+const TICKETS: TicketPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).tickets;
+const inADay = (at: Instant) => new Date(Date.parse(at) + 86_400_000).toISOString();
+// QA takes a ticket within a day, or by the ticket's own due time when that is sooner, as an S1's is.
+const qaDue = (due: string | null, at: Instant) => (due && due < inADay(at) ? due : inADay(at));
+// A fix is due when its ticket is. An S4 is due at the next planned release, no date, so its task gets an S3's time.
+const fixDue = (due: string | null, at: Instant) => due ?? dueAt("S3", at, TICKETS)!;
+
+// Each opener's query answers rows of (business, owner, input) that are due, and a ticket stage's also the ticket's
+// class and due time, from which `deadline` sets the task's. Every other task has its type's class and a day. A row is
+// already open when a task of the type in that business has the same input field `key`, the one that tells its tasks
+// apart.
+const OPENERS: readonly { type: string; key: string; due: string; deadline?: (due: string | null, at: Instant) => string }[] = [
 	{
 		type: "gm.launch_plan",
 		key: "business",
@@ -72,6 +91,28 @@ const OPENERS: readonly { type: string; key: string; due: string }[] = [
 			where b.state = 'incubating' and exists (${EVIDENCE.checkout("b.entity", "b.id")})
 			and not exists (select from task t join task_type y on y.id = t.task_type where y.name = 'gm.launch_tests' and t.business = b.id and t.state in ('open', 'claimed', 'waiting'))`,
 	},
+	{
+		type: "qa.triage_ticket",
+		key: "ticket",
+		deadline: qaDue,
+		due: `select b.id as business, coalesce(${QA}, ${GM}) as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input, ${TICKET}
+			from ticket t join business b on b.id = t.business where t.state = 'new'`,
+	},
+	{
+		type: "developer.fix_ticket",
+		key: "triaged",
+		deadline: fixDue,
+		due: `select b.id as business, t.owner_role as owner, jsonb_build_object('business', b.id, 'ticket', t.id, 'triaged', ${ENTERED}) as input, ${TICKET}
+			from ticket t join business b on b.id = t.business where t.state = 'triaged' and t.severity <> 'S1'`,
+	},
+	{
+		type: "qa.verify_ticket",
+		key: "shipped",
+		deadline: qaDue,
+		due: `select b.id as business, (select r.id from role r where r.business = b.id and r.name = 'qa' and r.id <> all (t.fixers) order by r.id limit 1) as owner,
+			jsonb_build_object('business', b.id, 'ticket', t.id, 'shipped', ${ENTERED}) as input, ${TICKET}
+			from ticket t join business b on b.id = t.business where t.state = 'verifying'`,
+	},
 ];
 
 export async function openReleaseTasks(pool: pg.Pool, tasks: Pick<ReturnType<typeof taskControl>, "open">, at: Instant): Promise<{ opened: number }> {
@@ -83,13 +124,13 @@ export async function openReleaseTasks(pool: pg.Pool, tasks: Pick<ReturnType<typ
 			for (const o of OPENERS) {
 				const due = (
 					await c.query(
-						`select d.business, d.owner, d.input, b.entity from (${o.due}) d join business b on b.id = d.business
-						where d.owner is not null and not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1 and t.business = d.business and t.input ->> $2 = d.input ->> $2)`,
+						`select d.*, b.entity from (${o.due}) d join business b on b.id = d.business
+						where d.owner is not null${o.deadline ? " and d.entered is not null" : ""} and not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1 and t.business = d.business and t.input ->> $2 = d.input ->> $2)`,
 						[o.type, o.key],
 					)
 				).rows;
 				for (const d of due) {
-					const r = await tasks.open({ type: o.type, entity: d.entity, business: d.business, owner: d.owner, creator: null, input: d.input, deadline: new Date(Date.parse(at) + 86_400_000).toISOString() });
+					const r = await tasks.open({ type: o.type, entity: d.entity, business: d.business, owner: d.owner, creator: null, input: d.input, deadline: o.deadline?.(d.due_at?.toISOString() ?? null, at) ?? inADay(at), ...(o.deadline ? { priority: d.priority as Priority } : {}) });
 					if (!r.ok) throw new Error(`${o.type} for ${d.business}: ${r.reason}: ${r.message}`);
 					n++;
 				}

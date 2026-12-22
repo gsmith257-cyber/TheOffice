@@ -16,6 +16,7 @@ const SUITES = {
 	core: ["packages/core/objectives/objectives.test.ts", "packages/core/tickets/tickets.test.ts", "packages/core/tasks/accept.test.ts", "packages/core/tasks/registry.test.ts"],
 	delivery: ["packages/control/delivery/delivery.db.test.ts"],
 	release: ["packages/control/delivery/release-tasks.db.test.ts"],
+	tickets: ["packages/control/delivery/ticket-tasks.db.test.ts"],
 	authority: ["packages/control/authority/authority.db.test.ts"],
 	board: ["packages/console/board/board.db.test.ts"],
 	unit: ["packages/console/board/board.unit.test.ts"],
@@ -31,9 +32,40 @@ const BRD = "packages/console/board/board.ts";
 const JDG = "packages/core/accountability/followups.ts";
 const REL = "packages/control/delivery/release-tasks.ts";
 const SBX = "packages/control/delivery/sandbox.ts";
+const TTM = "packages/db/migrations/0066_ticket_tasks.sql";
+const DUE = "packages/control/tasks/due.ts";
+const TSK = "packages/control/tasks/tasks.ts";
+const VIEW = "packages/control/tools/ticket.ts";
+const ACC = "packages/core/tasks/accept.ts";
 const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
+	// L122: the agents' half of the ticket loop.
+	m("L122: a ticket opens its triage after someone triaged it", REL, "where t.state = 'new'`", "where t.state in ('new', 'triaged')`", "tickets"),
+	m("L122: a venture without QA triages nothing", REL, "coalesce(${QA}, ${GM}) as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input", "${QA} as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input", "tickets"),
+	m("L122: an S1 opens a second fix task", REL, " and t.severity <> 'S1'`", "`", "tickets"),
+	m("L122: a reopened ticket opens no second fix", REL, 'key: "triaged",', 'key: "ticket",', "tickets"),
+	m("L122: a second fix gets no verification", REL, 'key: "shipped",', 'key: "ticket",', "tickets"),
+	m("SOD-11: control gives a fixer the verification of its fix", REL, " and r.id <> all (t.fixers)", "", "tickets"),
+	m("L122: an S1's triage and verification are P2", REL, "case t.severity when 'S1' then 'P0' else 'P2' end", "'P2'", "tickets"),
+	m("L122: an S1's triage waits a day", REL, "(due && due < inADay(at) ? due : inADay(at))", "inADay(at)", "tickets"),
+	m("L122: a fix is due in a day, not when its ticket is", REL, 'due ?? dueAt("S3", at, TICKETS)!', "inADay(at)", "tickets"),
+	m("L122: a move leaves the stage's untaken task open", DEL, "and k.state = 'open'\n", "and false\n", "tickets"),
+	m("L122: a move ends a task a run took", DEL, "and not exists (select from agent_run r where r.task = k.id) returning", "returning", "tickets"),
+	m("G-54: an untriaged S1's fix is due a run", DUE, " and ${TRIAGED}`;", "`;", "tickets"),
+	m("G-54: control judges a ticket task on its report alone", TSK, "\t\t\t\t\t\t\t: unmoved\n", "\t\t\t\t\t\t\t: null\n", "tickets"),
+	m("G-54: the database accepts a ticket task whose ticket never moved", TTM, "if p is not null then", "if false then", "tickets"),
+	m("G-54: a claimed ticket counts as fixed", TTM, "t.state in ('new', 'triaged', 'in_progress')", "t.state in ('new', 'triaged')", "tickets"),
+	m("G-54: an S1's fix is met on its report alone", TTM, "y.name in ('developer.fix_ticket', 'developer.fix_s1_ticket') and", "y.name = 'developer.fix_ticket' and", "tickets"),
+	m("G-54: a verification is met while the ticket still verifies", TTM, "when y.name = 'qa.verify_ticket' and t.state = 'verifying' then", "when false then", "tickets"),
+	m("L122: a triage may report on another ticket", ACC, "if (o.ticket !== i.ticket) return `the report is about ${o.ticket}, and the task triages ${i.ticket}`;", "", "core"),
+	m("L122: a duplicate names no original", ACC, '(o.move === "duplicate") === (o.duplicate_of !== undefined) ? null', "true ? null", "core", "tickets"),
+	m("L122: a verification may report on another ticket", ACC, "return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task verifies ${i.ticket}`;", "return null;", "core"),
+	m("L122: a run reads another venture's ticket", VIEW, "t.id = k.input ->> 'ticket' and t.business = k.business", "t.id = k.input ->> 'ticket'", "tickets"),
+	m("L122: the open list spans ventures", VIEW, "from ticket where business = $1 and id <> $2", "from ticket where $1::text is not null and id <> $2", "tickets"),
+	m("L122: the view offers a paused worker as an owner", VIEW, " and state = 'active'", "", "tickets"),
+	m("L122: a report's words lose their untrusted label", VIEW, 'report: { label: "untrusted", source:', 'report: { label: "trusted" as never, source:', "tickets"),
+	m("L122: the S1's fix holds no submit, so its session moves nothing", "task-types/developer/fix_s1_ticket.json", '\t\t"submit",\n', "", "tickets"),
 	// G-53: objectives and key results.
 	m("core takes an unregistered metric", OBJ, 'if (typeof k.metric !== "string" || !registered(k.metric))', 'if (typeof k.metric !== "string")', "core"),
 	m("the database takes an unregistered metric", MIG, "alter table key_result add foreign key (metric) references metric (name);\n", "", "delivery"),
@@ -134,7 +166,7 @@ const all: Mutation[] = [
 	m("a reopened ticket of any severity needs a live P0 task", MIG, "or new.severity = 'S1' and new.state = 'triaged' and old.state", "or new.state = 'triaged' and old.state", "delivery"),
 	m("only a reopening from closed is checked", MIG, "and old.state in ('verifying', 'closed')) and not exists (", "and old.state = 'closed') and not exists (", "delivery"),
 	// A15: each release task opens from the record it waits on, once.
-	m("a15 a release task opens again", REL, "where d.owner is not null and not exists (", "where d.owner is not null and true or not exists (", "release"),
+	m("a15 a release task opens again", REL, " and not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1", " and true or not exists (select from task t join task_type y on y.id = t.task_type where y.name = $1", "release"),
 	m("a15 a commit previewed outside a task opens developer.release", REL, "\n\t\t\tand not exists (select from event e where e.type = 'release.previewed' and e.business = c.business and e.payload ->> 'commit' = c.commit_sha)", "", "release"),
 	m("a15 gm.release_approval opens for a hop that names the CEO", REL, "(select 'gm' = any(h.approvers)", "(select 'ceo' = any(h.approvers)", "release"),
 	// L24: gm.launch_tests opens for an incubating venture with a posted sale, for the newest evidence of an area not on

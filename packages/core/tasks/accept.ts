@@ -40,7 +40,7 @@ export const CHECKS: Record<string, Check> = {
 		const unknown = o.tasks_planned.map((t) => t.task_type).filter((t) => t !== "adhoc" && !registry.types.has(t));
 		return unknown.length ? `the report plans unregistered task types: ${unknown.join(", ")}` : null;
 	},
-	// An S1 fix names its own ticket, adds a regression test that failed before the fix and passes after it, and has
+	// A ticket's fix names its own ticket, adds a regression test that failed before the fix and passes after it, and has
 	// green CI (docs/spec/16-objectives-and-delivery.md#development).
 	"ticket.fix": (input, output) => {
 		const i = input as { ticket: string };
@@ -48,6 +48,21 @@ export const CHECKS: Record<string, Check> = {
 		if (o.ticket !== i.ticket) return `the report is about ${o.ticket}, and the task fixes ${i.ticket}`;
 		if (!o.failed_before || !o.passed_after) return "the regression test must fail before the fix and pass after it";
 		return o.ci === "green" ? null : `CI on the pull request is ${o.ci}, not green`;
+	},
+	// A triage names its task's ticket, and a duplicate names the ticket it duplicates. Migration 0066 accepts it only once
+	// the ticket left `new`: the report alone moves nothing. So it is for the fix and the verification below.
+	"ticket.triage": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string; move: string; duplicate_of?: string };
+		if (o.ticket !== i.ticket) return `the report is about ${o.ticket}, and the task triages ${i.ticket}`;
+		if (o.duplicate_of === i.ticket) return "a ticket is not its own duplicate";
+		return (o.move === "duplicate") === (o.duplicate_of !== undefined) ? null : "a duplicate, and only a duplicate, names the ticket it duplicates";
+	},
+	// A verification is about its task's ticket. A failed check reopens it, so either result decides the ticket.
+	"ticket.verify": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string };
+		return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task verifies ${i.ticket}`;
 	},
 	// A self-hosted tool's upgrade plan upgrades the task's tool to the latest release the version check found, takes a
 	// backup first and rolls back by restoring it (docs/spec/18-venture-infrastructure.md#self-hosted-internal-tools).

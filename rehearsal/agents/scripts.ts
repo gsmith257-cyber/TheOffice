@@ -234,15 +234,28 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "report", input: { kind: "effect.explained", body: { ref: taskInput(r.prompt).ref, cause: "a charge made by hand in the processor's dashboard, outside the trail", evidence: `the effect.unexplained event for ${String(taskInput(r.prompt).ref)}`, owner_told: true } } },
 		{ tool: "decide", input: { request: taskInput(r.prompt).hold, decision: { outcome: "released" } } },
 	],
-	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it reads its
-	// task and reports ticket.fix for the ticket its input names, which control's ticket.fix check accepts only for that
-	// ticket, with the regression test failing before the fix and passing after it, and CI green. The fake CLI opens no
-	// merge request at the fake GitLab, so the pull request it names is the report's own.
-	"developer.fix_s1_ticket": (r) => {
-		const i = taskInput(r.prompt);
+	// The triage of a new ticket (qa.triage_ticket, L122), by the venture's QA or its GM: it keeps the severity the ticket
+	// was filed with and names the first of the roles that may own it.
+	"qa.triage_ticket": (r) => {
+		const { ticket } = taskInput(r.prompt);
+		const severity = answer(0, "ticket", "severity");
 		return [
-			{ tool: "query", input: { view: "task" } },
-			{ tool: "report", input: { kind: "ticket.fix", body: { ticket: i.ticket, pull_request: `!1 fixes ${String(i.ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } } },
+			{ tool: "query", input: { view: "ticket" } },
+			{ tool: "submit", input: { record: { kind: "ticket.triage", ticket, severity, breaks: answer(0, "ticket", "breaks"), owner: answer(0, "owners", 0, "role") } } },
+			{ tool: "report", input: { kind: "ticket.triaged", body: { ticket, move: "triaged", severity, reason: "A paid order without its download link means a sale the customer never received." } }, when: { $answer: 1, path: ["ok"], includes: "true" } },
+		];
+	},
+	// The S1's fix (developer.fix_s1_ticket, L79.3), in the venture's sandbox once its GitLab project exists: it claims its
+	// task's ticket, names its merge request, and reports ticket.fix, which control accepts only for that ticket once it is
+	// in review, with the regression test failing before the fix and passing after it, and CI green. The fake CLI opens no
+	// merge request at the fake GitLab, so the one it names is the session's own word.
+	"developer.fix_s1_ticket": (r) => {
+		const { ticket } = taskInput(r.prompt);
+		return [
+			{ tool: "query", input: { view: "ticket" } },
+			{ tool: "submit", input: { record: { kind: "ticket.claim", ticket } } },
+			{ tool: "submit", input: { record: { kind: "ticket.open_review", ticket, pull_request: "!1" } } },
+			{ tool: "report", input: { kind: "ticket.fix", body: { ticket, pull_request: `!1 fixes ${String(ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } }, when: { $answer: 2, path: ["ok"], includes: "true" } },
 		];
 	},
 };

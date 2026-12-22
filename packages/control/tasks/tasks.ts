@@ -44,6 +44,14 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 	}
 }
 
+// Why a ticket task's result is not met, by migration 0066's ticket_task_problem: the reason the next run reads.
+const UNMOVED: Record<string, string> = {
+	unknown_ticket: "the task names no ticket of its venture",
+	not_triaged: "the ticket is still new: move it with submit, record kind ticket.triage or ticket.mark_duplicate, before you report",
+	not_in_review: "the ticket is not in review: claim it with submit, record kind ticket.claim, and name its merge request with ticket.open_review, before you report",
+	not_verified: "the ticket is still verifying: close it with submit, record kind ticket.verify, or send it back with ticket.reopen, before you report",
+};
+
 // The runs one task gets, `loop.max_runs_per_task` in the owner's operating policy (14's redo rule).
 export const MAX_RUNS: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.max_runs_per_task;
 
@@ -403,7 +411,7 @@ export function taskControl(cfg: {
 		if (!r.priority) return refuse("no_priority", `task ${task} has no priority class`);
 		// The runner reads no verdicts, so it asks here whether the task is due a run, before any briefing is built.
 		if (!(await isDue(pool, task)))
-			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, or it has used its ${MAX_RUNS} runs`);
+			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, its S1 ticket waits for triage, or it has used its ${MAX_RUNS} runs`);
 		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
 		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
@@ -538,6 +546,8 @@ export function taskControl(cfg: {
 		// G-83: an update task's result is met only once the venture records the new version, as the database's own check
 		// decides, before the task type's check.
 		const update = output !== undefined && !validate(t.output.schema, output).length ? await updateProblem(pool, r.name, r.task) : null;
+		// G-54: a ticket task's result is met only once its ticket moved, as migration 0066's trigger holds the acceptance.
+		const unmoved = output !== undefined && !validate(t.output.schema, output).length ? ((await pool.query("select ticket_task_problem($1) as p", [r.task])).rows[0]?.p ?? null) : null;
 		const held = reuse ?? update;
 		for (let round = 0; round < 2; round++) {
 			const level = await tx(pool, async (c) => (await rung(c, s, t)).level);
@@ -548,7 +558,9 @@ export function taskControl(cfg: {
 						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
 						: held
 							? { via: "library", accepted: false, reason: held }
-							: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
+							: unmoved
+								? { via: "check", accepted: false, reason: UNMOVED[unmoved] ?? unmoved }
+								: await judge({ type: t, level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;

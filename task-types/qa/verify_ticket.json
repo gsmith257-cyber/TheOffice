@@ -1,0 +1,104 @@
+{
+	"name": "qa.verify_ticket",
+	"role": "worker",
+	"skill": "qa",
+	"opens_with": null,
+	"sandbox": true,
+	"reusable_kind": null,
+	"tier": "fast",
+	"priority": "P0",
+	"budget": {
+		"calls": 40,
+		"tokens": 120000,
+		"usage_bps": 20
+	},
+	"tools": [
+		"query",
+		"submit",
+		"report"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": {
+				"type": "string",
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"ticket": {
+				"type": "string",
+				"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"shipped": {
+				"type": "string",
+				"pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"description": "the ticket.transitioned event of the fix that shipped",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"business",
+			"ticket",
+			"shipped"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "ticket.verified",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"ticket": {
+					"type": "string",
+					"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"release": {
+					"type": "string",
+					"maxLength": 200,
+					"description": "the release the check ran on, the ticket's released_in",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"passed": {
+					"type": "boolean",
+					"description": "the check that found the problem passes on the released code",
+					"x-data-class": "business_internal"
+				},
+				"check": {
+					"type": "string",
+					"maxLength": 200,
+					"description": "the check or report you ran again",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"result": {
+					"type": "string",
+					"maxLength": 1000,
+					"description": "what it showed",
+					"x-data-class": "business_internal",
+					"x-money": false
+				}
+			},
+			"required": [
+				"ticket",
+				"release",
+				"passed",
+				"check",
+				"result"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "ticket.verify"
+	},
+	"eval_set": "qa/verify_ticket.eval.json",
+	"playbook": "qa/verify_ticket.md"
+}

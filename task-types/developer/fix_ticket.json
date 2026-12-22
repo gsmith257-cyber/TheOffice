@@ -1,0 +1,117 @@
+{
+	"name": "developer.fix_ticket",
+	"role": "worker",
+	"skill": "developer",
+	"opens_with": "/pstack:poteto-mode",
+	"sandbox": true,
+	"reusable_kind": null,
+	"tier": "strong",
+	"priority": "P2",
+	"budget": {
+		"calls": 80,
+		"tokens": 400000,
+		"usage_bps": 100
+	},
+	"tools": [
+		"query",
+		"submit",
+		"report",
+		"propose_improvement",
+		"propose_claim"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"ticket": {
+				"type": "string",
+				"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"business": {
+				"type": "string",
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"triaged": {
+				"type": "string",
+				"pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"description": "the ticket.transitioned event that triaged the ticket, or reopened it",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"ticket",
+			"business",
+			"triaged"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "ticket.fix",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"ticket": {
+					"type": "string",
+					"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+					"description": "the ticket the fix is for",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"pull_request": {
+					"type": "string",
+					"maxLength": 200,
+					"description": "the fix's pull request, which links the ticket",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"regression_test": {
+					"type": "string",
+					"maxLength": 200,
+					"description": "the name of the test the fix adds",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"failed_before": {
+					"type": "boolean",
+					"description": "the regression test failed before the fix",
+					"x-data-class": "business_internal"
+				},
+				"passed_after": {
+					"type": "boolean",
+					"description": "the regression test passed after the fix",
+					"x-data-class": "business_internal"
+				},
+				"ci": {
+					"type": "string",
+					"enum": [
+						"green",
+						"red",
+						"running"
+					],
+					"description": "the pull request's CI status",
+					"x-data-class": "business_internal",
+					"x-money": false
+				}
+			},
+			"required": [
+				"ticket",
+				"pull_request",
+				"regression_test",
+				"failed_before",
+				"passed_after",
+				"ci"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "ticket.fix"
+	},
+	"eval_set": "developer/fix_ticket.eval.json",
+	"playbook": "developer/fix_ticket.md"
+}

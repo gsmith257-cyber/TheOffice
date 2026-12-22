@@ -140,6 +140,14 @@ A role moves a ticket with `submit`, record kind `ticket.<event>`, naming the ti
 | `ticket.reopen` | `evidence` of the failing check | QA or the venture's GM; a check reopens through `control` |
 | `ticket.wont_fix` | `reason` | the venture's GM |
 
+`control` opens one task for each stage of a ticket that waits on a role, on its minute tick, so a filed ticket needs no one to assign it (lead decision L122):
+
+- `qa.triage_ticket`, for the venture's QA, or its GM while it has none, once for each `new` ticket.
+- `developer.fix_ticket`, for the ticket's owner, each time an S2, S3 or S4 becomes `triaged`, at triage or on reopening. It is due when the ticket is, and an S4's task gets an S3's time. An S1 has its P0 task, `developer.fix_s1_ticket`, from its filing, and that task is due no run while the ticket is `new`.
+- `qa.verify_ticket`, for a QA of the venture that is no fixer of the ticket, each time its fix ships.
+
+The two QA tasks are P0 for an S1 and P2 for any other ticket. They are due within a day, or at the ticket's own due time when that is sooner. The session reads the one ticket its task names with `query`'s `ticket` view, where the report behind it is labeled `untrusted`, and moves it with `submit`. `control` accepts the result only once the ticket has moved past the task's stage, and the database refuses such an acceptance from any other path. A move also ends the open task of a stage the ticket left, unless a run already took it.
+
 The ticket rules are gate G-54:
 
 - The QA worker verifies a fix. The developer who wrote the fix never does: every role that ever holds the ticket's claim is one of its fixers, and no fixer verifies it.

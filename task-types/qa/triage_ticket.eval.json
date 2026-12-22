@@ -1,0 +1,62 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a checkout that charges nothing is an S1",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"move": "triaged",
+				"severity": "S1",
+				"reason": "the pay button returns an error for every plan, so no customer can buy"
+			},
+			"accepted": true
+		},
+		{
+			"name": "the same broken link reported twice",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"move": "duplicate",
+				"severity": "S3",
+				"duplicate_of": "tkt_01JF6Q3M8V0000000000000002",
+				"reason": "both name the footer's terms link and the same 404"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a duplicate that names no ticket",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"move": "duplicate",
+				"severity": "S3",
+				"reason": "it looks like an older report"
+			},
+			"accepted": false
+		},
+		{
+			"name": "a triage of another ticket than the task's",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000002",
+				"move": "triaged",
+				"severity": "S4",
+				"reason": "a misaligned icon"
+			},
+			"accepted": false
+		}
+	]
+}

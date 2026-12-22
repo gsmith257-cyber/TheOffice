@@ -30,6 +30,21 @@ The nightly rehearsal runs these on fakes. Its QA release check and release step
 
 Live steps, the operator's: run QA's release check on a real preview, and the `synthetic.hourly` cycle against a real site, as [the deploy README](../../executor/deploy/README.md#live-steps-operator) lists.
 
+## The agents' half of the ticket loop
+
+`openReleaseTasks` ([`release-tasks.ts`](release-tasks.ts)) runs on control's minute tick and opens one task for each stage of a ticket that waits on a role (lead decision L122):
+
+| Stage | Task type | Owner | Opened |
+|---|---|---|---|
+| `new` | `qa.triage_ticket` | the venture's QA, or its GM while it has none | once per ticket |
+| `triaged`, an S1 | `developer.fix_s1_ticket`, opened as the S1 is filed | the ticket's owner | due no run while the ticket is `new` ([`due.ts`](../tasks/due.ts)) |
+| `triaged`, an S2 to S4 | `developer.fix_ticket` | the ticket's owner | once per `ticket.transitioned` into `triaged`, so again after a reopening |
+| `verifying` | `qa.verify_ticket` | a QA of the venture that is no fixer of the ticket | once per `ticket.transitioned` into `verifying` |
+
+- The session reads its task's ticket with `query`'s `ticket` view ([`ticket.ts`](../tools/ticket.ts)) and moves it with `submit`. `may` in `packages/core/tickets` still decides who may make each move.
+- A result is met only once the ticket moved past the task's stage. `judgeRun` asks migration 0066's `ticket_task_problem`, and the migration's trigger refuses an acceptance written by any other path.
+- A move ends the stage task the ticket left behind, `task.cancelled`, unless a run already took it. That run is judged as any other.
+
 ## Decisions where the spec is silent
 
 - The metric registry is PR-15b's, [`packages/core/metrics`](../../core/metrics/registry.ts). `registerMetric` fills the `metric` table with a registry metric and its definition through the registry's `syncRegistry`, a key result names only a metric the registry defines, and `recordReading` appends a `metric_reading` row for one, with the value the registry's `readMetric` computes for the venture as of the reading's time: it takes no value from its caller. Both refuse any other name as `unregistered_metric`. A reading's business is one of its entity's, which a foreign key on `business (id, entity)` holds for every writer.
@@ -43,9 +58,8 @@ Live steps, the operator's: run QA's release check on a real preview, and the `s
 ## Left to later pull requests
 
 - Planned tasks citing the key result they serve (G-53's third rule): tasks carry no key result yet.
-- `control/infra` reads a ticket as closed from a `ticket.transitioned` event. It should read `ticket.state`, so that a reopened ticket counts as open again.
-- The agents' half of the ticket loop. `control` takes every ticket move from an agent's `submit`, and it ships a reviewed ticket when a release holds its fix. But `developer.fix_s1_ticket` does not grant `submit` yet, no task type triages a ticket, and none verifies one, so no agent session moves a ticket today. An accepted `ticket.fix` result does not move it either. Batch 10 adds the three (L120).
-- Before triage the P0 task is held by the GM, so its run request names the GM's role with the `worker` identity and the `developer` skill. PR-12b's scheduler should not start a `developer.fix_s1_ticket` run before triage names a developer.
+- No session files a ticket from a customer's mail. `mail.inbound` reads untrusted mail, so it holds no `submit`.
+- A venture whose only QA wrote a fix gets no `qa.verify_ticket` task until it has another QA. The watchdog alerts the GM at the ticket's due time.
 
 ## Run and test
 

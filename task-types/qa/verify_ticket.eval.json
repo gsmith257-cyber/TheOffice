@@ -1,0 +1,53 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the check that found the problem passes on the release",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"shipped": "evt_01JF6Q3M8V0000000000000004"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"release": "act_01JF6Q3M8V0000000000000005",
+				"passed": true,
+				"check": "checkout",
+				"result": "the checkout page shows $49 and the test payment succeeds"
+			},
+			"accepted": true
+		},
+		{
+			"name": "the check fails again, so the ticket is reopened",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"shipped": "evt_01JF6Q3M8V0000000000000004"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"release": "act_01JF6Q3M8V0000000000000005",
+				"passed": false,
+				"check": "checkout",
+				"result": "the annual plan still returns a 500"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a verification of another ticket than the task's",
+			"input": {
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"shipped": "evt_01JF6Q3M8V0000000000000004"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000002",
+				"release": "act_01JF6Q3M8V0000000000000005",
+				"passed": true,
+				"check": "checkout",
+				"result": "the checkout page shows $49"
+			},
+			"accepted": false
+		}
+	]
+}

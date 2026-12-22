@@ -346,10 +346,9 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	const task = await p0(t.p0_task!);
 	assert.deepEqual([task.name, task.owner_role, task.deadline.toISOString(), task.state, task.input], ["developer.fix_s1_ticket", w.gm, "2026-12-07T14:00:00.000Z", "open", { ticket: t.ticket, business: w.a }]);
 	// A registered type, so the runner builds its run from the type's own files and evaluation (G-36), as the developer.
-	// The type declares P0 (PR-12b's type classes), so the scheduler runs it as P0 work.
-	const run = await tasks.request(t.p0_task!, { entity: w.entity, policy: "S1" });
-	assert.ok(!("ok" in run));
-	assert.deepEqual([run.task_type, run.skill, run.identity, run.sandbox, run.role, run.priority], ["developer.fix_s1_ticket", "developer", "worker", true, w.gm, "P0"]);
+	// The type declares P0 (PR-12b's type classes), so the scheduler runs it as P0 work, once triage named its developer.
+	const p0Run = () => tasks.request(t.p0_task!, { entity: w.entity, policy: "S1" });
+	assert.equal(((await p0Run()) as { reason?: string }).reason, "not_due", "no run starts on an untriaged S1's fix");
 	const filed = (await s.admin.query("select payload from event where type = 'ticket.transitioned' and payload ->> 'ticket' = $1", [t.ticket])).rows[0].payload;
 	assert.deepEqual([filed.alert, filed.p0_task, filed.checkout_held], [{ gm: w.gm }, t.p0_task, true]);
 	// Held: the checkout call's record is refused, so the executor sends nothing. Other ventures and other calls go on.
@@ -367,6 +366,9 @@ test("G-54: an S1 opens a P0 task and alerts the GM, and one that breaks checkou
 	assert.equal((await s.admin.query("select p0_task from ticket where id = $1", [t.ticket])).rows[0].p0_task, t.p0_task);
 	// Triage hands the P0 task to the ticket's new owner.
 	assert.equal((await p0(t.p0_task!)).owner_role, w.dev);
+	const run = await p0Run();
+	assert.ok(!("ok" in run));
+	assert.deepEqual([run.task_type, run.skill, run.identity, run.sandbox, run.role, run.priority], ["developer.fix_s1_ticket", "developer", "worker", true, w.dev, "P0"]);
 	ok(await d.claim({ entity: w.entity, ticket: t.ticket, by: w.dev, at }));
 	ok(await d.openReview({ entity: w.entity, ticket: t.ticket, by: w.dev, pull_request: "PR 42", at }));
 	assert.equal(await checkout(w.a, w.con), "23514");

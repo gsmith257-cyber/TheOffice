@@ -1,0 +1,105 @@
+{
+	"name": "qa.triage_ticket",
+	"role": "worker",
+	"skill": "qa",
+	"opens_with": null,
+	"sandbox": false,
+	"reusable_kind": null,
+	"tier": "fast",
+	"priority": "P0",
+	"budget": {
+		"calls": 15,
+		"tokens": 40000,
+		"usage_bps": 10
+	},
+	"tools": [
+		"query",
+		"submit",
+		"report"
+	],
+	"input": {
+		"type": "object",
+		"properties": {
+			"business": {
+				"type": "string",
+				"pattern": "^biz_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			},
+			"ticket": {
+				"type": "string",
+				"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+				"x-data-class": "business_internal",
+				"x-money": false
+			}
+		},
+		"required": [
+			"business",
+			"ticket"
+		],
+		"additionalProperties": false
+	},
+	"output": {
+		"kind": "ticket.triaged",
+		"schema": {
+			"type": "object",
+			"properties": {
+				"ticket": {
+					"type": "string",
+					"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"move": {
+					"type": "string",
+					"enum": [
+						"triaged",
+						"duplicate"
+					],
+					"description": "the move you made",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"severity": {
+					"type": "string",
+					"enum": [
+						"S1",
+						"S2",
+						"S3",
+						"S4"
+					],
+					"description": "the severity you set, or the ticket's own when it is a duplicate",
+					"x-data-class": "business_internal",
+					"x-money": false
+				},
+				"duplicate_of": {
+					"type": "string",
+					"pattern": "^tkt_[0-9A-HJKMNP-TV-Z]{26}$",
+					"x-data-class": "business_internal",
+					"x-money": false,
+					"description": "the ticket it duplicates, only for a duplicate"
+				},
+				"reason": {
+					"type": "string",
+					"maxLength": 500,
+					"description": "why this severity, or why it is the same problem",
+					"x-data-class": "business_internal",
+					"x-money": false
+				}
+			},
+			"required": [
+				"ticket",
+				"move",
+				"severity",
+				"reason"
+			],
+			"additionalProperties": false
+		}
+	},
+	"acceptance": {
+		"kind": "check",
+		"check": "ticket.triage"
+	},
+	"eval_set": "qa/triage_ticket.eval.json",
+	"playbook": "qa/triage_ticket.md"
+}

@@ -1,0 +1,73 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "a missing receipt line, fixed with its regression test, CI green",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"triaged": "evt_01JF6Q3M8V0000000000000003"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!12",
+				"regression_test": "the receipt lists the tax line",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": true
+		},
+		{
+			"name": "a test that passed before the fix proves nothing",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"triaged": "evt_01JF6Q3M8V0000000000000003"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!13",
+				"regression_test": "the receipt page loads",
+				"failed_before": false,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": false
+		},
+		{
+			"name": "a report about another ticket",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"triaged": "evt_01JF6Q3M8V0000000000000003"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000002",
+				"pull_request": "!14",
+				"regression_test": "the footer links to the terms",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "green"
+			},
+			"accepted": false
+		},
+		{
+			"name": "CI has not passed yet",
+			"input": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"business": "biz_01JF6Q3M8V0000000000000000",
+				"triaged": "evt_01JF6Q3M8V0000000000000003"
+			},
+			"output": {
+				"ticket": "tkt_01JF6Q3M8V0000000000000001",
+				"pull_request": "!15",
+				"regression_test": "the receipt lists the tax line",
+				"failed_before": true,
+				"passed_after": true,
+				"ci": "running"
+			},
+			"accepted": false
+		}
+	]
+}

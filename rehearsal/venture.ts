@@ -998,13 +998,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return log("ticket.transitioned", filed.ticket, 0, "the S1 recorded no ticket.transitioned");
 	});
 
-	// The S1's fix (L79.3, L92). The operating venture starts with no GitLab project, so the runner's first try of the S1's
-	// developer.fix_s1_ticket task meets the executor's no_project, which control records once as the Platform lead's
+	// The S1's fix (L79.3, L92, L122). control opens the ticket's qa.triage_ticket, and the session on it, the GM's while the
+	// venture has no QA, triages the ticket, which makes its P0 task due. The operating venture starts with no GitLab
+	// project, so the runner's first try of that developer.fix_s1_ticket task meets the executor's no_project, which control records once as the Platform lead's
 	// sandbox alert. The Platform lead then requests the venture's gitlab.create_project from that P0 task, and each role
 	// the authority routes it to approves it. control's minute tick sends it, the executor starts the GitLab VM and makes
 	// the project at the fake GitLab, and confirms the effect; the watchdog's next pass clears the alert, control asks the
-	// executor for the venture's sandbox tokens again, and the runner's session on the P0 task reports ticket.fix, which
-	// control's ticket.fix check accepts. After the request every act is a process's, which the rows only read.
+	// executor for the venture's sandbox tokens again, and the runner's session on the P0 task claims the ticket, names its
+	// merge request and reports ticket.fix, which control's ticket.fix check accepts. After the request every act is a process's, which the rows only read.
 	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11 } as const;
 	const noProject = (b: string) => `"key": "sandbox/no_project/${b}"`;
 	const fix: { task?: string; request?: string } = {};
@@ -1031,13 +1032,16 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	step(FIX.cleared, "operational fix: the watchdog clears the Platform lead's sandbox alert, since the venture's gitlab.create_project made its project", async () =>
 		log("watchdog.alert", [noProject(w.operating), '"state": "cleared"'], FIX.request * DAY, "the watchdog kept the sandbox alert after the project was made"),
 	);
-	step(FIX.fixed, "operational fix: the runner runs the S1's developer.fix_s1_ticket in the venture's sandbox, and control's ticket.fix check accepts its report", async () => {
+	step(FIX.fixed, "operational fix: the sessions triage the S1, claim it and name its merge request from the venture's sandbox, and control's ticket.fix check accepts the fix's report", async () => {
 		const task = need(fix.task ?? null, "S1's P0 task");
+		const [ticket] = await w.q("select id, state from ticket where p0_task = $1", [task]);
+		if (ticket?.state !== "in_review") throw new Error(`the S1 ${String(ticket?.id)} is ${String(ticket?.state)}, not in review: its sessions triage it, claim it and name its merge request`);
+		const moves = (await Promise.all(["triaged", "in_progress", "in_review"].map((to) => log("ticket.transitioned", [`"ticket": "${String(ticket.id)}"`, `"to": "${to}"`], 10.5 * DAY, `no session moved the S1 to ${to}`)))).flat();
 		const runs = await w.q("select id, outcome from agent_run where task = $1 order by started_at, id", [task]);
 		const reported = (await w.q("select run from task_report where task = $1 and kind = 'ticket.fix' order by recorded_at, run", [task]))[0]?.run;
 		if (!reported) throw new Error(`the S1's P0 task ${task} has ${runs.length} run(s) and no ticket.fix report`);
 		const judged = await log("task.judged", [`"task": "${task}"`, '"via": "check"', '"accepted": true'], FIX.request * DAY, "control's ticket.fix check accepted no report");
-		return [...runs.map((r) => `agent_run ${String(r.id)} ${String(r.outcome)}`), `task_report ticket.fix of ${String(reported)}`, ...judged, ...(await log("task.done", task, FIX.request * DAY, "the accepted fix closed no task"))];
+		return [...moves, ...runs.map((r) => `agent_run ${String(r.id)} ${String(r.outcome)}`), `task_report ticket.fix of ${String(reported)}`, ...judged, ...(await log("task.done", task, FIX.request * DAY, "the accepted fix closed no task"))];
 	});
 
 	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a

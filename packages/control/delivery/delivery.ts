@@ -27,6 +27,12 @@ type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
 export const P0_TASK_TYPE = "developer.fix_s1_ticket";
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
 const TERMINAL_TASK = ["done", "failed", "cancelled"];
+// The task types of a ticket's stages (release-tasks.ts opens them), each with the states of the ticket it waits in.
+const STAGE_TASKS: Readonly<Record<string, readonly TicketState[]>> = {
+	"qa.triage_ticket": ["new"],
+	"developer.fix_ticket": ["triaged", "in_progress", "in_review", "verifying"],
+	"qa.verify_ticket": ["verifying"],
+};
 
 export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPolicy }) {
 	const { pool } = cfg;
@@ -295,6 +301,15 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 				const ended = await c.query("update task set state = 'cancelled' where id = $1 and state <> all ($2)", [now.p0_task, TERMINAL_TASK]);
 				if (ended.rowCount) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: now.p0_task }, { task: now.p0_task, task_type: P0_TASK_TYPE, ticket: t.id });
 			}
+			// The move ends each stage task the ticket has left behind, such as QA's triage when the GM triaged first. A task a
+			// run took stays: its run may be the one making this move, and its result is judged as any other.
+			const over = Object.keys(STAGE_TASKS).filter((k) => !STAGE_TASKS[k]!.includes(now.state));
+			const left = await c.query(
+				`update task k set state = 'cancelled' from task_type y where y.id = k.task_type and y.name = any ($3) and k.business = $2 and k.input ->> 'ticket' = $1 and k.state = 'open'
+				and not exists (select from agent_run r where r.task = k.id) returning k.id, y.name`,
+				[t.id, t.business, over],
+			);
+			for (const k of left.rows) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: k.id }, { task: k.id, task_type: k.name, ticket: t.id });
 			return { ok: true as const, state: now.state as TicketState, checkout_held: held };
 		};
 		return within ? txIn(within, body) : tx(body);

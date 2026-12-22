@@ -28,8 +28,8 @@ const schema = (properties: Record<string, unknown>, required: string[]): Schema
 export const TOOLS: Record<ToolName, { description: string; inputSchema: Schema }> = {
 	query: {
 		description:
-			"Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it); launch_tests, for a venture's GM (the launch tests on file, the checkout the others pair with, and for each area not on file the event ids control accepts as its evidence in a launch.tests record); suspense, for the Controller (each bank line in suspense with its key, day, amount and description, the open and settled reservations no bank line has taken yet, the owner's signed answer on the deposit, and the chart of accounts).",
-		inputSchema: schema({ view: { enum: ["task", "launch_tests", "suspense"] } }, ["view"]),
+			"Read a view your role may see. Views: task (your task, its type, its business and the reports attached to it); ticket, for a task that names one (its state, severity, owner, due time and moves, the report behind it, labeled untrusted, the roles that may own it, and the venture's other open tickets); launch_tests, for a venture's GM (the launch tests on file, the checkout the others pair with, and for each area not on file the event ids control accepts as its evidence in a launch.tests record); suspense, for the Controller (each bank line in suspense with its key, day, amount and description, the open and settled reservations no bank line has taken yet, the owner's signed answer on the deposit, and the chart of accounts).",
+		inputSchema: schema({ view: { enum: ["task", "ticket", "launch_tests", "suspense"] } }, ["view"]),
 	},
 	submit: {
 		description:

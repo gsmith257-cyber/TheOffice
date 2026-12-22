@@ -129,6 +129,8 @@ const LAUNCH_SERVER_AREAS = LAUNCH_SERVER.replace('refund: [], fulfillment: [], 
 	'tested: [{ area: "checkout", evidence: "evt_a" }]',
 	'tested: [{ area: "checkout", evidence: "evt_a" }, { area: "refund", evidence: "evt_r2" }, { area: "support", evidence: "evt_s" }]',
 );
+// A ticket's session: control's ticket view of an S1 in a venture with one developer.
+const TICKET_SERVER = LAUNCH_SERVER.replace(/query: \{.*?\} \}, submit: \{.*?\] \}/, () => 'query: { ticket: { id: "tkt_a", severity: "S1", breaks: ["checkout"], state: "new" }, owners: [{ role: "role_dev", as: "developer", open_tickets: 0 }, { role: "role_gm", as: "gm", open_tickets: 1 }] }, submit: { state: "moved" }');
 function mailSession(subject: string, task_type = "mail.inbound", input: unknown = {}, server = MAIL_SERVER, body = ""): { name: string; input: Record<string, unknown> }[] {
 	const dir = mkdtempSync(join(tmpdir(), "mail-inbound-"));
 	try {
@@ -441,15 +443,33 @@ test("venture: the office replay fails when its map and table disagree", () => {
 	assert.deepEqual(officeDisagrees(office([["tsk_a"], ["tsk_a", "tsk_c"]], ["tsk_a"])), ["tsk_c is on the map but not in the table", "tsk_a sits at two desks"]);
 });
 
-test("I11: the S1's developer.fix_s1_ticket is scripted with passing replay, shadow and canary records, and its session reports a ticket.fix body that its schema and control's ticket.fix check accept for the ticket its task names", () => {
+test("L122: the triage session keeps the S1's severity, names the venture's developer as its owner, and reports a body its schema and control's ticket.triage check accept", () => {
+	const input = { ticket: `tkt_${"0".repeat(26)}`, business: `biz_${"0".repeat(26)}` };
+	const calls = mailSession("", "qa.triage_ticket", input, TICKET_SERVER);
+	assert.deepEqual(calls.slice(0, 2), [
+		{ name: "query", input: { view: "ticket" } },
+		{ name: "submit", input: { record: { kind: "ticket.triage", ticket: input.ticket, severity: "S1", breaks: ["checkout"], owner: "role_dev" } } },
+	]);
+	const report = calls[2]!.input as { kind: string; body: Record<string, unknown> };
+	const t = loadTaskTypes(undefined, join(ROOT, "roles")).types.get("qa.triage_ticket")!;
+	assert.equal(report.kind, t.output.kind);
+	assert.deepEqual(validate(t.output.schema as Schema, report.body), []);
+	assert.equal(CHECKS["ticket.triage"]!(input, report.body, { types: new Map() } as never), null);
+});
+
+test("I11: the S1's developer.fix_s1_ticket is scripted with passing replay, shadow and canary records, and its session claims the ticket its task names, names its merge request, and reports a ticket.fix body that its schema and control's ticket.fix check accept", () => {
 	const roles = join(ROOT, "roles");
 	const type = "developer.fix_s1_ticket";
 	const stages = nightEvaluations(roles, NIGHT_REGISTRY, "claude-code").filter((r) => r.subject === type);
 	assert.deepEqual(stages.map((r) => [r.evaluation.stage, r.evaluation.passed]), [["replay", true], ["shadow", true], ["canary", true]], "the runner refuses a type with no record no_evaluation, so the S1 would wait unfixed");
 	const input = { ticket: `tkt_${"0".repeat(26)}`, business: `biz_${"0".repeat(26)}` };
-	const calls = mailSession("", type, input);
-	assert.deepEqual(calls.map((c) => c.name), ["query", "report"]);
-	const report = calls[1]!.input as { kind: string; body: Record<string, unknown> };
+	const calls = mailSession("", type, input, TICKET_SERVER);
+	assert.deepEqual(calls.slice(0, 3), [
+		{ name: "query", input: { view: "ticket" } },
+		{ name: "submit", input: { record: { kind: "ticket.claim", ticket: input.ticket } } },
+		{ name: "submit", input: { record: { kind: "ticket.open_review", ticket: input.ticket, pull_request: "!1" } } },
+	]);
+	const report = calls[3]!.input as { kind: string; body: Record<string, unknown> };
 	const t = loadTaskTypes(undefined, roles).types.get(type)!;
 	assert.equal(report.kind, t.output.kind);
 	assert.deepEqual(validate(t.output.schema as Schema, report.body), []);

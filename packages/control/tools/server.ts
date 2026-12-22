@@ -24,6 +24,7 @@ import { clearItem, isSuspenseItem, suspenseView } from "../ledger/suspense.ts";
 import type { Priority } from "../../core/tasks/registry.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
+import { ticketView } from "./ticket.ts";
 import { type Answer, isSubmitKind, isTool, TICKET_MOVES, type TicketMove, type ToolName } from "./tools.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
@@ -60,6 +61,7 @@ export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: 
 // tickets: delivery's ticket moves (packages/control/delivery), which a role makes with `submit` record kind
 // ticket.<event>, as their actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
 // Both write on the call's own connection, after its agent.tool_called row, and commit with the call.
+// The ticket view (ticket.ts) answers the one ticket a run's own task names.
 // suspense: whether the Controller reads the bank lines in suspense with the suspense view and clears each with `decide`
 // on its key (packages/control/ledger/suspense.ts, docs/spec/05-treasury.md#reconciliation-and-close).
 export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
@@ -172,7 +174,12 @@ export function toolServer(cfg: {
 					if (!(await isController(run.role))) return refuse("not_controller", "the Controller reads suspense");
 					return async (db) => ({ ok: true, result: await suspenseView(db, run.entity) });
 				}
-				if (i.view !== "task") return refuse("unknown_view", "views: task, launch_tests, suspense");
+				if (i.view === "ticket")
+					return async (db) => {
+						const ticket = await ticketView(db, run);
+						return ticket ? { ok: true, result: ticket } : refuse("no_ticket", "your task names no ticket");
+					};
+				if (i.view !== "task") return refuse("unknown_view", "views: task, ticket, launch_tests, suspense");
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;

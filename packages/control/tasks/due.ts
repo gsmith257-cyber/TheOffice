@@ -8,7 +8,7 @@
 // the cap, a newest run that finished `failed`, that finished with no result of its type's result kind (L72: any report
 // but a library search for a type with none), or whose result a check, a reviewer or a person rejected. A person's
 // verdict names no run, so it covers the newest run once recorded after that run finished. The same task at the cap is
-// spent.
+// spent. An S1's P0 task is due none before triage names its developer (G-54).
 export const RUNS_SQL = "(select count(*) from agent_run r where r.task = t.id)";
 const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and not exists (select from task_acceptance x where x.task = t.id and x.accepted)";
 const REDO = `exists (select from (select r.id, r.finished_at, r.outcome from agent_run r where r.task = t.id order by r.started_at desc, r.id desc limit 1) n
@@ -16,5 +16,6 @@ const REDO = `exists (select from (select r.id, r.finished_at, r.outcome from ag
 	or not exists (select from task_report p where p.run = n.id and p.kind <> 'library.search' and p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))
 	or exists (select from task_acceptance x where x.run = n.id and not x.accepted)
 	or exists (select from task_acceptance x where x.task = t.id and x.via = 'person' and not x.accepted and x.recorded_at >= n.finished_at))`;
-export const DUE_SQL = `${IDLE} and (${RUNS_SQL} = 0 or (${RUNS_SQL} < $2 and ${REDO}))`;
+const TRIAGED = "not exists (select from ticket x where x.p0_task = t.id and x.state = 'new')";
+export const DUE_SQL = `${IDLE} and (${RUNS_SQL} = 0 or (${RUNS_SQL} < $2 and ${REDO})) and ${TRIAGED}`;
 export const SPENT_SQL = `${IDLE} and ${RUNS_SQL} >= $2 and ${REDO}`;

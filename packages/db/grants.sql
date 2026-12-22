@@ -391,6 +391,7 @@ grant execute on function purge_general_events to office_audit;
 grant execute on function library_search_problem to office_control;
 grant execute on function library_files_pinned to office_control;
 grant execute on function library_update_problem to office_control;
+grant execute on function ticket_task_problem to office_control;
 grant execute on function release_refusal to office_control, office_executor;
 grant execute on function app_in_flight to office_control, office_executor;
 insert into event_type (type, inserter, accounting, needs_action_request) values
