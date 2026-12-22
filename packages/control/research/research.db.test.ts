@@ -483,17 +483,21 @@ test("control computes the rates before it takes the chain heads, and refuses a 
 	assert.equal(await count("experiment where idea = $1", [idea]), 0);
 });
 
-test("the Test limit counts experiments, not ideas, on every registration", async () => {
+test("L164: the Test limit counts each idea once, on its latest test, so a test that replaces another takes no second place", async () => {
 	const { lead: l } = await company();
-	const [a, b] = [await modeled(DIGEST, l), await modeled(DIGEST, l)];
-	// Three experiments in Test at launch: one idea's three fill it, and a fourth, for that idea or another, is refused.
-	for (let i = 0; i < operating.loop.wip.test; i++) ok(await registerExperiment(s.control, l, operating, registration(a), T1));
-	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(a), T1), { ok: false, reason: "stage_full", field: "test" });
-	assert.deepEqual(await registerExperiment(s.control, l, operating, registration(b), T1), { ok: false, reason: "stage_full", field: "test" });
-	assert.equal(await stageOf(b), "simulate");
-	// No result is recorded yet, so an experiment counts until its idea leaves Test.
-	ok(await moveIdea(s.control, l, operating, { idea: a, to: "archived", reason: "the digest is retested as another idea" }));
-	ok(await registerExperiment(s.control, l, operating, registration(b), T1));
+	const ideas: IdeaId[] = [];
+	for (let i = 0; i <= operating.loop.wip.test; i++) ideas.push(await modeled(DIGEST, l));
+	const next = ideas.pop()!;
+	const register = (idea: IdeaId) => registerExperiment(s.control, l, operating, registration(idea), T1);
+	// Three ideas in Test at launch. Each may register again, and the third still finds its place.
+	for (const idea of ideas) for (let n = 0; n < 2; n++) ok(await register(idea));
+	assert.deepEqual(await register(next), { ok: false, reason: "stage_full", field: "test" });
+	assert.equal(await stageOf(next), "simulate");
+	// A full stage does not stop an idea in it from replacing its own test.
+	ok(await register(ideas[0]!));
+	// No result is recorded yet, so an idea keeps its place until it leaves Test.
+	ok(await moveIdea(s.control, l, operating, { idea: ideas[0]!, to: "archived", reason: "the digest is retested as another idea" }));
+	ok(await register(next));
 });
 
 test("Unit: research cannot edit an archived forecast", async () => {

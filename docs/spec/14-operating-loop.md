@@ -205,7 +205,7 @@ Work-in-progress limits keep the portfolio narrow:
 |---|---|
 | ideas in Screen | 10 |
 | ideas in Model | 5 |
-| experiments in Test | 3 |
+| ideas in Test | 3 |
 | live pilots | 1 |
 | open tasks per role | 10 |
 | runs of one task, `loop.max_runs_per_task` | 3 |

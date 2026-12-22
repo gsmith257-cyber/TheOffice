@@ -126,8 +126,8 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	const basis = Number((await s.admin.query("select limit_basis_cents from treasury where entity = $1", [w.entity])).rows[0].limit_basis_cents);
 	// A receipt after the review moves free cash and the reserve, not the limit basis.
 	assert.equal((await w.t.post({ type: "deposit.cleared", id: `${w.entity}/deposit3`, amount: 10_000, at: hoursAfter(T2, 1) } as never)).kind, "applied");
-	// Promised room: a live pilot's tranche and an experiment's loss cap in Test count; a closed venture's tranche and a
-	// loss cap of an idea that left Test do not.
+	// Promised room: a live pilot's tranche and the loss cap of an idea's latest test count while the idea is in Test or
+	// Pitch (L164); a closed venture's tranche, a test that another replaced, and an archived idea's do not.
 	const pilot = await venture(w, "incubating");
 	await ceiling(pilot, "tranche", 10_000, 2_500);
 	await ceiling(await venture(w, "financially_closed"), "tranche", 9_000);
@@ -135,15 +135,18 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	// An operating venture is no live pilot.
 	await venture(w, "operating");
 	const research = (await s.admin.query("insert into business (id, entity, name, research) values ($1, $2, 'Research', true) returning id", [newId("business"), w.entity])).rows[0].id;
-	for (const [stage, limit] of [["test", 4_000], ["archived", 7_000]] as const) {
+	for (const [stage, limit, replaced] of [["test", 4_000, 6_000], ["pitch", 3_500, null], ["archived", 7_000, null]] as const) {
 		const i = await idea(w, "test");
-		const x = newId("experiment");
-		await bypass(
-			"insert into experiment (id, business, idea, hypothesis, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) values ($1, $2, $3, 'fixture', '{}', 0, 0, $4, now())",
-			[x, research, i, t.lead.role],
-		);
-		await ceiling(research, "experiment_loss", limit, 1_000, x);
-		if (stage === "archived") await s.admin.query("update idea set stage = 'archived', archived_reason = 'fixture' where id = $1", [i]);
+		for (const [cap, days] of [[replaced, 1], [limit, 0]] as const) {
+			if (cap === null) continue;
+			const x = newId("experiment");
+			await bypass(
+				"insert into experiment (id, business, idea, hypothesis, registration, false_fail_bps, false_pass_bps, registered_by, registered_at) values ($1, $2, $3, 'fixture', '{}', 0, 0, $4, now() - make_interval(days => $5))",
+				[x, research, i, t.lead.role, days],
+			);
+			await ceiling(research, "experiment_loss", cap, 1_000, x);
+		}
+		if (stage !== "test") await bypass("update idea set stage = $2, archived_reason = $3 where id = $1", [i, stage, stage === "archived" ? "fixture" : null]);
 	}
 	// Owner minutes: a memo idea in Incubate with its estimate, and an idea in Scale with none. Each names an operating
 	// venture, so the live pilots stay as counted above.
@@ -173,8 +176,8 @@ test("G-84 projection: the latest treasury review and its age, the envelopes, th
 	assert.equal(value(p.research_envelope_cents), env.research);
 	assert.equal(value(p.pilot_envelope_cents), env.pilot);
 	assert.deepEqual(value(p.open_tranches), { ceilings: 1, room_cents: 7_500 });
-	assert.deepEqual(value(p.open_test_loss_caps), { ceilings: 1, room_cents: 3_000 });
-	assert.equal(value(p.fundable_cents), env.research! + env.pilot! - 7_500 - 3_000);
+	assert.deepEqual(value(p.open_test_loss_caps), { ceilings: 2, room_cents: 5_500 });
+	assert.equal(value(p.fundable_cents), env.research! + env.pilot! - 7_500 - 5_500);
 	assert.equal(value(p.free_cash_cents), 72_000);
 	assert.equal(value(p.reserve_cents), 18_000);
 	assert.deepEqual(value(p.stages.screen), { count: 1, limit: 1, free: 0 });

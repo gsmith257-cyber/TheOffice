@@ -211,7 +211,10 @@ test("L164: no idea is funded whose test the owner did not approve", async () =>
 	const { idea } = x;
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea), T1));
 	const m = await memo(x, { [idea]: 4_000 });
-	await s.admin.query("delete from test_approval where experiment in (select id from experiment where idea = $1)", [idea]);
+	const ofIt = "where experiment in (select id from experiment where idea = $1)";
+	await s.admin.query(`update test_approval set outcome = 'declined', reason = 'fixture' ${ofIt}`, [idea]);
+	assert.deepEqual(await decide(x, idea, m), refusal("test_not_approved", idea));
+	await s.admin.query(`delete from test_approval ${ofIt}`, [idea]);
 	assert.deepEqual(await decide(x, idea, m), refusal("test_not_approved", idea));
 });
 

@@ -126,13 +126,13 @@ export async function archive(c: Db, ctx: Ctx, subject: string, kind: "memo" | "
 }
 
 // G-40: each stage's work-in-progress limit, and what it counts (docs/spec/14-operating-loop.md#scheduling-and-usage):
-// ideas in Screen and Model, experiments registered for ideas in Test, which wait on the owner's answer, and live pilots,
-// which the capital memo counts too: the incubating ventures, and the open ones whose market test has not passed. A new
-// idea, experiment or venture enters a full stage only when another leaves it.
+// ideas in Screen, Model and Test, where an idea has one test that stands, its latest (L164), and live pilots, which the
+// capital memo counts too: the incubating ventures, and the open ones whose market test has not passed. A new idea or
+// venture enters a full stage only when another leaves it.
 export const IN_STAGE = {
 	screen: "select count(*)::int as n from idea where entity = $1 and stage = 'screen'",
 	model: "select count(*)::int as n from idea where entity = $1 and stage = 'model'",
-	test: "select count(*)::int as n from experiment x join idea i on i.id = x.idea where i.entity = $1 and i.stage = 'test'",
+	test: "select count(*)::int as n from idea where entity = $1 and stage = 'test'",
 	live_pilots: `select count(*)::int as n from business b where b.entity = $1 and ${LIVE_PILOT("b")}`,
 } as const;
 type Limited = keyof typeof IN_STAGE;
@@ -480,7 +480,8 @@ export async function registerExperiment(pool: pg.Pool, ctx: Ctx, policy: Resear
 		if (idea.stage === "test") await patternCardsReviewed(c, idea.id);
 		if (rates.false_fail_bps > policy.experiments.max_false_fail_bps) throw new Refusal("false_fail_above_limit", String(rates.false_fail_bps));
 		if (rates.false_pass_bps > policy.experiments.max_false_pass_bps) throw new Refusal("false_pass_above_limit", String(rates.false_pass_bps));
-		await room(c, ctx.entity, "test", policy);
+		// A second registration in Test replaces the idea's test, so it takes no second place.
+		if (idea.stage === "simulate") await room(c, ctx.entity, "test", policy);
 		// G-84: the test's spend ceiling within what the constraints allow now, or the CEO's override of its model record.
 		await withinBudget(c, idea.id, g.spend_ceiling_cents, model.id);
 		if (idea.stage === "simulate") await move(c, ctx, policy, idea, "test", null);

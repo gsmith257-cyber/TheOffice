@@ -122,7 +122,7 @@ export async function resultsOf(c: Db, entity: LegalEntityId | string, experimen
 	if (!x.started) return { ...base, paid_orders: 0, spend_cents: 0, purchases: [] };
 	const orders = await c.query(
 		`select count(*)::int as n from (select payer, min(occurred_at) as first, bool_or(occurred_at < $3 and ${STANDS("s")}) as stands from processor_event s
-		where s.business = $1 and s.type = 'charge.succeeded' and s.payer is not null group by payer) p where p.first >= $2 and p.first < $3 and p.stands`,
+		where s.business = $1 and s.type = 'charge.succeeded' and s.payer is not null group by payer) p where p.first >= $2 and p.stands`,
 		[x.business, x.started, x.ends],
 	);
 	const purchases = (
