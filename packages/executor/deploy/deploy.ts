@@ -47,7 +47,7 @@ export { VENTURE_TAG };
 type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
 export type AppRef = { subscription: string; group: string; app: string };
-export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read" | "fix.merged" | "fix.merge_refused" | "ci.exceptions_set"; business: BusinessId; payload: Record<string, unknown> };
+export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read" | "fix.merged" | "fix.merge_refused" | "repository.archived" | "ci.exceptions_set"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | "owner_stop" | ReleaseRefusal;
 // The app as Resource Manager answers it, as far as a preview or a release reads it.

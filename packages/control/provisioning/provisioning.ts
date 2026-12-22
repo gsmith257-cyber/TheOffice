@@ -20,9 +20,11 @@ import { check, type ItemKind, itemKind, type Limits, MAY_RENEW, nextSteps, pars
 import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDay, type ReviewLimits, type SubscriptionState, termMonths } from "../../core/provisioning/subscription.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
+import { CLOSING } from "../../core/ventures/lifecycle.ts";
 import { type CompanyRoles, LATEST_DECISION, orgOf } from "../accountability/accountability.ts";
 import type { Infra } from "../infra/infra.ts";
 import { loadLibrary, render } from "../compliance/library.ts";
+import { ARCHIVED, projectMade } from "../delivery/gitlab-work.ts";
 import { dayOf, zoned } from "../loop/cycles.ts";
 import { termsAllow } from "../research/terms.ts";
 import type { taskControl } from "../tasks/tasks.ts";
@@ -693,18 +695,19 @@ export function provisioning(cfg: Config) {
 	// The teardown at wind-down (18, Teardown), run by the plan's GM, in reverse dependency order: a step comes down only
 	// after every step that needs it is down. Its subscription is cancelled, a change plan's resources leave through a
 	// removal plan, and a step that waits for the dispute window waits. A purchase whose request is undecided waits for
-	// its decision. A step that made a connector comes down as control revokes it (L146). Any other step's teardown is its
-	// role's act, which `tornDown` records. Run it again as removal plans
+	// its decision. A step that made a connector comes down as control revokes it (L146), and the one that made the
+	// repository as the executor archives it (L147). Any other step's teardown is its role's act, which `tornDown`
+	// records. Run it again as removal plans
 	// apply, requests are decided and the window passes; it changes only what moved.
 	// `resubmit`: a removal plan that ended without applying gets a new one, which the GM asks for by starting it again.
-	// It may outlast the wind-down: a commercially closed venture still waits for its dispute window.
-	const TEARS_DOWN: readonly string[] = ["winding_down", "commercially_closed"];
+	// It may outlast the wind-down: a commercially closed venture still waits for its dispute window, and the last archive
+	// for GitLab.
 	async function teardown(r: { plan: ProvisioningPlanId; by: RoleId; task: TaskId; category: Category; disputeWindowEnds: Instant; removal: (step: string, applied: ChangePlanBody) => ChangePlanBody; resubmit?: boolean; at: Instant }): Promise<Outcome<Record<string, string>>> {
 		const p0 = await load(pool, r.plan);
 		if (!p0) return refuse("unknown_plan");
 		if (!(await answersFor(r.by, p0.business))) return refuse("not_accountable");
 		const business = p0.business;
-		if (!business || !TEARS_DOWN.includes((await pool.query("select state from business where id = $1", [business])).rows[0]?.state)) return refuse("not_winding_down");
+		if (!business || !CLOSING.includes((await pool.query("select state from business where id = $1", [business])).rows[0]?.state)) return refuse("not_winding_down");
 		// The plan opens no owner exception from here on, and each one still open is withdrawn from the owner's batch: its
 		// step created nothing.
 		await tx(async (c) => {
@@ -731,7 +734,8 @@ export function provisioning(cfg: Config) {
 			// Nothing was created: the step never started, failed or was blocked, or its change plan never applied. Only an
 			// account the owner cleared may exist unverified. Nothing waits for the window.
 			const unapplied = s.kind === "change_plan" && s.state !== "done";
-			const nothing = s.state !== "done" && !(s.kind === "owner_exception" && s.state === "started");
+			const repository = isRepository(s, def);
+			const nothing = s.state !== "done" && !(s.kind === "owner_exception" && s.state === "started") && !(repository && (await projectMade(pool, business)));
 			// Refunds, disputes and customers' mail go through a partner's connector, so it waits for the window whatever the
 			// plan says, and for the venture's open refunds and holdbacks after it.
 			const connector = nothing ? undefined : def.connector;
@@ -764,6 +768,7 @@ export function provisioning(cfg: Config) {
 					if (await retire(c, { entity, role: null, at: r.at }, { business, provider: connector, plan: p.id, step: id, teardown: def.teardown ?? "" })) await tornDownIn(c, p, s, `its ${connector} connector is revoked and its access taken away`);
 					else await c.query("update provisioning_step set teardown = 'started' where plan = $1 and step = $2", [p.id, id]);
 				});
+			else if (repository && (await pool.query(`select ${ARCHIVED("$1")} as archived`, [business])).rows[0].archived) await tx(async (c) => tornDownIn(c, p, s, "its project is archived read-only and its runner removed"));
 			else if (s.teardown !== "started") await pool.query("update provisioning_step set teardown = 'started' where plan = $1 and step = $2", [p.id, id]);
 		}
 		const p = (await load(pool, r.plan))!;
@@ -816,12 +821,15 @@ export function provisioning(cfg: Config) {
 		await append(c, "provisioning.step_torn_down", p.business, { plan: p.id, step: s.step, how });
 	}
 
-	// The accountable role reports a teardown that is its own act, such as archiving the repository.
+	// The step that made the venture's project on the internal GitLab, which only the executor can archive.
+	const isRepository = (s: StepRow, def: ProvisioningStep): boolean => s.kind === "configure" && def.creates?.kind === "repository";
+
+	// The accountable role reports a teardown that is its own act, such as removing the venture's synthetic checks.
 	async function tornDown(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant }): Promise<Outcome<null>> {
 		const p = await load(pool, r.plan);
 		const s = p?.steps.get(r.step);
 		if (!p || !s) return refuse(p ? "unknown_step" : "unknown_plan");
-		if (s.teardown !== "started" || s.kind === "change_plan" || s.kind === "purchase" || stepOf(p, s.step)?.connector) return refuse("wrong_state");
+		if (s.teardown !== "started" || s.kind === "change_plan" || s.kind === "purchase" || stepOf(p, s.step)?.connector || isRepository(s, stepOf(p, s.step)!)) return refuse("wrong_state");
 		if (r.by !== s.owner_role) return refuse("not_accountable");
 		await tx(async (c) => tornDownIn(c, p, s, `reported by ${r.by}`));
 		return { ok: true, value: null };

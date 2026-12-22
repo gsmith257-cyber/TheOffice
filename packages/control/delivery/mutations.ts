@@ -67,7 +67,7 @@ const all: Mutation[] = [
 	m("L140: a review that asks for changes leaves the ticket in review", DEL, "if (x.approved) return { ok: true as const, review, state: \"in_review\" as TicketState };", "if (true) return { ok: true as const, review, state: \"in_review\" as TicketState };", "tickets"),
 	m("L140: a second review of one round is not refused by name", DEL, "if ((await c.query(\"select from fix_review where round = $1\", [round])).rowCount) throw", "if (false) throw", "tickets"),
 	m("L140: a review leaves no event", DEL, "await event(c, \"fix.reviewed\", ", "void (async (..._: unknown[]) => {})(c, \"fix.reviewed\", ", "tickets"),
-	m("L140: a merge with its outcome is asked for again", WORK, " and not exists (select from fix_review_merge m where m.review = r.id) order by r.id", " order by r.id", "tickets"),
+	m("L140: a merge with its outcome is asked for again", WORK, " and not exists (select from fix_review_merge m where m.review = r.id) and", " and", "tickets"),
 	m("L140: an earlier round's approval is merged", WORK, "where r.approved and r.round = fix_review_round(t.id) and", "where r.approved and", "tickets"),
 	m("L140: a review names no commit", RECORDS, "const commit = matching(/^[0-9a-f]{40}$/u);", "const commit = matching(/^[0-9a-f]+$/u);", "tickets"),
 	m("L140: a review that asks for changes is signed as an approval", RECORDS, "approved: c.x.outcome === \"approved\", notes: c.x.notes", "approved: true, notes: c.x.notes", "tickets"),
@@ -259,6 +259,7 @@ const all: Mutation[] = [
 	m("L144: an idea sent back and returned counts twice", "packages/core/metrics/registry.ts", "\"distinct (e.payload ->> 'idea', e.payload ->> 'to')\"", "\"*\"", "metrics"),
 	m("L144: a step back counts as a step forward", "packages/core/metrics/registry.ts", "`${STAGE(\"to\")} > ${STAGE(\"from\")}`", "`${STAGE(\"to\")} <> ${STAGE(\"from\")}`", "metrics"),
 	m("L144: a failed test settles no hypothesis", "packages/core/metrics/registry.ts", "events(\"experiment.graded\", \"true\")", "events(\"experiment.graded\", \"(e.payload ->> 'passed')::boolean\")", "metrics"),
+	m("L147: a merge is asked of an archived repository", WORK, "where m.review = r.id) and not ${ARCHIVED(\"b.id\")}", "where m.review = r.id)", "tickets"),
 ];
 
 const copy = (): string => wholeCopy(repo, "delivery-mutant-");

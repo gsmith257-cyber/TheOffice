@@ -249,7 +249,7 @@ test("a restarted executor that finds the VM running with no work reads its powe
 	w.clock.advance(60_000);
 	await w.tool.tick();
 	assert.equal(w.tool.state(), "running");
-	assert.equal((await port({ fixes: [], merges: [], exceptions: [], sandboxed: false })).started.length, 1, "the runner poll reads GitLab while the VM runs");
+	assert.equal((await port({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false })).started.length, 1, "the runner poll reads GitLab while the VM runs");
 	for (let i = 0; i < 48 * 6; i++) {
 		w.clock.advance(10 * 60_000);
 		await w.tool.tick();

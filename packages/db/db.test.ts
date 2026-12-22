@@ -689,6 +689,8 @@ test("G-21: office_executor reads only suspense events, the backfill.truncated a
 	for (const type of ["backfill.truncated", "backup.finished", "release.previewed", "ci.read", "fix.read"]) ok(sql(appendSql(type), as("office_executor")));
 	// PR-12e: a rollback reads the release.deployed and release.rolled_back rows, and no other release.* row.
 	for (const type of ["release.deployed", "release.rolled_back"]) ok(sql(appendSql(type, "", "chain", `{"action_request": "${REQ}"}`), as("office_executor")));
+	// L147: the executor finds its own archives of repositories by their business.
+	ok(sql(appendSql("repository.archived", "", "chain", `{"project": 7}`), as("office_executor")));
 	const seen = (role: string, columns = "type") =>
 		json<{ types: string[]; rows: number }>(sql(`select json_build_object('types', coalesce(json_agg(distinct type order by type), '[]'), 'rows', count(*)) from (select ${columns} from event) e;`, role ? as(role) : ""));
 	const all = seen("");
@@ -699,10 +701,10 @@ test("G-21: office_executor reads only suspense events, the backfill.truncated a
 	for (const role of matrix.roles.filter((r) => r !== "office_executor"))
 		if (readers[role]) assert.deepEqual(seen(role), all, `${role} has SELECT on event in grants.json, and needs a select policy on event that reads every row`);
 		else refused(sql("select from event;", as(role)), "42501", /permission denied for table event/);
-	const readable = all.types.filter((t) => t.startsWith("suspense.") || ["backfill.truncated", "backup.finished", "release.deployed", "release.rolled_back"].includes(t));
+	const readable = all.types.filter((t) => t.startsWith("suspense.") || ["backfill.truncated", "backup.finished", "release.deployed", "release.rolled_back", "repository.archived"].includes(t));
 	assert.deepEqual(readable.filter((t) => t.startsWith("release.")), ["release.deployed", "release.rolled_back"]);
-	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated', 'backup.finished', 'release.deployed', 'release.rolled_back');"));
-	assert.deepEqual(seen("office_executor", "seq, type, entity, payload"), { types: readable, rows });
+	const rows = json<number>(sql("select count(*) from event where type in ('suspense.opened', 'suspense.cleared', 'backfill.truncated', 'backup.finished', 'release.deployed', 'release.rolled_back', 'repository.archived');"));
+	assert.deepEqual(seen("office_executor", "seq, type, entity, business, payload"), { types: readable, rows });
 });
 
 test("G-21: as office_runner, inserting an approval.decided event fails, and office_control succeeds", () => {

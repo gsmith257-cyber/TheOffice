@@ -175,7 +175,8 @@ export class FakeGitLab implements Transport {
 			return this.json(p);
 		}
 		if (method === "POST" && rest === "/archive") {
-			const p = this.visible(t, ref, "api", 40);
+			// An administrator's or the project's Owner's act (doc/api/projects.md).
+			const p = this.visible(t, ref, "api", 50);
 			p.archived = true;
 			return this.json(p);
 		}

@@ -372,21 +372,24 @@ test("the inbox: a question waits on the role it was asked, in the specialty it 
 test("the inbox: a provisioning step waits on its accountable role once its needs are done, and a closing venture's plan on its GM", async () => {
 	const w = await company();
 	const plan = newId("provisioning_plan");
-	const steps = [{ id: "repo", needs: [] }, { id: "db", needs: ["repo"] }, { id: "app", needs: ["repo", "db"] }, { id: "stripe", needs: [] }];
+	const steps = [{ id: "repo", needs: [], creates: { kind: "repository" } }, { id: "checks", needs: [], creates: { kind: "setting" } }, { id: "db", needs: ["repo"] }, { id: "app", needs: ["repo", "db"] }, { id: "stripe", needs: [] }];
 	await put("provisioning_plan", { id: plan, entity: w.entity, business: w.biz, body: { steps }, state: "running" });
 	const step = (id: string, kind: string, owner: RoleId, o: object = {}) => put("provisioning_step", { plan, step: id, kind, owner_role: owner, state: "pending", teardown: "none", ...o });
 	await step("repo", "configure", w.role.platform_lead, { state: "done" });
+	await step("checks", "configure", w.role.platform_lead, { state: "done" });
 	await step("db", "change_plan", w.role.platform_lead);
 	await step("app", "change_plan", w.role.gm);
 	await step("stripe", "owner_exception", w.role.gm);
 	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
 	same(await waits(w), [["platform_lead", "provisioning.step", `${plan}/db`, "platform.inbox", "biz"], sells], "the owner's own step is in the owner's batch");
-	await free.query("update business set state = 'winding_down' where id = $1", [w.biz]);
-	same(await waits(w), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], "nothing starts once the venture closes");
+	for (const state of ["commercially_closed", "financially_closed", "winding_down"]) {
+		await free.query("update business set state = $2 where id = $1", [w.biz, state]);
+		same(await waits(w), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], `nothing starts once the venture closes: ${state}`);
+	}
 	const removal = await put("change_plan", { id: newId("change_plan"), entity: w.entity, business: w.biz, requester: w.role.platform_lead, state: "approved", body: {} });
 	await free.query("update provisioning_plan set state = 'tearing_down' where id = $1", [plan]);
-	await free.query("update provisioning_step set teardown = 'started', removal_plan = case when step = 'app' then $2 end where plan = $1 and step in ('repo', 'app')", [plan, removal]);
-	same(await waits(w), [["platform_lead", "provisioning.torn_down", `${plan}/repo`, "platform.inbox", "biz"]], "a removal plan is the board's");
+	await free.query("update provisioning_step set teardown = 'started', removal_plan = case when step = 'app' then $2 end where plan = $1 and step in ('repo', 'checks', 'app')", [plan, removal]);
+	same(await waits(w), [["platform_lead", "provisioning.torn_down", `${plan}/checks`, "platform.inbox", "biz"]], "a removal plan is the board's, and the executor archives the repository (L147)");
 	await free.query("update change_plan set state = 'rejected' where id = $1", [removal]);
 	assert.deepEqual((await waits(w)).filter((x) => x[1] === "provisioning.teardown"), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], "one turned down goes back to the GM");
 });

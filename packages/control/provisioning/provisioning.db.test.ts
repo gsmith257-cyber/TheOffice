@@ -19,6 +19,7 @@ import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
 import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { authority } from "../authority/authority.ts";
+import { gitlabWork } from "../delivery/gitlab-work.ts";
 import { type InfraPort, infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
 import type { LineKey } from "../ledger/statement.ts";
@@ -561,6 +562,15 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	await applyIt(l, appRemoval.id, hoursAfter(T1, 3));
 	const second = ok(await run(hoursAfter(T1, 4)));
 	assert.deepEqual([second.app, second.repo, second.checkout, second.domain], ["done", "started", "done", "waiting"]);
+	// L147: the repository is the executor's to archive, which control asks for each minute, and no role reports it.
+	const asked = async () => (await gitlabWork(s.control, l.entity, T1)).archives;
+	assert.deepEqual(await asked(), [l.business]);
+	assert.equal(reason(await l.p.tornDown({ plan: l.id, step: "repo", by: l.role.platform_lead, at: T1 })), "wrong_state");
+	assert.equal(ok(await run(hoursAfter(T1, 5))).repo, "started");
+	await executorEvent(l, "repository.archived", { project: 7, runners: [3], at: hoursAfter(T1, 5) });
+	assert.deepEqual(await asked(), []);
+	assert.equal(ok(await run(hoursAfter(T1, 6))).repo, "done");
+	assert.match((await s.admin.query("select payload ->> 'how' as how from event where type = 'provisioning.step_torn_down' and payload ->> 'plan' = $1 and payload ->> 'step' = 'repo'", [l.id])).rows[0].how, /archived read-only/);
 	// Past the dispute window the domain is cancelled and leaves through its own removal plan.
 	const late = ok(await run(hoursAfter(WEEK, 1)));
 	assert.equal(late.domain, "started");
@@ -1926,6 +1936,7 @@ test("L146: a closing venture's connectors come down with its plan, after its di
 	// Then control revokes it and asks the owner, whose clear is what takes the step down.
 	assert.equal((await run(hoursAfter(WEEK, 3))).checkout, "started");
 	assert.equal((await states()).stripe, "revoked");
+	assert.equal(reason(await l.p.tornDown({ plan: l.id, step: "checkout", by: l.role.gm, at: T1 })), "wrong_state", "the owner's clear takes it down, not a role's word");
 	const [left, ...more] = await revocations(l.business);
 	assert.equal(more.length, 0);
 	assert.match(left!.act, /^stripe connector con_\w+ is revoked\. .* The venture is closing, so also: .+\.$/u);
@@ -1934,6 +1945,30 @@ test("L146: a closing venture's connectors come down with its plan, after its di
 	ok(await l.a.clearException({ exception: left!.id, owner: l.role.owner, minutes: 10, at: hoursAfter(WEEK, 5) }));
 	assert.equal((await run(hoursAfter(WEEK, 6))).checkout, "done");
 	assert.equal((await s.admin.query("select count(*)::int as n from connector where business = $1 and state <> 'revoked'", [l.business])).rows[0].n, 0, "nothing of the close waits on a connector");
+});
+
+test("L147: a repository whose step failed after its project was made is archived all the same, and a venture with no project has nothing to archive", async () => {
+	for (const result of [{ trigger: "no_effect_confirmed", left: { project: 7, runner: null } }, { trigger: "no_effect_confirmed", left: { project: null, runner: null } }]) {
+		const l = await launched();
+		// Nothing of the plan stands but, perhaps, the project a cut-off gitlab.create_project left.
+		await s.admin.query("update provisioning_step set state = case when step = 'repo' then 'failed' else 'pending' end where plan = $1", [l.id]);
+		const request = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'failed')", [request, l.task, l.worker, createHash("sha256").update(request).digest("hex"), { kind: "gitlab.create_project", business: l.business }]);
+		await s.admin.query("insert into capability (id, action_request, nonce, issued_at, expires_at, payload, signature) values ($1, $2, $1, now(), now() + interval '5 minutes', '{}', 'x')", [newId("capability"), request]);
+		await s.admin.query("insert into receipt (id, action_request, capability, result, recorded_at) select $1, $2, id, $3, now() from capability where action_request = $2", [newId("receipt"), request, result]);
+		await windDown(l);
+		const run = async (at: Instant) => ok(await l.p.teardown({ plan: l.id, by: l.role.gm, task: l.task, category: "pilot", disputeWindowEnds: WEEK, removal: (id) => l.body(id, "remove"), at }));
+		const archives = async () => (await gitlabWork(s.control, l.entity, T1)).archives;
+		if (result.left.project === null) {
+			assert.equal((await run(hoursAfter(T1, 2))).repo, "done");
+			assert.deepEqual(await archives(), []);
+			continue;
+		}
+		assert.equal((await run(hoursAfter(T1, 2))).repo, "started");
+		assert.deepEqual(await archives(), [l.business]);
+		await executorEvent(l, "repository.archived", { project: 7, runners: [], at: hoursAfter(T1, 2) });
+		assert.equal((await run(hoursAfter(T1, 3))).repo, "done");
+	}
 });
 
 test("L146: a step connects what its GM proposed or the Platform lead approved before, and asks the owner for its secrets once", async () => {

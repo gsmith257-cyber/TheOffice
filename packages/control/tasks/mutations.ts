@@ -98,8 +98,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L146 an adapted connector waits on nobody", file: INBOX, from: 'if (!k.steps) return [{', to: 'if (false as boolean) return [{', test: INBOX_TEST },
 	{ name: "L146 an incubating venture's connector waits on the lead's tests", file: INBOX, from: ' && k.business_state !== "incubating" ? lead(', to: " ? lead(", test: INBOX_TEST },
 	{ name: "L146 a connector is tested before its step is done", file: INBOX, from: ' && k.steps.includes("done") &&', to: " &&", test: INBOX_TEST },
-	{ name: "L146 a role takes a connector's step down", file: INBOX, from: 's.teardown === "started" && !s.connector && (', to: 's.teardown === "started" && (', test: INBOX_TEST },
-	{ name: "L146 a commercially closed venture's teardown waits on nobody", file: INBOX, from: ' || s.business_state === "commercially_closed" :', to: " :", test: INBOX_TEST },
+	{ name: "L146 a role takes a connector's step down", file: INBOX, from: "(d ? 'connector' or d ->", to: "(d ->", test: INBOX_TEST },
+	{ name: "L146 a commercially closed venture's teardown waits on nobody", file: INBOX, from: '"running" ? CLOSING.includes(s.business_state) :', to: '"running" ? s.business_state === "winding_down" :', test: INBOX_TEST },
 	{ name: "L131 a question waits on nobody", file: INBOX, from: "questions, provisioning, connectors, incidents];", to: "provisioning, connectors, incidents];", test: INBOX_TEST },
 	{ name: "L131 an action request waits on nobody", file: INBOX, from: "[requests, returned,", to: "[returned,", test: INBOX_TEST },
 	{ name: "L131 a challenged class of request skips its challenge", file: INBOX, from: "if (!q.challenged && requiresChallenge(", to: "if (false && requiresChallenge(", test: INBOX_TEST },
@@ -158,6 +158,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L144 a successor is asked for past the company's deadline", file: INBOX, from: "'department', d.department, null, d.title, least($2::timestamptz + make_interval(days => $5), c.until)", to: "'department', d.department, null, d.title, $2::timestamptz + make_interval(days => $5)", test: INBOX_TEST },
 	{ name: "L144 a scope with no lead is asked for an objective", file: INBOX, from: ".filter((m) => m.role);", to: ";", test: INBOX_TEST },
 	{ name: "L144 an objective in force for a month is told again", file: INBOX, from: "and state = 'active' and started_at > $2::timestamptz - interval '7 days' order by id", to: "and state = 'active' and $2::timestamptz is not null order by id", test: INBOX_TEST },
+	{ name: "L147 a role takes the repository's step down", file: INBOX, from: " or d -> 'creates' ->> 'kind' = 'repository')", to: ")", test: INBOX_TEST },
+	{ name: "L147 a financially closed venture's new steps wait on a role", file: INBOX, from: '"running" && !CLOSING.includes(s.business_state)', to: '"running" && !["winding_down", "commercially_closed"].includes(s.business_state)', test: INBOX_TEST },
 ];
 
 const copy = (): string => wholeCopy(repo, "tasks-mutant-");

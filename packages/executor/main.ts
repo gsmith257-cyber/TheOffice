@@ -21,7 +21,7 @@ import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { FixMerge, FixRead, GitLabWork } from "../control/delivery/gitlab-work.ts";
 import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
-import { gitlab } from "../connectors/gitlab/gitlab.ts";
+import { checkRetire, gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
 import { m365Mail } from "../connectors/m365-mail/mail.ts";
 import { BANK_FEED_TOKEN, mercuryFeed, mercuryManifest, mercuryTransport } from "../connectors/mercury/feed.ts";
@@ -56,7 +56,7 @@ import { azureApplier } from "./infra/applier.ts";
 import { infraPort } from "./infra/apply.ts";
 import type { Reconciled } from "./infra/reconcile.ts";
 import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from "./infra/record.ts";
-import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
+import { type NoProject, projectArchiver, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import type { FilesPort, LibraryFiles } from "../control/library/library.ts";
 import { SITES, type WebAnswer, type WebCall, type WebPort } from "../core/web/sites.ts";
@@ -601,6 +601,12 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						mine,
 						readFix: (x) => deploy.readFix(x),
 						mergeFix: (x) => deploy.mergeFix(x.review),
+						archive: projectArchiver({
+							pool,
+							gitlab: (b) => direct(glManifest, transport, { credential: () => vault(PROCESS_SCOPE, GITLAB_AUTOMATION), stopped, check: (r) => checkRetire(r, b) }),
+							record: deliveryRecord({ pool, entity: env.ENTITY }),
+							now,
+						}),
 						setExceptions: async (business, exceptions) => {
 							await setExceptions(ventureGitlab, business, exceptions);
 							await deliveryRecord({ pool, entity: env.ENTITY })({ type: "ci.exceptions_set", business, payload: { exceptions: [...exceptions].sort(), at: iso(now()) } });
@@ -667,8 +673,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/backfill": () => backfill(),
 				"/versions": () => versions(),
 				"/dispatch": (b) => {
-					const work: GitLabWork = { fixes: (b.fixes ?? []) as FixRead[], merges: (b.merges ?? []) as FixMerge[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"], sandboxed: b.sandboxed === true };
-					held = work.sandboxed || work.merges.length > 0;
+					const work: GitLabWork = { fixes: (b.fixes ?? []) as FixRead[], merges: (b.merges ?? []) as FixMerge[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"], archives: (b.archives ?? []) as BusinessId[], sandboxed: b.sandboxed === true };
+					held = work.sandboxed || work.merges.length > 0 || work.archives.length > 0;
 					return dispatch(work);
 				},
 				"/bank/feed": () => bankFeed(),

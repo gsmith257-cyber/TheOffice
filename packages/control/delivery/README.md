@@ -50,7 +50,7 @@ The executor builds an [image](../../../docs/spec/18-venture-infrastructure.md#i
 
 - The session reads its task's ticket with `query`'s `ticket` view ([`ticket.ts`](../tools/ticket.ts)) and moves it with `submit`. `may` in `packages/core/tickets` still decides who may make each move.
 - A result is met only once the ticket moved past the task's stage. `judgeRun` asks migration 0066's `ticket_task_problem`, and the migration's trigger refuses an acceptance written by any other path.
-- An approved review is work for the executor. `gitlab-work.ts` names it to the dispatch minute as a merge until `fix_review_merge` holds what came of it, and `returnFixes` sends a refused one back to its developer, with the reason, on control's minute tick. A branch that moved on after the review gets another review instead.
+- An approved review is work for the executor. `gitlab-work.ts` names it to the dispatch minute as a merge until `fix_review_merge` holds what came of it, and `returnFixes` sends a refused one back to its developer, with the reason, on control's minute tick. A branch that moved on after the review gets another review instead. It also names each closing venture's repository to archive, once its teardown reached it, and asks nothing more of an archived one (L147).
 - A move ends the stage task the ticket left behind, `task.cancelled`, unless a run already took it. That run is judged as any other.
 
 ## The owner's decision on a company objective

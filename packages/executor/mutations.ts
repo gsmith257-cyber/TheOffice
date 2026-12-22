@@ -85,11 +85,16 @@ const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
 const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
 const THIRD_PARTY = "packages/runner/third-party.ts";
 const RUNNERS = "packages/executor/infra/runners.ts";
+const ARCHIVE_SQL = "packages/db/migrations/0079_repository_archive.sql";
+const ARCHIVED = "L147: the executor removes the office's runner from a closing venture's project and archives it once the teardown reached it, once, and its minute then leaves the project alone";
+const NO_ARCHIVE = "L147: a venture the office made no project for has none to archive, and one whose project GitLab no longer finds is named, not recorded";
+const ASKED_ONCE = "L138: control's minute asks the executor whether a ticket's merge request reached the commit a release would ship, and sets the license exceptions its decided cases allow, and each is asked for once";
+const RETIRE = "L147: only a venture's teardown archives its project and removes its runner, and it reads and changes no other project";
 const HEAD_READS = "L39: the dispatch minute reads CI for each venture's default-branch head that no finished ci_result names, only while the VM runs, and never starts it";
 const HEADS_CLAIMED = "L45: the dispatch minute reads the heads of the ventures whose gitlab.create_project the executor ran with effect_confirmed, and of no refused or failed one, as office_executor";
 const HEADS_STOPPED = "L39: under an owner stop the dispatch minute sends no head read and still completes";
 const HEADS_UNREAD = "L45: a venture whose head or CI read fails is skipped and named in the minute's unread, and the minute reads the others";
-const HEADS_DONE = "r.result ->> 'trigger' = 'effect_confirmed' order by 1";
+const HEADS_DONE = "r.result ->> 'trigger' = 'effect_confirmed'\n\t\t\tand not exists";
 const HEAD_UNREAD = "out.unread.push({ business, reason: e instanceof Error ? e.message : String(e) });";
 const IN_USE = "L45: with the company GitLab's VM deallocated, an approved gitlab.create_project and an approved library.publish each start it before their first GitLab call";
 const SANDBOX_TOKEN = "L30: control's /sandbox/token port mints a project token on the venture's own project with the automation token, recorded before it is sent, and refuses another entity's business";
@@ -105,7 +110,7 @@ const GITLAB_REFUSES = "L140: a merge GitLab refuses goes back with GitLab's own
 const CI_INSTALL = "installCi first lets no one run a pipeline with variables, and stops on a GitLab that does not keep that setting";
 const MERGE_CALL = "L140: a merge names the commit that was reviewed and nothing else, a venture's project alone, and GitLab refuses it from a Developer, at another head and with a conflict";
 const MERGE_RECORDED = "L140: the executor, as its own role, merges the commit an approved review names once its CI is green, and records what came of it once, and a review that asks for changes, one with its outcome and another entity's merge nothing";
-const WORKED = "L138: while the VM runs, the dispatch minute sets each venture's license exceptions and merges each approved fix and reads each ticket's, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop";
+const WORKED = "L138: while the VM runs, the dispatch minute sets each venture's license exceptions and merges each approved fix and reads each ticket's, archives each closed venture's repository, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop";
 const WORK = "packages/control/delivery/gitlab-work.ts";
 // L141: a venture's container image, built from the commit whose CI is green.
 const IMAGE = "packages/executor/deploy/image.ts";
@@ -339,7 +344,7 @@ const all: Mutation[] = [
 	// L139: library reads, the VM a session needs, and the sandbox host's app.
 	m("L139: a library read leaves a stopped VM off", "packages/executor/main.ts", "inUse(\"library_files\", () => readLibrary(", "(<T,>(_: string, f: () => T) => f())(\"library_files\", () => readLibrary(", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
 	m("L139: a sandboxed session does not keep the VM up", "packages/executor/main.ts", "busy: () => ci.busy() || held,", "busy: () => ci.busy(),", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
-	m("L139: the VM stays up after its last sandboxed session", "packages/executor/main.ts", "held = work.sandboxed || work.merges.length > 0;", "held ||= work.sandboxed || work.merges.length > 0;", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
+	m("L139: the VM stays up after its last sandboxed session", "packages/executor/main.ts", "held = work.sandboxed || ", "held ||= work.sandboxed || ", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
 	m("L139: a library file is GitLab's answer parsed", "packages/connectors/gitlab/transport.ts", "resolve(RAW.test(r.path) ? text : json)", "resolve(json)", "transport", "L139: a library file is its own text, a JSON file's included, and never GitLab's answer parsed"),
 	m("L139: a sandboxed session may sign in as the app's identity", "infra/gitlab/main.json", "\"identity\": \"[parameters('sandboxIdentityId')]\", \"lifecycle\": \"None\"", "\"identity\": \"[parameters('sandboxIdentityId')]\", \"lifecycle\": \"All\"", "template", "the sandbox host admits only the control plane's range, runs in its own subnet with no identity its code can use, and matches the host's own settings (L139)"),
 	m("L139: any address may call the sandbox host", "infra/gitlab/main.json", "{ \"name\": \"https-from-runner\", \"properties\": { \"priority\": 100, \"direction\": \"Inbound\", \"access\": \"Allow\", \"protocol\": \"Tcp\", \"sourceAddressPrefix\": \"[parameters('executorAddressPrefix')]\", \"sourcePortRange\": \"*\", \"destinationAddressPrefix\": \"[variables('sandboxesPrefix')]\", \"destinationPortRanges\": [\"443\", \"31443\"] } }", "{ \"name\": \"https-from-runner\", \"properties\": { \"priority\": 100, \"direction\": \"Inbound\", \"access\": \"Allow\", \"protocol\": \"Tcp\", \"sourceAddressPrefix\": \"*\", \"sourcePortRange\": \"*\", \"destinationAddressPrefix\": \"[variables('sandboxesPrefix')]\", \"destinationPortRanges\": [\"443\", \"31443\"] } }", "template", "the sandbox host admits only the control plane's range, runs in its own subnet with no identity its code can use, and matches the host's own settings (L139)"),
@@ -358,8 +363,8 @@ const all: Mutation[] = [
 	m("L140: a review that asks for changes is merged", "packages/executor/deploy/record.ts", "where r.id = $2 and r.approved and not exists", "where r.id = $2 and not exists", "releasedb", MERGE_RECORDED),
 	m("L140: another entity's review is merged", "packages/executor/deploy/record.ts", "b.id = r.business and b.entity = $1\n\t\t\twhere r.id = $2", "b.id = r.business and $1::text is not null\n\t\t\twhere r.id = $2", "releasedb", MERGE_RECORDED),
 	m("L140: a merge with its outcome is made again", "packages/executor/deploy/record.ts", " and not exists (select from fix_review_merge m where m.review = r.id)`", "`", "releasedb", MERGE_RECORDED),
-	m("L140: an approved fix leaves a stopped VM off", RUNNERS, "if (work.merges.length && tool.state() === \"deallocated\") start?.();", "", "runners", WORKED),
-	m("L140: a VM that starts is started again each minute", RUNNERS, "if (work.merges.length && tool.state() === \"deallocated\") start?.();", "if (work.merges.length && tool.state() !== \"running\") start?.();", "runners", WORKED),
+	m("L140: an approved fix leaves a stopped VM off", RUNNERS, "if ((work.merges.length || work.archives.length) &&", "if (work.archives.length &&", "runners", WORKED),
+	m("L140: a VM that starts is started again each minute", RUNNERS, "&& tool.state() === \"deallocated\") start?.();", "&& tool.state() !== \"running\") start?.();", "runners", WORKED),
 	m("L140: the dispatch minute merges nothing", RUNNERS, "...work.merges.map((x) => ({ business: x.business, act: () => cfg.mergeFix(x) })), ", "", "runners", WORKED),
 	m("L140: a CI template goes to a project whose agents may merge", "packages/executor/deploy/ci.ts", "!maintainers(main?.merge_access_levels) || ", "", "ci", CI_INSTALL),
 	m("L140: a CI template goes to a project whose agents may push to main", "packages/executor/deploy/ci.ts", "if (!maintainers(main?.push_access_levels) || ", "if (", "ci", CI_INSTALL),
@@ -368,7 +373,7 @@ const all: Mutation[] = [
 	m("L140: a branch nobody may merge to passes as protected", "packages/executor/deploy/ci.ts", "Array.isArray(levels) && levels.length > 0 &&", "Array.isArray(levels) &&", "ci", CI_INSTALL),
 	m("L140: a merge may name no commit", "packages/connectors/gitlab/gitlab.ts", "if (typeof b.sha !== \"string\" || !COMMIT.test(b.sha)) throw new Disallowed(`${PROVIDER}: a merge", "if (false) throw new Disallowed(`${PROVIDER}: a merge", "gitlab", MERGE_CALL),
 	m("L140: a merge may set a later merge or a squash", "packages/connectors/gitlab/gitlab.ts", "\t\tonly(r.body, [\"sha\"], \"a merge\");\n", "", "gitlab", MERGE_CALL),
-	m("L140: an approved fix waits on a VM that idle stops", MAIN, "held = work.sandboxed || work.merges.length > 0;", "held = work.sandboxed;", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
+	m("L140: an approved fix waits on a VM that idle stops", MAIN, "held = work.sandboxed || work.merges.length > 0 || ", "held = work.sandboxed || ", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
 	m("L138: the executor drops the fixes control asks it to read", MAIN, "fixes: (b.fixes ?? []) as FixRead[]", "fixes: [] as FixRead[]", "pilotdb", GITLAB_WORK),
 	m("L138: a license setting is not recorded, so control asks for it every minute", MAIN, 'await deliveryRecord({ pool, entity: env.ENTITY })({ type: "ci.exceptions_set", business, payload: { exceptions: [...exceptions].sort(), at: iso(now()) } });', "", "pilotdb", GITLAB_WORK),
 	m("L138: a ticket not in review has its merge request read", WORK, "where t.state = 'in_review' and", "where t.state <> 'closed' and", "pilotdb", GITLAB_WORK),
@@ -476,7 +481,7 @@ const all: Mutation[] = [
 	m("L67: /vault/absent asks another connector's scope", MAIN, "absentOf(vault, String(b.connector) as ConnectorId,", "absentOf(vault, PROCESS_SCOPE,", "maindb", VAULT_ABSENT_ROUTE),
 	m("L17: the keeper's read takes Key Vault's 404 for a refusal", VAULT, "if (r.status === 404) return false;", "", "vault", KEEPER),
 	m("L49: a create cut off after its claim records no receipt", PROJECT, 'await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', 'throw e; await run.executed({ business: a.business, request, capability, result: { operation: "gitlab.create_project",', "projectdb", PROJECT_CUT),
-	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? (", "const atPath = false ? (", "projectdb", PROJECT_CUT),
+	m("L49: a new approval never reads the project it asked for, and asks for a second one", PROJECT, "const atPath = before.unrecorded || before.projects.length > 0 ? ", "const atPath = (false as boolean) ? ", "projectdb", PROJECT_CUT),
 	m("L49: every run reuses a project at the business's path, whoever made it", PROJECT, "const found = atPath && (before.unrecorded || before.projects.includes(String(atPath.id))) ? atPath : null;", "const found = (await send(calls.project(a.business)).catch(() => null)) as { id: number } | null;", "projectdb", PROJECT_OUTSIDE),
 	m("L49: a project counts as asked for by a claim of another business", PROJECT, "q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = $1)", "q.action ->> 'kind' = 'gitlab.create_project' and $1::text is not null)", "projectdb", PROJECT_OUTSIDE),
 	m("L56: an earlier claimed run with a receipt counts as one that may have made the project", PROJECT, "where k.claimed_at is not null and not exists (select from receipt r where r.action_request = asked.id)) as unrecorded", "where k.claimed_at is not null) as unrecorded", "projectdb", PROJECT_TAKEN),
@@ -487,7 +492,7 @@ const all: Mutation[] = [
 	m("L56: a CI variable update may set more than its value, protected and masked", "packages/connectors/gitlab/gitlab.ts", ': ["value", "protected", "masked"], "a CI variable");', ': ["value", "protected", "masked", "key", "environment_scope", "variable_type"], "a CI variable");', "gitlab", CI_VARIABLE_RULES),
 	m("L56: a CI variable update needs no action request", "packages/db/migrations/0057_ci_variable_update.sql", "insert into capability_operation values ('gitlab', 'variables.update');", "", "processordb", "17-audit: the database's capability_operation rows are every connector manifest's writes its adapter does not send without a capability"),
 	m("L56: a reused project keeps the runner a crashed run left", PROJECT, "await send(calls.deleteRunner(r.id));", "void r;", "projectdb", RUNNER_ORPHAN),
-	m("L56: a reused project loses every project runner, the office's or not", PROJECT, 'r.runner_type === "project_type" && r.description === runnerJob(a.business)', 'r.runner_type === "project_type"', "projectdb", RUNNER_ORPHAN),
+	m("L56: a reused project loses every project runner, the office's or not", PROJECT, 'r.runner_type === "project_type" && r.description === runnerJob(business)', 'r.runner_type === "project_type"', "projectdb", RUNNER_ORPHAN),
 	m("L56: check lets any run delete a runner", "packages/connectors/gitlab/gitlab.ts", 'if (action?.kind !== "gitlab.create_project" || ', "if (false || ", "gitlab", "L56: a runner is deleted by its id only under a gitlab.create_project, and the fake deletes it once"),
 	m("L56: an earlier claimed run with no receipt never counts", PROJECT, "exists (select from capability k join asked on asked.id = k.action_request", "false and exists (select from capability k join asked on asked.id = k.action_request", "projectdb", PROJECT_UNRECORDED),
 	m("L49: a run makes a runner although the keeper holds its token", PROJECT, "if (!(await cfg.held?.(a.business))) {", "if (true) {", "projectdb", PROJECT_KEPT),
@@ -530,7 +535,7 @@ const all: Mutation[] = [
 	m("L39: a head a finished ci_result names is read again", RUNNERS, "[business, commit, FINISHED])).rowCount) continue;", "[business, commit, FINISHED])).rowCount === -1) continue;", "runners", HEAD_READS),
 	m("L39: the head is another branch's", "packages/executor/deploy/ci.ts", 'ciCalls.branch(business, "main")', 'ciCalls.branch(business, "feature-a")', "runners", HEAD_READS),
 	m("L39: heads are read only for a request control moved to succeeded", RUNNERS, HEADS_DONE, "q.state = 'succeeded' order by 1", "projectdb", HEADS_CLAIMED),
-	m("L45: heads are read for a create whose receipt records no effect", RUNNERS, HEADS_DONE, "true order by 1", "projectdb", HEADS_CLAIMED),
+	m("L45: heads are read for a create whose receipt records no effect", RUNNERS, HEADS_DONE, "true\n\t\t\tand not exists", "projectdb", HEADS_CLAIMED),
 	m("L45: heads are read for a claimed create whose run failed", RUNNERS, `from receipt r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and ${HEADS_DONE}`, `from capability r join action_request q on q.id = r.action_request\n\t\tjoin business b on b.id = q.action ->> 'business'\n\t\twhere b.entity = $1 and q.action ->> 'kind' = 'gitlab.create_project' and r.claimed_at is not null order by 1`, "projectdb", HEADS_CLAIMED),
 	m("L39: an owner stop fails the dispatch minute", RUNNERS, "the first dispatch after the stop lifts reads what finished meanwhile.\n\t\t\t\tif (e instanceof OwnerStopped) break;", "", "runners", HEADS_STOPPED),
 	m("L45: a failed head read fails the dispatch minute", RUNNERS, HEAD_UNREAD, "throw e;", "runners", HEADS_UNREAD),
@@ -705,6 +710,32 @@ const all: Mutation[] = [
 	m("L143: a read that ended is written again", WEB_SQL, "if old.ended_at is not null then", "if false then", "maindb", WEB_PORT),
 	m("L143: a run reads for another task, or after it ended", WEB_SQL, "if not exists (select from agent_run r where r.id = new.run and r.task = new.task and r.entity = new.entity and r.finished_at is null) then", "if false then", "maindb", WEB_PORT),
 	m("L143: the executor serves no owner stop to the web reader", MAIN, "\t\t\tstopped,\n\t\t\tnow,\n\t\t\twait: (ms) => clock.sleep(ms),", "\t\t\tstopped: async () => false,\n\t\t\tnow,\n\t\t\twait: (ms) => clock.sleep(ms),", "maindb", WEB_PORT),
+	// L147: a closing venture's repository.
+	m("L147: the executor archives on control's word alone", PROJECT, "rows[0].due !== true) throw", "rows[0].due === null) throw", "projectdb", ARCHIVED),
+	m("L147: a running venture's repository is due", ARCHIVE_SQL, "b.state in ('winding_down', 'commercially_closed', 'financially_closed') and ", "", "projectdb", ARCHIVED),
+	m("L147: a commercially closed venture's repository is never due", ARCHIVE_SQL, "'winding_down', 'commercially_closed', 'financially_closed'", "'winding_down', 'financially_closed'", "projectdb", ARCHIVED),
+	m("L147: a financially closed venture's repository is never due", ARCHIVE_SQL, "'winding_down', 'commercially_closed', 'financially_closed'", "'winding_down', 'commercially_closed'", "projectdb", NO_ARCHIVE),
+	m("L147: a repository another step still needs is due", ARCHIVE_SQL, "s.teardown = 'started'", "s.teardown <> 'done'", "projectdb", ARCHIVED),
+	m("L147: any configure step's teardown is the repository's", ARCHIVE_SQL, "where d ->> 'id' = s.step and d", "where d", "projectdb", ARCHIVED),
+	m("L147: a repository step of any kind is due", ARCHIVE_SQL, "s.kind = 'configure' and ", "", "projectdb", ARCHIVED),
+	m("L147: a repository is archived every minute", ARCHIVE_SQL, "e.type = 'repository.archived' and e.business = p_business", "false", "projectdb", ARCHIVED),
+	m("L147: a project GitLab does not find counts as archived", PROJECT, "if (made.unrecorded || made.projects.length) throw", "if (made.unrecorded) throw", "projectdb", NO_ARCHIVE),
+	m("L147: a cut-off create counts as no project", PROJECT, "if (made.unrecorded || made.projects.length) throw", "if (made.projects.length) throw", "projectdb", NO_ARCHIVE),
+	m("L147: the archived venture's runner stays registered", PROJECT, "project ? await dropRunners(send, business) : []", "[] as number[]", "projectdb", ARCHIVED),
+	m("L147: an archive GitLab did not confirm is recorded", PROJECT, "if (project && ((await send(calls.archive(business)))", "if (false && ((await send(calls.archive(business)))", "projectdb", ARCHIVED),
+	m("L147: the executor cannot read its own archives", ARCHIVE_SQL, "using (type = 'repository.archived')", "using (false)", "projectdb", ARCHIVED),
+	m("L147: an archived project's head is still read", RUNNERS, "e.type = 'repository.archived' and e.business = b.id", "false", "projectdb", ARCHIVED),
+	m("L147: an archive waits for a VM something else starts", RUNNERS, "(work.merges.length || work.archives.length)", "work.merges.length", "runners", WORKED),
+	m("L147: the dispatch minute archives nothing", RUNNERS, ", ...work.archives.map((business) => ({ business, act: () => cfg.archive(business) }))", "", "runners", WORKED),
+	m("L147: the VM stops under an archive that waits", MAIN, " || work.archives.length > 0;", ";", "maindb", "L139: control's read of a library version starts the deallocated VM, reads at the version's commit, and a running sandboxed session keeps the VM past its idle minutes, with none it stops"),
+	m("L147: any sender archives a project", "packages/connectors/gitlab/gitlab.ts", 'if (r.method === "POST" && ARCHIVES.test(r.path)) throw', "if (false) throw", "gitlab", RETIRE),
+	m("L147: a teardown archives another venture's project", "packages/connectors/gitlab/gitlab.ts", "const own = projectOf(r) === projectPath(business);", "const own = true;", "gitlab", RETIRE),
+	m("L147: a teardown's archive carries a body", "packages/connectors/gitlab/gitlab.ts", "ARCHIVES.test(r.path) && r.body === null) return;", "ARCHIVES.test(r.path)) return;", "gitlab", RETIRE),
+	m("L147: a teardown changes the project", "packages/connectors/gitlab/gitlab.ts", "	if (r.method === \"DELETE\" && RUNNER.test(r.path)) return;", "	if (r.method === \"DELETE\" && RUNNER.test(r.path)) return;\n	if (own && r.method === \"PUT\") return;", "gitlab", RETIRE),
+	m("L147: an archived repository's fixes are still read", WORK, " and not ${ARCHIVED(\"t.business\")}", "", "pilotdb", ASKED_ONCE),
+	m("L147: an archived repository's license exceptions are still set", WORK, "'license_exception') and not ${ARCHIVED(\"b.id\")}", "'license_exception')", "pilotdb", ASKED_ONCE),
+	m("L147: control's list of archives is dropped at the executor", MAIN, "archives: (b.archives ?? []) as BusinessId[]", "archives: []", "pilotdb", ASKED_ONCE),
+	m("L147: the archiver's calls pass the general check", MAIN, "check: (r) => checkRetire(r, b)", "check: (r) => glAdapter.check?.(r, null)", "pilotdb", ASKED_ONCE),
 ];
 
 const copy = (): string => wholeCopy(repo, "executor-mutant-");

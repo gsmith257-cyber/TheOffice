@@ -147,11 +147,13 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, ["runner_type", "project_id", "description", "locked", "run_untagged", "tag_list"], "a runner");
 		if (b.runner_type !== "project_type" || !Number.isSafeInteger(b.project_id) || b.locked !== true) throw new Disallowed(`${PROVIDER}: a runner is a project runner locked to its one project`);
 	}
+	// L147: checkRetire passes the archive of a closed venture's project, and nothing else sends one.
+	if (r.method === "POST" && ARCHIVES.test(r.path)) throw new Disallowed(`${PROVIDER}: a project is archived only as its venture's teardown reaches it`);
 	// L56: GitLab names a runner to delete by its id alone, so no path ties it to a business. Only a gitlab.create_project
 	// run deletes one: the office's runner from its own business's project's runner list, before it registers the runner
-	// the keeper lacks.
+	// the keeper lacks. checkRetire passes a closed venture's.
 	if (r.method === "DELETE" && r.path.startsWith("/api/v4/runners/")) {
-		if (action?.kind !== "gitlab.create_project" || !/^\/api\/v4\/runners\/\d+$/.test(r.path)) throw new Disallowed(`${PROVIDER}: a runner is deleted only by its business's gitlab.create_project, by its id`);
+		if (action?.kind !== "gitlab.create_project" || !RUNNER.test(r.path)) throw new Disallowed(`${PROVIDER}: a runner is deleted only by its business's gitlab.create_project, by its id`);
 	}
 	// PR-12e: the executor's only commit installs the CI template on the default branch, and its only variables are the
 	// license check's inputs, which a Developer token cannot read or change.
@@ -184,6 +186,18 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		const key = r.method === "POST" ? b.key : decodeURIComponent(variable[1] ?? "");
 		if (!(CI_VARIABLES as readonly unknown[]).includes(key) || typeof b.value !== "string") throw new Disallowed(`${PROVIDER}: the executor sets only ${CI_VARIABLES.join(" and ")}`);
 	}
+}
+
+const ARCHIVES = /^\/api\/v4\/projects\/[^/]+\/archive$/;
+const RUNNER = /^\/api\/v4\/runners\/\d+$/;
+// L147: the requests that retire one closed venture's project, and no other: its read, its runner list, the removal of a
+// runner by its id, which the archiver takes from that list, and its archive, which names nothing in a body.
+export function checkRetire(r: Request, business: BusinessId): void {
+	const own = projectOf(r) === projectPath(business);
+	if (own && r.method === "GET" && /^\/api\/v4\/projects\/[^/]+(?:\/runners)?$/.test(r.path)) return;
+	if (r.method === "DELETE" && RUNNER.test(r.path)) return;
+	if (own && r.method === "POST" && ARCHIVES.test(r.path) && r.body === null) return;
+	throw new Disallowed(`${PROVIDER}: a venture's teardown reads its own project and runners, removes its runner and archives the project, not ${r.method} ${r.path}`);
 }
 
 // A commit's files as one tar, which the transport answers as bytes, and the most of it an image build takes.

@@ -350,6 +350,10 @@ test("L140: an approved fix the executor could not merge goes back to its develo
 	await d.openReview({ entity, ticket: conflict, by: v.developer, pull_request: "!7", at: at() });
 	assert.deepEqual(await returnFixes(s.control, d, entity, at() as Instant), { returned: [] }, "the refusal of the last round sends nothing back again");
 	assert.equal((await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business).length, 1, "only the last review waits for its merge");
+	const c = await poolAs(s, "office_executor", 1);
+	await c.query("select append_event($1, 'repository.archived', $2, $3, (select id from policy_version where entity = $2), $4, null, null)", [newId("event"), entity, v.business, { project: 7, runners: [] }]);
+	await close(c);
+	assert.deepEqual((await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business), [], "L147: an archived repository merges nothing");
 });
 
 test("L140: an S1 whose fix goes back gets a P0 task again, since its last one ended with the review", async () => {

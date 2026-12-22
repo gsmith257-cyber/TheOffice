@@ -12,10 +12,11 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { close, type Scratch, scratch, vectors } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { FakeGitLab } from "../../connectors/gitlab/fake.ts";
-import { GitLabError, gitlab } from "../../connectors/gitlab/gitlab.ts";
+import { checkRetire, GitLabError, gitlab } from "../../connectors/gitlab/gitlab.ts";
 import type { Request } from "../connector.ts";
 import { TEMPLATE } from "../deploy/ci.ts";
-import { projectMaker } from "./project.ts";
+import { deliveryRecord } from "../deploy/record.ts";
+import { projectArchiver, projectMaker } from "./project.ts";
 import { headReads, runnerJob } from "./runners.ts";
 import { direct } from "./send.ts";
 
@@ -93,7 +94,23 @@ async function world(keep: boolean = true) {
 	}
 	const rows = async (request: string) => (await s.admin.query("select type, payload from event where payload ->> 'action_request' = $1 order by chain, seq", [request])).rows as { type: string; payload: Record<string, unknown> }[];
 	const claimed = async (capability: string) => (await s.admin.query("select claimed_at is not null as claimed from capability where id = $1", [capability])).rows[0].claimed;
-	return { business, fake, kept, outage, create, action, approved, rows, claimed };
+	const archive = projectArchiver({ pool: execPool, gitlab: (b) => direct(adapter.parsed, transport, { credential: () => TOKEN, stopped: () => false, check: (r) => checkRetire(r, b) }), record: deliveryRecord({ pool: execPool, entity }), now: Date.now });
+	// The plan step that made the repository, as control leaves it at each point of the venture's teardown.
+	async function step(state: string, teardown: string, o: { kind?: string; creates?: string } = {}) {
+		// Its state is put directly: ventures' own tests walk a venture there.
+		const c = await s.admin.connect();
+		await c.query("set session_replication_role = replica");
+		await c.query("update business set state = $2 where id = $1", [business, state]);
+		await c.query("reset session_replication_role");
+		c.release();
+		await s.admin.query("delete from provisioning_step where plan in (select id from provisioning_plan where business = $1)", [business]);
+		await s.admin.query("delete from provisioning_plan where business = $1", [business]);
+		const plan = newId("provisioning_plan");
+		await s.admin.query("insert into provisioning_plan (id, business, entity, label, body, state, accepted_at) values ($1, $2, $3, 'launch', $4, 'tearing_down', now())", [plan, business, entity, { steps: [{ id: "other", creates: { kind: "repository" } }, { id: "repo", creates: { kind: o.creates ?? "repository" } }] }]);
+		await s.admin.query("insert into provisioning_step (plan, step, kind, owner_role, state, teardown) values ($1, 'repo', $2, $3, 'done', $4)", [plan, o.kind ?? "configure", gm, teardown]);
+	}
+	const archived = async () => (await s.admin.query("select payload from event where business = $1 and type = 'repository.archived' order by seq", [business])).rows.map(({ payload: { at: _, ...p } }) => p);
+	return { entity, business, fake, kept, outage, create, action, approved, rows, claimed, archive, step, archived };
 }
 
 test("A14: an approved gitlab.create_project makes the venture's private project and its locked runner once, keeps the runner's token, and installs the CI template with exactly the action's exceptions", async () => {
@@ -330,4 +347,63 @@ test("L56: a runner a crashed run registered before its keeper stored the token 
 	assert.deepEqual(new Set(w.fake.runners.map((r) => r.id)), new Set([outside.id, fresh?.id]));
 	assert.deepEqual(w.kept, [[w.business, fresh?.token]]);
 	assert.deepEqual(operations(await w.rows(second.request)).slice(0, 4), ["projects.get", "runners.list", "runners.delete", "runners.create"]);
+});
+
+test("L147: the executor removes the office's runner from a closing venture's project and archives it once the teardown reached it, once, and its minute then leaves the project alone", async () => {
+	const w = await world();
+	const a = w.action();
+	const { signed } = await w.approved(a);
+	const made = await w.create(signed, a);
+	assert.ok(made.ok);
+	const outside = (await w.fake.api(TOKEN, "POST", "/api/v4/user/runners", {}, { runner_type: "project_type", project_id: made.project, description: "the owner's own runner", locked: true, run_untagged: true })) as { id: number };
+	const project = w.fake.projects.get(made.project)!;
+	const read: string[] = [];
+	const heads = () => headReads({ pool: execPool, entity: w.entity, head: async (b) => (read.push(b), "a".repeat(40)), readCi: async () => null })();
+	const sent = w.fake.received.length;
+	// No word of control's is enough: the database says whether the teardown reached the repository.
+	for (const [state, teardown, o] of [["operating", "started", {}], ["winding_down", "none", {}], ["winding_down", "waiting", {}], ["winding_down", "done", {}], ["winding_down", "started", { creates: "setting" }], ["winding_down", "started", { kind: "owner_exception" }]] as const) {
+		await w.step(state, teardown, o);
+		await assert.rejects(w.archive(w.business), /is not due to be archived/, `${state} ${teardown} ${JSON.stringify(o)}`);
+	}
+	assert.equal(w.fake.received.length, sent, "GitLab is asked nothing");
+	// GitLab fails after the runner went: nothing is recorded, and the next minute finishes it.
+	await w.step("commercially_closed", "started");
+	w.outage.set(`POST /api/v4/projects/${encodeURIComponent(`ventures/${w.business.toLowerCase()}`)}/archive`, 1);
+	await assert.rejects(w.archive(w.business), /503/);
+	assert.deepEqual([w.fake.runners.map((r) => r.id), project.archived, await w.archived()], [[outside.id], false, []], "a runner the office did not make stays");
+	assert.deepEqual((await heads()).read.length, 1);
+	await w.archive(w.business);
+	assert.deepEqual([project.archived, await w.archived()], [true, [{ project: made.project, runners: [] }]]);
+	await assert.rejects(w.archive(w.business), /is not due to be archived/, "once");
+	read.length = 0;
+	assert.deepEqual([await heads(), read], [{ read: [], unread: [] }, []], "an archived project's main branch is not read again");
+});
+
+test("L147: a venture the office made no project for has none to archive, and one whose project GitLab no longer finds is named, not recorded", async () => {
+	const none = await world();
+	await none.step("financially_closed", "started");
+	await none.archive(none.business);
+	assert.deepEqual(await none.archived(), [{ project: null, runners: [] }]);
+	const w = await world();
+	const a = w.action();
+	const made = await w.create((await w.approved(a)).signed, a);
+	assert.ok(made.ok);
+	w.fake.projects.delete(made.project);
+	await w.step("winding_down", "started");
+	await assert.rejects(w.archive(w.business), /finds no project at the path of the one the office made/);
+	// A run cut off after its claim may have made one too.
+	const cut = await world();
+	const x = await cut.approved(cut.action());
+	await s.admin.query("update capability set claimed_at = now() where id = $1", [x.capability]);
+	await cut.step("winding_down", "started");
+	await assert.rejects(cut.archive(cut.business), /finds no project at the path/);
+	assert.deepEqual([await w.archived(), await cut.archived()], [[], []]);
+	// The office's runner goes with the project it served.
+	const v = await world();
+	const b = v.action();
+	const m = await v.create((await v.approved(b)).signed, b);
+	assert.ok(m.ok);
+	await v.step("winding_down", "started");
+	await v.archive(v.business);
+	assert.deepEqual([v.fake.runners.length, await v.archived()], [0, [{ project: m.project, runners: [m.runner] }]]);
 });

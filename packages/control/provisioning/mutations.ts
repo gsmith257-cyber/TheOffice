@@ -80,7 +80,7 @@ const all: Mutation[] = [
 	// Teardown: reverse order, the dispute window.
 	{ name: "a step comes down before what needs it", file: CONTROL, from: 'if (dependents.some((x) => p.steps.get(x.id)!.teardown !== "done")) continue;', to: "" },
 	{ name: "teardown ignores the dispute window", file: CONTROL, from: "(((def.after_dispute_window || serves) && waiting) || ", to: "(" },
-	{ name: "teardown starts while the venture runs", file: CONTROL, from: 'if (!business || !TEARS_DOWN.includes(', to: 'if (!business || ![...TEARS_DOWN, "incubating"].includes(' },
+	{ name: "teardown starts while the venture runs", file: CONTROL, from: 'if (!business || !CLOSING.includes(', to: 'if (!business || ![...CLOSING, "incubating"].includes(' },
 	// The verifier's plants on the review's gaps. V5 aimed at code that is gone. V9, the release order, is equivalent:
 	// treasury reserves no month past a cancelled or ended subscription's end, so no order of releases shows.
 	{ name: "V1 a decision closes only an open task, not a claimed or waiting one", file: CONTROL, from: "state in ('open', 'claimed', 'waiting') returning id", to: "state = 'open' returning id" },
@@ -193,7 +193,7 @@ const all: Mutation[] = [
 	{ name: "L61 C: the ask does not name its connector", file: CONNECT, from: "`${provider} connector ${k.id}: put its secrets", to: "`${provider} connector: put its secrets" },
 	{ name: "L61 C: the event does not name the secrets", file: CONNECT, from: '.join(", ")}.`, { secrets });', to: '.join(", ")}.`, {});' },
 	{ name: "L61 C: the ask is due in a month", file: CONNECT, from: "+ interval '7 days', $4)", to: "+ interval '30 days', $4)" },
-	{ name: "L61 C: the step's connector is written outside the step's transaction", file: CONTROL, from: "await approveFromStep(c, { entity", to: "await approveFromStep(pool as never, { entity" },
+	{ name: "L61 C: the step's connector is written outside the step's transaction", file: CONTROL, from: "await approveFromStep(c, { entity", to: "await c.query(\"commit; begin\");\n\t\tawait approveFromStep(c, { entity" },
 	{ name: "L61 C: the ask names another provider's secrets", file: CONNECT, from: "const raw = manifestFor(provider);", to: 'const raw = manifestFor(provider === "stripe" ? "sendgrid" : provider);' },
 	// B2: the sending step's sender is on the business's own domain, and control renders the disclosure.
 	{ name: "mail identity: a sender on another domain is recorded", file: CONTROL, from: 'if (!(await domainsOf(p.business)).some((d) => domain === d || domain.endsWith(`.${d}`))) return refuse("sender_domain_not_the_business");', to: "" },
@@ -256,11 +256,18 @@ const all: Mutation[] = [
 	{ name: "L146: a partner's connector is revoked inside the dispute window", file: CONTROL, from: "(def.after_dispute_window || serves) && waiting", to: "def.after_dispute_window && waiting" },
 	{ name: "L146: a partner's connector is revoked with money open", file: CONTROL, from: "(serves && (await owed(business)))", to: "false" },
 	{ name: "L146: an open refund holds no connector", file: "packages/control/ventures/open-money.ts", from: "'refund' and q.state in", to: "'refunds' and q.state in" },
-	{ name: "L146: a commercially closed venture's teardown stops", file: CONTROL, from: '["winding_down", "commercially_closed"];', to: '["winding_down"];' },
-	{ name: "L146: a role reports a connector's teardown", file: CONTROL, from: ' || stepOf(p, s.step)?.connector) return refuse("wrong_state");', to: ') return refuse("wrong_state");' },
+	{ name: "L146: a commercially closed venture's teardown stops", file: CONTROL, from: 'if (!business || !CLOSING.includes(', to: 'if (!business || !["winding_down"].includes(' },
+	{ name: "L146: a role reports a connector's teardown", file: CONTROL, from: ' || stepOf(p, s.step)?.connector || isRepository(', to: ' || isRepository(' },
 	{ name: "L146: a connector's step is down before the owner took the access away", file: CONNECT, from: "return !(await c.query(left, [x.entity, s.business, s.provider])).rowCount;", to: "return true;" },
 	{ name: "L146: a hosting connector outlives its removal", file: CONTROL, from: "if (connector) await retire(", to: "if (false as boolean) await retire(" },
 	{ name: "L146: a connector another step stands on is revoked", file: CONNECT, from: "if ((await c.query(other, [s.business, s.provider, s.plan, s.step])).rowCount) return true;", to: "" },
+	// L147: a closing venture's repository is the executor's to archive.
+	{ name: "L147: a role reports the repository archived", file: CONTROL, from: " || isRepository(s, stepOf(p, s.step)!)) return", to: ") return" },
+	{ name: "L147: the repository's step waits for ever", file: CONTROL, from: "else if (repository && (await", to: "else if (false && (await" },
+	{ name: "L147: the repository is down before it is archived", file: CONTROL, from: "[business])).rows[0].archived) await tx(", to: "[business])).rows.length) await tx(" },
+	{ name: "L147: a project whose step failed stays open", file: CONTROL, from: " && !(repository && (await projectMade(pool, business)));", to: ";" },
+	{ name: "L147: a run cut off after it made the project made none", file: "packages/control/delivery/gitlab-work.ts", from: "coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project') is not null", to: "r.result ->> 'project' is not null" },
+	{ name: "L147: control never asks for the archive", file: "packages/control/delivery/gitlab-work.ts", from: "and repository_due(id) order by id", to: "and false order by id" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-provisioning-mutant-");

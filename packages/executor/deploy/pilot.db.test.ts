@@ -113,7 +113,7 @@ export async function ventureWorld(entity: LegalEntityId, o: { connector?: boole
 		await ports.versions();
 		for (const ms of [0, registry.buildMs]) {
 			w.clock.advance(ms);
-			const out = await ports.dispatch({ fixes: [], merges: [], exceptions: [], sandboxed: false });
+			const out = await ports.dispatch({ fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false });
 			assert.deepEqual([out.running, (out as { unread?: unknown }).unread], [true, undefined]);
 		}
 	};
@@ -228,7 +228,7 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			// The version read finds the VM running, as the executor's own minute tick would.
 			await ports.versions();
 			// Not merged yet: the newest green commit is read once, and again after ten minutes.
-			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], merges: [], exceptions: [], sandboxed: false });
+			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], merges: [], exceptions: [], archives: [], sandboxed: false });
 			assert.deepEqual((await minute()).fixes, [], "a read is not repeated within ten minutes");
 			await v.w.gl.api(AUTOMATION, "PUT", `/api/v4/projects/${encodeURIComponent(projectPath(b))}/merge_requests/2/merge`, {}, {});
 			await ports.preview({ business: b, app: v.app, commit: fixed });
@@ -254,6 +254,25 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			await say("case.reopened", { case: "case_a" });
 			await minute();
 			assert.deepEqual(given(), []);
+			// L147: once the venture's teardown reaches its repository, the minute archives the project and asks nothing more
+			// of it, though the ticket's reads are due again and a case allows a dependency.
+			await say("case.decided", { case: "case_a", outcome: "allow" });
+			const plan = newId("provisioning_plan");
+			const c = await s.admin.connect();
+			await c.query("set session_replication_role = replica");
+			await c.query("update business set state = 'commercially_closed' where id = $1", [b]);
+			await c.query("reset session_replication_role");
+			c.release();
+			await s.admin.query("insert into provisioning_plan (id, business, entity, label, body, state, accepted_at) values ($1, $2, $3, 'launch', $4, 'tearing_down', now())", [plan, b, entity, { steps: [{ id: "repo", creates: { kind: "repository" } }] }]);
+			await s.admin.query("insert into provisioning_step (plan, step, kind, owner_role, state, teardown) values ($1, 'repo', 'configure', $2, 'done', 'started')", [plan, role.gm]);
+			v.w.clock.advance(2 * 3_600_000);
+			const last = await minute();
+			assert.deepEqual([last.archives, last.exceptions.length, last.fixes.length], [[b], 1, 1]);
+			assert.equal(project?.archived, true);
+			assert.deepEqual((await s.admin.query("select actor, payload ->> 'project' as project from event where type = 'repository.archived' and business = $1", [b])).rows, [{ actor: "office_executor", project: String(project?.id) }]);
+			v.w.clock.advance(2 * 3_600_000);
+			await say("case.reopened", { case: "case_a" });
+			assert.deepEqual(await gitlabWork(s.control, entity, at()), { fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false });
 		} finally {
 			await x.stop();
 		}

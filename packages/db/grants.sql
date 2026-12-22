@@ -147,7 +147,7 @@ grant select on table evaluation to office_runner;
 grant select on table event to office_audit;
 grant select on table event to office_console;
 grant select on table event to office_control;
-grant select (seq, type, entity, payload) on table event to office_executor;
+grant select (seq, type, entity, business, payload) on table event to office_executor;
 grant select on table event_type to office_audit;
 grant select on table event_type to office_console;
 grant select on table event_type to office_control;
@@ -417,6 +417,7 @@ grant execute on function ticket_task_problem to office_control;
 grant execute on function fix_review_round to office_control;
 grant execute on function release_refusal to office_control, office_executor;
 grant execute on function app_in_flight to office_control, office_executor;
+grant execute on function repository_due to office_control, office_executor;
 insert into event_type (type, inserter, accounting, needs_action_request) values
 	('account.confirmed', 'office_control', false, false),
 	('action.ambiguous', 'office_executor', false, true),
@@ -542,6 +543,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('release.previewed', 'office_executor', false, false),
 	('release.rolled_back', 'office_executor', false, false),
 	('release.write_failed', 'office_executor', false, false),
+	('repository.archived', 'office_executor', false, false),
 	('research.business_opened', 'office_control', false, false),
 	('reservation.released', 'office_control', true, false),
 	('reservation.requested', 'office_control', true, false),

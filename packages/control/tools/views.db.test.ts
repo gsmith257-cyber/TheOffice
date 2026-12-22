@@ -297,6 +297,7 @@ test("L146: a GM reads its own venture's connectors with their history, the CEO 
 	assert.deepEqual((await read(gm, "connectors")).terms_reviews, [{ case: terms.case, business: biz.a, activity: "an account at Example CRM", outcome: "allow", conditions: [], data_classes: ["business_internal"], automated_access: true, agent_use: true, commercial_use: true, review_on: "2027-06-01" }]);
 	await s.admin.query("update compliance_case set state = 'referred' where id = $1", [terms.case]);
 	assert.deepEqual((await read(gm, "connectors")).terms_reviews, [], "a review reopened since allows nothing until it is decided again");
+	await s.admin.query("update compliance_case set state = 'decided' where id = $1", [terms.case]);
 	const all = await read(await running(t.ceo.role, "ceo.inbox", {}), "connectors");
 	assert.deepEqual(all.connectors.map((k: { connector: string }) => k.connector).filter((id: string) => !before.includes(id)), [ours, theirs]);
 	assert.deepEqual(all.connectors.at(-1).asked_of_the_owner.map((x: { act: string; done_at: unknown }) => [x.act, x.done_at]), [["take the key away", null]]);

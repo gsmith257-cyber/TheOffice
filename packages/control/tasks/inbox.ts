@@ -81,7 +81,7 @@ export const KINDS = {
 	"connector.untested": { how: "its venture is past its launch tests, so no launch test covers it. Read what the adapter's sandbox tests with synthetic data showed, then decide it { outcome: tested | failed, evidence }" },
 	"connector.unplanned": { how: "its venture is closing and no plan step takes it down: decide it revoked, with the reason, once nothing uses it" },
 	"provisioning.teardown": { how: "the venture is winding down: submit provisioning.teardown { plan }, and control takes its steps down in order. Submit it again when a removal plan was turned down" },
-	"provisioning.torn_down": { how: "take down what the step made, then submit provisioning.torn_down { plan, step }. control takes down a step that made a connector itself" },
+	"provisioning.torn_down": { how: "take down what the step made, then submit provisioning.torn_down { plan, step }. control takes down a step that made a connector or the repository itself" },
 	"incident.review": { how: "an incident holds the task type after the slash, and its ticket or case is settled: read both, then submit incident.review { incident, task_type, finding }" },
 	unheld: { once: true, how: "no role can decide this record: fill the role with staffing.hire, or ask the owner with owner.exception" },
 } as const satisfies Record<string, { how: string; once?: true }>;
@@ -380,18 +380,18 @@ const provisioning: Source = async (x) => {
 	const steps = await rows(
 		x,
 		`select p.id as plan, p.state as plan_state, p.business, b.state as business_state, s.step, s.kind, s.owner_role, s.state, s.teardown,
-			exists (select from jsonb_array_elements(p.body -> 'steps') d where d ->> 'id' = s.step and d ? 'connector') as connector,
+			exists (select from jsonb_array_elements(p.body -> 'steps') d where d ->> 'id' = s.step and (d ? 'connector' or d -> 'creates' ->> 'kind' = 'repository')) as controls,
 			(select coalesce(array_agg(n), '{}') from jsonb_array_elements(p.body -> 'steps') d, jsonb_array_elements_text(d -> 'needs') n where d ->> 'id' = s.step) as needs,
 			exists (select from change_plan r where r.id = s.removal_plan and r.state in ('rejected', 'returned', 'failed', 'expired')) as unremoved
 		from provisioning_plan p join provisioning_step s on s.plan = p.id left join business b on b.id = p.business where p.entity = $1 and p.state in ('running', 'tearing_down') order by p.id, s.step`,
 	);
 	const done = new Set(steps.filter((s) => s.state === "done").map((s) => `${s.plan}/${s.step}`));
-	const closing = [...new Map(steps.filter((s) => (s.plan_state === "running" ? s.business_state === "winding_down" || s.business_state === "commercially_closed" : s.teardown === "started" && s.unremoved)).map((s) => [s.plan, s.business])).entries()];
+	const closing = [...new Map(steps.filter((s) => (s.plan_state === "running" ? CLOSING.includes(s.business_state) : s.teardown === "started" && s.unremoved)).map((s) => [s.plan, s.business])).entries()];
 	return [
 		...steps.flatMap((s): Found[] => {
 			const item = `${s.plan}/${s.step}`;
 			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
-			return s.teardown === "started" && !s.connector && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];
+			return s.teardown === "started" && !s.controls && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];
 		}),
 		...closing.map(([plan, business]): Found => ({ kind: "provisioning.teardown", item: plan, title: "gm", business })),
 	];

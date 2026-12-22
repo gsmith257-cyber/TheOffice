@@ -9,7 +9,7 @@ import { read } from "../../core/tar.ts";
 import { type Call, Disallowed, requestFor } from "../../executor/connector.ts";
 import { ciCalls } from "../../executor/deploy/ci.ts";
 import { FakeGitLab } from "./fake.ts";
-import { businessOf, calls, gitlab, NO_PIPELINE_VARIABLES, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
+import { businessOf, calls, checkRetire, gitlab, NO_PIPELINE_VARIABLES, projectPath, SANDBOX_TOKEN_DAYS } from "./gitlab.ts";
 
 const NOW = Date.parse("2026-12-11T09:00:00Z");
 const AUTOMATION = "glpat-automation-a";
@@ -237,6 +237,18 @@ test("L56: a license input is created, then updated in place with only its value
 test("the adapter sends no action's write: no action kind maps to GitLab yet", () => {
 	assert.throws(() => adapter.write({ kind: "mail.send", business: newId("business") } as unknown as Action, "k"), Disallowed);
 	assert.equal(adapter.writesWithoutCapability, undefined);
+});
+
+test("L147: only a venture's teardown archives its project and removes its runner, and it reads and changes no other project", async () => {
+	const { gl, send } = world();
+	const [b, other] = [newId("business"), newId("business")];
+	const p = (await send(calls.createProject(b, gl.group.id))) as { id: number };
+	const runner = (await send(calls.projectRunner(p.id, "job-a"))) as { id: number };
+	await assert.rejects(send(calls.archive(b)), Disallowed, "no other sender archives a project");
+	await assert.rejects(send(calls.deleteRunner(runner.id)), Disallowed);
+	const of = (c: Call) => requestFor(m, c, AUTOMATION);
+	for (const c of [calls.project(b), calls.projectRunners(b), calls.deleteRunner(runner.id), calls.archive(b)]) assert.doesNotThrow(() => checkRetire(of(c), b), c.operation);
+	for (const c of [calls.project(other), calls.projectRunners(other), calls.archive(other), { ...calls.archive(b), body: { visibility: "public" } }, calls.pipelineVariables(b), calls.jobs(b, "pending"), calls.projectRunner(p.id, "job-a"), ciCalls.archive(b, "a".repeat(40))]) assert.throws(() => checkRetire(of(c), b), Disallowed, c.operation);
 });
 
 test("L141: an archive names a commit id, never a branch, and holds that commit's files in one folder", async () => {
