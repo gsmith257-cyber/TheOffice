@@ -2,13 +2,13 @@
 
 The owner's checklist for build plan [PR-18](../spec/13-build-plan.md#pr-18-first-live-pilot): provision production per [ADR 0003](../spec/adr/0003-postgres-paid-from-first-pilot.md), fund the entity, connect the providers, and launch one low-fixed-cost offer with a capped tranche. It ends when an unrelated customer pays, receives the service and appears in reconciled books, the [first milestone](../spec/01-charter.md#first-milestone).
 
-**Status: draft.** It lands under PR-17 (lead decision L82, D4 a'), so PR-18 stays the pilot's own pull request. A step marked **Unbuilt (batch 9)** names code batch 8 did not build. Lane V4a replaced every batch 8 marker with the operator's row on 20 December 2026, and checked each setting name against the built mains.
+**Status: draft.** It lands under PR-17 (lead decision L82, D4 a'), so PR-18 stays the pilot's own pull request. No step waits on unbuilt code. CI's `tools/check-wired.ts` fails when a production process reads a setting, or the executor a secret of its own, that no runbook names.
 
 Only the owner runs these steps. They need the subscription, the bank and the providers' consoles, and builders never hold production credentials. Each step says what to do, what to record, and how to stop and roll back. Record each item in PR-18's Live results, with the date, the command or screen, and what it printed. Do the steps in order, and do not start a step until the one before it is recorded.
 
 ## Before you start
 
-- [ ] PR #27 and batch 8's pull request are merged, so `main` has `tools/pilot-gate.ts` with `--before-record` and `.github/workflows/deploy.yml` with PR-18a's deploy steps.
+- [ ] The pull request titled batch 10 is merged, and `main`'s CI is green on its commit. The steps below name commands, settings and pages that it added.
 - [ ] You hold the owner key's PEM, the public half that control reads from `OWNER_PUBLIC_KEY`, and the device whose passkey you will sign with in the console. Create the key once, on your own machine, and keep `owner.pem` offline, in your password manager and one more place you control. Only the first setup and a lost passkey need it:
 
   ```sh
