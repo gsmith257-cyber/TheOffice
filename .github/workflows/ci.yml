@@ -200,7 +200,10 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
       - run: pnpm db:migrate
-      - run: pnpm -r --workspace-concurrency=1 test:db
+      - name: The database tests of every package that db-more does not name
+        run: |
+          pnpm -r --workspace-concurrency=1 --filter '!@theoffice/audit' --filter '!@theoffice/connector-processor' --filter '!@theoffice/console' \
+            --filter '!@theoffice/control-loop' --filter '!@theoffice/control-provisioning' --filter '!@theoffice/control-tools' --filter '!@theoffice/executor' test:db
       - run: node packages/db/grants.ts --check
       - name: Dump, restore into a new database, migrate again, and check that nobody can create temp tables
         env:
@@ -214,6 +217,38 @@ jobs:
           grep -q 'up to date' /tmp/migrate.out
           psql -X -A -t -v ON_ERROR_STOP=1 "$RESTORED" -c "select r from unnest(array['public'] || array(select rolname::text from pg_roles where rolname like 'office\_%')) r where has_database_privilege(r, current_database(), 'temporary')" > /tmp/temp.out
           if [ -s /tmp/temp.out ]; then echo 'These roles can create temp tables:'; cat /tmp/temp.out; exit 1; fi
+
+  # Half of the database tests by time, on a server of their own: the packages share its roles, so one server runs them
+  # one after another. The job above excludes exactly these seven.
+  db-more:
+    name: Database tests of the larger packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657
+        env:
+          POSTGRES_DB: office
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d office"
+          --health-interval 2s
+          --health-retries 15
+    env:
+      DATABASE_URL: postgresql://postgres@localhost:5432/office
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm db:migrate
+      - run: |
+          pnpm -r --workspace-concurrency=1 --filter @theoffice/audit --filter @theoffice/connector-processor --filter @theoffice/console \
+            --filter @theoffice/control-loop --filter @theoffice/control-provisioning --filter @theoffice/control-tools --filter @theoffice/executor test:db
 
   console-pages:
     name: Console pages in a browser
