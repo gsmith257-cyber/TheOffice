@@ -88,6 +88,7 @@ export const READS: readonly (readonly [dir: string, take: RegExp, why: string])
 	["packages/connectors/", /^[^/]+\/manifest\.json$/, "control/provisioning and core/connector/account.ts read each connector's manifest"],
 	["packages/executor/infra/", /^[^/]+\.json$/, "core/connector/account.ts and executor/infra/send.ts read its manifests"],
 	["packages/executor/deploy/", /^([^/]+\.json|venture\.Dockerfile)$/, "executor/deploy/deploy.ts and image.ts read their manifests through infra/send.ts's manifestOf, and image.ts the ventures' Dockerfile"],
+	["packages/control/infra/stack/", /^[^/]+\.json$/, "control/infra/stack.ts reads the hosting templates it files and fills"],
 	["packages/console/static/", /\.(js|css)$/, "console/server.ts serves STATIC from it"],
 ];
 // Folders a module names only as a base for other paths, or never reads in production: the image takes none of their files.
@@ -99,8 +100,9 @@ export const BASES: readonly (readonly [dir: string, why: string])[] = [
 export const IMPORTED_FOREIGN: readonly string[] = [];
 
 const FOREIGN = /(\.test\.ts|\.fake\.ts|(^|\/)fixture\.ts|(^|\/)harness\.ts)$|^rehearsal\//;
-// import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url).
-const SPEC = /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\n])\s*import\s*["']([^"']+)["']|new URL\(\s*["']([^"']+)["']\s*,\s*import\.meta\.url\s*\)/g;
+// import/export ... from "x", import("x"), import "x", and new URL("x", import.meta.url). Of a new URL(`x/${y}.json`,
+// import.meta.url), whose file is known only when it runs, the folder x/.
+const SPEC = /\b(?:import|export)\s[^"'`;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']\s*\)|(?:^|[;\n])\s*import\s*["']([^"']+)["']|new URL\(\s*(?:["']([^"']+)["']|`([^`$]*)\$\{[^`]*`)\s*,\s*import\.meta\.url\s*\)/g;
 // A file a module runs or reads by its path from the repository's root, such as join(REPO, "packages/x/y.ts").
 const NAMED = /\bjoin\(\s*[A-Za-z_]\w*\s*,\s*["']((?:packages|spec)\/[^"']+\.ts)["']/g;
 // A Python module's `from x import ...` and `import x`. A name with a module file beside the importer is followed, as
@@ -155,7 +157,7 @@ export function graph(root: string, mains: readonly string[]): Graph {
 		const text = readFileSync(join(root, file), "utf8");
 		for (const m of text.matchAll(NAMED)) queue.push(m[1]!);
 		for (const m of text.matchAll(SPEC)) {
-			const spec = m[1] ?? m[2] ?? m[3] ?? m[4]!;
+			const spec = m[1] ?? m[2] ?? m[3] ?? m[4] ?? `./${m[5]!.replace(/[^/]*$/, "")}`;
 			const pkg = spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]!;
 			if (spec.startsWith(".")) queue.push(posix.normalize(posix.join(posix.dirname(file), spec)));
 			else if (named.has(pkg)) queue.push(posix.join(named.get(pkg)!, spec.slice(pkg.length)));
@@ -167,12 +169,13 @@ export function graph(root: string, mains: readonly string[]): Graph {
 }
 
 // What is wrong with a graph for the image: an unresolved import, a folder in neither READS nor BASES, and a test, fake
-// or rehearsal file that IMPORTED_FOREIGN does not list.
-export function problemsOf(g: Graph): string[] {
-	const known = new Set([...READS.map(([d]) => d), ...BASES.map(([d]) => d)]);
+// or rehearsal file that IMPORTED_FOREIGN does not list. A folder inside one of READS's is listed when the image takes a
+// file of it.
+export function problemsOf(g: Graph, root = ROOT): string[] {
+	const listed = (d: string) => BASES.some(([b]) => b === d) || READS.some(([dir, take]) => d === dir || (d.startsWith(dir) && readdirSync(join(root, d)).some((f) => take.test(d.slice(dir.length) + f))));
 	return [
 		...g.unresolved.map((u) => `unresolved: ${u}`),
-		...g.dirs.filter((d) => !known.has(d)).map((d) => `a module reads the folder ${d}, which neither READS nor BASES lists`),
+		...g.dirs.filter((d) => !listed(d)).map((d) => `a module reads the folder ${d}, which neither READS nor BASES lists`),
 		...g.foreign.filter((f) => !IMPORTED_FOREIGN.includes(f)).map((f) => `a main imports ${f}, which IMPORTED_FOREIGN does not list`),
 	];
 }
@@ -208,7 +211,7 @@ function packageDirs(root: string, files: readonly string[]): string[] {
 // when the graph imports a package, into `out`. It copies nothing while the graph has a problem.
 export function copy(root: string, out: string, mains: Mains = MAINS): Graph {
 	const g = graph(root, Object.values(mains).map((m) => m.main));
-	const problems = problemsOf(g);
+	const problems = problemsOf(g, root);
 	if (problems.length) throw new Error(problems.join("\n"));
 	// A Python worker imports its modules from its main's folder, so they go flat into `out`, as its image's /app holds
 	// them, with no Node package or data.
@@ -532,7 +535,7 @@ function selfTest(): string[] {
 		write("pnpm-workspace.yaml", "packages:\n  - w\n");
 		write("w/package.json", '{ "name": "@x/w" }');
 		write("w/y.ts", "export const y = 1;\n");
-		write("a/main.ts", 'import pg from "pg";\nimport { b } from "./b.ts";\nimport { y } from "@x/w/y.ts";\nconst c = await import("../c/c.ts");\nconst d = new URL("../d.json", import.meta.url);\nconst e = new URL("../e/", import.meta.url);\n');
+		write("a/main.ts", 'import pg from "pg";\nimport { b } from "./b.ts";\nimport { y } from "@x/w/y.ts";\nconst c = await import("../c/c.ts");\nconst d = new URL("../d.json", import.meta.url);\nconst e = new URL("../e/", import.meta.url);\nconst t = (n: string) => new URL(`./t/${n}.json`, import.meta.url);\n');
 		write("a/b.ts", 'export type { T } from "./t.ts";\nimport "node:fs";\nexport const b = join(REPO, "packages/z/z.ts");\n');
 		write("a/t.ts", "export type T = 1;\n");
 		write("packages/z/z.ts", "export const z = 1;\n");
@@ -540,14 +543,15 @@ function selfTest(): string[] {
 		write("rehearsal/f.fake.ts", "export const f = 1;\n");
 		write("d.json", "{}");
 		write("e/data.json", "{}");
+		write("a/t/data.json", "{}");
 		write("a/unused.test.ts", "");
 		const g = graph(dir, ["a/main.ts"]);
 		const want = ["a/b.ts", "a/main.ts", "a/t.ts", "c/c.ts", "d.json", "packages/z/z.ts", "rehearsal/f.fake.ts", "w/y.ts"];
 		if (JSON.stringify(g.files) !== JSON.stringify(want)) failures.push(`graph read ${JSON.stringify(g.files)}, not ${JSON.stringify(want)}`);
-		if (JSON.stringify(g.dirs) !== '["e/"]') failures.push(`graph read the folders ${JSON.stringify(g.dirs)}, not ["e/"]`);
+		if (JSON.stringify(g.dirs) !== '["a/t/","e/"]') failures.push(`graph read the folders ${JSON.stringify(g.dirs)}, not ["a/t/","e/"]`);
 		if (JSON.stringify(g.foreign) !== '["rehearsal/f.fake.ts"]' || JSON.stringify(g.packages) !== '["pg"]') failures.push("graph missed the foreign file or the package");
 		const p = problemsOf(g);
-		if (!p.some((x) => x.includes("e/")) || !p.some((x) => x.includes("f.fake.ts"))) failures.push("problemsOf missed an unlisted folder or an imported fake");
+		if (!["the folder e/", "the folder a/t/", "f.fake.ts"].every((x) => p.some((y) => y.includes(x)))) failures.push("problemsOf missed an unlisted folder or an imported fake");
 		write("a/b.ts", 'import { gone } from "./gone.ts";\n');
 		if (JSON.stringify(graph(dir, ["a/main.ts"]).unresolved) !== '["a/gone.ts"]') failures.push("graph missed a missing import");
 	} finally {
