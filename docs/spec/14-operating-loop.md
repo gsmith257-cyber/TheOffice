@@ -22,7 +22,7 @@ All times are in the entity's local time. A daily cycle's deadline is a local ti
 | Daily venture review | `reconciliation.daily` | the venture briefing | `venture.daily_report`: state, metric changes, exceptions, the tasks planned with their budgets, hires and retirements, staffing requests, the decisions requested | 09:00 | GM |
 | Task execution | a planned task | the task and its briefing | an accepted artifact or receipt | the task's own deadline | the assigned role |
 | Weekly treasury review | Monday 06:00 | ledger and policy | `treasury.reviewed`, which waits until suspense is empty, as [treasury review](05-treasury.md#treasury-review) says | 06:30 | `control`. No agent. |
-| Weekly research review | Monday 09:00 | the pipeline, finished experiments | a ranked pipeline, new registrations, archived ideas | Monday 17:00 | Research lead |
+| Weekly research review | Monday 09:00 | the pipeline, finished experiments, the department's objective and its team | a ranked pipeline, new registrations, archived ideas, and the week's tasks for the team | Monday 17:00 | Research lead |
 | Weekly capital review | both Monday reviews | the week's daily reports, the treasury review, the research ranking, open staffing requests with the Controller's input | `capital.memo`, the allocation decisions and the venture staffing allowances. The cycle's output is the CEO's capital review report: `memo`, `ranking` and `limit_changes` | Tuesday 12:00 | CEO, with the independent challenge where material |
 | Weekly owner batch | the owner's chosen slot (O-13) | the owner queue | cleared exceptions, signed standing authorizations | the end of the slot | owner. The CEO prepares the queue. |
 | Weekly improvement review | Wednesday 09:00 | the improvement backlog | `improvement.decided`: up to 5 items assigned to builders | Wednesday 17:00 | `control`. The Platform lead checks the assignments. |
@@ -150,7 +150,9 @@ Routing a decision to a role only writes a record. The inbox gives that role a s
 |---|---|
 | an action request | each approver of its latest hop that has not approved it. Its challenge comes first, on the independent reviewer, and a staffing request for the CEO waits for the Controller's input |
 | a request, change plan, objective or library item sent back or turned down in the last week | the role that made it |
-| a draft objective | the level above its owner |
+| a draft objective | the level above its owner. A company objective waits on the owner, in the console |
+| a company, department or venture with no draft [objective](16-objectives-and-delivery.md#objectives) and none in force past the next weeks | the CEO for the company's. Once that is in force, each department's lead and each venture's GM for theirs |
+| an objective approved in the last week | its owner, to plan and staff the work |
 | a change plan | each [review board](16-objectives-and-delivery.md#infrastructure-changes) seat that has not voted, and the CEO beside them when it cites an open S1 ticket. Once reserved, it waits on the GM or the CEO to delegate it. After a CEO's approval alone, the board reviews it |
 | a submitted library item | its kind's reviewer, never its author, and Compliance first when it states a policy |
 | an open compliance case, except a launch case | Compliance |
@@ -168,7 +170,7 @@ Routing a decision to a role only writes a record. The inbox gives that role a s
 - A task goes to one role for one venture. A role over no venture gets one task for each venture its records concern, so a request it makes there belongs to that venture.
 - A board seat votes, a compliance specialty answers and a designer reviews under a role skill of its own, so each has a task type of its own.
 - `control` opens the task once its oldest item has waited `loop.inbox.batch_minutes`, 15 at launch. It names up to `loop.inbox.max_items` items, 20 at launch, the one due first at the top. It is due with that item, and within one business day.
-- A role has one open inbox task of a type for a venture at a time. Once its deadline passed, the next one takes its items, and cancels it unless a run took it. An item a task left is named again `loop.inbox.repeat_hours` later, 24 at launch. A notice, such as an item sent back, is named until one task about it is accepted.
+- A role has one open inbox task of a type for a venture at a time. Once its deadline passed, the next one takes its items, and cancels it unless a run took it. An item a task left is named again `loop.inbox.repeat_hours` later, 24 at launch. A notice, such as an item sent back or an objective approved, is named until one task about it is accepted.
 - The run names each item as done or left. `control` rejects a report that calls an item done while it still waits on that role.
 - A worker's record goes to its supervisor, except a designer's review. A record that no role can answer goes to the CEO, once.
 - Work that opens a task of its own never enters the inbox: releases, tickets, suspense, unexplained effects, subscriptions, mail and contact changes. Neither does a decision that waits on the owner, which the console shows.
@@ -318,7 +320,7 @@ A standing authorization never covers the human-only acts in [authority](04-auth
 
 ### The weekly batch
 
-The CEO prepares one owner queue each week, sorted by the value each item blocks. It includes onboarding packets for new vendor accounts, with a launch's packets together, and the CEO's proposed standing authorizations, each with the fields above and the past instances it would have covered. Each item shows the exact act, the deep link, and what resumes when it is done. The target is 30 minutes. Items that are due before the batch still reach the owner at once. Those are holds, the owner stop, and anything the watchdog sends to the owner.
+The CEO prepares one owner queue each week, sorted by the value each item blocks. It includes onboarding packets for new vendor accounts, with a launch's packets together, and the CEO's proposed standing authorizations, each with the fields above and the past instances it would have covered. Each item shows the exact act, the deep link, and what resumes when it is done. The target is 30 minutes. The console's Weekly batch page also shows the CEO's draft of the company [objective](16-objectives-and-delivery.md#objectives), which the owner approves or turns down with a reason, and the one in force, which the owner may drop. Items that are due before the batch still reach the owner at once. Those are holds, the owner stop, and anything the watchdog sends to the owner.
 
 ### Owner-minutes are a cost
 

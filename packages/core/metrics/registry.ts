@@ -6,7 +6,7 @@
 export const SOURCES = ["ledger", "processor", "loop"] as const;
 export type Source = (typeof SOURCES)[number];
 // The view of spec 12's Views a metric shows in. A venture board and its API read the venture view only.
-export const VIEWS = ["venture", "loop"] as const;
+export const VIEWS = ["venture", "loop", "research"] as const;
 export type View = (typeof VIEWS)[number];
 
 export type MetricDef = {
@@ -50,8 +50,10 @@ const taskIn = `coalesce(b.entity, (select e.entity from event e where e.type = 
 const acceptances = (value: string, where: string) => `select ${value} as value, max(x.recorded_at) as as_of
 	from task_acceptance x join task t on t.id = x.task left join business b on b.id = t.business
 	where ${where} and ${taskIn} and x.recorded_at >= $3 and x.recorded_at < $4`;
-const events = (type: string, where: string) => `select count(*)::bigint as value, max(e.at) as as_of from event e
+const events = (type: string, where: string, counted = "*") => `select count(${counted})::bigint as value, max(e.at) as as_of from event e
 	where e.entity = $1 and ($2::text is null or e.business = $2) and e.type = '${type}' and ${where} and e.at >= $3 and e.at < $4`;
+// The pipeline's stages in order. An archived idea is in none, so its move is no step forward.
+const STAGE = (key: string) => `array_position(array['source', 'screen', 'model', 'simulate', 'test', 'pitch', 'incubate', 'scale'], e.payload ->> '${key}')`;
 const LOOP_FRESHNESS = "as of the last record in the range: control writes each as it happens. Shown with its age.";
 
 export const METRICS: readonly MetricDef[] = [
@@ -199,6 +201,35 @@ export const METRICS: readonly MetricDef[] = [
 		owner: OWNER,
 		unit: "count",
 		sql: events("task_type.demoted", "e.payload ->> 'incident' is not null"),
+	},
+	// The research pipeline's metrics, which the Research lead's objectives name (docs/spec/10-research-and-ventures.md).
+	{
+		name: "research.ideas_advanced",
+		label: "Ideas moved forward",
+		view: "research",
+		definition: "later pipeline stages that ideas reached, each on the evidence that stage asks for. An idea counts once for each stage, however often it goes back and returns. Archiving an idea is no move forward",
+		denominator: "none. It is a count.",
+		window: "the range asked for, by the move's time",
+		inclusion: "idea.moved events of this entity whose new stage is later than the old one, and this business's when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "count",
+		sql: events("idea.moved", `${STAGE("to")} > ${STAGE("from")}`, "distinct (e.payload ->> 'idea', e.payload ->> 'to')"),
+	},
+	{
+		name: "research.hypotheses_settled",
+		label: "Hypotheses settled",
+		view: "research",
+		definition: "experiments the independent reviewer graded, passed or failed: each one validated or rejected its hypothesis",
+		denominator: "none. It is a count.",
+		window: "the range asked for, by the grade's time",
+		inclusion: "experiment.graded events of this entity, and this business's when one is asked for",
+		source: "loop",
+		freshness: LOOP_FRESHNESS,
+		owner: OWNER,
+		unit: "count",
+		sql: events("experiment.graded", "true"),
 	},
 ];
 

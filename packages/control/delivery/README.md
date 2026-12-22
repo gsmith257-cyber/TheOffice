@@ -53,6 +53,10 @@ The executor builds an [image](../../../docs/spec/18-venture-infrastructure.md#i
 - An approved review is work for the executor. `gitlab-work.ts` names it to the dispatch minute as a merge until `fix_review_merge` holds what came of it, and `returnFixes` sends a refused one back to its developer, with the reason, on control's minute tick. A branch that moved on after the review gets another review instead.
 - A move ends the stage task the ticket left behind, `task.cancelled`, unless a run already took it. That run is judged as any other.
 
+## The owner's decision on a company objective
+
+`objectivePort` is what the console's Weekly batch page calls, through control's `/console/objectives.decide` route (L144). It approves the CEO's draft or drops an objective as the owner's role, with the owner's console session on `objective.transitioned`. `approve` and `drop` refuse the owner at any other level. The [inbox](../tasks/README.md) asks each setter for its objective.
+
 ## Decisions where the spec is silent
 
 - The metric registry is PR-15b's, [`packages/core/metrics`](../../core/metrics/registry.ts). `propose` refuses a key result whose metric the registry does not define, and writes its metric's row through the registry's `syncRegistry`. `recordReading` appends a `metric_reading` row for one, with the value the registry's `readMetric` computes for the venture as of the reading's time: it takes no value from its caller. Both refuse any other name as `unregistered_metric`. A reading's business is one of its entity's, which a foreign key on `business (id, entity)` holds for every writer.

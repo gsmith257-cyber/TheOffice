@@ -10,6 +10,7 @@ import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { AgentRunId, BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
 import { KINDS as LIBRARY_KINDS, TAGGED } from "../../core/library/library.ts";
+import { METRICS } from "../../core/metrics/registry.ts";
 import { DEPARTMENTS, LEADS } from "../../core/staffing/staffing.ts";
 import { REVIEW_TYPE } from "../../core/tasks/accept.ts";
 import { type Registry, typeNamed } from "../../core/tasks/registry.ts";
@@ -41,6 +42,8 @@ export type ViewsConfig = {
 	registry: Registry;
 	// The operating policy's loop.wip stage limits.
 	wip: Readonly<Record<string, number>>;
+	// Each route's weekly share for workers, in basis points, which the staffing allowances split.
+	workersShare: number;
 	// The review board's titles, which read every change plan.
 	board: readonly string[];
 	inbox: InboxConfig;
@@ -346,6 +349,8 @@ const forecasts = async (v: V): Promise<unknown> => ({
 async function objectives(v: V): Promise<unknown> {
 	const may = await scope(v);
 	const department = v.business ? null : (DEPARTMENT[v.title] ?? null);
+	// The latest daily reading of each metric for the scope the caller sets objectives for: its venture, or the company.
+	const read = new Map((await rows(v, "select distinct on (metric) metric, value, as_of from metric_reading where entity = $1 and business is not distinct from $2 order by metric, as_of desc, recorded_at desc", [v.cfg.entity, v.business])).map(({ metric, ...r }) => [metric, r]));
 	return {
 		objectives: await rows(
 			v,
@@ -354,7 +359,7 @@ async function objectives(v: V): Promise<unknown> {
 			[v.cfg.entity, may, department],
 		),
 		// The registered metrics, one of which each key result names.
-		metrics: await rows(v, "select name as metric, description from metric order by name", []),
+		metrics: METRICS.map((m) => ({ metric: m.name, unit: m.unit, description: m.definition, latest: read.get(m.name) ?? null })),
 	};
 }
 
@@ -439,6 +444,8 @@ async function staffing(v: V): Promise<unknown> {
 		allowances: await rows(v, `select s.route, s.holder, s.business, s.department, s.director, s.pool, s.amount_bps, s.amount_bps - coalesce((select sum(w.allowance_bps) from worker w where w.entity = s.entity and w.route = s.route and w.state <> 'retired' and w.business is not distinct from s.business and w.department is not distinct from s.department and s.holder in ('venture', 'department')), 0) as unused_bps from staffing_allowance s where ${mine("s")} or (s.entity = $1 and $5 in (s.director, s.pool)) order by s.route, s.holder, s.business, s.department`, me),
 		workers: await staff(v, "w.entity = $1 and ($2::text[] is null and $3 or w.business = any ($2) or w.department = $4)", [v.cfg.entity, may, wide, department]),
 		requests: await rows(v, `select r.id as staffing_request, r.requester, r.business, r.department, r.act, r.worker, r.skill, r.task_types, r.route, r.allowance_bps, r.justification, r.decider, r.need_bps, r.facts, r.action_request, r.filed_at, q.state, (select jsonb_build_object('recommendation', i.recommendation, 'reason', i.reason, 'recorded_at', i.recorded_at) from staffing_input i where i.staffing_request = r.id) as controller from staffing_request r left join action_request q on q.id = r.action_request where ${mine("r")} or (r.entity = $1 and r.requester = $5) order by r.filed_at desc nulls last limit 50`, me),
+		// What each route's Workers share still has to give, which only the CEO assigns.
+		...(wide ? { routes: await rows(v, "select p.id as route, p.tool, $2::int as workers_share_bps, $2::int - coalesce((select sum(s.amount_bps) from staffing_allowance s where s.entity = $1 and s.route = p.id and s.pool is null), 0)::int as unassigned_bps from plan_account p where p.removed is null order by p.route_order", [v.cfg.entity, v.cfg.workersShare]) } : {}),
 		skills: [...new Set([...v.cfg.registry.types.values()].filter((t) => t.role === "worker").map((t) => t.skill))].sort(),
 	};
 }

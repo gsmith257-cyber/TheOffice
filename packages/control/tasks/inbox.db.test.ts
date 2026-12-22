@@ -65,6 +65,11 @@ async function company(): Promise<W> {
 	await put("staffing_allowance", { entity, route: "r1", holder: "venture", business: biz, pool: role.director, amount_bps: 100 });
 	await put("treasury", { entity, limit_basis_cents: 100_000 });
 	await put("policy_version", { id: newId("policy_version"), entity, version: 1 });
+	// Every scope has an objective in force for months yet, so none waits on its setter.
+	const inForce = { entity, state: "active", business: null, started_at: later(-30 * 24 * HOUR), deadline: later(90 * 24 * HOUR) };
+	await put("objective", { ...inForce, id: newId("objective"), level: "company", owner_role: role.ceo });
+	for (const [department, lead] of [["research", "research_lead"], ["finance", "controller"], ["compliance", "compliance"], ["platform", "platform_lead"]] as const) await put("objective", { ...inForce, id: newId("objective"), level: "department", department, owner_role: role[lead] });
+	await put("objective", { ...inForce, id: newId("objective"), level: "venture", business: biz, owner_role: role.gm });
 	const cfg: InboxConfig = { entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox };
 	const event = async (type: string, payload: object, by: string = role.ceo, business: string | null = null, at: string = AT) => {
 		await put("event", { id: newId("event"), chain: "main", seq: 1_000 + seq++, type, at, entity, business, actor: `${by}@v1`, payload, hash: String(seq).padStart(64, "0") });
@@ -130,10 +135,49 @@ test("the inbox: a draft objective waits on the level above its owner, and one t
 	const objective = (o: object) => put("objective", { id: newId("objective"), entity: w.entity, state: "draft", owner_role: w.role.gm, business: null, ...o });
 	const [pool, lone, dept] = [await objective({ level: "venture", business: w.biz }), await objective({ level: "venture", business: w.idle }), await objective({ level: "department", department: "platform", owner_role: w.role.platform_lead })];
 	await objective({ level: "company", owner_role: w.role.ceo });
-	await objective({ level: "department", state: "active", started_at: AT, owner_role: w.role.controller });
+	await objective({ level: "department", state: "active", started_at: later(-7 * 24 * HOUR), owner_role: w.role.controller });
+	const begun = await objective({ level: "department", state: "active", started_at: later(-6 * 24 * HOUR), owner_role: w.role.controller });
 	const down = await objective({ level: "department", state: "dropped", decided_at: AT, owner_role: w.role.compliance });
 	await objective({ level: "department", state: "dropped", started_at: AT, decided_at: AT, owner_role: w.role.compliance });
-	same(await waits(w), [["director", "objective", pool, "director.inbox", null], ["ceo", "objective", lone, "ceo.inbox", null], ["ceo", "objective", dept, "ceo.inbox", null], ["compliance", "objective.returned", down, "compliance.inbox", null]], "a venture in no director's pool is the CEO's");
+	same(await waits(w), [["director", "objective", pool, "director.inbox", null], ["ceo", "objective", lone, "ceo.inbox", null], ["ceo", "objective", dept, "ceo.inbox", null], ["compliance", "objective.returned", down, "compliance.inbox", null], ["controller", "objective.active", begun, "controller.inbox", null]], "a venture in no director's pool is the CEO's");
+});
+
+test("the inbox: a scope with no objective waits on its setter, the company's first, and again before the last one ends (L144)", async () => {
+	const w = await company();
+	await free.query("delete from objective where entity = $1", [w.entity]);
+	const DAY = 24 * HOUR;
+	const [lead, finance, legal, platform] = (["research", "finance", "compliance", "platform"] as const).map((d, i) => [["research_lead", "controller", "compliance", "platform_lead"][i], "objective.missing", `${w.entity}/${d}`, ["research.inbox", "controller.inbox", "compliance.inbox", "platform.inbox"][i], null]) as [unknown[], unknown[], unknown[], unknown[]];
+	const ceo = ["ceo", "objective.missing", `${w.entity}/company`, "ceo.inbox", null];
+	const gm = ["gm", "objective.missing", `${w.biz}/objective`, "gm.inbox", "biz"];
+	const objective = (o: object) => put("objective", { id: newId("objective"), entity: w.entity, state: "active", owner_role: w.role.ceo, business: null, level: "company", started_at: later(-30 * DAY), ...o });
+	const set = (id: string, o: Record<string, unknown>) => free.query(`update objective set ${Object.keys(o).map((k, i) => `${k} = $${i + 2}`).join(", ")} where id = $1`, [id, ...Object.values(o)]);
+	same(await waits(w), [ceo], "nobody sets an objective before the company's");
+	const first = await objective({ state: "draft", started_at: null, deadline: later(90 * DAY) });
+	same(await waits(w), [], "a draft waits on the owner, in the console");
+	await set(first, { state: "active", started_at: later(-30 * DAY) });
+	same(await waits(w), [lead, finance, legal, platform, gm], "each department and each running venture with a GM sets its own under it");
+	// A venture's GM is asked while it runs, and never one that closes.
+	for (const [state, asked] of [["incubating", true], ["watch", true], ["turnaround", true], ["winding_down", false], ["commercially_closed", false]] as const) {
+		await free.query("update business set state = $2 where id = $1", [w.biz, state]);
+		assert.equal((await waits(w)).some((x) => x[1] === "objective.missing" && x[0] === "gm"), asked, state);
+	}
+	await free.query("update business set state = 'operating' where id = $1", [w.biz]);
+	const child = (o: object) => objective({ deadline: later(30 * DAY), ...o });
+	const research = await child({ level: "department", department: "research", owner_role: w.role.research_lead });
+	await child({ level: "department", department: "finance", owner_role: w.role.controller });
+	await child({ level: "venture", business: w.biz, owner_role: w.role.gm });
+	// Another scope's, and one that is decided, stand in for none.
+	await child({ level: "department", department: "platform", owner_role: w.role.platform_lead, state: "missed", decided_at: later(-DAY) });
+	same(await waits(w), [legal, platform], "each objective covers its own scope alone");
+	// The next is asked for a week before the last ends, and two weeks before for the company.
+	same((await waits(w, later(23 * DAY))).filter((x) => x[0] === "research_lead" || x[0] === "ceo"), [], "a week is left");
+	same((await waits(w, later(23 * DAY + HOUR))).filter((x) => x[0] === "research_lead" || x[0] === "ceo"), [lead], "less than a week is left");
+	same((await waits(w, later(76 * DAY + HOUR))).filter((x) => x[0] === "ceo"), [ceo], "less than two weeks are left of the company's");
+	// No child outlives the company's, so one that ends with it is asked for no successor until the next is in force.
+	await set(research, { deadline: later(90 * DAY) });
+	same((await waits(w, later(88 * DAY))).filter((x) => x[0] === "research_lead"), [], "it ends with the company's");
+	await objective({ deadline: later(180 * DAY) });
+	same((await waits(w, later(88 * DAY))).filter((x) => x[0] === "research_lead" || x[0] === "ceo"), [lead], "the next company objective is in force");
 });
 
 test("the inbox: a change plan waits on each board seat that has not voted, an incident's on the CEO too, and a reserved one on the GM", async () => {

@@ -56,6 +56,7 @@ main { padding: 2rem 2.5rem 4rem; max-width: 76rem; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.25rem 1.5rem; margin: 0 0 1.25rem; box-shadow: 0 1px 2px oklch(30% 0.02 160 / 0.06); }
 .meta { color: var(--ink-2); font-size: 0.9rem; margin: 0.25rem 0 1rem; max-width: 72ch; }
 .empty { color: var(--ink-2); margin: 0.5rem 0; }
+.empty + .panel { margin-top: 1.25rem; }
 .warn { color: var(--warn); }
 .muted { color: var(--ink-2); }
 
@@ -160,15 +161,16 @@ pre.transcript + form { margin-top: 0.9rem; }
 .results .withheld { font-size: 0.85rem; color: var(--ink-2); margin: 0 0 0.5rem; max-width: 72ch; text-wrap: pretty; }
 .results .show { margin: 0 0 0.9rem; }
 .results .next { margin: 0 0 0.9rem; max-width: 72ch; text-wrap: pretty; }
-.results .decide { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--clear) 0.75rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
-.results .reject > summary { list-style: none; font-size: 0.9rem; font-weight: 600; color: var(--stop); border: 1px solid oklch(80% 0.07 28); border-radius: var(--radius); padding: 0.4rem 0.85rem; cursor: pointer; transition: background 160ms ease-out, border-color 160ms ease-out; }
-.results .reject > summary::-webkit-details-marker { display: none; }
-.results .reject > summary:hover { background: var(--stop-tint); border-color: var(--stop); }
-.results .reject[open] { flex-basis: 100%; }
-.results .reject[open] > summary { display: inline-block; }
-.results .reason { display: grid; gap: 0.6rem; max-width: 40rem; margin-top: 0.75rem; }
-.results .reason textarea { font-family: inherit; font-size: 0.93rem; line-height: 1.5; }
-.results .reason button { justify-self: start; }
+/* An answer in two buttons, on the Results page and under the company objective. */
+.decide { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--clear) 0.75rem; padding-top: 0.9rem; border-top: 1px solid var(--line); }
+.reject > summary { list-style: none; font-size: 0.9rem; font-weight: 600; color: var(--stop); border: 1px solid oklch(80% 0.07 28); border-radius: var(--radius); padding: 0.4rem 0.85rem; cursor: pointer; transition: background 160ms ease-out, border-color 160ms ease-out; }
+.reject > summary::-webkit-details-marker { display: none; }
+.reject > summary:hover { background: var(--stop-tint); border-color: var(--stop); }
+.reject[open] { flex-basis: 100%; }
+.reject[open] > summary { display: inline-block; }
+.reason { display: grid; gap: 0.6rem; max-width: 40rem; margin-top: 0.75rem; }
+.reason textarea { font-family: inherit; font-size: 0.93rem; line-height: 1.5; }
+.reason button { justify-self: start; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.9rem 1.25rem; align-items: end; }
 .grid .wide { grid-column: 1 / -1; }
@@ -337,6 +339,7 @@ tbody th { font-size: 0.93rem; font-weight: 600; color: var(--ink); border-botto
 .objective-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
 .objective-head h3 { margin: 0; font-size: 1rem; text-wrap: balance; overflow-wrap: anywhere; }
 .objective > .sub { margin: 0.1rem 0 0.5rem; }
+.objective > .decide { margin-top: 0.9rem; }
 .kr { margin-top: 0.6rem; max-width: 46rem; }
 .kr p { margin: 0.2rem 0 0; }
 .kr-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; }

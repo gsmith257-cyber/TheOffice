@@ -20,6 +20,7 @@ const SUITES = {
 	authority: ["packages/control/authority/authority.db.test.ts"],
 	board: ["packages/console/board/board.db.test.ts"],
 	unit: ["packages/console/board/board.unit.test.ts"],
+	metrics: ["packages/console/board/metrics.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root.
@@ -86,7 +87,7 @@ const all: Mutation[] = [
 	m("L141: an agent files a failed build", TKT, "if (source === \"image_build\") return problem(", "if (source === \"image_build\" && false) return problem(", "core"),
 	// L131: the level above turns a draft down.
 	m("L131: a draft objective cannot be turned down", DEL, "if (o.state !== \"active\" && o.state !== \"draft\") throw", "if (o.state !== \"active\") throw", "delivery"),
-	m("L131: a draft turned down is recorded as an active objective's end", DEL, "{ objective: o.id, from: o.state, to: \"dropped\", reason: x.reason }", "{ objective: o.id, from: \"active\", to: \"dropped\", reason: x.reason }", "delivery"),
+	m("L131: a draft turned down is recorded as an active objective's end", DEL, "{ objective: o.id, from: o.state, to: \"dropped\", reason: x.reason,", "{ objective: o.id, from: \"active\", to: \"dropped\", reason: x.reason,", "delivery"),
 	m("L131: the database refuses a draft's end", TDN, "('draft', 'dropped'), ('active', 'achieved')", "('active', 'achieved')", "delivery"),
 	// L122: the agents' half of the ticket loop.
 	m("L122: a ticket opens its triage after someone triaged it", REL, "where t.state = 'new'`", "where t.state in ('new', 'triaged')`", "tickets"),
@@ -255,6 +256,10 @@ const all: Mutation[] = [
 	m("sb6 a sandbox token is kept per task, not per run", SBX, "if (next?.runs !== runs) {", "if (!next) {", "release"),
 	m("sb3 a sandbox token for another entity's task", SBX, 'where t.id = $1 and b.entity = $2", [task, cfg.entity]', 'where t.id = $1 and $2::text is not null", [task, cfg.entity]', "release"),
 	m("sb7 a failed sandbox mint is kept, so its run never gets a token", SBX, "made.token.catch(() => minted.get(task) === made && minted.delete(task));", "made.token.catch(() => undefined);", "release"),
+	// L144: the metrics the Research lead's objectives name.
+	m("L144: an idea sent back and returned counts twice", "packages/core/metrics/registry.ts", "\"distinct (e.payload ->> 'idea', e.payload ->> 'to')\"", "\"*\"", "metrics"),
+	m("L144: a step back counts as a step forward", "packages/core/metrics/registry.ts", "`${STAGE(\"to\")} > ${STAGE(\"from\")}`", "`${STAGE(\"to\")} <> ${STAGE(\"from\")}`", "metrics"),
+	m("L144: a failed test settles no hypothesis", "packages/core/metrics/registry.ts", "events(\"experiment.graded\", \"true\")", "events(\"experiment.graded\", \"(e.payload ->> 'passed')::boolean\")", "metrics"),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

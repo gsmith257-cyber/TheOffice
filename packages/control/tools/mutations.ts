@@ -265,6 +265,12 @@ const all: Mutation[] = [
 	{ name: "L143: a page's words are not marked untrusted", file: VIEW, from: "page: untrusted({ title: r.title, text: r.body.slice(from, end), links: r.links })", to: "page: { value: { title: r.title, text: r.body.slice(from, end), links: r.links } }", tests: Q },
 	{ name: "L143: a failed read says nothing of why", file: VIEW, from: "if (r.refusal) return refuse(`web_${r.refusal}`, `${r.detail} (${r.id})`);", to: "", tests: Q },
 	{ name: "L143: the reads left never fall", file: VIEW, from: "reads_left: Math.max(0, access.reads - used)", to: "reads_left: access.reads", tests: Q },
+	// L144: what an objective may measure, and what a route has left for the CEO to give.
+	{ name: "L144: a metric shows another scope's reading", file: VIEW, from: "and business is not distinct from $2 order by metric, as_of desc", to: "and ($2::text is null or true) order by metric, as_of desc", tests: Q },
+	{ name: "L144: a metric shows its oldest reading", file: VIEW, from: "order by metric, as_of desc, recorded_at desc\", [v.cfg.entity, v.business])", to: "order by metric, as_of, recorded_at\", [v.cfg.entity, v.business])", tests: Q },
+	{ name: "L144: a lead reads what each route has left", file: VIEW, from: "...(wide ? { routes:", to: "...(v.title ? { routes:", tests: Q },
+	{ name: "L144: a director's venture draws on the CEO's share twice", file: VIEW, from: "where s.entity = $1 and s.route = p.id and s.pool is null)", to: "where s.entity = $1 and s.route = p.id)", tests: Q },
+	{ name: "L144: a removed account is offered as a route", file: VIEW, from: "from plan_account p where p.removed is null order by", to: "from plan_account p order by", tests: Q },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

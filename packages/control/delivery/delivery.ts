@@ -7,6 +7,7 @@ import { newId } from "../../core/ids.ts";
 import { metricNamed, readMetric, readMetrics, syncRegistry, VIEWS } from "../../core/metrics/registry.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
+import type { OwnerSession } from "../authority/authority.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
 
 export type Refusal = { ok: false; reason: string; message: string };
@@ -145,25 +146,25 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (by.title !== title || (title === "director" && by.role !== above?.role)) throw new Refused(refuse("not_approver", `the ${title} approves and drops a ${o.level} objective`));
 	}
 
-	async function approve(x: { entity: string; objective: string; by: string; at: string }): Promise<{ ok: true } | Refusal> {
+	async function approve(x: { entity: string; objective: string; by: string; at: string; session?: OwnerSession | undefined }): Promise<{ ok: true } | Refusal> {
 		return tx(async (c) => {
 			const o = await objective(c, x.entity, x.objective);
 			if (o.state !== "draft") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
 			await approver(c, o, await actor(c, x.entity, x.by));
 			await c.query("update objective set state = 'active', approved_by = $2, started_at = $3 where id = $1", [o.id, x.by, x.at]);
-			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: "draft", to: "active" });
+			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: "draft", to: "active", ...(x.session ? { session: x.session } : {}) });
 			return { ok: true as const };
 		});
 	}
 
-	async function drop(x: { entity: string; objective: string; by: string; reason: string; at: string }): Promise<{ ok: true } | Refusal> {
+	async function drop(x: { entity: string; objective: string; by: string; reason: string; at: string; session?: OwnerSession | undefined }): Promise<{ ok: true } | Refusal> {
 		if (typeof x.reason !== "string" || !x.reason.trim() || x.reason.length > 2000) return refuse("no_reason", "a dropped objective states its reason");
 		return tx(async (c) => {
 			const o = await objective(c, x.entity, x.objective);
 			if (o.state !== "active" && o.state !== "draft") throw new Refused(refuse("wrong_state", `objective ${o.id} is ${o.state}`));
 			await approver(c, o, await actor(c, x.entity, x.by));
 			await c.query("update objective set state = 'dropped', reason = $2, decided_at = $3 where id = $1", [o.id, x.reason, x.at]);
-			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: o.state, to: "dropped", reason: x.reason });
+			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: x.by }, { objective: o.id, from: o.state, to: "dropped", reason: x.reason, ...(x.session ? { session: x.session } : {}) });
 			return { ok: true as const };
 		});
 	}
@@ -438,3 +439,11 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	};
 }
 export type Delivery = ReturnType<typeof delivery>;
+
+// The owner's decision on a company objective, from the console's weekly batch (L144): approve the CEO's draft, turn it
+// down, or drop the one in force. `approve` and `drop` refuse the owner at any other level.
+export type ObjectivePort = { decide(x: { objective: string; outcome: string; reason: string; at: string; session?: OwnerSession }): Promise<{ ok: true } | Refusal> };
+export const objectivePort = (d: Pick<Delivery, "approve" | "drop">, entity: string, owner: string): ObjectivePort => ({
+	decide: async ({ outcome, reason, ...x }) =>
+		outcome === "approved" ? d.approve({ ...x, entity, by: owner }) : outcome === "dropped" ? d.drop({ ...x, entity, by: owner, reason }) : refuse("bad_outcome", "an objective is approved or dropped"),
+});

@@ -1717,7 +1717,7 @@ test("L134: a briefing holds the metrics that changed or are aimed at, the claim
 	assert.equal(lead, x.gm);
 	const plan = newId("provisioning_plan");
 	await put("insert into provisioning_plan (id, entity, business, label, body, accepted_at) values ($1, $2, $3, 'launch', '{\"steps\": []}', now())", [plan, x.entity, x.business]);
-	assert.deepEqual((await brief(x.gm)).work.waiting, [{ kind: "offer.file", item: `${x.business}/no_offer`, business: x.business, due_at: null }]);
+	assert.deepEqual((await brief(x.gm)).work.waiting, [["offer.file", `${x.business}/no_offer`], ["objective.active", aim.id]].map(([kind, item]) => ({ kind, item, business: x.business, due_at: null })));
 	assert.deepEqual((await brief(ceo)).work.waiting.filter((w) => w.kind === "offer.file"), []);
 
 	// A hire's allowance and its own route; a role that is no hire sees every route.

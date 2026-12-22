@@ -142,6 +142,16 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L138 an unsettled incident waits for its review", file: INBOX, from: "t.id = s.incident and t.state in ('closed', 'wont_fix', 'duplicate')", to: "t.id = s.incident", test: INBOX_TEST },
 	{ name: "L138 a role that did the held work reviews its incident", file: INBOX, from: "where t.task_type = s.task_type and a.role = r.id)", to: "where t.task_type = s.task_type and a.role = r.id and false)", test: INBOX_TEST },
 	{ name: "L138 a role that claimed a judged run reviews its incident", file: INBOX, from: "where a.task_type = s.task_type and a.claimant = r.id)", to: "where a.task_type = s.task_type and a.claimant = r.id and false)", test: INBOX_TEST },
+	// L144: who is asked for an objective, and when.
+	{ name: "L144 a scope is asked for an objective while its draft waits", file: INBOX, from: "(o.state = 'draft' or o.state = 'active' and o.deadline >= s.past)", to: "(o.state = 'active' and o.deadline >= s.past)", test: INBOX_TEST },
+	{ name: "L144 a department is asked before the company has an objective", file: INBOX, from: "as d(department, title) where c.until is not null", to: "as d(department, title)", test: INBOX_TEST },
+	{ name: "L144 a venture that closes is asked for an objective", file: INBOX, from: "and not b.research and b.state in ('incubating', 'operating', 'watch', 'turnaround'))", to: "and not b.research)", test: INBOX_TEST },
+	{ name: "L144 a missed objective stands for one in force", file: INBOX, from: "or o.state = 'active' and o.deadline >= s.past)", to: "or o.deadline >= s.past)", test: INBOX_TEST },
+	{ name: "L144 one department's objective covers another", file: INBOX, from: "and o.department is not distinct from s.department", to: "", test: INBOX_TEST },
+	{ name: "L144 nobody is asked before the last objective ends", file: INBOX, from: "{ company: 14, child: 7 }", to: "{ company: 0, child: 0 }", test: INBOX_TEST },
+	{ name: "L144 a successor is asked for past the company's deadline", file: INBOX, from: "'department', d.department, null, d.title, least($2::timestamptz + make_interval(days => $5), c.until)", to: "'department', d.department, null, d.title, $2::timestamptz + make_interval(days => $5)", test: INBOX_TEST },
+	{ name: "L144 a scope with no lead is asked for an objective", file: INBOX, from: ".filter((m) => m.role);", to: ";", test: INBOX_TEST },
+	{ name: "L144 an objective in force for a month is told again", file: INBOX, from: "and state = 'active' and started_at > $2::timestamptz - interval '7 days' order by id", to: "and state = 'active' and $2::timestamptz is not null order by id", test: INBOX_TEST },
 ];
 
 function copy(): string {

@@ -363,6 +363,10 @@ const all: Mutation[] = [
 	m("L138: another entity's item is shown", "packages/console/tasktypes.ts", "where a.entity = $1 and not exists", "where ($1::text is null or true) and not exists", "L138: the owner reads each item assigned to builders", "tasktypes"),
 	m("L138: a merge time is read in UTC, not the console's zone", "packages/console/server.ts", "zoned(merged[1] as string, merged[2] as string, cfg.tz)", 'zoned(merged[1] as string, merged[2] as string, "UTC")', "L138: the owner reads each item assigned to builders", "tasktypes"),
 	m("L138: an item is closed without the owner's session", "packages/control/improvement/improvement.ts", "...(x.session ? { session: x.session } : {}) });", "});", "L138: the owner reads each item assigned to builders", "tasktypes"),
+	// L144: from an empty company to its first idea.
+	m("L144: the console's approval comes from another role", MAIN, "objectives: objectivePort(tickets, entity, r.owner!),", "objectives: objectivePort(tickets, entity, r.ceo!),", "L144: an empty company gets from no objective to its first idea", "main"),
+	m("L144: the CEO reads a route's share of another policy", MAIN, "workersShare: staffingPolicy.value.workers_share_bps,", "workersShare: 10_000,", "L144: an empty company gets from no objective to its first idea", "main"),
+	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
 ];
 
 function copy(): string {

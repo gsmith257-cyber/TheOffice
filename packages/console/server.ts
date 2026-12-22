@@ -35,7 +35,9 @@ import type { AccountDirectory } from "../control/authority/accounts.ts";
 import { nextOf } from "../control/authority/delegations.ts";
 import { zoned } from "../control/loop/cycles.ts";
 import type { ImprovementPort } from "../control/improvement/improvement.ts";
+import type { ObjectivePort } from "../control/delivery/delivery.ts";
 import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
+import { companyPanel } from "./objectives.ts";
 import { price, VENDOR_REFUSED, type VendorPort, vendorsPage } from "./vendors.ts";
 import { permissionsPage, says, waitingRoles } from "./permissions.ts";
 import { DEPOSIT_REFUSED, statementPage } from "./statement.ts";
@@ -86,6 +88,8 @@ export type ConsoleConfig = {
 	vendors?: VendorPort;
 	// The owner's close of an improvement item, through control (L138).
 	improvements?: ImprovementPort;
+	// The owner's decision on the CEO's company objective, through control (L144).
+	objectives?: ObjectivePort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -245,7 +249,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/batch": {
 					const changes = cfg.capital ? await cfg.capital.changes() : null;
 					const limits = changes && limitsPanel(effectiveLimits(cfg.operating.ventures.owner_capital, changes), changes, session.csrf);
-					return show("Weekly batch", batchPage(await cfg.reads.batch(at), session.csrf, limits));
+					const company = cfg.objectives && companyPanel(await cfg.reads.company(at, cfg.operating.accountability), session.csrf);
+					return show("Weekly batch", h`${company ?? ""}${batchPage(await cfg.reads.batch(at), session.csrf, limits)}`);
 				}
 				case "/loop":
 					return show("Operating loop", loopPage(await cfg.reads.loop()));
@@ -383,6 +388,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const limit = f.has("card_limit") ? dollars(f.get("card_limit")) : undefined;
 				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }) });
 				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
+			}
+			case "/batch/objective": {
+				if (!cfg.objectives) break;
+				const outcome = f.get("outcome") ?? "";
+				const r = await cfg.objectives.decide({ objective: f.get("objective") ?? "", outcome, reason: (f.get("reason") ?? "").trim(), at, session: by });
+				session.notice = r.ok ? { kind: "done", text: outcome === "approved" ? "Approved. The CEO now gives each department its staff, and each department sets its own objective under this one." : "Dropped. The CEO reads your reason and proposes another." } : { kind: "refused", text: `Not recorded: ${r.message}.` };
+				return redirect("/batch");
 			}
 			case "/statement/deposit": {
 				if (!cfg.financing) break;

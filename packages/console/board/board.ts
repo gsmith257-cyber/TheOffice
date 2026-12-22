@@ -74,6 +74,12 @@ async function objectives(pool: pg.Pool, entity: string, business: string | null
 	return [...out.values()];
 }
 
+// The company's objectives that wait on the owner or are in force, drafts first.
+export async function companyObjectives(pool: pg.Pool, entity: string, at: string, policy: BoardPolicy): Promise<ObjectiveView[]> {
+	const all = (await objectives(pool, entity, null, at, policy)).filter((o) => o.level === "company");
+	return [...all.filter((o) => o.state === "draft"), ...all.filter((o) => o.state === "active")];
+}
+
 // The venture's open follow-ups, soonest to climb first.
 async function followups(pool: pg.Pool, entity: string, business: string): Promise<FollowUpRow[]> {
 	const rows = (
@@ -247,9 +253,10 @@ function managerTable(b: Board): Html {
 <p class="sub">Over ${b.lapseLimit} lapsed in a month opens a review of that manager by the role above.</p>`;
 }
 
-function objective(o: ObjectiveView): Html {
+// `acts`: what the reader may do about it, below its key results. The venture board gives none.
+export function objective(o: ObjectiveView, acts: Html | "" = ""): Html {
 	const pill = o.state === "active" ? "" : o.state === "achieved" ? " ok" : o.state === "missed" ? " stop" : "";
-	return h`<li class="objective"><div class="objective-head"><h3>${o.statement}</h3><span class="pill${pill}">${o.state}</span></div><p class="sub">${o.level} objective, due ${date(o.deadline)}</p><ol class="krs">${o.krs.map((k) => keyResult(k, o.state !== "draft"))}</ol></li>`;
+	return h`<li class="objective"><div class="objective-head"><h3>${o.statement}</h3><span class="pill${pill}">${o.state}</span></div><p class="sub">${o.level} objective, due ${date(o.deadline)}</p><ol class="krs">${o.krs.map((k) => keyResult(k, o.state !== "draft"))}</ol>${acts}</li>`;
 }
 
 function card(t: TicketCard, at: string, first: boolean): Html {
@@ -280,7 +287,7 @@ export function boardPage(b: Board, view: "board" | "table"): Html {
 	return h`<p class="meta">${stage(b.stage)} What ${b.name} is working toward, what is broken and who is fixing it. This board reads the venture's records and changes nothing.</p>
 ${b.checkoutHeld ? h`<p class="banner stop" role="status">Checkout is held. An S1 ticket breaks checkout or customer data, and checkout reopens when its fix ships.</p>` : ""}
 ${metricsPanel(b)}
-<section class="panel" aria-labelledby="objectives"><h2 id="objectives">Objectives</h2>${b.objectives.length ? h`<ol class="objectives">${b.objectives.map(objective)}</ol>` : h`<p class="empty">No objectives yet. The GM proposes the venture's objectives each month.</p>`}</section>
+<section class="panel" aria-labelledby="objectives"><h2 id="objectives">Objectives</h2>${b.objectives.length ? h`<ol class="objectives">${b.objectives.map((o) => objective(o))}</ol>` : h`<p class="empty">No objectives yet. The GM proposes the venture's objectives each month.</p>`}</section>
 <section class="panel" aria-labelledby="followups"><h2 id="followups">Follow-ups <span class="sub">${b.followups.length} open</span></h2>${b.followups.length
 	? followupTable(b)
 	: h`<p class="empty">No open follow-ups. Work that sits unclaimed, stalls or falls behind its pace line opens one for the role that must act.</p>`}</section>

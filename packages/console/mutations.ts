@@ -81,6 +81,14 @@ const MUTATIONS: Mutation[] = [
 	{ name: "statement: a read that does not add up shows as good", file: "packages/console/statement.ts", from: "if (r.difference_cents)", to: "if (false as boolean)" },
 	{ name: "statement: a read an owner stop held shows as a missing token", file: "packages/console/statement.ts", from: "if (r.refused) return", to: "if (false as boolean) return" },
 	{ name: "statement: the upload form shows with no bank to upload", file: "packages/console/statement.ts", from: '${banks.length ? upload(banks, csrf) : ""}', to: "${upload(banks, csrf)}" },
+	// L144: the owner's decision on the CEO's company objective.
+	{ name: "objective: the approval keeps no session", file: "packages/control/delivery/delivery.ts", from: "from: \"draft\", to: \"active\", ...(x.session ? { session: x.session } : {}) }", to: "from: \"draft\", to: \"active\" }" },
+	{ name: "objective: the drop keeps no session", file: "packages/control/delivery/delivery.ts", from: "reason: x.reason, ...(x.session ? { session: x.session } : {}) }", to: "reason: x.reason }" },
+	{ name: "objective: an outcome the page does not offer drops it", file: "packages/control/delivery/delivery.ts", from: "outcome === \"dropped\" ? d.drop({ ...x, entity, by: owner, reason }) : refuse(\"bad_outcome\", \"an objective is approved or dropped\"),", to: "d.drop({ ...x, entity, by: owner, reason })," },
+	{ name: "objective: the page shows a department's", file: "packages/console/board/board.ts", from: ".filter((o) => o.level === \"company\");", to: ";" },
+	{ name: "objective: one in force offers its approval again", file: "packages/console/objectives.ts", from: "${o.state === \"draft\" ? h`${approve(o)}", to: "${o.state ? h`${approve(o)}" },
+	{ name: "objective: the reason never reaches control", file: SERVER, from: "outcome, reason: (f.get(\"reason\") ?? \"\").trim(), at, session: by });", to: "outcome, reason: \"\", at, session: by });" },
+	{ name: "objective: the owner's session stays in the console", file: SERVER, from: "outcome, reason: (f.get(\"reason\") ?? \"\").trim(), at, session: by });", to: "outcome, reason: (f.get(\"reason\") ?? \"\").trim(), at });" },
 ];
 
 function copy(): string {

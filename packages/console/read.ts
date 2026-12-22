@@ -13,7 +13,7 @@ import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
 import { feedView } from "./statement.ts";
 import { assignedItems, taskTypeRows } from "./tasktypes.ts";
-import { type BoardPolicy, boardOf, portfolioRows, ventureMetrics } from "./board/board.ts";
+import { type BoardPolicy, boardOf, companyObjectives, portfolioRows, ventureMetrics } from "./board/board.ts";
 import { officeFeed } from "./office/read.ts";
 import { auditView } from "./audit/audit.ts";
 
@@ -245,6 +245,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		assigned: () => assignedItems(pool, entity),
 		staffing: (now: Instant) => staffingView(pool, entity, now),
 		ventures: (at: Instant, policy: BoardPolicy) => portfolioRows(pool, entity, at, policy),
+		company: (at: Instant, policy: BoardPolicy) => companyObjectives(pool, entity, at, policy),
 		board: (business: string, at: Instant, policy: BoardPolicy, tz: string) => boardOf(pool, entity, business, at, policy, tz),
 		metrics: (business: string, at: Instant) => ventureMetrics(pool, entity, business, at),
 		office,

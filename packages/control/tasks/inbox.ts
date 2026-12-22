@@ -13,6 +13,7 @@ import type { BusinessId, LegalEntityId, RoleId } from "../../core/ids.ts";
 import { oneBusinessDayAfter } from "../../core/infra/board.ts";
 import { compareVersions, type Kind as LibraryKind, TAGGED } from "../../core/library/library.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
+import { LEADS } from "../../core/staffing/staffing.ts";
 import { ventureLifecycle } from "../../core/ventures/lifecycle.ts";
 import { mayVerify, parseScope, ruleOf } from "../brain/claim.ts";
 import { TRIGGER as COUNTRY } from "../compliance/country.ts";
@@ -41,6 +42,13 @@ export const KINDS = {
 	"request.challenge": { how: "challenge it independently: report kind challenge.evidence, then submit request.challenge { request, changed_outcome }" },
 	"request.returned": { once: true, how: "a request of yours or of your worker's came back: decision.fields says what to fix. Its requester sends it again with request_action and resubmits, or lets it go" },
 	objective: { how: 'decide { request, decision: { outcome: "approved" } }, or { outcome: "dropped", reason } to turn it down' },
+	"objective.missing": {
+		how: "the scope after the slash has no objective in force past the next weeks, and no draft of one. Read the objectives view for the registered metrics, their readings and the level above, then submit objective.propose { statement, deadline, key_results, parent }: a company objective is for a quarter, a department's or a venture's for a month and no later than its parent's",
+	},
+	"objective.active": {
+		once: true,
+		how: "your objective is approved. Plan its first tasks with submit task.plan, each citing one of its key results, and hire who does them with staffing.hire inside your allowance, or ask for more with staffing.request. The CEO first gives each department its allowance with staffing.assign, on a route the staffing view lists",
+	},
 	"change.vote": { how: "vote your board seat: decide { request, decision: { vote, checks or fields } }" },
 	"change.incident": { how: 'the plan cites an open S1 ticket: decide { request, decision: { outcome: "incident_approved" } }, or leave it to the board' },
 	"change.returned": { once: true, how: "the board returned the plan: fix the fields its votes name and submit a new plan, or let it go" },
@@ -141,13 +149,36 @@ const returned: Source = async (x) => {
 };
 
 // A draft objective waits on the level above its owner, a company objective on the owner. One turned down goes back to
-// the role that proposed it.
+// the role that proposed it, and one approved in the last week tells its owner to start on it.
+//
+// Every planned task cites a key result of an active objective, so a scope with none can plan nothing (L144). The CEO is
+// asked for the company's, and once that is in force each department's lead and each venture's GM for theirs. The ask
+// comes before the last one ends, so that the next can be approved in time: two weeks for the company's, which the owner
+// decides weekly, and one for the others. No child outlives its parent, so one that lasts as long as the company's needs
+// no successor yet.
+const RENEW = { company: 14, child: 7 } as const;
 const objectives: Source = async (x) => {
 	const drafts = await rows(x, "select id, level, business from objective where entity = $1 and state = 'draft' and level <> 'company' order by id");
 	const down = await rows(x, "select id, owner_role from objective where entity = $1 and state = 'dropped' and started_at is null and decided_at > $2::timestamptz - interval '7 days' order by id", [x.at]);
+	const begun = await rows(x, "select id, owner_role from objective where entity = $1 and state = 'active' and started_at > $2::timestamptz - interval '7 days' order by id", [x.at]);
+	const missing = await rows(
+		x,
+		`with company as (select max(deadline) as until from objective where entity = $1 and level = 'company' and state = 'active' and deadline > $2),
+		scopes as (
+			select 'company' as level, null as department, null as business, 'ceo' as title, $2::timestamptz + make_interval(days => $4) as past
+			union all select 'department', d.department, null, d.title, least($2::timestamptz + make_interval(days => $5), c.until) from company c cross join jsonb_each_text($3::jsonb) as d(department, title) where c.until is not null
+			union all select 'venture', null, b.id, 'gm', least($2::timestamptz + make_interval(days => $5), c.until) from company c cross join business b where c.until is not null and b.entity = $1 and not b.research and b.state in ('incubating', 'operating', 'watch', 'turnaround'))
+		select s.* from scopes s where not exists (select from objective o where o.entity = $1 and o.level = s.level and o.department is not distinct from s.department and o.business is not distinct from s.business
+			and (o.state = 'draft' or o.state = 'active' and o.deadline >= s.past)) order by s.level, s.department, s.business`,
+		[x.at, LEADS, RENEW.company, RENEW.child],
+	);
+	// A scope whose title nobody holds has no objective to set until somebody does.
+	const asked = (await Promise.all(missing.map(async (m) => ({ ...m, role: await holderOf(x.db, m.title, m.business) })))).filter((m) => m.role);
 	return [
 		...drafts.map((o): Found => (o.level === "venture" ? { kind: "objective", item: o.id, title: "director", business: o.business } : { kind: "objective", item: o.id, title: "ceo", business: null })),
 		...down.map((o): Found => ({ kind: "objective.returned", item: o.id, role: o.owner_role })),
+		...begun.map((o): Found => ({ kind: "objective.active", item: o.id, role: o.owner_role })),
+		...asked.map((m): Found => ({ kind: "objective.missing", item: m.business ? `${m.business}/objective` : `${x.cfg.entity}/${m.department ?? "company"}`, role: m.role })),
 	];
 };
 

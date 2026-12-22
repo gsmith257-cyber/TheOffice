@@ -28,6 +28,13 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 | `active` | at the deadline, the metric misses the target | `missed` |
 | `active` | dropped by a decision with a reason | `dropped` |
 
+Since each planned task cites a key result, a scope with no objective in force plans no work. So `control` asks for one through the [inbox](14-operating-loop.md#the-inbox) (lead decision L144):
+
+- The CEO is asked for the company's objective when none is in force and no draft waits, and again 14 days before the last one ends. The owner approves it on the console's Weekly batch page, or turns it down with a reason. A company with no objective, a new one included, asks nobody else.
+- Once it is in force, each department's lead is asked for the department's objective, and the GM of each venture in `incubating`, `operating`, `watch` or `turnaround` for the venture's, and again 7 days before the last one ends. An objective that lasts as long as the company's needs no successor until the company has one.
+- The owner of an objective approved in the last week is told once. The CEO first gives each department its [staffing allowance](06-agents-and-models.md#hiring-workers), then the leads hire and plan.
+- The `objectives` view shows every registered metric with its unit and the scope's latest reading, which is the baseline of a new key result. The `staffing` view shows the CEO what each plan route has left to assign.
+
 `control` decides `achieved` and `missed` from the metric at the deadline. Nobody marks them by hand, and nobody types a reading: `control` computes each reading of a registry metric from the registry's own query (G-44).
 
 Each day at 07:00 `control` stores a reading of every registered metric, for each venture that is not closed and for the company. The company's reading of a venture metric is the sum or the rate over all its ventures. For each active objective past its deadline it then stores each key result's reading as of that key result's own deadline, and decides the objective. An objective that still cannot be decided is listed in the run's output with the reason, and the next day's run tries again.

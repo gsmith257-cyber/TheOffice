@@ -17,6 +17,7 @@
 | `deciders()` | `Decider[]`: each role the owner delegates to, with what it may decide, what was never signed and what the owner took back. The Permissions page shows them, and Approvals says how many wait ([what the owner delegates](../../docs/spec/04-authority.md#what-the-owner-delegates)) | control's [`deciders`](../control/authority/delegations.ts) over `delegation`, `role`, `business` and `worker` |
 | `inbox()` | `InboxRow[]`: requests in `pending_approval` whose latest hop names the owner, soonest `expires_at` first | `action_request`, `approval_hop`, `role`, `business` |
 | `batch(now)` | `BatchItem[]`: open owner exceptions, those older than 7 days first, then by the `amount_cents` each blocks, each with its deep link into Approvals and the task that resumes once it is done | `owner_exception`, `action_request`, `role`, `task`, `task_type`, `business` |
+| `company(now, policy)` | `ObjectiveView[]`: the company's objectives, the CEO's draft first, then the one in force, each with its key results' latest readings. The Weekly batch page shows them above the exceptions | `objective`, `key_result`, `metric_reading` |
 | `stops()` | `StopRow[]`: unreleased holds of class `stop` | `hold` |
 | `standing(now)` | `StandingRow[]`: every standing authorization, live or lapsed | `standing_authorization` |
 | `policy()`, `state(now)` | the latest policy version, and the treasury state with its policy | `policy_version`, treasury's loader |
@@ -39,6 +40,7 @@
 | Page action | Command | Refused when |
 |---|---|---|
 | Approve or reject in the inbox | `decide` with the request's own `expires_at` | the request left `pending_approval`, or its hop no longer names the owner |
+| Approve, turn down or drop the company's objective in the weekly batch | `ConsoleConfig.objectives`'s `decide`, control's [`objectivePort`](../control/delivery/delivery.ts), with the owner's session on `objective.transitioned` | the objective is a department's or a venture's: `not_approver`; it already left the state the page showed: `wrong_state`; no reason: `no_reason` |
 | Done in the weekly batch | `clearException` with the owner minutes on the item, counted as below | the exception is already cleared |
 | Stop one action class of a business, one business, the entity or the whole portfolio | `stop` | the scope names no business, entity or kind that exists here: `unknown_target`; or a stop-runbook kind, which no stop blocks: `not_stoppable` |
 | Resume | `releaseHold` | an open reconciliation difference (G-10) |

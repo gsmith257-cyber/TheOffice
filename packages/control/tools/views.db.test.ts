@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
+import { METRICS } from "../../core/metrics/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { after, before, test } from "../../db/db-test.ts";
@@ -86,7 +87,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, web: webPort, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -466,11 +467,33 @@ test("L125: a role that plans tasks reads each type's input and who may own one,
 	assert.deepEqual(f.map((x: { forecast: string; earliest: boolean; outcome: { stage?: string; state?: string } | null }) => [Number(x.forecast.at(-1)), x.earliest, x.outcome?.stage ?? x.outcome?.state ?? null]), [[2, true, "incubating"], [1, false, "archived"], [0, true, "archived"]]);
 });
 
+test("L144: who sets an objective reads every registered metric with its unit and its scope's latest reading, before any objective names one", async () => {
+	for (const [business, value, as_of] of [[null, 4, "2026-12-01T07:00:00Z"], [null, 7, "2026-12-02T07:00:00Z"], [biz.a, 2, "2026-12-03T07:00:00Z"]] as const) await put("metric_reading", { metric: "research.ideas_advanced", entity: w.entity, business, value, as_of, recorded_at: as_of });
+	const metrics = async (r: Awaited<ReturnType<typeof running>>) => (await read(r, "objectives")).metrics as { metric: string; unit: string; description: string; latest: { value: number } | null }[];
+	const lead = await metrics(await running(t.lead.role, "research.weekly_review", {}));
+	assert.deepEqual(lead.map((m) => m.metric), METRICS.map((m) => m.name));
+	const of = (all: typeof lead, name: string) => all.find((m) => m.metric === name)!;
+	assert.deepEqual([of(lead, "research.ideas_advanced").unit, of(lead, "research.ideas_advanced").latest?.value], ["count", 7]);
+	assert.equal(of(await metrics(await running(role.gm, "gm.daily_review", {}, biz.a)), "research.ideas_advanced").latest?.value, 2, "a GM's venture");
+	assert.equal(of(lead, "venture.contribution").unit, "cents");
+});
+
 test("L125: a lead reads what it may hire with, the board every change plan, and Compliance every open case with the playbooks that match", async () => {
 	const v = await read(await running(t.lead.role, "research.weekly_review", {}), "staffing");
 	assert.equal(v.allowances.length, 1);
 	assert.deepEqual([v.allowances[0].department, v.allowances[0].unused_bps], ["research", 10_000 - v.workers.length], "each fixture worker draws one basis point");
 	assert.ok(v.workers.length > 5 && v.skills.includes("quant-analyst"));
+	assert.equal(v.routes, undefined, "what a route has left is the CEO's to assign");
+	// The fixture gives Research more of its route than the Workers share. The venture on r1 draws on a director's pool,
+	// which the CEO gave nothing there.
+	await put("plan_account", { id: "r1", tool: "codex", route_order: 9_000_001 });
+	await put("plan_account", { id: "r2", tool: "codex", route_order: 9_000_002, removed: "suspended" });
+	const { routes } = await read(await running(t.ceo.role, "ceo.inbox", {}), "staffing");
+	const held = v.allowances[0].route;
+	assert.deepEqual(
+		routes.filter((x: { route: string }) => [held, "r1", "r2"].includes(x.route)).map((x: { route: string; workers_share_bps: number; unassigned_bps: number }) => [x.route, x.workers_share_bps, x.unassigned_bps]).sort(),
+		[[held, 1_750, 1_750 - 10_000], ["r1", 1_750, 1_750]].sort(),
+	);
 	const gm = await running(role.gm, "gm.daily_review", {}, biz.a);
 	const mine = await read(gm, "staffing");
 	assert.deepEqual([mine.allowances.map((x: { business: string; unused_bps: number }) => [x.business, x.unused_bps]), mine.workers.map((x: { role: string }) => x.role)], [[[biz.a, 99]], [role.dev]]);

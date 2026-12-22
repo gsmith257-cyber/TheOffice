@@ -14,6 +14,7 @@ import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
 import { fileStore } from "../../audit/store.ts";
 import { transcriptName } from "../../audit/transcripts.ts";
 import { verifyAll, writeSegments } from "../../audit/trail.ts";
+import { delivery } from "../../control/delivery/delivery.ts";
 import { improvementControl } from "../../control/improvement/improvement.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { softPasskey } from "../../core/authority/soft-passkey.ts";
@@ -88,6 +89,18 @@ async function rich(): Promise<void> {
 		const question = newId("owner_exception");
 		await w.s.admin.query("insert into owner_exception (id, business, deadline, act, opened_at) values ($1, $2, now() + interval '7 days', 'Answer a question no role could', now())", [question, biz]);
 		await w.s.admin.query("insert into consult (id, entity, business, task, asked_by, question, asked_at, asked_to, due_at, owner_exception) values ($1, $2, $3, $4, $5, $6, now(), $7, now() + interval '2 days', $8)", [newId("consult"), w.entity, biz, w.task, w.role.worker, "Do we offer a refund after the fourteenth day when the buyer says the download never worked? The terms do not say, and the support case waits.", w.role.owner, question]);
+		// The company's objective in force, and the next quarter's, which waits on the owner.
+		const objectives = delivery({ pool: w.s.control, tasks: { open: async () => assert.fail("no task opens here") }, policy: operating });
+		for (const [statement, days, goals, approved] of [
+			["Sell to the first strangers within the launch budget", 12, [["venture.orders", 0, 40], ["venture.contribution", 0, 125_000]], true],
+			["Hold the first venture's refund rate down while Research settles six more hypotheses", 100, [["venture.refund_rate_bps", 900, 400], ["research.hypotheses_settled", 2, 8]], false],
+		] as const) {
+			const deadline = new Date(Date.now() + days * DAY).toISOString();
+			const at = new Date().toISOString();
+			const r = await objectives.propose({ entity: w.entity, by: w.role.ceo, level: "company", department: null, business: null, parent: null, statement, deadline, key_results: goals.map(([metric, baseline, target]) => ({ metric, baseline, target, deadline })), at });
+			assert.ok(r.ok, JSON.stringify(r));
+			if (approved) assert.ok((await objectives.approve({ entity: w.entity, objective: r.objective, by: w.role.owner, at })).ok);
+		}
 		const card = newId("owner_exception");
 		await w.s.admin.query("insert into owner_exception (id, deadline, act, opened_at) values ($1, now() + interval '7 days', 'Raise the company card''s monthly limit', now())", [card]);
 		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, null, null)", [newId("event"), w.entity, { owner_exception: card, card_backstop_cents: 500_000 }]);
@@ -162,6 +175,10 @@ async function rich(): Promise<void> {
 		await see("cash", "/");
 		await see("approvals", "/approvals");
 		await see("batch", "/batch");
+		await see("batch-objective-drop", "/batch", async () => {
+			await page.locator("#company-objective .reject > summary").first().click();
+			await page.locator("#company-objective .reject[open] textarea").first().fill("No venture sells yet, so aim at settled tests before revenue.");
+		});
 		await see("batch-open", "/batch", () => run(page, "for (const d of document.querySelectorAll('.batch details')) d.open = true"));
 		await see("batch-limit-sign", "/batch", async () => {
 			await page.getByLabel("New value").fill("2500");

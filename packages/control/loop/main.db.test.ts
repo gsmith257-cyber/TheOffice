@@ -721,6 +721,101 @@ test("L131: control's minute opens the inbox task of a role a record waits on, i
 	}
 });
 
+test("L144: an empty company gets from no objective to its first idea: the CEO proposes, the owner approves, the CEO staffs Research, the Research lead hires and plans, and a creative's card waits on the lead", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const x = await stepped(entity, start, { keys: { ...keys, console: "console-key-a" } });
+	try {
+		const quarter = "2027-03-31T00:00:00.000Z";
+		const route = "claude-objective";
+		await s.admin.query("insert into plan_account (id, tool, route_order) select $1, 'claude-code', coalesce(max(route_order), 0) + 1 from plan_account", [route]);
+		// The file's worlds share the company roles, so an earlier test's inbox task may still be one of theirs.
+		await s.admin.query("update task set state = 'cancelled' where state = 'open' and business is null");
+		type Session = { task: string; items: string[]; tool: ReturnType<typeof toolOf>; end(kind: string, body: object): Promise<void> };
+		let clock = start;
+		const tick = async (ms: number) => ((clock += ms), await x.tick(ms));
+		// The session of the role's open task of a type, as the runner starts it, and its end with the type's report.
+		const session = async (type: string): Promise<Session> => {
+			const [task] = (await s.admin.query("select t.id, t.input, t.owner_role from task t join task_type y on y.id = t.task_type where y.name = $1 and t.state = 'open'", [type])).rows;
+			assert.ok(task, `an open ${type} task: ${x.log.join("\n")}`);
+			const run = { run: newId("agent_run"), key: randomBytes(16).toString("hex") };
+			await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, started_at) values ($1, $2, $3, $4, $5, false, $6, $7)", [run.run, task.id, task.owner_role, entity, createHash("sha256").update(run.key).digest("hex"), loadTaskTypes().types.get(type)!.tools, at(clock)]);
+			const tool = toolOf(x.c.url, run);
+			return {
+				task: task.id,
+				items: task.input.items,
+				tool,
+				end: async (kind, body) => {
+					const r = await tool("report", { kind, body });
+					assert.equal(r.ok, true, JSON.stringify(r));
+					await s.admin.query("update agent_run set finished_at = $2, outcome = 'succeeded' where id = $1", [run.run, at(clock + 30_000)]);
+					await tick(60_000);
+				},
+			};
+		};
+		const did = async (y: Session, tool: string, input: object): Promise<any> => {
+			const r = await y.tool(tool, input);
+			assert.equal(r.ok, true, JSON.stringify(r));
+			return r.result;
+		};
+		const settled = (y: Session) => y.end("inbox.worked", { done: y.items, left: [] });
+		const result = async (metric: string, objective: string) => (await s.admin.query("select id from key_result where objective = $1 and metric = $2", [objective, metric])).rows[0].id as string;
+
+		// The CEO is asked first, and alone.
+		await tick(60_000);
+		await tick(15 * 60_000);
+		const first = await session("ceo.inbox");
+		assert.deepEqual(first.items, [`${entity}/company`]);
+		assert.match((await did(first, "query", { view: "inbox" })).how["objective.missing"], /objective\.propose/);
+		const { metrics } = await did(first, "query", { view: "objectives" });
+		assert.deepEqual(metrics.find((m: { metric: string }) => m.metric === "research.ideas_advanced")?.unit, "count");
+		const goal = (await did(first, "submit", { record: { kind: "objective.propose", statement: "Find a venture strangers pay", deadline: quarter, key_results: [{ metric: "research.hypotheses_settled", baseline: 0, target: 6, deadline: quarter }] } })).objective as string;
+		await settled(first);
+		// Nobody below the CEO is asked while the draft waits on the owner, who approves it in the console.
+		await tick(16 * 60_000);
+		assert.deepEqual((await s.admin.query("select item from inbox_item where entity = $1 and settled_at is null", [entity])).rows, []);
+		const by = { id: "sess-owner-a", oid: "owner-object-a", signed_in_at: at(clock) };
+		const post = async (args: object) => (await fetch(`${x.c.url}/console/objectives.decide`, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer console-key-a" }, body: JSON.stringify({ session: by, args }) })).json();
+		assert.deepEqual(await post({ objective: goal, outcome: "approved", reason: "", at: at(clock) }), { ok: true });
+
+		// Then the CEO staffs Research, whose lead sets its own objective.
+		await tick(60_000);
+		await tick(15 * 60_000);
+		const second = await session("ceo.inbox");
+		assert.deepEqual(second.items, [goal]);
+		const { routes } = await did(second, "query", { view: "staffing" });
+		assert.deepEqual(routes.find((r: { route: string }) => r.route === route), { route, tool: "claude-code", workers_share_bps: 1_750, unassigned_bps: 1_750 });
+		await did(second, "submit", { record: { kind: "staffing.assign", department: "research", route, amount_bps: 1_000 } });
+		assert.equal((await did(second, "query", { view: "staffing" })).routes.find((r: { route: string }) => r.route === route).unassigned_bps, 750);
+		const lead = await session("research.inbox");
+		assert.deepEqual(lead.items, [`${entity}/research`]);
+		const month = "2027-01-15T00:00:00.000Z";
+		const aim = (await did(lead, "submit", { record: { kind: "objective.propose", parent: goal, statement: "Fill the pipeline with testable ideas", deadline: month, key_results: [{ metric: "research.ideas_advanced", baseline: 0, target: 12, deadline: month }] } })).objective as string;
+		await settled(lead);
+		await did(second, "decide", { request: aim, decision: { outcome: "approved" } });
+		await settled(second);
+
+		// The lead hires a creative and plans its first task, on the department's own key result.
+		await tick(16 * 60_000);
+		const work = await session("research.inbox");
+		assert.deepEqual(work.items, [aim]);
+		await did(work, "submit", { record: { kind: "staffing.hire", skill: "creative", task_types: ["research.idea_card"], route, allowance_bps: 200 } });
+		const creative = (await did(work, "query", { view: "staffing" })).workers[0].role as string;
+		await did(work, "submit", { record: { kind: "task.plan", type: "research.idea_card", business: null, owner: creative, key_result: await result("research.ideas_advanced", aim), input: { lens: "a manual service agents could automate" }, deadline: at(clock + 2 * 86_400_000) } });
+		await settled(work);
+		const card = await session("research.idea_card");
+		await card.end("research.idea_cards", { cards: [{ buyer: "Dental offices with one front desk", problem: "Insurance claims are refiled by hand", offer: "Claims refiled overnight", why_now: "Payers opened their portals to programs", evidence: ["web_00000000000000000000000001"], lens: "a manual service agents could automate" }], dropped: [] });
+
+		// The card is an idea in Source, and moving it is the lead's next work. Each notice of an approval was told once.
+		const [idea] = (await s.admin.query("select id, stage from idea where entity = $1", [entity])).rows;
+		assert.equal(idea?.stage, "source", x.log.join("\n"));
+		await tick(60_000);
+		assert.deepEqual((await s.admin.query("select r.name, i.kind, i.item from inbox_item i join role r on r.id = i.role where i.entity = $1 and i.settled_at is null and i.kind <> 'objective.missing'", [entity])).rows, [{ name: "research_lead", kind: "idea.next", item: `${idea.id}/source` }]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("L131: control's minute reserves each plan the board approved and runs on each teardown its GM started, and logs a refusal once", async () => {
 	const entity = await world();
 	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"));

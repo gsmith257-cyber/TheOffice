@@ -1,6 +1,6 @@
 // The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
 // waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 22 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// 28 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
 // its env and opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
@@ -13,6 +13,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { CONSOLE_ROUTES, type ConsoleMethod } from "../control/loop/console.ts";
+import { delivery } from "../control/delivery/delivery.ts";
 import { bankFeed } from "../control/ledger/feed.ts";
 import { clearSuspense } from "../control/ledger/ledger.ts";
 import { referenceKey } from "../control/ledger/statement.ts";
@@ -42,7 +43,7 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm", "vendors.list", "vendors.record", "vendors.price", "improvements.close"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm", "vendors.list", "vendors.record", "vendors.price", "improvements.close", "objectives.decide"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
 const OUTSIDE = ["submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
@@ -193,7 +194,44 @@ test("04: a question no role answered shows whole in the batch, asks for an answ
 	assert.equal(item((await c.get("/batch")).html), "");
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 27 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("L144: the weekly batch shows the CEO's company objective with its figures, and the owner approves it, turns it down or drops it there, with a reason and the owner's session", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const d = delivery({ pool: w.s.control, tasks: { open: async () => assert.fail("no task opens here") }, policy: JSON.parse(readFileSync(new URL("../../spec/policy/operating.launch.json", import.meta.url), "utf8")) });
+	const at = () => new Date().toISOString();
+	const by = new Date(Date.now() + 80 * 86_400_000).toISOString();
+	const propose = async (statement: string, level: "company" | "department" = "company") => {
+		const r = await d.propose({ entity: w.entity, by: level === "company" ? w.role.ceo : w.role.controller, level, department: level === "company" ? null : "finance", business: null, parent: null, statement, deadline: by, key_results: [{ metric: "venture.contribution", baseline: 0, target: 125_000, deadline: by }], at: at() });
+		assert.ok(r.ok, JSON.stringify(r));
+		return r.objective;
+	};
+	const panel = async () => /<section class="panel" id="company-objective"[\s\S]*?<\/section>/.exec((await c.get("/batch")).html)?.[0] ?? "";
+	const row = async (o: string) => (await w.s.admin.query("select state, approved_by, reason from objective where id = $1", [o])).rows[0];
+	assert.match(await panel(), /None is in force, and none waits on you\./);
+	const [first, finance] = [await propose("Earn from <b>strangers</b>"), await propose("Close each month in time", "department")];
+	const page = await panel();
+	assert.match(page, /Earn from &lt;b&gt;strangers&lt;\/b&gt;/);
+	assert.match(page, /from \$0\.00 to \$1,250\.00 by/);
+	assert.doesNotMatch(page, /Close each month/, "a department's is the CEO's to approve");
+	// The owner decides company objectives only, a turned-down draft needs a reason, and the outcome is one of two.
+	assert.match((await c.post("/batch/objective", { objective: finance, outcome: "approved" })).html, /Not recorded: the ceo approves and drops a department objective\./);
+	assert.match((await c.post("/batch/objective", { objective: first, outcome: "dropped", reason: " " })).html, /Not recorded: a dropped objective states its reason\./);
+	assert.match((await c.post("/batch/objective", { objective: first, outcome: "achieved" })).html, /Not recorded: an objective is approved or dropped\./);
+	assert.deepEqual(await row(first), { state: "draft", approved_by: null, reason: null });
+	assert.match((await c.post("/batch/objective", { objective: first, outcome: "dropped", reason: "No venture sells yet" })).html, /Dropped\. The CEO reads your reason and proposes another\./);
+	assert.deepEqual(await row(first), { state: "dropped", approved_by: null, reason: "No venture sells yet" });
+	const second = await propose("Settle six hypotheses");
+	assert.match((await c.post("/batch/objective", { objective: second, outcome: "approved" })).html, /Approved\. The CEO now gives each department its staff/);
+	assert.deepEqual(await row(second), { state: "active", approved_by: w.role.owner, reason: null });
+	const active = await panel();
+	assert.match(active, /Drop it/);
+	assert.doesNotMatch(active, />Approve</, "an objective in force is approved already");
+	assert.match((await c.post("/batch/objective", { objective: second, outcome: "approved" })).html, /Not recorded: objective obj_\w+ is active\./);
+	const events = (await w.s.admin.query("select payload from event where type = 'objective.transitioned' and payload ->> 'objective' = any ($1) and payload ->> 'from' <> 'none' order by seq", [[first, second]])).rows.map((e) => e.payload);
+	assert.deepEqual(events.map((e) => [e.objective, e.to, e.session?.oid]), [[first, "dropped", OWNER.oid], [second, "active", OWNER.oid]]);
+});
+
+test("D11 b (L88, L99): the route table holds exactly the 28 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -228,9 +266,10 @@ test("D11 b (L88, L99): the route table holds exactly the 27 allowlisted names, 
 		"vendors.record": () => p.vendors.record({ vendor: "Not A Key" as never, merchant: "Example", checkout_domain: "billing.example.com", payment_ref: "card", at, session: by }),
 		"vendors.price": () => p.vendors.price({ vendor: "no-such-vendor" as never, quoted_at: at, period: "once", unit_cents: 100, min_term_months: 0, source: "its page", session: by }),
 		"improvements.close": () => p.improvements.close({ item: "imp_none", pull_request: "PR 1", merged_at: at, at, session: by }),
+		"objectives.decide": () => p.objectives.decide({ objective: "obj_none", outcome: "approved", reason: "", at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 27);
+	assert.equal(Object.keys(answers).length, 28);
 	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
@@ -241,6 +280,7 @@ test("D11 b (L88, L99): the route table holds exactly the 27 allowlisted names, 
 	assert.deepEqual(answers["accounts.confirm"], { ok: false, reason: "unknown_provider" });
 	assert.deepEqual([answers["vendors.record"], answers["vendors.price"]], [{ ok: false, reason: "invalid_vendor" }, { ok: false, reason: "unknown_vendor" }]);
 	assert.equal((answers["improvements.close"] as { reason: string }).reason, "unknown_item");
+	assert.equal((answers["objectives.decide"] as { reason: string }).reason, "unknown_objective");
 	assert.ok((answers["vendors.list"] as { vendor: string }[]).some((x) => x.vendor === "example-hosting"));
 	assert.ok((answers["accounts.list"] as { provider: string }[]).some((x) => x.provider === "stripe"));
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });

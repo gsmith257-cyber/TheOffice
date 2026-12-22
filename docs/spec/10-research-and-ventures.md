@@ -18,7 +18,7 @@ Every memo separates forecast figures, observed results and claims nobody can ve
 
 ## The research team
 
-The Research lead runs a team of specialists. Each specialty is a set of task types with a typed output. The Research lead hires them within Research's staffing allowance, under [hiring workers](06-agents-and-models.md#hiring-workers).
+The Research lead runs a team of specialists. Each specialty is a set of task types with a typed output. The Research lead hires them within Research's staffing allowance, under [hiring workers](06-agents-and-models.md#hiring-workers). The weekly research review keeps the team staffed and plans its tasks, each on a key result of the department's [objective](16-objectives-and-delivery.md#objectives).
 
 | Specialty | Does | Output | Tier |
 |---|---|---|---|
