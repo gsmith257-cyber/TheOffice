@@ -32,8 +32,11 @@ const TERMINAL_TASK = ["done", "failed", "cancelled"];
 const STAGE_TASKS: Readonly<Record<string, readonly TicketState[]>> = {
 	"qa.triage_ticket": ["new"],
 	"developer.fix_ticket": ["triaged", "in_progress", "in_review", "verifying"],
+	"qa.review_fix": ["in_review"],
 	"qa.verify_ticket": ["verifying"],
 };
+// A ticket's merge request in its venture's project, by GitLab's number: what a review and the executor's merge need.
+const MERGE_REQUEST = /^!([1-9][0-9]{0,8})$/;
 
 export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPolicy }) {
 	const { pool } = cfg;
@@ -337,7 +340,36 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		return within ? txIn(within, body) : tx(body);
 	}
 
+	// Back to its developer, who keeps the claim and the merge request. An S1's last P0 task ended when the fix went to
+	// review, so it gets one again.
+	const requestChanges = (x: { entity: string; ticket: string; by: string | null; detail: Record<string, unknown>; at: string }, within?: pg.PoolClient) =>
+		move("request_changes", x, async (t, c) => ({ state: "in_progress", p0_task: await p0(c, x.entity, { ...t, state: "in_progress", due_at: iso(t.due_at) }) }), undefined, x.detail, within);
+
+	// A QA worker's review of the fix of a ticket in review, on the commit it read (16's Development, L140): the
+	// executor merges that commit and no other once it is approved, and a review that asks for changes sends the ticket
+	// back in the same transaction. Each round of review takes one, and 0076 refuses the same rows.
+	async function reviewFix(x: { entity: string; ticket: string; by: string; commit: string; approved: boolean; notes: string; at: string }, within?: pg.PoolClient): Promise<{ ok: true; review: string; state: TicketState } | Refusal> {
+		const body = async (c: pg.PoolClient) => {
+			const t = await ticket(c, x.entity, x.ticket);
+			const no = may("request_changes", t, await actor(c, x.entity, x.by));
+			if (no) throw new Refused(refuse(no.reason, no.message));
+			const { round, pull_request } = (await c.query("select fix_review_round(id) as round, pull_request from ticket where id = $1", [t.id])).rows[0];
+			const mr = MERGE_REQUEST.exec(pull_request ?? "")?.[1];
+			if (!mr) throw new Refused(refuse("no_merge_request", `the ticket names ${JSON.stringify(pull_request)}, no merge request of its venture's project`));
+			if ((await c.query("select from fix_review where round = $1", [round])).rowCount) throw new Refused(refuse("already_reviewed", "this merge request is reviewed already, and the next review waits for its next change"));
+			const review = String((await c.query("insert into fix_review (business, ticket, round, merge_request, commit_sha, approved, notes, reviewer, reviewed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id", [t.business, t.id, round, mr, x.commit, x.approved, x.notes, x.by, x.at])).rows[0].id);
+			await event(c, "fix.reviewed", { entity: x.entity, business: t.business, role: x.by }, { review, ticket: t.id, merge_request: Number(mr), commit: x.commit, approved: x.approved });
+			if (x.approved) return { ok: true as const, review, state: "in_review" as TicketState };
+			const back = await requestChanges({ entity: x.entity, ticket: t.id, by: x.by, detail: { review }, at: x.at }, c);
+			if (!back.ok) throw new Refused(back);
+			return { ok: true as const, review, state: back.state };
+		};
+		return within ? txIn(within, body) : tx(body);
+	}
+
 	return {
+		reviewFix,
+		requestChanges,
 		recordReading,
 		review,
 		propose,

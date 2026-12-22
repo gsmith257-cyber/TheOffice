@@ -9,6 +9,9 @@
 //                         newer than the last such task's and no such task is open (G-43)
 //   qa.triage_ticket      for the venture's QA, or its GM while it has none, for each new ticket
 //   developer.fix_ticket  for the ticket's owner, each time an S2 to S4 becomes triaged. An S1 has its P0 task (delivery.ts)
+//   qa.review_fix         for a QA of the venture that is no fixer of the ticket, each time its merge request waits for a
+//                         review and no session is still pushing to it
+//   developer.fix_ticket  again, for the developer who claimed an S2 to S4, when a review or a refused merge sent it back
 //   qa.verify_ticket      for a QA of the venture that is no fixer of the ticket, each time its fix ships
 // Each opener is a query for what is due and has no task yet, so a second call opens nothing (idempotent), and one
 // session lock makes concurrent calls take turns. A venture without the role a task needs opens nothing until it hires one.
@@ -23,6 +26,8 @@ import { EVIDENCE, LAUNCH_AREAS } from "../tools/launch.ts";
 
 const DEVELOPER = "(select w.role from worker w where w.business = b.id and w.skill = 'developer' and w.state = 'active' order by w.hired_at, w.role limit 1)";
 const QA = "(select r.id from role r where r.business = b.id and r.name = 'qa' order by r.id limit 1)";
+// A QA worker who wrote no part of ticket t's fix reviews it and verifies it (SOD-11).
+const OTHER_QA = "(select r.id from role r where r.business = b.id and r.name = 'qa' and r.id <> all (t.fixers) order by r.id limit 1)";
 const GM = "(select r.id from role r where r.business = b.id and r.name = 'gm' order by r.id limit 1)";
 // The newest event of venture b that is evidence of a launch-test area not on file (packages/control/tools/launch.ts).
 // A GM's task names it, so the next task opens only for evidence that came after.
@@ -32,6 +37,8 @@ const NEWEST_UNTESTED = `select x.id from (${LAUNCH_AREAS.map(
 
 // The ticket's latest move into its present state, whose event tells one round of a reopened ticket from the next.
 const ENTERED = "(select e.id from event e where e.type = 'ticket.transitioned' and e.business = t.business and e.payload ->> 'ticket' = t.id and e.payload ->> 'to' = t.state order by e.seq desc limit 1)";
+// The ticket t's fix tasks, k.
+const FIXES = "from task k join task_type y on y.id = k.task_type where y.name in ('developer.fix_ticket', 'developer.fix_s1_ticket') and k.business = t.business and k.input ->> 'ticket' = t.id";
 // An S1's work is P0, and an S2 to S4's is P2 (docs/spec/14-operating-loop.md#scheduling-and-usage).
 const TICKET = `${ENTERED} as entered, case t.severity when 'S1' then 'P0' else 'P2' end as priority, t.due_at`;
 const TICKETS: TicketPolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).tickets;
@@ -106,10 +113,28 @@ const OPENERS: readonly { type: string; key: string; due: string; deadline?: (du
 			from ticket t join business b on b.id = t.business where t.state = 'triaged' and t.severity <> 'S1'`,
 	},
 	{
+		type: "qa.review_fix",
+		key: "round",
+		deadline: qaDue,
+		due: `select b.id as business, ${OTHER_QA} as owner, jsonb_build_object('business', b.id, 'ticket', t.id, 'round', fix_review_round(t.id)) as input, ${TICKET}
+			from ticket t join business b on b.id = t.business where t.state = 'in_review' and t.pull_request ~ '^![1-9][0-9]{0,8}$'
+			and not exists (select from fix_review r where r.round = fix_review_round(t.id))
+			and not exists (select ${FIXES} and exists (select from agent_run a where a.task = k.id and a.finished_at is null))`,
+	},
+	{
+		type: "developer.fix_ticket",
+		key: "triaged",
+		deadline: fixDue,
+		due: `select b.id as business, t.claimed_by as owner, jsonb_build_object('business', b.id, 'ticket', t.id, 'triaged', ${ENTERED}) as input, ${TICKET}
+			from ticket t join business b on b.id = t.business where t.state = 'in_progress' and t.severity <> 'S1'
+			and exists (select from event e where e.id = ${ENTERED} and e.payload ->> 'from' = 'in_review')
+			and not exists (select ${FIXES} and k.state in ('open', 'claimed', 'waiting'))`,
+	},
+	{
 		type: "qa.verify_ticket",
 		key: "shipped",
 		deadline: qaDue,
-		due: `select b.id as business, (select r.id from role r where r.business = b.id and r.name = 'qa' and r.id <> all (t.fixers) order by r.id limit 1) as owner,
+		due: `select b.id as business, ${OTHER_QA} as owner,
 			jsonb_build_object('business', b.id, 'ticket', t.id, 'shipped', ${ENTERED}) as input, ${TICKET}
 			from ticket t join business b on b.id = t.business where t.state = 'verifying'`,
 	},
@@ -142,6 +167,27 @@ export async function openReleaseTasks(pool: pg.Pool, tasks: Pick<ReturnType<typ
 		c.release();
 	}
 	return { opened: n };
+}
+
+// An approved fix whose merge the executor refused goes back to its developer with the reason (16's Development, L140).
+// A branch that moved on after its review waits for another review instead, which the round above opens. The move takes
+// the ticket out of review, so a second call sends nothing back.
+export async function returnFixes(pool: pg.Pool, tickets: Pick<Delivery, "requestChanges">, entity: string, at: Instant): Promise<{ returned: string[] }> {
+	const due = (
+		await pool.query(
+			`select t.id as ticket, r.id::text as review, m.reason, m.detail from fix_review r join fix_review_merge m on m.review = r.id and m.reason <> 'head_moved'
+			join ticket t on t.id = r.ticket and t.state = 'in_review' join business b on b.id = t.business and b.entity = $1
+			where r.round = fix_review_round(t.id) order by t.id`,
+			[entity],
+		)
+	).rows as { ticket: string; review: string; reason: string; detail: string | null }[];
+	const returned: string[] = [];
+	for (const { ticket, ...detail } of due) {
+		const r = await tickets.requestChanges({ entity, ticket, by: null, detail, at });
+		if (!r.ok && r.reason !== "wrong_state") throw new Error(`${ticket} did not go back to its developer: ${r.reason}: ${r.message}`);
+		if (r.ok) returned.push(ticket);
+	}
+	return { returned };
 }
 
 // control ships each ticket whose fix a release carried (16's `in_review` row, G-54), which ends an S1's checkout hold: a

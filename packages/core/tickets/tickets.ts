@@ -14,7 +14,7 @@ export type Source = (typeof SOURCES)[number];
 // What an S1 breaks. Checkout and customer data hold checkout; security alone does not.
 export const BREAKS = ["checkout", "customer_data", "security"] as const;
 export type Breaks = (typeof BREAKS)[number];
-export type TicketEvent = "file" | "triage" | "mark_duplicate" | "claim" | "open_review" | "ship" | "verify" | "reopen" | "wont_fix";
+export type TicketEvent = "file" | "triage" | "mark_duplicate" | "claim" | "open_review" | "request_changes" | "ship" | "verify" | "reopen" | "wont_fix";
 
 // The ticket table of docs/spec/16, one row per from state.
 export const ticketLifecycle: Lifecycle<TicketState, TicketEvent> = {
@@ -23,7 +23,7 @@ export const ticketLifecycle: Lifecycle<TicketState, TicketEvent> = {
 		new: { terminal: false }, triaged: { terminal: false }, in_progress: { terminal: false }, in_review: { terminal: false },
 		verifying: { terminal: false }, closed: { terminal: false }, duplicate: { terminal: true }, wont_fix: { terminal: true },
 	},
-	events: ["file", "triage", "mark_duplicate", "claim", "open_review", "ship", "verify", "reopen", "wont_fix"],
+	events: ["file", "triage", "mark_duplicate", "claim", "open_review", "request_changes", "ship", "verify", "reopen", "wont_fix"],
 	rows: [
 		{ from: "none", event: "file", to: "new", actor: "qa, gm or a check", guard: "a source with evidence" },
 		{ from: "new", event: "triage", to: "triaged", actor: "qa or gm", guard: "sets severity and owner" },
@@ -31,6 +31,7 @@ export const ticketLifecycle: Lifecycle<TicketState, TicketEvent> = {
 		{ from: "triaged", event: "mark_duplicate", to: "duplicate", actor: "qa or gm", guard: "links a ticket of the same venture" },
 		{ from: "triaged", event: "claim", to: "in_progress", actor: "the owner", guard: "the ticket's owner claims it" },
 		{ from: "in_progress", event: "open_review", to: "in_review", actor: "the claimant", guard: "the fix's pull request is open" },
+		{ from: "in_review", event: "request_changes", to: "in_progress", actor: "qa or control", guard: "a review by no fixer asks for changes, or the approved merge was refused" },
 		{ from: "in_review", event: "ship", to: "verifying", actor: "control", guard: "the fix is merged and released" },
 		{ from: "verifying", event: "verify", to: "closed", actor: "qa", guard: "not a fixer, and the check that found it passes on the released code" },
 		{ from: "verifying", event: "reopen", to: "triaged", actor: "qa, gm or a check", guard: "the check fails again" },
@@ -105,6 +106,11 @@ export function may(event: TicketEvent, t: TicketView | null, by: Actor, check?:
 			return by !== null && by.role === t!.owner_role ? null : problem("not_owner", "the ticket's owner claims it");
 		case "open_review":
 			return by !== null && by.role === t!.claimed_by ? null : problem("not_claimant", "the developer who claimed the ticket opens its review");
+		case "request_changes":
+			// SOD-11: control sends a fix back when its merge was refused, and otherwise a QA worker who wrote none of it.
+			if (by === null) return null;
+			if (t!.fixers.includes(by.role)) return problem("self_review", "the developer who wrote the fix never reviews it (SOD-11)");
+			return of(by, venture, "qa") ? null : problem("not_qa", "the QA worker reviews a fix");
 		case "ship":
 			return by === null ? null : problem("not_control", "control records that the fix shipped");
 		case "verify":

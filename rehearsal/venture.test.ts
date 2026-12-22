@@ -192,6 +192,7 @@ test("L76: the GM's launch plan session and each release session act once, then 
 		const output = types.get(type)!.output;
 		const calls = mailSession("", type, input);
 		assert.deepEqual(calls.map((c) => c.name), [act, "report"], type);
+		if (type === "qa.release_check") assert.deepEqual(calls[0]!.input, { request: revision, decision: { outcome: "pass", commit, findings: [] } }, "the check decides on the preview revision, as decide's schema takes it");
 		const report = calls[1]!.input as { kind: string; body: Record<string, unknown> };
 		assert.equal(report.kind, output.kind, type);
 		assert.deepEqual(validate(output.schema as Schema, report.body), [], `${type}'s report body`);
@@ -511,6 +512,31 @@ test("I11: the operating venture's project rows pass only on the Platform lead's
 	await seeded.request();
 	await assert.rejects(seeded.project(), /recorded no confirmed gitlab\.create_project/, "a project at the fake GitLab with no executed request is a seed");
 	await assert.rejects(night({ alert: false, executed: true }).request(), /recorded no sandbox alert/, "the Platform lead acts on control's record of the missing project");
+});
+
+test("L140: the merge row passes only when a QA who wrote no part of the fix approved it and main is at the commit they approved, merged by the executor", async () => {
+	const commit = "a".repeat(40);
+	const row = async (o: { reviewer?: string; approved?: boolean; merge_commit?: string | null; state?: string; main?: string }) => {
+		const q = async (sql: string, args: unknown[]) => {
+			if (sql.startsWith("select p0_task from ticket")) return [{ p0_task: "task_p0" }];
+			if (sql.startsWith("select q.id, q.action ->> 'kind' as kind, h.approvers")) return [{ id: "req_a", kind: "gitlab.create_project", approvers: ["gm"] }];
+			if (sql.startsWith("select id from role where name")) return [{ id: `role_${String(args[0])}` }];
+			if (sql.startsWith("select version, revoked from delegation")) return [{ version: 1, revoked: false }];
+			if (sql.startsWith("select id, state, fixers from ticket")) return [{ id: "tkt_a", state: "in_review", fixers: ["role_gm"] }];
+			if (sql.startsWith("select r.id::text")) return [{ id: "1", commit_sha: commit, approved: o.approved ?? true, reviewer: o.reviewer ?? "role_qa", reason: null, merge_commit: o.merge_commit === undefined ? commit : o.merge_commit }];
+			return sql === LOGGED_SQL ? [{ ev: `general:1 evt_${String(args[1])}` }] : [];
+		};
+		const auth = { onDecision: () => undefined, submit: async () => ({ ok: true, value: { request: "req_a" } }), decide: async () => ({ ok: true }) };
+		const steps = ventureSteps({ q, control: null, auth, entity: "ent_a", roles: { platform_lead: "role_pl" }, operating: "biz_a", now: () => "2027-01-11T00:00:00.000Z", said: () => 0, iso: (t: number) => new Date(t).toISOString(), executor: async () => ({ state: o.state ?? "merged", main: o.main ?? commit }) } as never);
+		const act = (name: string) => (steps.find((s) => s.name.includes(name)) ?? assert.fail(`no step ${name}`)).act();
+		await act("requests its gitlab.create_project from the S1's P0 task");
+		return act("the executor merges that commit once its CI is green");
+	};
+	assert.deepEqual(await row({}), ["fix.reviewed general:1 evt_fix.reviewed", "fix.merged general:1 evt_fix.merged", `main at ${commit}, the commit role_qa reviewed`]);
+	await assert.rejects(row({ reviewer: "role_gm" }), /no QA approved the fix/, "a fixer's review is none");
+	await assert.rejects(row({ approved: false }), /no QA approved the fix/);
+	await assert.rejects(row({ merge_commit: null, state: "opened" }), /did not reach main/);
+	await assert.rejects(row({ main: "b".repeat(40) }), /not the reviewed/);
 });
 
 test("I4: the owner's acceptance of the GM's answer goes through the console, and the row cites task.judged with the console session, never a judgment the night makes on its own pool", async () => {

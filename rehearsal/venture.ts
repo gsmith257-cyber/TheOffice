@@ -347,6 +347,27 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return hired as Record<"lead" | "reviewer" | "quant" | "sims", RoleId>;
 	};
 
+	// A venture's hires, held as the staffing tables hold them (as the research team is). The night's runner places runs only
+	// on its one plan account (run.ts's runner setup), so they use its route.
+	const hires = async (b: BusinessId, manager: RoleId, wanted: readonly (readonly [title: string, skill: string, type: string])[]): Promise<string[]> => {
+		const route = "claude-a";
+		await w.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 10000, $4, now())", [w.entity, route, b, w.roles.ceo]);
+		const request = newId("staffing_request");
+		await w.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [request, b, manager]);
+		const out: string[] = [];
+		for (const [title, skill, type] of wanted) {
+			const role = newId("role") as RoleId;
+			await w.admin.query("insert into role values ($1, $2, $3)", [role, b, title]);
+			await w.admin.query(
+				`insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
+				values ($1, $2, $3, $4, $5, 'strong', $6, 2000, 'active', $7, $8, now())`,
+				[role, w.entity, b, skill, [type], route, manager, request],
+			);
+			out.push(`${skill} ${role}`);
+		}
+		return out;
+	};
+
 	let idea: IdeaId | null = null;
 	let memoEvent: string | null = null;
 	let pilot: BusinessId | null = null;
@@ -506,29 +527,14 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const plan = (await w.q("select id from provisioning_plan where business = $1 order by id limit 1", [b]))[0]?.id;
 		return [`gm.launch_plan ${String(task.id)} with ${String(task.runs)} run(s)`, ...(await log("provisioning.planned", String(plan ?? `a plan of ${b}`), 0.75 * DAY, "the GM's launch plan session recorded no provisioning.planned"))];
 	});
-	// The venture's QA and developer, hired as the staffing tables hold them (as the research team is), and the owner's
-	// delegations to its GM, as B5's process test signs them: control opens the release tasks for these roles.
+	// The venture's QA and developer, and the owner's delegations to its GM, as B5's process test signs them: control opens
+	// the release tasks for these roles.
 	step(1.5, "pilot: the venture hires its QA and an active developer, and the owner delegates the GM's approvals", async () => {
 		const b = need(pilot, "pilot venture");
 		const g = need(gm, "GM");
-		// The night's runner places runs only on its one plan account (run.ts's runner setup), so the hires use its route.
-		const route = "claude-a";
-		await w.admin.query("insert into staffing_allowance (entity, route, holder, business, amount_bps, set_by, set_at) values ($1, $2, 'venture', $3, 10000, $4, now())", [w.entity, route, b, w.roles.ceo]);
-		const request = newId("staffing_request");
-		await w.admin.query("insert into staffing_request (id, business, requester) values ($1, $2, $3)", [request, b, g]);
-		const hires: string[] = [];
-		for (const [title, skill, type] of [["qa", "qa", "qa.release_check"], ["worker", "developer", "developer.release"]] as const) {
-			const role = newId("role") as RoleId;
-			await w.admin.query("insert into role values ($1, $2, $3)", [role, b, title]);
-			await w.admin.query(
-				`insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at)
-				values ($1, $2, $3, $4, $5, 'strong', $6, 2000, 'active', $7, $8, now())`,
-				[role, w.entity, b, skill, [type], route, g, request],
-			);
-			hires.push(`${skill} ${role}`);
-		}
+		const hired = await hires(b, g, [["qa", "qa", "qa.release_check"], ["worker", "developer", "developer.release"]]);
 		for (const kind of ["infra", "data", "scope"]) await one(w.auth.delegate(w.ownerSign({ role: g, kind, scope: { entity: w.entity }, limits: {}, version: 1, revoked: false })) as never, `the GM's ${kind} delegation`);
-		return hires;
+		return hired;
 	});
 	// An infra change's spend names its provider's vendor row (authority's resolveInfra). The company's Azure account is the
 	// owner's, which enters the vendor registry by the owner's exception and control's check at the provider (spec 07,
@@ -1035,8 +1041,11 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// the authority routes it to approves it. control's minute tick sends it, the executor starts the GitLab VM and makes
 	// the project at the fake GitLab, and confirms the effect; the watchdog's next pass clears the alert, control asks the
 	// executor for the venture's sandbox tokens again, and the runner's session on the P0 task claims the ticket, names its
-	// merge request and reports ticket.fix, which control's ticket.fix check accepts. After the request every act is a process's, which the rows only read.
-	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11 } as const;
+	// merge request and reports ticket.fix, which control's ticket.fix check accepts. Once that session ends, control opens
+	// qa.review_fix for the QA the venture hired with its project (L140). The QA's session approves the commit it read, the
+	// executor's hourly dispatch runs the merge request's CI on the venture's runner and merges that commit once it is green.
+	// After the request and the hire every act is a process's, which the rows only read.
+	const FIX = { request: 10.5 + 3 / 24, project: 10.5 + 5 / 24, cleared: 10.5 + 6 / 24, fixed: 11, merged: 11.5 } as const;
 	const noProject = (b: string) => `"key": "sandbox/no_project/${b}"`;
 	const fix: { task?: string; request?: string } = {};
 	const FIX_REQUESTED = "operational fix: control alerts the Platform lead once that the venture has no GitLab project, and the Platform lead requests its gitlab.create_project from the S1's P0 task, which each role the authority routes it to approves";
@@ -1059,6 +1068,13 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!p) throw new Error(`no project of ${w.operating} at the fake GitLab`);
 		return [...executed, `project ${p.project} at the fake GitLab`];
 	});
+	// The operating venture had no launch plan, whose runner step makes this connector live, so the night does.
+	step(FIX.project, "operational fix: the venture hires a QA, who wrote no part of the fix, and its runner goes live", async () => {
+		const b = w.operating as BusinessId;
+		const g = (await w.q("select min(id) as id from role where business = $1 and name = 'gm'", [b]))[0]?.id as RoleId;
+		await w.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'gitlab-runner', 'live')", [newId("connector"), b]);
+		return [...(await hires(b, g, [["qa", "qa", "qa.review_fix"]])), `connector gitlab-runner of ${b}`];
+	});
 	step(FIX.cleared, "operational fix: the watchdog clears the Platform lead's sandbox alert, since the venture's gitlab.create_project made its project", async () =>
 		log("watchdog.alert", [noProject(w.operating), '"state": "cleared"'], FIX.request * DAY, "the watchdog kept the sandbox alert after the project was made"),
 	);
@@ -1074,6 +1090,19 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		if (!reported) throw new Error(`the S1's P0 task ${task} has ${runs.length} run(s) and no ticket.fix report`);
 		const judged = await log("task.judged", [`"task": "${task}"`, '"via": "check"', '"accepted": true'], FIX.request * DAY, "control's ticket.fix check accepted no report");
 		return [...moves, `merge request !1 (${mr.state}) "${mr.title}" changes ${mr.changed.join(", ")}`, ...runs.map((r) => `agent_run ${String(r.id)} ${String(r.outcome)}`), `task_report ticket.fix of ${String(reported)}`, ...judged, ...(await log("task.done", task, FIX.request * DAY, "the accepted fix closed no task"))];
+	});
+	step(FIX.merged, "operational fix: QA's session approves the commit it fetched and tested, and the executor merges that commit once its CI is green on the venture's runner", async () => {
+		const [t] = await w.q("select id, state, fixers from ticket where p0_task = $1", [need(fix.task ?? null, "S1's P0 task")]);
+		const [review] = await w.q("select r.id::text, r.commit_sha, r.approved, r.reviewer, m.reason, m.merge_commit from fix_review r left join fix_review_merge m on m.review = r.id where r.ticket = $1 order by r.id desc limit 1", [t?.id]);
+		if (!review?.approved || (t!.fixers as string[]).includes(String(review.reviewer))) throw new Error(`no QA approved the fix of ${String(t?.id)}: ${JSON.stringify(review ?? null)}`);
+		const mr = (await w.executor("mergeRequest", { business: w.operating, iid: 1 })) as { state: string; main: string } | null;
+		if (mr?.state !== "merged" || !review.merge_commit) throw new Error(`the approved fix did not reach main: merge request ${JSON.stringify(mr)}, merge ${JSON.stringify(review)}`);
+		if (mr.main !== review.commit_sha) throw new Error(`main is at ${mr.main}, not the reviewed ${String(review.commit_sha)}`);
+		return [
+			...(await log("fix.reviewed", [`"ticket": "${String(t!.id)}"`, `"commit": "${String(review.commit_sha)}"`], FIX.project * DAY, "the review recorded no fix.reviewed")),
+			...(await log("fix.merged", [`"ticket": "${String(t!.id)}"`, `"commit": "${String(review.commit_sha)}"`], FIX.project * DAY, "the executor recorded no fix.merged")),
+			`main at ${mr.main}, the commit ${String(review.reviewer)} reviewed`,
+		];
 	});
 
 	// Turnaround: control's daily evaluation moves the operating venture to watch (G-42), then its director authorizes a

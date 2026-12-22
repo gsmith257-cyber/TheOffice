@@ -13,7 +13,7 @@ import { OwnerStopped } from "./send.ts";
 import { jobOf, runnerImage, registerRunner, world } from "./world.ts";
 
 // A minute control has no GitLab work for.
-const NO_WORK = { fixes: [], exceptions: [], sandboxed: false };
+const NO_WORK = { fixes: [], merges: [], exceptions: [], sandboxed: false };
 
 test("PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it", async () => {
 	const template = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as { resources: { type: string; name: string }[] };
@@ -207,7 +207,7 @@ test("L45: a venture whose head or CI read fails is skipped and named in the min
 	assert.deepEqual(read, [`biz_c:${"c".repeat(40)}`]);
 });
 
-test("L138: while the VM runs, the dispatch minute sets each venture's license exceptions and reads each ticket's fix, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop", async () => {
+test("L138: while the VM runs, the dispatch minute sets each venture's license exceptions and merges each approved fix and reads each ticket's, names an item that failed and does the rest, does nothing for another entity's venture, and stops at an owner stop", async () => {
 	const did: string[] = [];
 	const fix = (business: string, ticket: string) => ({ business: business as BusinessId, ticket: ticket as never, merge_request: 4, commit: "a".repeat(40) });
 	let stopped = false;
@@ -218,23 +218,30 @@ test("L138: while the VM runs, the dispatch minute sets each venture's license e
 			if (x.ticket === "tkt_a") throw new Error("gitlab: 404 Not found");
 			did.push(`fix ${x.business} ${x.ticket} !${x.merge_request} ${x.commit.slice(0, 7)}`);
 		},
+		mergeFix: async (x) => void did.push(`merge ${x.business} ${x.review}`),
 		setExceptions: async (b, list) => void did.push(`exceptions ${b} ${list.join(",")}`),
 	});
-	const work = { fixes: [fix("biz_a", "tkt_a"), fix("biz_other", "tkt_c"), fix("biz_b", "tkt_b")], exceptions: [{ business: "biz_a" as BusinessId, exceptions: ["readline-gpl@2.0.0"] }], sandboxed: false };
+	const work = { fixes: [fix("biz_a", "tkt_a"), fix("biz_other", "tkt_c"), fix("biz_b", "tkt_b")], merges: [{ business: "biz_b" as BusinessId, review: "4" }, { business: "biz_other" as BusinessId, review: "5" }], exceptions: [{ business: "biz_a" as BusinessId, exceptions: ["readline-gpl@2.0.0"] }], sandboxed: false };
 	const heads = async () => ({ unread: [{ business: "biz_h", reason: "gitlab: the VM does not answer" }] });
-	const off = dispatchPort({ dispatch: async () => [] }, { state: () => "deallocated" }, heads as never, act);
-	assert.deepEqual(await off(work), { started: [], running: false });
+	let starts = 0;
+	const at = (state: "deallocated" | "starting") => dispatchPort({ dispatch: async () => [] }, { state: () => state }, heads as never, act, () => void starts++);
+	assert.deepEqual(await at("deallocated")({ ...work, merges: [] }), { started: [], running: false });
+	assert.equal(starts, 0, "no fix read or exception starts the VM");
+	assert.deepEqual(await at("deallocated")(work), { started: [], running: false });
+	assert.deepEqual(await at("starting")(work), { started: [], running: false });
+	assert.equal(starts, 1, "L140: an approved fix starts a deallocated VM, once");
 	assert.deepEqual(did, [], "nothing is asked of a deallocated GitLab");
 	const on = dispatchPort({ dispatch: async () => [] }, { state: () => "running" }, heads as never, act);
 	assert.deepEqual((await on(work)).unread, [
 		{ business: "biz_h", reason: "gitlab: the VM does not answer" },
+		{ business: "biz_other", reason: "biz_other is no venture of this entity" },
 		{ business: "biz_a", reason: "gitlab: 404 Not found" },
 		{ business: "biz_other", reason: "biz_other is no venture of this entity" },
 	]);
-	assert.deepEqual(did, ["exceptions biz_a readline-gpl@2.0.0", "fix biz_b tkt_b !4 aaaaaaa"]);
+	assert.deepEqual(did, ["exceptions biz_a readline-gpl@2.0.0", "merge biz_b 4", "fix biz_b tkt_b !4 aaaaaaa"]);
 	stopped = true;
 	did.length = 0;
-	assert.deepEqual((await on({ fixes: work.fixes, exceptions: [], sandboxed: false })).unread, [{ business: "biz_h", reason: "gitlab: the VM does not answer" }], "the stop is no failure");
+	assert.deepEqual((await on({ fixes: work.fixes, merges: [], exceptions: [], sandboxed: false })).unread, [{ business: "biz_h", reason: "gitlab: the VM does not answer" }], "the stop is no failure");
 	assert.deepEqual(did, []);
 });
 

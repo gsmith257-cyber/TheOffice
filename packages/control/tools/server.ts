@@ -18,7 +18,7 @@ import { propose } from "../improvement/improvement.ts";
 import { parseProposal } from "../improvement/rank.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 import type { Delivery } from "../delivery/delivery.ts";
-import type { Releases } from "../delivery/release.ts";
+import type { Finding, Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
 import { clearItem, isSuspenseItem, suspenseView } from "../ledger/suspense.ts";
 import type { Priority } from "../../core/tasks/registry.ts";
@@ -84,6 +84,8 @@ const TICKET_OPS: Record<TicketMove, keyof Tickets> = {
 	"ticket.reopen": "reopen",
 	"ticket.wont_fix": "wontFix",
 };
+// A preview revision, <app>--<its commit's first 12 digits>, which a release check decides on.
+const REVISION = /^[a-z0-9-]+--[0-9a-f]{12}$/;
 // asks: the time zone a question's due day is counted in, and the operating policy's loop.inbox caps on one task's open
 // questions (packages/control/tasks/consult.ts) and on its waits (packages/control/tasks/wait.ts).
 export type Asks = { tz: string; questions_per_task: number; waits_per_task: number };
@@ -280,15 +282,17 @@ export function toolServer(cfg: {
 				// A follow-up takes a typed action, which accountability parses and checks as its own act does: a comment is
 				// refused as not_an_action and records nothing.
 				const followups = cfg.accountability;
-				// A release check names the preview revision it explored, not a request. checkPreview checks the role, and
-				// records the check and its tickets on the call's connection, after the agent.tool_called row (G-70).
-				if (typeof i.revision === "string") {
+				// A release check decides on the preview revision it explored. checkPreview checks the role, and records the
+				// check and its tickets on the call's connection, after the agent.tool_called row (G-70).
+				if (typeof i.request === "string" && REVISION.test(i.request)) {
 					const delivery = cfg.delivery;
 					if (!delivery) return refuse("unavailable", "control serves no release checks here");
 					const business = await businessOf(run.role);
 					if (!business) return refuse("not_venture_role", "a release check comes from a venture's QA");
-					if (typeof i.commit !== "string" || (i.decision !== "pass" && i.decision !== "fail")) return refuse("bad_input", "a release check names its revision, commit and a decision of pass or fail");
-					const check = { entity: run.entity, business, commit: i.commit, revision: i.revision, by: run.role, passed: i.decision === "pass", findings: Array.isArray(i.findings) ? i.findings : [], at };
+					const d = i.decision as Record<string, unknown> | null;
+					if (typeof d !== "object" || d === null || typeof d.commit !== "string" || (d.outcome !== "pass" && d.outcome !== "fail") || (d.findings !== undefined && !Array.isArray(d.findings)) || Object.keys(d).some((k) => !["outcome", "commit", "findings"].includes(k)))
+						return refuse("bad_input", 'a release check takes the decision { "outcome": "pass" or "fail", "commit": the revision\'s commit, "findings": each problem you found }');
+					const check = { entity: run.entity, business, commit: d.commit, revision: i.request, by: run.role, passed: d.outcome === "pass", findings: (d.findings ?? []) as readonly Finding[], at };
 					return async (db) => {
 						const r = await delivery.checkPreview(check, db);
 						return r.ok ? { ok: true, result: { preview_check: r.preview_check, tickets: r.tickets } } : refuse(r.reason, `control refused the check: ${r.message}`);

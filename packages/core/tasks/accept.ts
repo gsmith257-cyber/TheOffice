@@ -71,6 +71,12 @@ export const CHECKS: Record<string, Check> = {
 		const other = said.filter((i) => !items.includes(i));
 		return other.length ? `the task never named ${other.join(", ")}` : null;
 	},
+	// A review is about its task's ticket. Approved or not, it is met once control holds the signed review (0076).
+	"ticket.review": (input, output) => {
+		const i = input as { ticket: string };
+		const o = output as { ticket: string };
+		return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task reviews ${i.ticket}`;
+	},
 	// A verification is about its task's ticket. A failed check reopens it, so either result decides the ticket.
 	"ticket.verify": (input, output) => {
 		const i = input as { ticket: string };

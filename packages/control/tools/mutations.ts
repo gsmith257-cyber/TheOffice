@@ -104,7 +104,7 @@ const all: Mutation[] = [
 	{ name: "n3: a role other than the GM starts a teardown", file: RECORDS, from: "\"provisioning.teardown\": {\n\t\tby: [\"gm\"],", to: "\"provisioning.teardown\": {\n\t\tby: ANYONE,", tests: ["records.db.test.ts"] },
 	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
 	{ name: "d1: a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
-	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: i.decision === "pass"', to: "passed: true" },
+	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: d.outcome === "pass"', to: "passed: true" },
 	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at }, db)", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at }, db)" },
 	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
 	// PR-17 E: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
@@ -233,6 +233,8 @@ const all: Mutation[] = [
 	{ name: "e3: a decision's citations are dropped", file: SERVER, tests: D, from: "outcome: i.decision as never, citations: cites,", to: "outcome: i.decision as never," },
 	{ name: "e4: citations take any text", file: SERVER, tests: D, from: 'if (!Array.isArray(cites) || cites.some((c) => !parseId("memory_claim", c).ok)) return', to: "if (false) return" },
 	{ name: "e5: a recorded challenge is not found", file: SERVER, tests: D, from: "...(challenger ? { challenger } : {}), at }, db);", to: "at }, db);" },
+	// L140: a release check in decide's own shape.
+	{ name: "L140: a release check with an unknown field is taken", file: SERVER, tests: ["delivery.db.test.ts"], from: ' || Object.keys(d).some((k) => !["outcome", "commit", "findings"].includes(k))', to: "" },
 	// L139: a library version's files, submitted and read.
 	{ name: "L139: an agent's own words pass as a legal template", file: RECORDS, tests: R, from: "(texts && k === \"text\")", to: "(true || (texts && k === \"text\"))" },
 	{ name: "L139: a file outside the legal register is pinned", file: RECORDS, tests: R, from: "return unknown ? refuse(\"bad_input\",", to: "return unknown && !x.slug ? refuse(\"bad_input\"," },

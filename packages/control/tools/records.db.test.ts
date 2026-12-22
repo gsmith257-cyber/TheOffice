@@ -137,7 +137,7 @@ const sample = (f: Schema | { own: string }): unknown => {
 			if (f.enum) return f.enum[0];
 			const p = f.pattern && /^\^([a-z]+)_\[0-7\]/.exec(f.pattern.source)?.[1];
 			if (p) return newId(ID_PREFIXES[p as IdPrefix]);
-			return f.pattern?.source.startsWith("^\\d{4}-\\d{2}-\\d{2}T") ? inDays(30) : f.pattern?.source.startsWith("^\\d{4}") ? inDays(30).slice(0, 10) : "x";
+			return f.pattern?.source.startsWith("^\\d{4}-\\d{2}-\\d{2}T") ? inDays(30) : f.pattern?.source.startsWith("^\\d{4}") ? inDays(30).slice(0, 10) : f.pattern?.source.includes("{40}") ? "a".repeat(40) : "x";
 		}
 	}
 };
@@ -229,6 +229,7 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"clm 0": "unknown_claim",
 		"cst 0": "unknown_question",
 		"cst 1": "unknown_question",
+		"tkt 0": "unknown_ticket",
 		"lib 0": "unknown_item",
 		"lib 1": "unknown_item",
 		"biz 0": "not_proposed",

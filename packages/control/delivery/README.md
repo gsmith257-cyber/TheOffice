@@ -7,6 +7,7 @@
 | G-53: a key result names a registered metric, a numeric target other than its baseline and a deadline no later than its objective's, one to three per objective | `checkObjective` | `propose` | foreign key to `metric`, `not null`, `key_result_rules()` |
 | G-53: an objective's deadline is no later than its parent's | `checkObjective` | `propose` | `objective_rules()` |
 | G-53: nobody marks an objective `achieved` or `missed` by hand | the lifecycle's `meet` and `miss` rows name `control` only, and `verdict` | `decide` is the only way, and takes no outcome | `objective_rules()` recomputes `objective_verdict()` and refuses a disagreeing state or one before the deadline. It does not check the readings' age: only `decide` refuses stale data, until the operating policy has signed storage (O-16) |
+| SOD-11 and L140: the developer who wrote the fix never reviews it, and only a review by the venture's QA approves a merge | `may("request_changes")` refuses a fixer | `reviewFix`, once for each round `fix_review_round()` names | `fix_review_by_qa` on `fix_review`, and `fix_review_merge` takes only an approved review |
 | SOD-11 and G-54: the developer who wrote the fix never verifies it | `may("verify")` refuses a fixer | `verify` | `fixers`, which only `ticket_rules()` writes, and the check `verified_by <> all (fixers)` |
 | G-54: a bug closes only when its check passes on the released code, by QA | `may("verify")` | `verify` | `ticket_rules()` needs a `qa` role and `verified_on = released_in` |
 | G-54: each move changes only its own columns, and a ticket's owner and claimant are roles of its venture | `may` and the lifecycle | each move sets only its own columns; `triage` refuses an owner of another venture, and `claim` takes only the owner | `ticket_rules()` lists the columns each move may change: only triage sets severity, what an S1 breaks and the owner, only triage and reopening the due time and the P0 task. A ticket `office_control` files is owned by a role of its venture. A claimant, on any move, is a role of the venture or an entity-wide role |
@@ -22,7 +23,7 @@
 
 Status: [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) wires all three in the running control process:
 
-- QA's `decide` with a `revision` calls `checkPreview`, through control's agent tools ([the tools README](../tools/README.md)), on the call's own transaction: the check and its tickets commit with the call's `agent.tool_called` row, or not at all.
+- QA's `decide` on a preview revision calls `checkPreview`, through control's agent tools ([the tools README](../tools/README.md)), on the call's own transaction: the check and its tickets commit with the call's `agent.tool_called` row, or not at all.
 - The `synthetic.hourly` cycle runs `hourly` when `SITES_DOMAIN` is set, against `https://<app>.<SITES_DOMAIN>`. Without it the cycle is not scheduled. A failed check rolls the release back through the executor's `/rollback` route and files the `rollbackTickets`.
 - `releaseDispatch` runs on control's minute tick. It reserves and issues each approved `deploy.release` and sends the capability to the executor's `/execute`. A tick that finds the last dispatch still running does not start another.
 
@@ -39,10 +40,13 @@ Live steps, the operator's: run QA's release check on a real preview, and the `s
 | `new` | `qa.triage_ticket` | the venture's QA, or its GM while it has none | once per ticket |
 | `triaged`, an S1 | `developer.fix_s1_ticket`, opened as the S1 is filed | the ticket's owner | due no run while the ticket is `new` ([`due.ts`](../tasks/due.ts)) |
 | `triaged`, an S2 to S4 | `developer.fix_ticket` | the ticket's owner | once per `ticket.transitioned` into `triaged`, so again after a reopening |
+| `in_review`, with no session on its fix still open | `qa.review_fix` | a QA of the venture that is no fixer of the ticket | once per review its merge request needs: when it enters `in_review`, and when its branch moves after an approval |
+| `in_progress`, an S2 to S4 sent back from review | `developer.fix_ticket` | the developer who claimed it | once per `ticket.transitioned` from `in_review`. An S1 gets a new P0 task in the move's own transaction |
 | `verifying` | `qa.verify_ticket` | a QA of the venture that is no fixer of the ticket | once per `ticket.transitioned` into `verifying` |
 
 - The session reads its task's ticket with `query`'s `ticket` view ([`ticket.ts`](../tools/ticket.ts)) and moves it with `submit`. `may` in `packages/core/tickets` still decides who may make each move.
 - A result is met only once the ticket moved past the task's stage. `judgeRun` asks migration 0066's `ticket_task_problem`, and the migration's trigger refuses an acceptance written by any other path.
+- An approved review is work for the executor. `gitlab-work.ts` names it to the dispatch minute as a merge until `fix_review_merge` holds what came of it, and `returnFixes` sends a refused one back to its developer, with the reason, on control's minute tick. A branch that moved on after the review gets another review instead.
 - A move ends the stage task the ticket left behind, `task.cancelled`, unless a run already took it. That run is judged as any other.
 
 ## Decisions where the spec is silent
@@ -60,7 +64,7 @@ Live steps, the operator's: run QA's release check on a real preview, and the `s
 
 - Planned tasks citing the key result they serve (G-53's third rule): tasks carry no key result yet.
 - No session files a ticket from a customer's mail. `mail.inbound` reads untrusted mail, so it holds no `submit`.
-- A venture whose only QA wrote a fix gets no `qa.verify_ticket` task until it has another QA. The watchdog alerts the GM at the ticket's due time.
+- A venture whose only QA wrote a fix gets no `qa.review_fix` or `qa.verify_ticket` task until it has another QA. The watchdog alerts the GM at the ticket's due time.
 
 ## Run and test
 

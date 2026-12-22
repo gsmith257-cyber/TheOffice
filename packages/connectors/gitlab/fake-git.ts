@@ -1,7 +1,8 @@
 // The fake GitLab's git side, for tests and the rehearsal: the projects of a FakeGitLab served over HTTP by git's own
 // http-backend, so a real `git clone` and `git push` run against them. A project's bare repository is made from the files
-// the fake holds, and its default branch follows them, as after a merge. A push hands its branch's files back. The two
-// name commits differently. GitLab takes a project token as the password of any user name.
+// the fake holds, and its default branch follows them, as after a merge. A push hands its branch's files and its
+// commit's id back, so both sides name a pushed commit alike. A commit the fake GitLab made itself, such as a project's
+// first, has another id here. GitLab takes a project token as the password of any user name.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -13,7 +14,7 @@ const git = (cwd: string, ...args: string[]) =>
 	execFileSync("git", ["-c", "user.name=fake", "-c", "user.email=fake@localhost", "-c", "init.defaultBranch=main", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 type Files = Readonly<Record<string, string>>;
-export type Push = { token: string; project: string; branch: string; files: Files; options: readonly string[] };
+export type Push = { token: string; project: string; branch: string; commit: string; files: Files; options: readonly string[] };
 // Lists a push's branches and its options (`git push -o`), which git gives only to a hook.
 const HOOK = '#!/bin/sh\nwhile read -r old new ref; do echo "ref $ref"; done >> pushed\ni=0\nwhile [ "$i" -lt "${GIT_PUSH_OPTION_COUNT:-0}" ]; do eval "echo \\"option \\$GIT_PUSH_OPTION_$i\\"" >> pushed; i=$((i + 1)); done\n';
 
@@ -21,11 +22,13 @@ const HOOK = '#!/bin/sh\nwhile read -r old new ref; do echo "ref $ref"; done >> 
 const PROTECTED = '#!/bin/sh\nwhile read -r old new ref; do\n  if [ "$ref" = refs/heads/main ]; then echo "GitLab: You are not allowed to push code to protected branches on this project."; exit 1; fi\ndone\n';
 
 // files: the project's files on its default branch as the token may read them, or a throw as GitLab's 404.
-// pushed: told of each branch a push wrote, before git hears that the push is done.
-export function fakeGit(files: (token: string, project: string) => Files, pushed: (p: Push) => Promise<void> = async () => {}): { server: http.Server; root: string; close(): Promise<void> } {
+// pushed: told of each branch a push wrote, before git hears that the push is done. It answers the branch's merge request,
+// if it has one, whose head GitLab serves as refs/merge-requests/<iid>/head.
+export function fakeGit(files: (token: string, project: string) => Files, pushed: (p: Push) => Promise<number | void> = async () => {}): { server: http.Server; root: string; close(): Promise<void> } {
 	const root = mkdtempSync(join(tmpdir(), "fake-git-"));
 	const backend = join(git(root, "--exec-path"), "git-http-backend");
 	const held = new Map<string, string>();
+	const heads = (bare: string) => git(bare, "for-each-ref", "--format=%(objectname) %(tree)", "refs/heads").split("\n").map((l) => ({ commit: l.split(" ")[0]!, tree: l.split(" ")[1]! }));
 	const make = (project: string, tree: Files) => {
 		const bare = join(root, `${project}.git`);
 		const now = JSON.stringify(tree);
@@ -41,6 +44,12 @@ export function fakeGit(files: (token: string, project: string) => Files, pushed
 			writeFileSync(join(work, path), text);
 		}
 		git(work, "add", "-A");
+		// A fast-forward merge puts the pushed branch's own commit on the default branch.
+		const merged = existsSync(bare) ? heads(bare).find((h) => h.tree === git(work, "write-tree")) : undefined;
+		if (merged) {
+			git(bare, "update-ref", "refs/heads/main", merged.commit);
+			return rmSync(work, { recursive: true, force: true });
+		}
 		git(work, "commit", "-q", "--allow-empty", "-m", "main");
 		if (existsSync(bare)) git(bare, "fetch", "-q", work, "main:main");
 		else {
@@ -62,7 +71,9 @@ export function fakeGit(files: (token: string, project: string) => Files, pushed
 		const of = (word: string) => lines.flatMap((l) => (l.startsWith(`${word} `) ? [l.slice(word.length + 1)] : []));
 		for (const ref of of("ref")) {
 			const names = git(bare, "ls-tree", "-r", "--name-only", ref).split("\n").filter(Boolean);
-			await pushed({ token, project, branch: ref.replace(/^refs\/heads\//, ""), files: Object.fromEntries(names.map((f) => [f, execFileSync("git", ["show", `${ref}:${f}`], { cwd: bare, encoding: "utf8" })])), options: of("option") });
+			const commit = git(bare, "rev-parse", ref);
+			const iid = await pushed({ token, project, branch: ref.replace(/^refs\/heads\//, ""), commit, files: Object.fromEntries(names.map((f) => [f, execFileSync("git", ["show", `${ref}:${f}`], { cwd: bare, encoding: "utf8" })])), options: of("option") });
+			if (iid) git(bare, "update-ref", `refs/merge-requests/${iid}/head`, commit);
 		}
 	};
 	const server = http.createServer((req, res) => {
@@ -123,11 +134,13 @@ export function fakeGit(files: (token: string, project: string) => Files, pushed
 export const gitOf = (gl: FakeGitLab) =>
 	fakeGit(
 		(token, project) => gl.clone(token, project).get("main") ?? {},
-		async ({ token, project, branch, files, options }) => {
-			gl.push(token, project, branch, { ...files });
+		async ({ token, project, branch, commit, files, options }) => {
+			gl.push(token, project, branch, { ...files }, commit);
 			const path = `/api/v4/projects/${encodeURIComponent(project)}/merge_requests`;
-			const open = (await gl.api(token, "GET", path, { state: "opened" })) as { source_branch: string }[];
-			if (!options.includes("merge_request.create") || open.some((m) => m.source_branch === branch)) return;
-			await gl.api(token, "POST", path, {}, { source_branch: branch, target_branch: "main", title: options.find((o) => o.startsWith("merge_request.title="))?.slice(20) ?? branch });
+			const open = (await gl.api(token, "GET", path, { state: "opened" })) as { iid: number; source_branch: string }[];
+			const mine = open.find((m) => m.source_branch === branch);
+			if (mine || !options.includes("merge_request.create")) return mine?.iid;
+			const made = (await gl.api(token, "POST", path, {}, { source_branch: branch, target_branch: "main", title: options.find((o) => o.startsWith("merge_request.title="))?.slice(20) ?? branch })) as { iid: number };
+			return made.iid;
 		},
 	);

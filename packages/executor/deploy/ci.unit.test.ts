@@ -185,6 +185,14 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 		const loose = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "projects.update" ? { ...(got as object), restrict_user_defined_variables: false } : got));
 		assert.match(loose.done, /restrict_user_defined_variables/);
 		assert.deepEqual(loose.sent, ["projects.update"]);
+		// L140: a default branch that a role below Maintainer may push or merge to, or that takes a forced push, gets none.
+		const level = (access_level: number, over = {}) => [{ id: 1, access_level, ...over }];
+		for (const over of [{ merge_access_levels: level(30) }, { push_access_levels: level(30) }, { merge_access_levels: [...level(40), ...level(40, { user_id: 7 })] }, { push_access_levels: level(40, { deploy_key_id: 7 }) }, { merge_access_levels: [] }, { allow_force_push: true }]) {
+			const open = await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "protected_branches.get" ? { ...(got as object), ...over } : got));
+			assert.match(open.done, /'s main lets a role below Maintainer push or merge/, JSON.stringify(over));
+			assert.deepEqual(open.sent, ["projects.update", "protected_branches.get"]);
+		}
+		assert.equal((await install(w.newVenture() as BusinessId, (c, got) => (c.operation === "protected_branches.get" ? { ...(got as object), push_access_levels: level(0) } : got))).done, "installed", "nobody pushes, and a Maintainer merges");
 	});
 });
 

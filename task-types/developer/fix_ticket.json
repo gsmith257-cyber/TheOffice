@@ -37,7 +37,7 @@
 			"triaged": {
 				"type": "string",
 				"pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$",
-				"description": "the ticket.transitioned event that triaged the ticket, or reopened it",
+				"description": "the ticket.transitioned event that triaged the ticket, reopened it, or sent its fix back from review",
 				"x-data-class": "business_internal",
 				"x-money": false
 			}

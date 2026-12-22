@@ -70,6 +70,10 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["deploy: any SANDBOX_APP is taken for a resource id (L139)", "../.github/workflows/deploy.yml", 'elif ! [[ "$SANDBOX_APP" =~', 'elif false && ! [[ "$SANDBOX_APP" =~', "gate.test.ts"],
 	["deploy: the runner app gets the office digest", "../.github/workflows/deploy.yml", '--name "$RUNNER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \\\n            --image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST"', '--name "$RUNNER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \\\n            --image "$IMAGE_REPOSITORY@$IMAGE_DIGEST"', "gate.test.ts"],
 	["sandbox: the night's sandbox is given a CLI it cannot run (L139)", "mains/sandbox.ts", 'executable(join(REPO, "packages/runner/fake-cli.ts"), scratch)', 'join(REPO, "packages/runner/fake-cli.ts")', "sandbox.test.ts"],
+	["agents: QA reviews main, not the merge request (L140)", "agents/scripts.ts", "\"git fetch -q origin merge-requests/1/head\", \"git checkout -q FETCH_HEAD\", \"mv src", "\"git fetch -q origin merge-requests/1/head\", \"mv src", "sandbox.test.ts"],
+	["venture: a fix its own author reviewed passes the row (L140)", "venture.ts", "if (!review?.approved || (t!.fixers as string[]).includes(String(review.reviewer))) throw", "if (!review?.approved) throw", "venture.test.ts"],
+	["venture: a fix that never reached main passes the row (L140)", "venture.ts", "if (mr?.state !== \"merged\" || !review.merge_commit) throw new Error(`the approved fix", "if (false) throw new Error(`the approved fix", "venture.test.ts"],
+	["venture: main at another commit than the reviewed one passes the row (L140)", "venture.ts", "if (mr.main !== review.commit_sha) throw", "if (false) throw", "venture.test.ts"],
 	["agents: the S1's fix is reported and never pushed (L139)", "agents/scripts.ts", '`git push -q -u origin HEAD -o merge_request.create', '`echo -q -u origin HEAD -o merge_request.create', "sandbox.test.ts"],
 	// Batch 6 (B4): the red-night issue.
 	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],

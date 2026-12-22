@@ -19,7 +19,7 @@ import { type Environment, type Manifest, parseManifest } from "../core/connecto
 import type { ConnectorId, LegalEntityId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
-import type { FixRead, GitLabWork } from "../control/delivery/gitlab-work.ts";
+import type { FixMerge, FixRead, GitLabWork } from "../control/delivery/gitlab-work.ts";
 import type { DispatchPort, GitLabPort, ProcessorBackfill } from "../control/loop/store.ts";
 import { gitlab } from "../connectors/gitlab/gitlab.ts";
 import { gitlabTransport } from "../connectors/gitlab/transport.ts";
@@ -40,7 +40,7 @@ import type { SignedCapability } from "../core/authority/capability.ts";
 import type { BusinessId } from "../core/ids.ts";
 import { headOf, setExceptions } from "./deploy/ci.ts";
 import { CONTAINER_APPS, type Deployed, deployer } from "./deploy/deploy.ts";
-import { deliveryCalled, deliveryRecord, deployedOf } from "./deploy/record.ts";
+import { deliveryCalled, deliveryRecord, deployedOf, reviewedOf } from "./deploy/record.ts";
 import { mailInbound, processorBackfill, start, withInboundWrites } from "./entry.ts";
 import { type Answer, SERVES } from "./executor.ts";
 import type { Applied, ApplyCall } from "../core/infra/grant.ts";
@@ -56,7 +56,7 @@ import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import type { FilesPort, LibraryFiles } from "../control/library/library.ts";
 import { librarySend, libraryTags } from "./library/tags.ts";
 import { dispatchPort, gitlabWorker, headReads, runners, venturesOf } from "./infra/runners.ts";
-import { COMPUTE, DEPLOYMENTS, type Direct, direct, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
+import { COMPUTE, DEPLOYMENTS, type Direct, direct, OwnerStopped, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
 import { ACCOUNT_READ, type AccountVerified } from "../core/connector/account.ts";
 import type { BankRead } from "../core/connector/bank.ts";
 import { accountVerifier } from "./verify.ts";
@@ -445,7 +445,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The company GitLab's ports: power with its minute's check, the runners poll and the version check.
 		let dispatch: DispatchPort = async () => ({ started: [], running: false });
-		let sandboxed = false;
+		let held = false;
 		let versions: GitLabPort = async () => [];
 		const stopped = toolsStopped({ pool, entity: env.ENTITY });
 		const armToken = managedIdentity({ resource: ARM_RESOURCE, now, fetchFn });
@@ -506,6 +506,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 						deployedOf: (release) => deployedOf(pool, release),
 						called: deliveryCalled({ pool, entity: env.ENTITY }),
 						record: deliveryRecord({ pool, entity: env.ENTITY }),
+						reviewed: (review) => reviewedOf(pool, env.ENTITY, review),
 					})
 				: null;
 		const deployed = () => {
@@ -545,8 +546,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				backup: { script: "/usr/local/sbin/office-gitlab-backup", timeoutMs: 30 * MINUTE_MS },
 				record: backupRecord({ pool, entity: env.ENTITY, tool: "gitlab", vm: env.GITLAB_VM }),
 				lastBackup: await latestBackup({ pool, entity: env.ENTITY, tool: "gitlab" }),
-				// A sandboxed session clones and pushes while it runs, and control says each minute whether one does.
-				busy: () => ci.busy() || sandboxed,
+				// A sandboxed session clones and pushes while it runs, and an approved fix waits for its merge. control says each
+				// minute whether there is either.
+				busy: () => ci.busy() || held,
 			});
 			timers.push(clock.every(MINUTE_MS, () => void tool.tick().catch(failed)));
 			// L39: the dispatch minute also reads each venture's default-branch head, through the deployer's CI read.
@@ -557,13 +559,14 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				? gitlabWorker({
 						mine,
 						readFix: (x) => deploy.readFix(x),
+						mergeFix: (x) => deploy.mergeFix(x.review),
 						setExceptions: async (business, exceptions) => {
 							await setExceptions(ventureGitlab, business, exceptions);
 							await deliveryRecord({ pool, entity: env.ENTITY })({ type: "ci.exceptions_set", business, payload: { exceptions: [...exceptions].sort(), at: iso(now()) } });
 						},
 					})
 				: undefined;
-			dispatch = dispatchPort(ci, tool, heads, act);
+			dispatch = dispatchPort(ci, tool, heads, act, () => void tool.use("fix.merge", async () => {}).catch((e: unknown) => (e instanceof OwnerStopped ? undefined : failed(e))));
 			inUse = (holder, body) => tool.use(holder, body);
 			const releases = direct(RELEASES, transport, { credential: () => "", stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: RELEASES.provider }) });
 			const current = async () => tool.version() ?? (await tool.use("version_check", async () => tool.version())) ?? Promise.reject(new Error("GitLab did not report its version"));
@@ -608,8 +611,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				"/backfill": () => backfill(),
 				"/versions": () => versions(),
 				"/dispatch": (b) => {
-					sandboxed = b.sandboxed === true;
-					return dispatch({ fixes: (b.fixes ?? []) as FixRead[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"], sandboxed });
+					const work: GitLabWork = { fixes: (b.fixes ?? []) as FixRead[], merges: (b.merges ?? []) as FixMerge[], exceptions: (b.exceptions ?? []) as GitLabWork["exceptions"], sandboxed: b.sandboxed === true };
+					held = work.sandboxed || work.merges.length > 0;
+					return dispatch(work);
 				},
 				"/bank/feed": () => bankFeed(),
 				"/effects": (b) => effects(String(b.since) as Instant, String(b.until) as Instant),

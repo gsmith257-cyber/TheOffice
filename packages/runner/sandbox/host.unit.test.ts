@@ -124,7 +124,7 @@ test("a developer's session works in a clone of its venture's repository, pushes
 	assert.ok(text.includes("pushed") && text.includes("refused"), text);
 	const at = (...x: string[]) => execFileSync("git", ["--git-dir", join(git.root, `${projectPath(a)}.git`), ...x], { encoding: "utf8" }).trim();
 	assert.equal(at("show", "fix:README.md"), "fixed");
-	assert.deepEqual(pushes.map(({ token, ...p }) => (assert.equal(token, TOKEN), p)), [{ project: projectPath(a), branch: "fix", files: { "README.md": "fixed\n", "src/receipt.ts": "export const lines = [];\n" }, options: ["merge_request.create", "merge_request.title=A fixed receipt"] }]);
+	assert.deepEqual(pushes.map(({ token, ...p }) => (assert.equal(token, TOKEN), p)), [{ project: projectPath(a), branch: "fix", commit: at("rev-parse", "fix"), files: { "README.md": "fixed\n", "src/receipt.ts": "export const lines = [];\n" }, options: ["merge_request.create", "merge_request.title=A fixed receipt"] }]);
 	assert.match(text, /not allowed to push code to protected branches/, "only a merge writes the default branch");
 	assert.equal(at("show", "main:README.md"), "venture a");
 	assert.equal(at("log", "-1", "--format=%an <%ae>", "fix"), `developer <developer@${HOST}>`);

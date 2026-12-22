@@ -1,6 +1,7 @@
 // What control asks the executor to do on the internal GitLab with the dispatch minute, while the VM runs (L138):
 //   fixes       read whether a ticket's merge request reached a commit the venture may release, which a release that names
 //               the ticket in `fixes` needs before anything ships past it (16, Releases)
+//   merges      merge the reviewed commit of each approved fix whose ticket still waits for it (16, Development, L140)
 //   exceptions  set the license exceptions a venture's CI passes to what its decided cases allow now (G-78), when a case
 //               was decided or reopened since they were last set
 //   sandboxed   whether a developer's, designer's or QA's session runs, which keeps the VM from its idle stop.
@@ -11,7 +12,9 @@ import { exceptionsOf } from "../../core/provisioning/license.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 
 export type FixRead = { business: BusinessId; ticket: TicketId; merge_request: number; commit: string };
-export type GitLabWork = { fixes: readonly FixRead[]; exceptions: readonly { business: BusinessId; exceptions: readonly string[] }[]; sandboxed: boolean };
+// The executor reads the approved review itself, so what it merges is what a QA worker signed.
+export type FixMerge = { business: BusinessId; review: string };
+export type GitLabWork = { fixes: readonly FixRead[]; merges: readonly FixMerge[]; exceptions: readonly { business: BusinessId; exceptions: readonly string[] }[]; sandboxed: boolean };
 
 type Db = pg.Pool | pg.ClientBase;
 
@@ -50,6 +53,13 @@ export async function gitlabWork(db: Db, entity: string, at: Instant): Promise<G
 			[entity, at],
 		)
 	).rows as FixRead[];
+	const merges = (
+		await db.query(
+			`select r.business, r.id::text as review from fix_review r join ticket t on t.id = r.ticket and t.state = 'in_review' join business b on b.id = r.business and b.entity = $1
+			where r.approved and r.round = fix_review_round(t.id) and not exists (select from fix_review_merge m where m.review = r.id) order by r.id`,
+			[entity],
+		)
+	).rows as FixMerge[];
 	// A venture whose project exists, with what its CI was last given: the create's own list, or a later setting's.
 	const projects = (
 		await db.query(
@@ -65,5 +75,5 @@ export async function gitlabWork(db: Db, entity: string, at: Instant): Promise<G
 		if (JSON.stringify(now) !== JSON.stringify([...(given ?? [])].sort())) exceptions.push({ business, exceptions: now });
 	}
 	const { sandboxed } = (await db.query("select exists (select from agent_run where entity = $1 and sandbox and finished_at is null) as sandboxed", [entity])).rows[0];
-	return { fixes, exceptions, sandboxed };
+	return { fixes, merges, exceptions, sandboxed };
 }

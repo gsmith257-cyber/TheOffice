@@ -167,6 +167,12 @@ export function check(r: Request, action: Action | null, cfg: CheckConfig = { no
 		only(r.body, Object.keys(NO_PIPELINE_VARIABLES), "a project edit");
 		if (Object.entries(NO_PIPELINE_VARIABLES).some(([k, v]) => b[k] !== v)) throw new Disallowed(`${PROVIDER}: a project edit sets only ${JSON.stringify(NO_PIPELINE_VARIABLES)}`);
 	}
+	// L140: a merge names the head commit QA reviewed, and GitLab refuses it with 409 once the branch has another head
+	// (doc/api/merge_requests.md, read 22 December 2026). It sets nothing else, such as a merge when checks pass later.
+	if (r.method === "PUT" && /^\/api\/v4\/projects\/[^/]+\/merge_requests\/\d+\/merge$/.test(r.path)) {
+		only(r.body, ["sha"], "a merge");
+		if (typeof b.sha !== "string" || !COMMIT.test(b.sha)) throw new Disallowed(`${PROVIDER}: a merge names the commit that was reviewed, not ${JSON.stringify(b.sha ?? null)}`);
+	}
 	// A license input is created, or updated in place once it exists (L56), and never deleted, so no pipeline finds it
 	// missing.
 	const variable = /^\/api\/v4\/projects\/[^/]+\/variables(?:\/([^/]+))?$/.exec(r.path);

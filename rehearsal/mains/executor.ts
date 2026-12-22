@@ -166,6 +166,7 @@ if (existsSync(BANK_SAVED)) bank.load(readFileSync(BANK_SAVED, "utf8"));
 // Each venture's runner job runs its CI jobs on ciImage with its runner's token.
 const runnerTokens = new Map<string, string>();
 const runCi = ciImage(gl, runnerTokens);
+azure.onExecution = runCi;
 // With GITLAB_VM, the internal GitLab's VM exists on the fake Azure, deallocated, and the executor's managed identity
 // answers through fakeFetch with the fake Azure's token. gitlab.com answers the version check's release list.
 const IDENTITY = "identity.rehearsal.internal";
@@ -178,8 +179,8 @@ if (e.GITLAB_VM) {
 azure.addSubscription(String(e.VENTURE_APPS ?? "00000000-0000-4000-8000-0000000000a1").split("/")[0]!, "Office company");
 const identity: Transport = { send: async () => ({ access_token: "arm-token-rehearsal", expires_on: String(Math.floor(c.nowMs() / 1000) + 3600) }) };
 const releases: Transport = { send: async () => [{ tag_name: "v17.6.0", released_at: "2026-12-10T00:00:00.000Z" }] };
-// One ARM host: Container Apps' paths go to its fake, the rest to compute's.
-const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/") ? apps : azure).send(r) };
+// One ARM host: the ventures' apps go to their fake, and the VM and the runners' jobs to compute's.
+const arm: Transport = { send: (r: Request) => (r.path.includes("/providers/Microsoft.App/containerApps/") ? apps : azure).send(r) };
 
 const env: ExecutorEnv = {
 	OFFICE_ENV: need("OFFICE_ENV") as Environment,
@@ -405,17 +406,19 @@ try {
 			const mr = (await gl.api(token, "POST", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests`, {}, { source_branch: String(a.branch), target_branch: "main", title: String(a.title) })) as { iid: number };
 			for (let i = 0; i < 10 && gl.jobs.some((j) => j.status === "pending" || j.status === "running"); i++) await runCi(runnerJob(business));
 			const p = gl.pipelines.at(-1)!;
-			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads (L39).
-			if (p.status === "success") await gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
+			// A green change merges to main, fast-forward, so main's head is the commit whose CI the executor reads (L39). A
+			// sandbox's own token merges nothing (L140), so the merge is a Maintainer's.
+			if (p.status === "success") await gl.api("gitlab-token-rehearsal", "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${mr.iid}/merge`, {}, {});
 			return { commit: p.sha, status: p.status };
 		},
-		// A venture's merge request at the fake GitLab, with the files its branch adds or changes. Null when there is none.
+		// A venture's merge request at the fake GitLab, with the files its branch adds or changes and main's head commit. Null
+		// when there is none.
 		mergeRequest: async (a) => {
 			const p = [...gl.projects.values()].find((x) => projectPath(String(a.business) as BusinessId).endsWith(`/${x.path}`));
 			const mr = p && gl.mergeRequests.find((x) => x.project === p.id && x.iid === Number(a.iid));
 			if (!p || !mr) return null;
 			const [main, branch] = [p.branches.get("main") ?? {}, p.branches.get(mr.source_branch) ?? {}];
-			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== main[f]) };
+			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== main[f]), main: ((await gl.api("gitlab-token-rehearsal", "GET", `/api/v4/projects/${p.id}/repository/branches/main`)) as { commit: { id: string } }).commit.id };
 		},
 		live: async (a) => apps.live(String(a.app)),
 		// A transaction that settles in the entity's checking account now, as the owner's transfer does.

@@ -37,10 +37,43 @@ const TDN = "packages/db/migrations/0073_turned_down.sql";
 const DUE = "packages/control/tasks/due.ts";
 const TSK = "packages/control/tasks/tasks.ts";
 const VIEW = "packages/control/tools/ticket.ts";
+const RECORDS = "packages/control/tools/records.ts";
+const RVW = "packages/db/migrations/0076_fix_review.sql";
+const WORK = "packages/control/delivery/gitlab-work.ts";
 const ACC = "packages/core/tasks/accept.ts";
 const m = (name: string, file: string, from: string, to: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites });
 
 const all: Mutation[] = [
+	// L140: QA reviews a fix, the executor merges it, and one that is turned down goes back.
+	m("L140: a fixer's own review stands", TKT, "if (t!.fixers.includes(by.role)) return problem(\"self_review\", \"the developer who wrote the fix never reviews it (SOD-11)\");", "", "core", "tickets"),
+	m("L140: any role reviews a fix", TKT, "return of(by, venture, \"qa\") ? null : problem(\"not_qa\", \"the QA worker reviews a fix\");", "return null;", "core", "tickets"),
+	m("L140: the database takes a fixer's review", RVW, " and not (r.id = any (t.fixers))", "", "tickets"),
+	m("L140: the database takes another venture's QA", RVW, "and r.name = 'qa' and r.business = t.business", "and r.name = 'qa'", "tickets"),
+	m("L140: the database takes a review of another merge request", RVW, " and t.pull_request = '!' || new.merge_request", "", "tickets"),
+	m("L140: the database takes a review nobody asked for", RVW, "if new.round is distinct from fix_review_round(new.ticket) then", "if false then", "tickets"),
+	m("L140: a fix with changes asked for is recorded as merged", RVW, "if not exists (select from fix_review where id = new.review and approved) then", "if not exists (select from fix_review where id = new.review) then", "tickets"),
+	m("L140: a report alone passes for a review", RVW, "when y.name = 'qa.review_fix' and t.state = 'in_review' and not exists (select from fix_review r where r.ticket = t.id and r.round = k.input ->> 'round') then 'not_reviewed'", "when false then 'not_reviewed'", "tickets"),
+	m("L140: a fix sent back for a branch that moved on gets no second review", RVW, " or e.type = 'fix.merge_refused' and e.payload ->> 'reason' = 'head_moved')", ")", "tickets"),
+	m("L140: a fix is reviewed while its developer's session still pushes", REL, "\n\t\t\tand not exists (select ${FIXES} and exists (select from agent_run a where a.task = k.id and a.finished_at is null))`", "`", "tickets"),
+	m("L140: a reviewed fix is reviewed again", REL, "\n\t\t\tand not exists (select from fix_review r where r.round = fix_review_round(t.id))", "", "tickets"),
+	m("SOD-11: control gives a fixer the review of its fix", REL, "const OTHER_QA = \"(select r.id from role r where r.business = b.id and r.name = 'qa' and r.id <> all (t.fixers) order by r.id limit 1)\";", "const OTHER_QA = \"(select r.id from role r where r.business = b.id and r.name = 'qa' order by r.id limit 1)\";", "tickets"),
+	m("L140: a fix sent back opens no task for its developer", REL, "t.state = 'in_progress' and t.severity <> 'S1'", "false and t.severity <> 'S1'", "tickets"),
+	m("L140: a fix sent back opens a second task beside its live one", REL, "\n\t\t\tand not exists (select ${FIXES} and k.state in ('open', 'claimed', 'waiting'))`", "`", "tickets"),
+	m("L140: an S1 sent back gets a second fix task", REL, "t.state = 'in_progress' and t.severity <> 'S1'", "t.state = 'in_progress'", "tickets"),
+	m("L140: a refused merge leaves its ticket in review", REL, "and m.reason <> 'head_moved'", "and m.reason = 'none'", "tickets"),
+	m("L140: a branch that moved on sends its fix back", REL, "and m.reason <> 'head_moved'", "", "tickets"),
+	m("L140: an older review's refused merge sends the fix back", REL, "\n\t\t\twhere r.round = fix_review_round(t.id) order by t.id`", " order by t.id`", "tickets"),
+	m("L140: an S1 sent back keeps its finished P0 task", DEL, "p0_task: await p0(c, x.entity, { ...t, state: \"in_progress\", due_at: iso(t.due_at) }) })", "p0_task: t.p0_task })", "tickets"),
+	m("L140: a review that asks for changes leaves the ticket in review", DEL, "if (x.approved) return { ok: true as const, review, state: \"in_review\" as TicketState };", "if (true) return { ok: true as const, review, state: \"in_review\" as TicketState };", "tickets"),
+	m("L140: a second review of one round is not refused by name", DEL, "if ((await c.query(\"select from fix_review where round = $1\", [round])).rowCount) throw", "if (false) throw", "tickets"),
+	m("L140: a review leaves no event", DEL, "await event(c, \"fix.reviewed\", ", "void (async (..._: unknown[]) => {})(c, \"fix.reviewed\", ", "tickets"),
+	m("L140: a merge with its outcome is asked for again", WORK, " and not exists (select from fix_review_merge m where m.review = r.id) order by r.id", " order by r.id", "tickets"),
+	m("L140: an earlier round's approval is merged", WORK, "where r.approved and r.round = fix_review_round(t.id) and", "where r.approved and", "tickets"),
+	m("L140: a review names no commit", RECORDS, "const commit = matching(/^[0-9a-f]{40}$/u);", "const commit = matching(/^[0-9a-f]+$/u);", "tickets"),
+	m("L140: a review that asks for changes is signed as an approval", RECORDS, "approved: c.x.outcome === \"approved\", notes: c.x.notes", "approved: true, notes: c.x.notes", "tickets"),
+	m("L140: a refused merge reads as none", VIEW, "const merge = r && r.merged !== null ?", "const merge = r && r.merged ?", "tickets"),
+	m("L140: the ticket shows its first review, not its last", VIEW, "where r.ticket = $1 order by r.id desc limit 1", "where r.ticket = $1 order by r.id limit 1", "tickets"),
+	m("L140: a review may report on another ticket", ACC, "return o.ticket === i.ticket ? null : `the report is about ${o.ticket}, and the task reviews ${i.ticket}`;", "return null;", "core"),
 	// L131: the level above turns a draft down.
 	m("L131: a draft objective cannot be turned down", DEL, "if (o.state !== \"active\" && o.state !== \"draft\") throw", "if (o.state !== \"active\") throw", "delivery"),
 	m("L131: a draft turned down is recorded as an active objective's end", DEL, "{ objective: o.id, from: o.state, to: \"dropped\", reason: x.reason }", "{ objective: o.id, from: \"active\", to: \"dropped\", reason: x.reason }", "delivery"),
@@ -49,7 +82,7 @@ const all: Mutation[] = [
 	m("L122: a ticket opens its triage after someone triaged it", REL, "where t.state = 'new'`", "where t.state in ('new', 'triaged')`", "tickets"),
 	m("L122: a venture without QA triages nothing", REL, "coalesce(${QA}, ${GM}) as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input", "${QA} as owner, jsonb_build_object('business', b.id, 'ticket', t.id) as input", "tickets"),
 	m("L122: an S1 opens a second fix task", REL, " and t.severity <> 'S1'`", "`", "tickets"),
-	m("L122: a reopened ticket opens no second fix", REL, 'key: "triaged",', 'key: "ticket",', "tickets"),
+	m("L122: a reopened ticket opens no second fix", REL, 'key: "triaged",\n\t\tdeadline: fixDue,\n\t\tdue: `select b.id as business, t.owner_role', 'key: "ticket",\n\t\tdeadline: fixDue,\n\t\tdue: `select b.id as business, t.owner_role', "tickets"),
 	m("L122: a second fix gets no verification", REL, 'key: "shipped",', 'key: "ticket",', "tickets"),
 	m("SOD-11: control gives a fixer the verification of its fix", REL, " and r.id <> all (t.fixers)", "", "tickets"),
 	m("L122: an S1's triage and verification are P2", REL, "case t.severity when 'S1' then 'P0' else 'P2' end", "'P2'", "tickets"),

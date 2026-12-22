@@ -606,7 +606,7 @@ test("A11: control's port takes a developer's release.preview to the executor's 
 	}
 });
 
-test("G-54: control's port moves a ticket as the calling developer, and control's tick ships it once a release the executor deployed carries its fix", async () => {
+test("G-54, L140: control's port moves a ticket as the calling developer, and control's tick sends it back when its approved fix could not be merged, and ships it once a release the executor deployed carries its fix", async () => {
 	const entity = await world();
 	const business = newId("business");
 	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture V', 'operating')", [business, entity]);
@@ -625,6 +625,14 @@ test("G-54: control's port moves a ticket as the calling developer, and control'
 		assert.deepEqual(await move({ kind: "ticket.open_review", pull_request: "!4" }), { ok: true, result: { state: "in_review", checkout_held: false } });
 		await x.tick(60_000);
 		assert.deepEqual(await row(), { state: "in_review", claimed_by: role, released_in: null }, "no release carries the fix yet");
+		// QA approves the fix, and the executor's merge is refused: the next tick gives it back to its developer.
+		const qa = newId("role");
+		await s.admin.query("insert into role values ($1, $2, 'qa')", [qa, business]);
+		const approved = await d.reviewFix({ entity, ticket, by: qa, commit: "7".repeat(40), approved: true, notes: "the test fails without the fix", at: at(start) });
+		await s.admin.query("insert into fix_review_merge values ($1, false, null, 'ci_not_green', 'the pipeline is failed: office:test failed', now())", [(approved as { review: string }).review]);
+		await x.tick(60_000);
+		assert.deepEqual(await row(), { state: "in_progress", claimed_by: role, released_in: null }, x.log.join("\n"));
+		assert.deepEqual(await move({ kind: "ticket.open_review", pull_request: "!4" }), { ok: true, result: { state: "in_review", checkout_held: false } });
 		const [release, commit] = [newId("action_request"), "0123456789abcdef0123456789abcdef01234567"];
 		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) select $1, r.task, $2, $3, $4, 'succeeded' from agent_run r where r.id = $5", [release, role, "0".repeat(64), { kind: "deploy.release", entity, business, commit, app: "pilot-web", image: "img", rollback: null, fixes: [ticket], expires_at: at(start) }, run]);
 		await s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, merged_at, fixed, read_at) values ($1, $2, 4, $3, $3, now(), true, now())", [business, ticket, commit]);

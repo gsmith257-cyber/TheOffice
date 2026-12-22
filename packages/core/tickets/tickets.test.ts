@@ -74,6 +74,14 @@ test("each move is its actor's: QA or the GM triages, the owner claims, the clai
 	assert.equal(why("open_review", view({ state: "in_progress" }), dev), null);
 	assert.equal(why("open_review", view({ state: "in_progress" }), qa), "not_claimant");
 	assert.equal(why("ship", view({ state: "in_review" }), null), null);
+	// L140: QA, or control after a refused merge, sends a fix back, and no developer of it does.
+	assert.equal(why("request_changes", view({ state: "in_review" }), qa), null);
+	assert.equal(why("request_changes", view({ state: "in_review" }), null), null);
+	assert.equal(why("request_changes", view({ state: "in_review" }), dev), "self_review");
+	assert.equal(why("request_changes", view({ state: "in_review", fixers: ["role_dev", "role_qa"] }), qa), "self_review");
+	assert.equal(why("request_changes", view({ state: "in_review" }), gm), "not_qa");
+	assert.equal(why("request_changes", view({ state: "in_review" }), { ...qa!, business: "biz_b" }), "not_qa");
+	assert.equal(why("request_changes", view({ state: "verifying" }), qa), "wrong_state");
 	assert.equal(why("ship", view({ state: "in_review" }), dev), "not_control");
 	assert.equal(why("wont_fix", view({ state: "triaged" }), gm), null);
 	assert.equal(why("wont_fix", view({ state: "triaged" }), qa), "not_gm");

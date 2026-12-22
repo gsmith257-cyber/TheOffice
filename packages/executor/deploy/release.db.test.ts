@@ -27,12 +27,12 @@ import { after, before, test } from "../../db/db-test.ts";
 import { CHECKS, runChecks, serveFiles, siteFiles } from "../../../rehearsal/checks/run.ts";
 import { NoResponse } from "../connector.ts";
 import { ArmError } from "../infra/fake.ts";
-import { ARM_TOKEN, GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
+import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
 import { direct } from "../infra/send.ts";
 import { installCi } from "./ci.ts";
 import { CONTAINER_APPS, deployer, VENTURE_TAG } from "./deploy.ts";
 import { ciImage, FakeContainerApps } from "./fake.ts";
-import { deliveryCalled, deliveryRecord, deployedOf } from "./record.ts";
+import { deliveryCalled, deliveryRecord, deployedOf, reviewedOf } from "./record.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const owner = generateKeyPairSync("ed25519");
@@ -134,7 +134,7 @@ async function venture() {
 	w.gl.now = w.clock.now;
 	const merge = (iid: number) => {
 		w.clock.advance(60_000);
-		return w.gl.api(token, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${iid}/merge`, {}, {});
+		return w.gl.api(AUTOMATION, "PUT", `/api/v4/projects/${encodeURIComponent(path)}/merge_requests/${iid}/merge`, {}, {});
 	};
 
 	// Container Apps: the app's live revision serves the site with the fixture bug, a checkout page without its price.
@@ -151,7 +151,7 @@ async function venture() {
 		arm, gitlab: w.glSend, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), connector: () => connector, controlKey: signing.publicKey, now: w.clock.now,
 		// control's G-60 rule on the signed action itself, right before the switch.
 		recheck: async (x, request) => (await s.control.query("select release_refusal($1::jsonb, $2) as why", [x, request])).rows[0].why,
-		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity }), record: deliveryRecord({ pool: executor, entity }),
+		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity }), record: deliveryRecord({ pool: executor, entity }), reviewed: (review) => reviewedOf(executor, entity, review),
 	});
 	const rel = releases({ pool: s.control, delivery: d, checks: CHECKS, rollback: (r) => dep.rollback(r) });
 	const live = (label?: string) => runChecks(`https://${APP}.example`, serveFiles(apps.serve(APP, label)));
@@ -314,6 +314,44 @@ test("Result: a fixture bug a synthetic check finds becomes a ticket, a develope
 	assert.deepEqual(done(await v.d.verify({ entity, ticket, by: role.qa, check: { passed: true, on: r.request }, at: v.now() })), { ok: true, state: "closed", checkout_held: false });
 	assert.equal(await why({ fixes: [] }), null, "a closed ticket blocks nothing");
 	assert.equal(v.apps.live("qha-web"), fixRev, "no rollback after a passing run");
+});
+
+test("L140: the executor, as its own role, merges the commit an approved review names once its CI is green, and records what came of it once, and a review that asks for changes, one with its outcome and another entity's merge nothing", async () => {
+	const v = await venture();
+	const { entity, business, role } = v;
+	const inReview = async (pull_request: string, commit: string, approved = true) => {
+		const { ticket } = done(await v.d.file({ entity, business, by: role.gm, kind: "bug", severity: "S2", breaks: [], summary: "The plan page returns a 500", source: "support_case", found_by: "a case", evidence: { case: 1 }, key_result: null, at: v.now() })) as { ticket: string };
+		done(await v.d.triage({ entity, ticket, by: role.qa, severity: "S2", breaks: [], owner: role.dev, at: v.now() }));
+		done(await v.d.claim({ entity, ticket, by: role.dev, at: v.now() }));
+		done(await v.d.openReview({ entity, ticket, by: role.dev, pull_request, at: v.now() }));
+		return { ticket, review: (done(await v.d.reviewFix({ entity, ticket, by: role.qa, commit, approved, notes: "read", at: v.now() })) as { review: string }).review };
+	};
+	const outcome = async (review: string) => (await s.admin.query("select merged, merge_commit, reason, detail from fix_review_merge where review = $1", [review])).rows;
+	const told = async (review: string) => (await s.admin.query("select type, actor, payload from event where business = $1 and type in ('fix.merged', 'fix.merge_refused') and payload ->> 'review' = $2", [business, review])).rows;
+
+	const fix = await v.change({ "index.html": "<h1>Fixed</h1>" });
+	const a = await inReview("!1", fix);
+	assert.equal(await reviewedOf(executor, newId("legal_entity") as LegalEntityId, a.review), null, "another entity's executor finds no such review");
+	assert.deepEqual(await v.dep.mergeFix(a.review), { state: "merged", merge_commit: fix });
+	assert.deepEqual(await outcome(a.review), [{ merged: true, merge_commit: fix, reason: null, detail: null }]);
+	const named = { review: a.review, ticket: a.ticket, merge_request: 1, commit: fix, merge_commit: fix };
+	const [first, ...more] = await told(a.review);
+	assert.deepEqual([first.type, { ...first.payload, at: null }, more], ["fix.merged", { ...named, at: null }, []]);
+	assert.equal(first.actor, "office_executor");
+	assert.deepEqual(await v.dep.mergeFix(a.review), { state: "no_review" });
+	// Two executors that merged it at once record one outcome.
+	await deliveryRecord({ pool: executor, entity })({ type: "fix.merged", business, payload: { ...named, at: v.now() } });
+	assert.equal((await told(a.review)).length, 1);
+
+	const red = await v.change({ "tests/checkout.json": JSON.stringify({ file: "checkout.html", contains: ["no page says this"] }) });
+	const b = await inReview("!2", red);
+	const back = { state: "refused", reason: "ci_not_green", detail: "the pipeline is failed: office:test failed" };
+	assert.deepEqual(await v.dep.mergeFix(b.review), back);
+	assert.deepEqual(await outcome(b.review), [{ merged: false, merge_commit: null, reason: back.reason, detail: back.detail }]);
+	assert.deepEqual((await told(b.review)).map((e) => [e.type, e.payload.reason]), [["fix.merge_refused", "ci_not_green"]]);
+	const c = await inReview("!2", red, false);
+	assert.deepEqual(await v.dep.mergeFix(c.review), { state: "no_review" }, "QA asked for changes");
+	assert.deepEqual(await outcome(c.review), []);
 });
 
 test("Unit: a failed synthetic check within an hour after a release rolls it back and opens an S1", async () => {
@@ -554,7 +592,7 @@ const deployerOf = (v: Awaited<ReturnType<typeof venture>>, gitlab: typeof v.w.g
 	deployer({
 		arm: direct(CONTAINER_APPS, v.apps, { credential: () => ARM_TOKEN, stopped: () => false }), gitlab, app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-qha", app: APP }), connector: () => v.connector, controlKey: signing.publicKey, now: v.w.clock.now,
 		recheck: recheck ?? (async (y, request) => (await s.control.query("select release_refusal($1::jsonb, $2) as why", [y, request])).rows[0].why),
-		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity: v.entity }), record: deliveryRecord({ pool: executor, entity: v.entity }),
+		deployedOf: (r) => deployedOf(executor, r), called: deliveryCalled({ pool: executor, entity: v.entity }), record: deliveryRecord({ pool: executor, entity: v.entity }), reviewed: (review) => reviewedOf(executor, v.entity, review),
 		...over,
 	});
 

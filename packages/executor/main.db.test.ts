@@ -109,7 +109,7 @@ test("the executor process starts, answers Graph's validation, serves control's 
 		assert.equal(await v.text(), "token a+b");
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		assert.deepEqual(await ports.effects(new Date(T0 - 86_400_000).toISOString() as never, new Date(T0).toISOString() as never), []);
-		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [], sandboxed: false }), { started: [], running: false });
+		assert.deepEqual(await ports.dispatch({ fixes: [], merges: [], exceptions: [], sandboxed: false }), { started: [], running: false });
 		assert.deepEqual(await ports.versions(), []);
 		const anyone = await fetch(`${x.internal}/effects`, { method: "POST", body: "{}" });
 		assert.equal(anyone.status, 401);
@@ -467,7 +467,7 @@ test("PR-17: the runner poll reads its ventures from the database: a business wi
 	try {
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		await ports.versions();
-		assert.deepEqual(await ports.dispatch({ fixes: [], exceptions: [], sandboxed: false }), { started: [], running: true });
+		assert.deepEqual(await ports.dispatch({ fixes: [], merges: [], exceptions: [], sandboxed: false }), { started: [], running: true });
 	} finally {
 		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;
@@ -1286,10 +1286,18 @@ test("L139: control's read of a library version starts the deallocated VM, reads
 		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit, path: "*" }), { ok: true, files });
 		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit }), { ok: true, files: { "index.html": null, "package.json": null } });
 		assert.deepEqual(await port.libraryFiles({ slug: "site-starter", commit: starter.commit, path: "none.txt" }), { ok: false, reason: "not_in_library" });
-		await port.dispatch({ fixes: [], exceptions: [], sandboxed: true });
+		await port.dispatch({ fixes: [], merges: [], exceptions: [], sandboxed: true });
 		assert.equal(await minute(), "running", "a session clones and pushes while it runs");
-		await port.dispatch({ fixes: [], exceptions: [], sandboxed: false });
+		await port.dispatch({ fixes: [], merges: [], exceptions: [], sandboxed: false });
 		assert.equal(await minute(), "deallocated", "with no session, idle means idle");
+		// L140: an approved fix starts the VM for its merge and holds it until the merge has its outcome.
+		const waiting = { fixes: [], merges: [{ business: newId("business"), review: "1" }], exceptions: [], sandboxed: false };
+		assert.equal((await port.dispatch(waiting)).running, false);
+		for (let i = 0; i < 100 && azure.power("vm-gitlab") !== "running"; i++) await new Promise((r) => setTimeout(r, 50));
+		assert.equal(await minute(), "running", "a merge waits");
+		assert.equal((await port.dispatch(waiting)).running, true);
+		await port.dispatch({ ...waiting, merges: [] });
+		assert.equal(await minute(), "deallocated");
 	} finally {
 		await x.stop();
 		delete process.env.AZURE_CLIENT_ID;

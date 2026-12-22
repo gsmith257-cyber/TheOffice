@@ -14,6 +14,7 @@ import type { ActionRequestId, BusinessId, CapabilityId, LegalEntityId } from ".
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Call } from "../connector.ts";
 import { direct } from "../infra/send.ts";
+import { JOBS, TEMPLATE } from "./ci.ts";
 import { CONTAINER_APPS, deployer, type Recorded, VENTURE_TAG } from "./deploy.ts";
 import { FakeContainerApps } from "./fake.ts";
 
@@ -39,7 +40,7 @@ async function readFix(mr: Record<string, unknown>, compare: Record<string, unkn
 	};
 	const dep = deployer({
 		arm: never, gitlab, app: () => ({ subscription: "s", group: "g", app: "a" }), connector: () => "con_a", controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
-		recheck: never, deployedOf: never, called: never, record: async (r) => void recorded.push(r),
+		recheck: never, deployedOf: never, called: never, reviewed: never, record: async (r) => void recorded.push(r),
 	});
 	const got = await dep.readFix({ business, ticket: "tkt_a", merge_request: 2, commit: RELEASE });
 	return { got, compared: compared[0] ?? null, recorded: recorded.map((r) => [r.type, r.payload.merge_commit, r.payload.fixed]) };
@@ -66,6 +67,75 @@ test("readFix compares the commit each documented merge method put on the target
 	for (const compare of [{ commits: [], compare_timeout: true }, { commits: [] }]) assert.equal((await readFix({ state: "merged", sha: head, merge_commit_sha: merge }, compare)).got.fixed, false);
 });
 
+// L140: the merge of an approved review of !7 at HEAD, against a GitLab that answers the merge request with each of
+// `reads` in turn (the last one again), one pipeline, and the merge call with `merge`, a status to refuse it with.
+const HEAD = "7".repeat(40);
+async function mergeFix(x: { reads: Record<string, unknown>[]; pipeline?: string | null; template?: boolean; merge?: number }) {
+	const sent: string[] = [];
+	const recorded: Recorded[] = [];
+	let n = 0;
+	const gitlab = async (c: Call): Promise<unknown> => {
+		if (c.operation === "merge_requests.get") return x.reads[Math.min(n++, x.reads.length - 1)];
+		if (c.operation === "commits.get") return { id: HEAD, last_pipeline: x.pipeline === null ? null : { id: 5, status: x.pipeline ?? "success" } };
+		if (c.operation === "files.raw") return x.template === false ? "image: node" : TEMPLATE;
+		if (c.operation === "pipelines.jobs") return JOBS.map((name) => ({ name, status: x.pipeline === "failed" && name === JOBS[0] ? "failed" : "success" }));
+		assert.equal(c.operation, "merge_requests.merge");
+		sent.push(`!${c.params.merge_request} ${JSON.stringify(c.body)}`);
+		if (x.merge !== undefined) throw Object.assign(new Error(`gitlab: ${x.merge}`), { status: x.merge });
+		return {};
+	};
+	const never = async (): Promise<never> => {
+		throw new Error("not used");
+	};
+	const dep = deployer({
+		arm: never, gitlab, app: () => ({ subscription: "s", group: "g", app: "a" }), connector: () => "con_a", controlKey: generateKeyPairSync("ed25519").publicKey, now: () => 0,
+		recheck: never, deployedOf: never, called: never, record: async (r) => void recorded.push(r),
+		reviewed: async (review) => (review === "4" ? { business, ticket: "tkt_a", merge_request: 7, commit: HEAD } : null),
+	});
+	const got = await dep.mergeFix("4").catch((e: Error) => e.message);
+	assert.deepEqual(await dep.mergeFix("5"), { state: "no_review" }, "a review that is not approved, or has its outcome");
+	return { got, sent, recorded: recorded.map((r) => [r.type, r.payload.review, r.payload.commit, r.payload.merge_commit ?? r.payload.reason]) };
+}
+const OPEN = { state: "opened", sha: HEAD, merge_commit_sha: null, squash_commit_sha: null, detailed_merge_status: "mergeable" };
+const DONE = { ...OPEN, state: "merged", merge_commit_sha: "2".repeat(40), detailed_merge_status: "not_open" };
+const THE_MERGE = [`!7 {"sha":"${HEAD}"}`];
+
+test("L140: an approved fix is merged at the commit QA reviewed once its CI is green, and the commit the merge made is recorded", async () => {
+	const merged = { got: { state: "merged", merge_commit: "2".repeat(40) }, sent: THE_MERGE, recorded: [["fix.merged", "4", HEAD, "2".repeat(40)]] };
+	assert.deepEqual(await mergeFix({ reads: [OPEN, DONE] }), merged);
+	// A merge whose answer or record was lost is found merged, and nothing is sent again.
+	assert.deepEqual(await mergeFix({ reads: [DONE] }), { ...merged, sent: [] });
+	// GitLab took the merge and has not finished it: the next minute reads what came of it.
+	for (const state of [{ ...OPEN, state: "locked" }, OPEN]) assert.deepEqual(await mergeFix({ reads: [OPEN, state] }), { got: { state: "waiting" }, sent: THE_MERGE, recorded: [] });
+	assert.deepEqual(await mergeFix({ reads: [{ ...OPEN, state: "locked" }] }), { got: { state: "waiting" }, sent: [], recorded: [] });
+});
+
+test("L140: a branch that moved on after its review is never merged, whether the read or GitLab's own check of the commit finds it", async () => {
+	const moved = { ...OPEN, sha: "8".repeat(40) };
+	const got = { got: { state: "refused", reason: "head_moved", detail: `the branch is at ${"8".repeat(40)}` }, recorded: [["fix.merge_refused", "4", HEAD, "head_moved"]] };
+	assert.deepEqual(await mergeFix({ reads: [moved] }), { ...got, sent: [] });
+	assert.deepEqual(await mergeFix({ reads: [{ ...DONE, sha: "8".repeat(40) }] }), { ...got, sent: [] }, "merged by someone at a commit nobody reviewed");
+	assert.deepEqual(await mergeFix({ reads: [OPEN, moved], merge: 409 }), { ...got, sent: THE_MERGE });
+});
+
+test("L140: a fix merges only with green CI on the company's template: a pipeline that runs is waited for, and any other sends the fix back", async () => {
+	for (const pipeline of ["created", "pending", "running", "manual"]) assert.deepEqual(await mergeFix({ reads: [OPEN], pipeline }), { got: { state: "waiting" }, sent: [], recorded: [] }, pipeline);
+	const back = (detail: string) => ({ got: { state: "refused", reason: "ci_not_green", detail }, sent: [], recorded: [["fix.merge_refused", "4", HEAD, "ci_not_green"]] });
+	assert.deepEqual(await mergeFix({ reads: [OPEN], pipeline: "failed" }), back(`the pipeline is failed: ${JOBS[0]} failed`));
+	for (const pipeline of ["canceled", "skipped"]) assert.deepEqual(await mergeFix({ reads: [OPEN], pipeline }), back(`the pipeline is ${pipeline}`));
+	assert.deepEqual(await mergeFix({ reads: [OPEN], pipeline: null }), back("the pipeline is none"));
+	assert.deepEqual(await mergeFix({ reads: [OPEN], template: false }), back(".gitlab-ci.yml is not the company's template"));
+});
+
+test("L140: a merge GitLab refuses goes back with GitLab's own reason, one it may still take waits, and a lost answer is no refusal", async () => {
+	const refused = (reason: string, detail: string, sent = THE_MERGE) => ({ got: { state: "refused", reason, detail }, sent, recorded: [["fix.merge_refused", "4", HEAD, reason]] });
+	for (const merge of [405, 422]) assert.deepEqual(await mergeFix({ reads: [OPEN, { ...OPEN, detailed_merge_status: "conflict" }], merge }), refused("cannot_merge", "GitLab: conflict"));
+	assert.deepEqual(await mergeFix({ reads: [OPEN, { ...OPEN, state: "closed" }], merge: 405 }), refused("closed", "the merge request is closed"));
+	assert.deepEqual(await mergeFix({ reads: [{ ...OPEN, state: "closed" }] }), refused("closed", "the merge request is closed", []));
+	for (const detailed_merge_status of ["approvals_syncing", "checking", "ci_still_running", "preparing", "unchecked"]) assert.deepEqual(await mergeFix({ reads: [OPEN, { ...OPEN, detailed_merge_status }], merge: 405 }), { got: { state: "waiting" }, sent: THE_MERGE, recorded: [] }, detailed_merge_status);
+	for (const merge of [401, 500, 502]) assert.deepEqual(await mergeFix({ reads: [OPEN], merge }), { got: `gitlab: ${merge}`, sent: THE_MERGE, recorded: [] });
+});
+
 // A10: a deployer over the fake Container Apps with one app carrying `tags`, and a preview and a release of it for
 // `business`. Every other seam throws and is listed in `reached`, so a refusal shows it went no further than the app.
 async function tagged(tags: Record<string, string>) {
@@ -81,7 +151,7 @@ async function tagged(tags: Record<string, string>) {
 	const dep = deployer({
 		arm: direct(CONTAINER_APPS, apps, { credential: () => "arm-token-a", stopped: () => false }),
 		gitlab: seam("gitlab"), app: () => ({ subscription: "00000000-0000-4000-8000-000000000001", group: "rg-ventures", app: "" }), connector: () => "con_a", controlKey: key.publicKey, now: () => now,
-		recheck: seam("recheck"), deployedOf: seam("deployedOf"), called: seam("called"), record: seam("record"),
+		recheck: seam("recheck"), deployedOf: seam("deployedOf"), called: seam("called"), reviewed: seam("reviewed"), record: seam("record"),
 	});
 	const commit = "c".repeat(40);
 	const a = { kind: "deploy.release", entity: "ent_a" as LegalEntityId, business, expires_at: new Date(now + 86_400_000).toISOString() as Instant, commit, app: "venture-web", image: "registry.office.internal/venture:c", rollback: "venture-web--base", fixes: [], revision: `venture-web--${commit.slice(0, 12)}`, pipeline: 1, preview_check: "pck_a" } as unknown as ActionOf<"deploy.release">;

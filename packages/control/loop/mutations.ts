@@ -132,6 +132,8 @@ const all: Mutation[] = [
 	m("L132: Take back grants", CONSOLE, 'const revoked = what === "withdraw";', "const revoked = false;", "the owner signs what each role may decide", "permissions"),
 	m("L132: Approvals does not say that roles wait on the owner", CONSOLE, "${waitingRoles(deciders)}${waitingAccounts", "${waitingAccounts", "the owner signs what each role may decide", "permissions"),
 	m("L132: the page hides what the owner took back", PERMISSIONS, "const open = [...d.waiting, ...d.withdrawn];", "const open = d.waiting;", "the owner signs what each role may decide", "permissions"),
+	// L140: a fix whose merge was refused goes back to its developer.
+	m("L140: control's tick sends no unmerged fix back", MAIN, "returning ??= track(returnFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (returning = null));", "", "control's port moves a ticket", "main"),
 	// L139: a sandboxed session keeps the internal GitLab's VM up.
 	m("L139: a finished sandboxed run still holds the VM", "packages/control/delivery/gitlab-work.ts", " and sandbox and finished_at is null)", " and sandbox)", "^L139: control's dispatch minute", "main"),
 	m("L139: a session with no shell holds the VM", "packages/control/delivery/gitlab-work.ts", " and sandbox and finished_at is null)", " and finished_at is null)", "^L139: control's dispatch minute", "main"),

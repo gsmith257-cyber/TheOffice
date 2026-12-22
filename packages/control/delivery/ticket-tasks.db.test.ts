@@ -12,11 +12,14 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { dueRuns, taskControl } from "../tasks/tasks.ts";
+import { joinable } from "../tools/joined.ts";
+import { records } from "../tools/records.ts";
 import { toolServer } from "../tools/server.ts";
 import type { TicketView } from "../tools/ticket.ts";
 import { close, poolAs, type Scratch, scratch } from "../treasury/fixture.ts";
 import { type Delivery, delivery } from "./delivery.ts";
-import { openReleaseTasks } from "./release-tasks.ts";
+import { gitlabWork } from "./gitlab-work.ts";
+import { openReleaseTasks, returnFixes } from "./release-tasks.ts";
 
 const operating = JSON.parse(readFileSync(join(REPO, "spec/policy/operating.launch.json"), "utf8"));
 const at = () => new Date().toISOString() as Instant;
@@ -46,7 +49,10 @@ before(async () => {
 	});
 	await tc.sync();
 	d = delivery({ pool: s.control, tasks: tc, policy: operating });
-	server = toolServer({ pool: s.control, authority: null, now: at, tickets: d });
+	// The tools run on control's own kind of pool: a decision's operation joins the call's transaction.
+	const joined = joinable(s.control);
+	const signing = records({ joined, entity, tz: "UTC", registry: loadTaskTypes(), delivery: delivery({ pool: joined.pool, tasks: tc, policy: operating }) } as never);
+	server = toolServer({ pool: joined.pool, authority: null, now: at, tickets: d, records: signing });
 });
 after(async () => {
 	await s.drop();
@@ -117,6 +123,50 @@ async function finish(r: { run: string }, kind: string, body: unknown) {
 }
 const triaged = (ticket: string, over = {}) => ({ ticket, move: "triaged", severity: "S3", reason: "a minor function is broken", ...over });
 const fixed = (ticket: string) => ({ ticket, pull_request: "!7", regression_test: "the receipt lists the tax line", failed_before: true, passed_after: true, ci: "green" });
+const HEAD = "7".repeat(40);
+const reviewed = (ticket: string, approved = true) => ({ ticket, pull_request: "!7", commit: HEAD, approved, checked: "the diff and the tests" });
+const decide = (r: { run: string; key: string }, ticket: string, decision: Record<string, unknown>) => call(r, "decide", { request: ticket, decision });
+const signs = async (r: { run: string; key: string }, ticket: string, outcome: "approved" | "changes", notes = "the diff and the tests", commit = HEAD) => {
+	const a = await decide(r, ticket, { outcome, commit, notes });
+	assert.ok(a.ok, JSON.stringify(a));
+};
+// A QA run approves the fix at HEAD and reports it.
+const approve = async (r: { run: string; key: string }, ticket: string) => {
+	await signs(r, ticket, "approved");
+	return finish(r, "fix.reviewed", reviewed(ticket));
+};
+// A ticket whose fix waits for its review: triaged, claimed and in review as !7, with no task run.
+async function inReview(v: Venture, severity: "S1" | "S2" | "S3" | "S4" = "S3"): Promise<string> {
+	const ticket = await file(v, severity);
+	for (const r of [
+		await d.triage({ entity, ticket, by: v.gm, severity, breaks: severity === "S1" ? ["checkout"] : [], owner: v.developer, at: at() }),
+		await d.claim({ entity, ticket, by: v.developer, at: at() }),
+		await d.openReview({ entity, ticket, by: v.developer, pull_request: "!7", at: at() }),
+	])
+		assert.ok(r.ok, JSON.stringify(r));
+	return ticket;
+}
+// The same, by the ticket's own fix task, whose session named its merge request and ended with no accepted report.
+async function inReviewByTask(v: Venture): Promise<string> {
+	const ticket = await file(v);
+	assert.equal((await d.triage({ entity, ticket, by: v.gm, severity: "S3", breaks: [], owner: v.developer, at: at() })).ok, true);
+	await pass(v);
+	const f = await start((await only("developer.fix_ticket", ticket)).id);
+	await submit(f, { kind: "ticket.claim", ticket });
+	await submit(f, { kind: "ticket.open_review", ticket, pull_request: "!7" });
+	assert.equal((await finish(f, "ticket.fix", fixed(newId("ticket")))).accepted, false);
+	return ticket;
+}
+const refusal = (a: unknown) => (a as { refused?: string }).refused;
+// The executor's record of an approved review's merge, as packages/executor/deploy/record.ts writes it.
+async function outcome(v: Venture, ticket: string, reason: string | null, detail: string | null = null) {
+	const { id } = (await s.admin.query("select max(id)::text as id from fix_review where ticket = $1", [ticket])).rows[0];
+	await s.admin.query("insert into fix_review_merge values ($1, $2, $3, $4, $5, now())", [id, reason === null, reason === null ? "2".repeat(40) : null, reason, detail]);
+	const type = reason === null ? "fix.merged" : "fix.merge_refused";
+	const c = await poolAs(s, "office_executor", 1);
+	await c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3), $5, null, null)", [newId("event"), type, entity, v.business, { review: id, ticket, reason }]);
+	await close(c);
+}
 const verified = (ticket: string, passed = true) => ({ ticket, release: "act_fixture", passed, check: "receipt check", result: "the receipt lists the tax line" });
 
 test("G-54: a ticket's whole loop runs on tasks control opens, one for each stage: QA triages, the developer fixes, another QA task verifies, and each result is met once its ticket moved", async () => {
@@ -143,7 +193,11 @@ test("G-54: a ticket's whole loop runs on tasks control opens, one for each stag
 	assert.equal(await pass(v), 0, "a claimed ticket opens no second fix");
 	await submit(f, { kind: "ticket.open_review", ticket, pull_request: "!7" });
 	assert.equal((await finish(f, "ticket.fix", fixed(ticket))).accepted, true);
-	assert.equal(await pass(v), 0, "nothing waits on a role while the fix waits for its release");
+	assert.equal(await pass(v), 1, "the fix waits for a review");
+	const review = await only("qa.review_fix", ticket);
+	assert.deepEqual([review.owner_role, review.priority], [v.qa, "P2"]);
+	assert.equal((await approve(await start(review.id), ticket)).accepted, true);
+	assert.equal(await pass(v), 0, "nothing waits on a role while the fix waits for its merge and its release");
 
 	assert.equal((await d.ship({ entity, ticket, release: "act_first", at: at() })).ok, true);
 	assert.equal(await pass(v), 1);
@@ -165,6 +219,9 @@ test("G-54: a ticket's whole loop runs on tasks control opens, one for each stag
 	await submit(f2, { kind: "ticket.claim", ticket });
 	await submit(f2, { kind: "ticket.open_review", ticket, pull_request: "!8" });
 	assert.equal((await finish(f2, "ticket.fix", fixed(ticket))).accepted, true);
+	assert.equal(await pass(v), 1);
+	assert.deepEqual((await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business), [], "the first fix's approval merges nothing of the second");
+	assert.equal((await approve(await start((await tasks("qa.review_fix", ticket))[1]!.id), ticket)).accepted, true, "a reopened ticket's next fix is reviewed too");
 	assert.equal((await d.ship({ entity, ticket, release: "act_second", at: at() })).ok, true);
 	assert.equal(await pass(v), 1);
 	const k2 = await start((await tasks("qa.verify_ticket", ticket))[1]!.id);
@@ -202,6 +259,171 @@ test("G-54: a ticket task's report alone meets nothing while the ticket has not 
 	await d.ship({ entity, ticket, release: "act_one", at: at() });
 	await pass(v);
 	await refused((await only("qa.verify_ticket", ticket)).id, "ticket.verified", verified(ticket), /still verifying/);
+});
+
+test("L140: a fix's review waits until its developer's session has ended, and an approved one is the executor's to merge until its outcome is recorded", async () => {
+	const v = await venture();
+	const ticket = await file(v, "S2");
+	await d.triage({ entity, ticket, by: v.gm, severity: "S2", breaks: [], owner: v.developer, at: at() });
+	await pass(v);
+	const f = await start((await only("developer.fix_ticket", ticket)).id);
+	await submit(f, { kind: "ticket.claim", ticket });
+	await submit(f, { kind: "ticket.open_review", ticket, pull_request: "!7" });
+	assert.equal(await pass(v), 0, "the session may still push to its branch");
+	await finish(f, "ticket.fix", fixed(ticket));
+	const when = at();
+	assert.equal(await pass(v, when), 1);
+	const task = await only("qa.review_fix", ticket);
+	assert.deepEqual([task.owner_role, task.priority, task.deadline.toISOString()], [v.qa, "P2", new Date(Date.parse(when) + DAY).toISOString()]);
+	assert.equal(await pass(v), 0, "one task for each round of review");
+	const mine = async () => (await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business);
+	assert.deepEqual(await mine(), []);
+	const r = await start(task.id);
+	const seen = (await call(r, "query", { view: "records" })) as { result: { decide: { prefix?: string }[] } };
+	assert.match(JSON.stringify(seen.result), /review the merge request of a ticket in review/);
+	assert.equal((await approve(r, ticket)).accepted, true);
+	const signed = (await s.admin.query("select id::text, merge_request::int, commit_sha, approved, notes, reviewer, round from fix_review where ticket = $1", [ticket])).rows;
+	assert.deepEqual(signed, [{ id: signed[0]?.id, merge_request: 7, commit_sha: HEAD, approved: true, notes: "the diff and the tests", reviewer: v.qa, round: task.input.round }]);
+	const told = (await s.admin.query("select actor, payload from event where type = 'fix.reviewed' and payload ->> 'ticket' = $1", [ticket])).rows;
+	assert.deepEqual(told, [{ actor: `${v.qa}@office_control`, payload: { review: signed[0]?.id, ticket, merge_request: 7, commit: HEAD, approved: true } }]);
+	assert.equal(await stateOf(ticket), "in_review");
+	assert.deepEqual(await mine(), [{ business: v.business, review: signed[0]?.id }]);
+	await outcome(v, ticket, null);
+	assert.deepEqual(await mine(), []);
+	assert.deepEqual(await returnFixes(s.control, d, entity, at() as Instant), { returned: [] }, "a merged fix stays in review until its release");
+	assert.equal(await pass(v), 0);
+	assert.equal(await stateOf(ticket), "in_review");
+});
+
+test("L140: a review that asks for changes sends the ticket back to the developer who holds it, whose next push to the same merge request gets its own review", async () => {
+	const v = await venture();
+	const ticket = await inReview(v);
+	await pass(v);
+	const r = await start((await only("qa.review_fix", ticket)).id);
+	await signs(r, ticket, "changes", "The annual plan still returns a 500");
+	assert.equal(await stateOf(ticket), "in_progress");
+	assert.equal((await finish(r, "fix.reviewed", reviewed(ticket, false))).accepted, true);
+	assert.equal(await pass(v), 1);
+	assert.equal(await pass(v), 0);
+	const back = await only("developer.fix_ticket", ticket);
+	const due = (await s.admin.query("select due_at from ticket where id = $1", [ticket])).rows[0].due_at;
+	assert.deepEqual([back.owner_role, back.deadline], [v.developer, due]);
+	const f = await start(back.id);
+	const t = await view(f);
+	assert.deepEqual([t.ticket.state, t.ticket.claimed_by, t.ticket.pull_request, t.moves.at(-1)!.by], ["in_progress", v.developer, "!7", v.qa]);
+	assert.deepEqual({ ...t.review, at: null }, { merge_request: 7, commit: HEAD, approved: false, notes: "The annual plan still returns a 500", by: v.qa, at: null, merge: null });
+	await submit(f, { kind: "ticket.open_review", ticket, pull_request: "!7" });
+	assert.equal((await finish(f, "ticket.fix", fixed(ticket))).accepted, true);
+	assert.equal(await pass(v), 1);
+	const [first, second] = await tasks("qa.review_fix", ticket);
+	assert.ok(first && second && first.input.round !== second.input.round);
+	assert.equal((await approve(await start(second.id), ticket)).accepted, true);
+
+	// A session that named its merge request and ended with no accepted report leaves its task open, for its next try.
+	const other = await inReviewByTask(v);
+	const live = await only("developer.fix_ticket", other);
+	assert.equal(await pass(v), 1);
+	await signs(await start((await only("qa.review_fix", other)).id), other, "changes", "No test covers the annual plan");
+	assert.deepEqual([await stateOf(other), await pass(v), (await only("developer.fix_ticket", other)).id], ["in_progress", 0, live.id], "the open task takes the ticket up again");
+});
+
+test("L140: an approved fix the executor could not merge goes back to its developer with the reason, and one whose branch moved on gets another review instead", async () => {
+	const v = await venture();
+	const conflict = await inReview(v);
+	const moved = await inReview(v);
+	await pass(v);
+	for (const ticket of [conflict, moved]) assert.equal((await approve(await start((await only("qa.review_fix", ticket)).id), ticket)).accepted, true);
+	await outcome(v, conflict, "cannot_merge", "GitLab: conflict");
+	await outcome(v, moved, "head_moved", "the branch is at 8");
+	assert.deepEqual(await returnFixes(s.control, d, entity, at() as Instant), { returned: [conflict] });
+	assert.deepEqual(await returnFixes(s.control, d, entity, at() as Instant), { returned: [] });
+	assert.deepEqual([await stateOf(conflict), await stateOf(moved)], ["in_progress", "in_review"]);
+	assert.equal(await pass(v), 2);
+	const t = await view(await start((await only("developer.fix_ticket", conflict)).id));
+	assert.deepEqual([t.moves.at(-1)?.by, t.review?.approved, t.review?.merge?.merged, t.review?.merge?.reason, t.review?.merge?.detail], [null, true, false, "cannot_merge", "GitLab: conflict"]);
+	const again = await start((await tasks("qa.review_fix", moved))[1]!.id);
+	assert.equal(await pass(v), 0);
+	assert.equal((await view(again)).review?.merge?.reason, "head_moved");
+	await signs(again, moved, "approved");
+	assert.equal((await view(again)).review?.merge, null, "the view shows the last review, whose merge waits");
+	assert.equal((await finish(again, "fix.reviewed", reviewed(moved))).accepted, true);
+	await d.openReview({ entity, ticket: conflict, by: v.developer, pull_request: "!7", at: at() });
+	assert.deepEqual(await returnFixes(s.control, d, entity, at() as Instant), { returned: [] }, "the refusal of the last round sends nothing back again");
+	assert.equal((await gitlabWork(s.control, entity, at())).merges.filter((m) => m.business === v.business).length, 1, "only the last review waits for its merge");
+});
+
+test("L140: an S1 whose fix goes back gets a P0 task again, since its last one ended with the review", async () => {
+	const v = await venture();
+	const ticket = await file(v, "S1");
+	await d.triage({ entity, ticket, by: v.gm, severity: "S1", breaks: ["checkout"], owner: v.developer, at: at() });
+	const p0 = await only("developer.fix_s1_ticket", ticket);
+	const f = await start(p0.id);
+	await submit(f, { kind: "ticket.claim", ticket });
+	await submit(f, { kind: "ticket.open_review", ticket, pull_request: "!7" });
+	assert.equal((await finish(f, "ticket.fix", fixed(ticket))).accepted, true);
+	assert.equal(await pass(v), 1);
+	const task = await only("qa.review_fix", ticket);
+	assert.equal(task.priority, "P0");
+	await signs(await start(task.id), ticket, "changes", "The second card type fails");
+	const [old, live] = await tasks("developer.fix_s1_ticket", ticket);
+	assert.deepEqual([old!.id, old!.state, live!.state, live!.owner_role], [p0.id, "done", "open", v.developer]);
+	assert.equal((await s.admin.query("select p0_task from ticket where id = $1", [ticket])).rows[0].p0_task, live!.id);
+	assert.equal(await dueRuns(s.control, live!.id), 0);
+	assert.equal(await pass(v), 0, "an S1's fix has its P0 task and no second one");
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [live!.id]);
+	assert.equal(await pass(v), 0, "nor one of a lower priority once that task ends");
+});
+
+test("L140: only a QA worker who wrote no part of the fix reviews it, once a round, at a commit, and a report alone reviews nothing", async () => {
+	const [v, w] = [await venture(), await venture()];
+	const ticket = await inReview(v);
+	await pass(v);
+	const task = await only("qa.review_fix", ticket);
+	const silent = await start(task.id);
+	const verdict = await finish(silent, "fix.reviewed", reviewed(ticket));
+	assert.ok(verdict.via === "check" && !verdict.accepted && /has no review/.test(verdict.reason ?? ""), JSON.stringify(verdict));
+	const r = await start(task.id);
+	const good = { outcome: "approved", commit: HEAD, notes: "read" };
+	for (const [decision, why] of [
+		[{ ...good, outcome: "pass" }, "bad_input"],
+		[{ ...good, commit: "abc123" }, "bad_input"],
+		[{ outcome: "approved", commit: HEAD }, "bad_input"],
+	] as const)
+		assert.equal(refusal(await decide(r, ticket, decision)), why, JSON.stringify(decision));
+	// Another venture's QA, and a role that is no QA, are refused, and so is the QA who wrote the fix.
+	const other = await inReview(w);
+	assert.equal(refusal(await decide(r, other, good)), "not_qa");
+	const by = (role: string, on = ticket) => d.reviewFix({ entity, ticket: on, by: role, commit: HEAD, approved: true, notes: "read", at: at() });
+	const no = async (p: ReturnType<typeof by>) => ((x) => (x.ok ? "ok" : x.reason))(await p);
+	assert.deepEqual([await no(by(v.gm)), await no(by(v.developer)), await no(by(w.qa))], ["not_qa", "self_review", "not_qa"]);
+	const own = await file(v);
+	await d.triage({ entity, ticket: own, by: v.gm, severity: "S3", breaks: [], owner: v.qa, at: at() });
+	await d.claim({ entity, ticket: own, by: v.qa, at: at() });
+	assert.equal(await no(by(v.qa, own)), "wrong_state");
+	await d.openReview({ entity, ticket: own, by: v.qa, pull_request: "!3", at: at() });
+	assert.equal(await no(by(v.qa, own)), "self_review");
+	await pass(v);
+	assert.deepEqual(await tasks("qa.review_fix", own), [], "nobody is asked to review a fix its only QA wrote");
+	// The database holds the same rules for every writer.
+	const row = (over: Record<string, unknown>) => {
+		const x = { business: v.business, ticket: own, mr: 3, reviewer: v.qa, round: null, ...over };
+		return s.admin.query("insert into fix_review (business, ticket, round, merge_request, commit_sha, approved, notes, reviewer, reviewed_at) values ($1, $2, coalesce($3, fix_review_round($2)), $4, $5, true, 'read', $6, now())", [x.business, x.ticket, x.round, x.mr, HEAD, x.reviewer]);
+	};
+	for (const over of [{}, { ticket, mr: 7, reviewer: v.gm }, { ticket, mr: 8 }, { ticket, mr: 7, reviewer: w.qa }]) await assert.rejects(row(over), /SOD-11/, JSON.stringify(over));
+	await assert.rejects(row({ ticket, mr: 7, round: "evt_other" }), /answers no open round/);
+	await signs(r, ticket, "approved");
+	assert.equal(refusal(await decide(r, ticket, good)), "already_reviewed");
+	await assert.rejects(row({ ticket, mr: 7 }), /fix_review_round/);
+	assert.equal((await finish(r, "fix.reviewed", reviewed(ticket))).accepted, true);
+	// A fix reviewed before its task opened needs none.
+	const early = await inReview(v);
+	assert.equal((await d.reviewFix({ entity, ticket: early, by: v.qa, commit: HEAD, approved: true, notes: "read", at: at() })).ok, true);
+	await pass(v);
+	assert.deepEqual(await tasks("qa.review_fix", early), []);
+	// A merge is recorded for an approved review only.
+	const back = await inReview(v);
+	assert.equal((await d.reviewFix({ entity, ticket: back, by: v.qa, commit: HEAD, approved: false, notes: "no", at: at() })).ok, true);
+	await assert.rejects(outcome(v, back, null), /only an approved merge request is merged/);
 });
 
 test("L122: a duplicate's report names the ticket it duplicates, and a triage or a verification of another ticket than the task's is not met", async () => {

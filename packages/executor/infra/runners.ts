@@ -6,7 +6,7 @@
 // project, so GitLab hands it no other project's job, and `startRunner` refuses a CI job of another venture's project
 // before any call to Azure.
 import { calls } from "../../connectors/gitlab/gitlab.ts";
-import type { FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
+import type { FixMerge, FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
 import type { Power } from "./power.ts";
@@ -96,8 +96,10 @@ export function venturesOf(cfg: { pool: Pick<pg.Pool, "query">; entity: LegalEnt
 // VM ran at this minute, which the watchdog's backups check counts.
 // While it runs, the same minute reads the ventures' default-branch heads (`heads`, L39), and names each venture whose
 // read failed in `unread`, which the run's output keeps. Then it does control's GitLab work for the minute (`act`, L138).
-export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
+// An approved fix is queued work: `start` starts a deallocated VM for its merge, which a later minute then does (L140).
+export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "state">, heads?: () => Promise<HeadReads>, act?: (work: GitLabWork) => Promise<HeadReads["unread"]>, start?: () => void) => async (work: GitLabWork): Promise<{ started: Started[]; running: boolean; unread?: HeadReads["unread"] }> => {
 	const running = tool.state() === "running" || tool.state() === "backing_up";
+	if (work.merges.length && tool.state() === "deallocated") start?.();
 	if (!running) return { started: [], running };
 	const started = await ci.dispatch();
 	const unread = [...((await heads?.())?.unread ?? []), ...((await act?.(work)) ?? [])];
@@ -107,10 +109,10 @@ export const dispatchPort = (ci: Pick<Runners, "dispatch">, tool: Pick<Power, "s
 // Control's GitLab work (packages/control/delivery/gitlab-work.ts), each item on its own: one that fails is named with its
 // venture and the error, control asks for it again, and the others go on. An owner stop ends the minute's work, as it
 // ends the head reads. A venture of another entity gets nothing.
-export function gitlabWorker(cfg: { mine: (business: BusinessId) => Promise<boolean>; readFix: (x: FixRead) => Promise<unknown>; setExceptions: (business: BusinessId, exceptions: readonly string[]) => Promise<void> }) {
+export function gitlabWorker(cfg: { mine: (business: BusinessId) => Promise<boolean>; readFix: (x: FixRead) => Promise<unknown>; mergeFix: (x: FixMerge) => Promise<unknown>; setExceptions: (business: BusinessId, exceptions: readonly string[]) => Promise<void> }) {
 	return async (work: GitLabWork): Promise<HeadReads["unread"]> => {
 		const failed: HeadReads["unread"] = [];
-		const acts = [...work.exceptions.map((x) => ({ business: x.business, act: () => cfg.setExceptions(x.business, x.exceptions) })), ...work.fixes.map((x) => ({ business: x.business, act: () => cfg.readFix(x) }))];
+		const acts = [...work.exceptions.map((x) => ({ business: x.business, act: () => cfg.setExceptions(x.business, x.exceptions) })), ...work.merges.map((x) => ({ business: x.business, act: () => cfg.mergeFix(x) })), ...work.fixes.map((x) => ({ business: x.business, act: () => cfg.readFix(x) }))];
 		for (const { business, act } of acts)
 			try {
 				if (!(await cfg.mine(business))) throw new Error(`${business} is no venture of this entity`);

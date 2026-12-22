@@ -167,6 +167,12 @@ grant select on table fan_out_limit to office_control;
 grant select on table fix_merge to office_console;
 grant select on table fix_merge to office_control;
 grant select, insert on table fix_merge to office_executor;
+grant select on table fix_review to office_console;
+grant select, insert on table fix_review to office_control;
+grant select on table fix_review to office_executor;
+grant select on table fix_review_merge to office_console;
+grant select on table fix_review_merge to office_control;
+grant select, insert on table fix_review_merge to office_executor;
 grant select on table followup to office_console;
 grant select, insert, update (acting_role, level, held_since, due_at, acted_until, closed_at) on table followup to office_control;
 grant select on table followup to office_runner;
@@ -402,6 +408,7 @@ grant execute on function library_files_pinned to office_control;
 grant execute on function library_texts_pinned to office_control;
 grant execute on function library_update_problem to office_control;
 grant execute on function ticket_task_problem to office_control;
+grant execute on function fix_review_round to office_control;
 grant execute on function release_refusal to office_control, office_executor;
 grant execute on function app_in_flight to office_control, office_executor;
 insert into event_type (type, inserter, accounting, needs_action_request) values
@@ -465,7 +472,10 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('experiment.registered', 'office_control', false, false),
 	('feed.synced', 'office_control', true, false),
 	('financing.recorded', 'office_control', true, false),
+	('fix.merge_refused', 'office_executor', false, false),
+	('fix.merged', 'office_executor', false, false),
 	('fix.read', 'office_executor', false, false),
+	('fix.reviewed', 'office_control', false, false),
 	('followup.acted', 'office_control', false, false),
 	('followup.closed', 'office_control', false, false),
 	('followup.escalated', 'office_control', false, false),

@@ -122,7 +122,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 | A CEO staffing decision, and the owner's staffing policy change, cites the Controller's input. | `control` refuses the decision without the consult attached, and a trigger on `decision` refuses the row |
 | A staffing decision's effects commit with the decision, whichever path decides it. | authority's `decide` runs the apply staffing registers for `staffing.request` in the decision's transaction, and refuses the decision when none is registered |
 | A change plan's requester never approves it. | the review board's decision check |
-| A developer never verifies its own fix. | the ticket lifecycle's `verifying` guard |
+| A developer never reviews or verifies its own fix. | the ticket lifecycle's `in_review` and `verifying` guards, and the triggers behind them, which refuse every role that ever held the ticket's claim |
 | A card action needs both the CEO and the Controller. Another role requests it, usually the GM or the Platform lead whose vendor needs the card. | the action kind's two fixed approvers, neither of whom may request it |
 | Only an owner signature changes policy. | `policy_version` requires the owner's signature, an effective time after the latest version's, and a signature no earlier version carries |
 

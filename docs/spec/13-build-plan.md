@@ -378,6 +378,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Perf: none.
 - Note (L76, L78): a sandboxed task gets a project token for each run that `control`'s due rule allows, minted once per run, so a redone developer, designer or QA run gets its token as the first run did. The memo lives in `control`'s memory, so a restart between a mint and its run's start mints one more token for that run.
 - Note (L139): until batch 10 the runner checked each sandbox's definition and then dropped it, so a session got no repository, no token and no library file, and its shell sat beside the runner's database login. Now `packages/runner/sandbox/host.ts` serves one session at a time in an app of its own, as [the sandbox](16-objectives-and-delivery.md#the-sandbox) says. The nightly rehearsal runs its developer and QA sessions on it, and its S1 fix clones, commits, pushes and opens a merge request at the fake GitLab.
+- Note (L140): until batch 10 nothing reviewed or merged a venture's merge request, so no fix could reach a default branch and no release could carry one. Now QA reviews each fix in a `qa.review_fix` session, the executor merges the commit it approved, and a refused fix goes back to its developer, as [development](16-objectives-and-delivery.md#development) says.
 
 ## PR-12f: Accountability
 

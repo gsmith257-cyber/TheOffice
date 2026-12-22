@@ -5,7 +5,8 @@ import { CONTACT_CHANGE, ORDER } from "../customers.ts";
 import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts";
 
 // A tool step's input may name what an earlier tool step answered, and `when` runs a step only on a matching answer
-// (packages/runner/fake-cli.ts), as an agent reads one result before it writes its next call.
+// (packages/runner/fake-cli.ts), as an agent reads one result before it writes its next call. { $sh: n } in an input is what
+// the n-th shell step printed.
 type Ref = { $answer: number; path: (string | number)[] };
 type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } } | { sh: string };
 type Request = { task_type: string; prompt: string };
@@ -40,7 +41,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	"qa.release_check": (r) => {
 		const i = taskInput(r.prompt);
 		return [
-			{ tool: "decide", input: { revision: i.revision, commit: i.commit, decision: "pass", findings: [] } },
+			{ tool: "decide", input: { request: i.revision, decision: { outcome: "pass", commit: i.commit, findings: [] } } },
 			{ tool: "report", input: { kind: "release_check.signed", body: { revision: i.revision, decision: "pass", preview_check: answer(0, "preview_check"), tickets: answer(0, "tickets") } }, when: TAKEN },
 		];
 	},
@@ -269,6 +270,19 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			},
 			{ tool: "submit", input: { record: { kind: "ticket.open_review", ticket, pull_request: "!1" } } },
 			{ tool: "report", input: { kind: "ticket.fix", body: { ticket, pull_request: `!1 fixes ${String(ticket)}: a paid order's mail carries its download link`, regression_test: "a paid order's delivery mail carries its download link", failed_before: true, passed_after: true, ci: "green" } }, when: { $answer: 2, path: ["ok"], includes: "true" } },
+		];
+	},
+	// QA's review of the fix (qa.review_fix, L140), as its playbook says: it fetches the merge request, the project's first,
+	// sees its regression test fail without the fix and pass with it, and signs its approval of the commit it read.
+	"qa.review_fix": (r) => {
+		const { ticket } = taskInput(r.prompt);
+		const commit = { $sh: 0, match: "\\b[0-9a-f]{40}\\b" };
+		const said = "The regression test fails without the fix and passes with it, and the change holds the fix and its test alone.";
+		return [
+			{ tool: "query", input: { view: "ticket" } },
+			{ sh: ["cd repo", "git fetch -q origin merge-requests/1/head", "git checkout -q FETCH_HEAD", "mv src ../fix", "! node --test > /dev/null 2>&1", "mv ../fix src", "node --test > /dev/null 2>&1", "git status --porcelain", "git rev-parse HEAD"].join(" && ") },
+			{ tool: "decide", input: { request: ticket, decision: { outcome: "approved", commit, notes: said } } },
+			{ tool: "report", input: { kind: "fix.reviewed", body: { ticket, pull_request: "!1", commit, approved: true, checked: said } }, when: { $answer: 1, path: ["ok"], includes: "true" } },
 		];
 	},
 };

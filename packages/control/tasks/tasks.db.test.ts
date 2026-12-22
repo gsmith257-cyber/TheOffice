@@ -440,6 +440,7 @@ test("registry load at control: task-types/ loads, and a developer task type wit
 		"procurement.subscription_review",
 		"qa.inbox",
 		"qa.release_check",
+		"qa.review_fix",
 		"qa.triage_ticket",
 		"qa.verify_ticket",
 		"research.evidence_pack",

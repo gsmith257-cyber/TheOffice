@@ -1,6 +1,7 @@
 // The executor's record of venture delivery (build plan PR-12e), as office_executor under the chain heads and the
 // entity's latest policy: each CI read as a ci_result row with its ci.read event, each read of a ticket's fix merge
-// request as a fix_merge row with its fix.read event, and each preview, release and rollback
+// request as a fix_merge row with its fix.read event, what came of an approved fix's merge as a fix_review_merge row with
+// its fix.merged or fix.merge_refused event, and each preview, release and rollback
 // as its event. control's release checks read ci_result; its synthetic checks read release.deployed and
 // release.rolled_back.
 import type pg from "pg";
@@ -10,7 +11,7 @@ import type { ReleaseRefusal } from "../../core/authority/release.ts";
 import { newId } from "../../core/ids.ts";
 import type { BusinessId, ConnectorId, HoldId, LegalEntityId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
-import type { Called, ClaimRefusal, DeployedRelease, Recorded } from "./deploy.ts";
+import type { Called, ClaimRefusal, DeployedRelease, Recorded, Reviewed } from "./deploy.ts";
 
 // An owner stop's hold row, as executor.ts reads one.
 export const stopOf = (h: Record<string, unknown>): OwnerStop => {
@@ -46,6 +47,14 @@ export function deliveryRecord(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 				await c.query("insert into ci_result (business, commit_sha, pipeline, status, green, jobs, read_at) values ($1, $2, $3, $4, $5, $6, $7)", [r.business, p.commit, p.pipeline, p.status, p.green, JSON.stringify(p.jobs), p.at]);
 			if (r.type === "fix.read")
 				await c.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, merged_at, fixed, read_at) values ($1, $2, $3, $4, $5, $6, $7, $8)", [r.business, p.ticket, p.merge_request, p.commit, p.merge_commit, p.merged_at, p.fixed, p.at]);
+			// One outcome for each review, so a second merge of one, such as a restarted executor's, records nothing.
+			if (r.type === "fix.merged" || r.type === "fix.merge_refused") {
+				const row = [p.review, r.type === "fix.merged", p.merge_commit ?? null, p.reason ?? null, p.detail ?? null, p.at];
+				if (!(await c.query("insert into fix_review_merge (review, merged, merge_commit, reason, detail, at) values ($1, $2, $3, $4, $5, $6) on conflict (review) do nothing", row)).rowCount) {
+					await c.query("commit");
+					return;
+				}
+			}
 			const append = (type: string, payload: Record<string, unknown>) =>
 				c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [newId("event"), type, cfg.entity, r.business, payload]);
 			await append(r.type, p);
@@ -123,6 +132,18 @@ export function deliveryCalled(cfg: { pool: pg.Pool; entity: LegalEntityId }): (
 			c.release();
 		}
 	};
+}
+
+// An approved review with no outcome yet, as a QA worker signed it: control names only its id.
+export async function reviewedOf(pool: pg.Pool, entity: LegalEntityId, review: string): Promise<Reviewed | null> {
+	const r = (
+		await pool.query(
+			`select r.business, r.ticket, r.merge_request, r.commit_sha as commit from fix_review r join business b on b.id = r.business and b.entity = $1
+			where r.id = $2 and r.approved and not exists (select from fix_review_merge m where m.review = r.id)`,
+			[entity, review],
+		)
+	).rows[0];
+	return r ? { business: r.business, ticket: r.ticket, merge_request: Number(r.merge_request), commit: r.commit } : null;
 }
 
 // A release's release.deployed payload, which a rollback reads for its app and named rollback, where its

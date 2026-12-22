@@ -31,6 +31,8 @@ import type { BusinessId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Call, errorStatus } from "../connector.ts";
 import { manifestOf, type Send } from "../infra/send.ts";
+import { CI_FILE } from "../../connectors/gitlab/gitlab.ts";
+import { FINISHED } from "../infra/runners.ts";
 import { type CiStatus, ciCalls, ciStatus } from "./ci.ts";
 
 export const CONTAINER_APPS = manifestOf("../deploy/containerapps.json");
@@ -44,7 +46,7 @@ export { VENTURE_TAG };
 type Release = ActionOf<"deploy.release">;
 // A venture's app: the Resource Manager path of its Container Apps app.
 export type AppRef = { subscription: string; group: string; app: string };
-export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read" | "ci.exceptions_set"; business: BusinessId; payload: Record<string, unknown> };
+export type Recorded = { type: "release.previewed" | "release.deployed" | "release.rolled_back" | "release.write_failed" | "ci.read" | "fix.read" | "fix.merged" | "fix.merge_refused" | "ci.exceptions_set"; business: BusinessId; payload: Record<string, unknown> };
 // The claim's refusals, as executor.ts's claim names them, and G-60's, checked again in the claim's transaction.
 export type ClaimRefusal = "already_claimed" | "not_ready" | "expired" | "unknown_capability" | "already_rolled_back" | "owner_stop" | ReleaseRefusal;
 // One write's provider.called row, for the app it writes: a release's switch, whose `claim` is its capability, a
@@ -62,6 +64,21 @@ export type DeployRefusal = "bad_capability" | "not_this_action" | "ci_not_green
 export type Deployed = { ok: true; revision: string } | { ok: false; reason: DeployRefusal; detail?: string };
 // A release.deployed payload, with the revision its rollback went to once it was rolled back.
 export type DeployedRelease = { business: BusinessId; capability: string; app: string; revision: string; rollback: string; rolled_back_to: string | null; rollback_called: boolean };
+
+// An approved review of a ticket's merge request with no outcome yet (0076's fix_review), and what the executor made of
+// it: merged, refused for a reason control acts on, or `waiting` while GitLab still works, for the next minute to ask.
+export type Reviewed = { business: BusinessId; ticket: string; merge_request: number; commit: string };
+export type MergeRefusal = "head_moved" | "closed" | "ci_not_green" | "cannot_merge";
+export type Merged = { state: "merged"; merge_commit: string } | { state: "refused"; reason: MergeRefusal; detail: string } | { state: "waiting" } | { state: "no_review" };
+// GitLab's merge request, as far as a merge reads it (doc/api/merge_requests.md, read 22 December 2026).
+type MergeRequest = { state?: string; sha?: string | null; merge_commit_sha?: string | null; squash_commit_sha?: string | null; merged_at?: string | null; detailed_merge_status?: string };
+// The commit a merge put on the target branch: the merge commit, else the squashed commit, else, for a fast-forward
+// merge, the source branch's head. GitLab documents merge_commit_sha as null and squash_commit_sha as empty when there is
+// none (doc/api/merge_requests.md, read 12 December 2026), so an empty string counts as none.
+const landed = (mr: MergeRequest): string | null => (mr.state === "merged" ? mr.merge_commit_sha || mr.squash_commit_sha || mr.sha || null : null);
+// A refused merge that GitLab may take in a moment, by its detailed_merge_status: it is still checking the branch, or
+// one of its own checks still runs.
+const SETTLING = ["approvals_syncing", "checking", "ci_still_running", "preparing", "unchecked"];
 
 const callDigest = (c: Call): string => createHash("sha256").update(JSON.stringify(c)).digest("hex");
 
@@ -83,6 +100,8 @@ export function deployer(cfg: {
 	// the app is in flight.
 	called: (c: Called) => Promise<ClaimRefusal | null>;
 	record: (r: Recorded) => Promise<void>;
+	// The approved review by its id, or null when there is none or its outcome is recorded.
+	reviewed: (review: string) => Promise<Reviewed | null>;
 }) {
 	const iso = () => new Date(cfg.now()).toISOString();
 	const update = (ref: AppRef, body: Record<string, unknown>, key: string | null): Call => ({ operation: "app.update", params: { ...ref }, query: {}, body, key });
@@ -128,11 +147,8 @@ export function deployer(cfg: {
 	// commit or an ancestor of it, recorded for control's checks: only then does a release that names the ticket in
 	// `fixes` ship past it.
 	async function readFix(x: { business: BusinessId; ticket: string; merge_request: number; commit: string }): Promise<{ fixed: boolean; merge_commit: string | null }> {
-		// The commit the merge put on the target branch: the merge commit, else the squashed commit, else, for a
-		// fast-forward merge, the source branch's head. GitLab documents merge_commit_sha as null and squash_commit_sha as
-		// empty when there is none (doc/api/merge_requests.md, read 12 December 2026), so an empty string counts as none.
-		const mr = (await cfg.gitlab(ciCalls.mergeRequest(x.business, x.merge_request))) as { state?: string; merge_commit_sha?: string | null; squash_commit_sha?: string | null; sha?: string | null; merged_at?: string | null };
-		const merged = mr.state === "merged" ? mr.merge_commit_sha || mr.squash_commit_sha || mr.sha || null : null;
+		const mr = (await cfg.gitlab(ciCalls.mergeRequest(x.business, x.merge_request))) as MergeRequest;
+		const merged = landed(mr);
 		// When the merge happened, which control holds against the ticket's filing: a merge request merged before the ticket
 		// was filed fixes nothing it names. A merged read without it fixes nothing either.
 		const merged_at = merged !== null && typeof mr.merged_at === "string" && !Number.isNaN(Date.parse(mr.merged_at)) ? mr.merged_at : null;
@@ -142,6 +158,52 @@ export function deployer(cfg: {
 		const fixed = compared !== null && compared.compare_timeout === false && compared.commits?.length === 0;
 		await cfg.record({ type: "fix.read", business: x.business, payload: { ticket: x.ticket, merge_request: x.merge_request, commit: x.commit, merge_commit: merged, merged_at, fixed, at: iso() } });
 		return { fixed, merge_commit: merged };
+	}
+
+	// The merge of a fix a QA worker approved (16's Development, L140): the commit it reviewed, with green CI, and nothing
+	// else. GitLab compares the commit with the branch's head again as it merges, so a push after the review is never
+	// merged unread. A merge whose answer was lost, or whose record was, is found merged by the next minute's read. A
+	// branch's CI is no ci_result: only a commit on the default branch may be released.
+	async function mergeFix(review: string): Promise<Merged> {
+		const r = await cfg.reviewed(review);
+		if (!r) return { state: "no_review" };
+		const read = async () => (await cfg.gitlab(ciCalls.mergeRequest(r.business, r.merge_request))) as MergeRequest;
+		const named = { review, ticket: r.ticket, merge_request: r.merge_request, commit: r.commit };
+		const refuse = async (reason: MergeRefusal, detail: string): Promise<Merged> => {
+			await cfg.record({ type: "fix.merge_refused", business: r.business, payload: { ...named, reason, detail, at: iso() } });
+			return { state: "refused", reason, detail };
+		};
+		// What the merge request itself decides, or null while it is open on the reviewed commit. It is `locked` while GitLab
+		// merges it.
+		const settled = async (mr: MergeRequest): Promise<Merged | null> => {
+			if (mr.sha !== r.commit) return refuse("head_moved", `the branch is at ${String(mr.sha)}`);
+			const merge_commit = landed(mr);
+			if (merge_commit !== null) {
+				await cfg.record({ type: "fix.merged", business: r.business, payload: { ...named, merge_commit, at: iso() } });
+				return { state: "merged", merge_commit };
+			}
+			if (mr.state === "locked") return { state: "waiting" };
+			return mr.state === "closed" ? refuse("closed", "the merge request is closed") : null;
+		};
+		const before = await settled(await read());
+		if (before) return before;
+		const ci = await ciStatus(cfg.gitlab, r.business, r.commit);
+		if (!ci.green) {
+			if (ci.template && ci.pipeline !== null && !(FINISHED as readonly string[]).includes(ci.status)) return { state: "waiting" };
+			const failed = ci.jobs.filter((j) => j.status !== "success").map((j) => `${j.name} ${j.status}`);
+			return refuse("ci_not_green", !ci.template && ci.pipeline !== null ? `${CI_FILE} is not the company's template` : `the pipeline is ${ci.status}${failed.length ? `: ${failed.join(", ")}` : ""}`.slice(0, 500));
+		}
+		try {
+			await cfg.gitlab(ciCalls.merge(r.business, r.merge_request, r.commit));
+		} catch (e) {
+			// GitLab's own refusals (405, 409 and 422). Any other error leaves the merge in doubt, for the next minute's read.
+			if (![405, 409, 422].includes(errorStatus(e) ?? 0)) throw e;
+			const now = await read();
+			const after = await settled(now);
+			if (after) return after;
+			return SETTLING.includes(now.detailed_merge_status ?? "") ? { state: "waiting" } : refuse("cannot_merge", `GitLab: ${now.detailed_merge_status ?? "the branch cannot be merged"}`);
+		}
+		return (await settled(await read())) ?? { state: "waiting" };
 	}
 
 	async function preview(x: { business: BusinessId; app: string; commit: string; image: string }): Promise<Deployed> {
@@ -253,6 +315,6 @@ export function deployer(cfg: {
 		return recorded();
 	}
 
-	return { preview, release, rollback, readCi, readFix };
+	return { preview, release, rollback, readCi, readFix, mergeFix };
 }
 export type Deployer = ReturnType<typeof deployer>;

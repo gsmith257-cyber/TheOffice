@@ -204,7 +204,7 @@ test("L138: control's minute asks the executor whether a ticket's merge request 
 			// The version read finds the VM running, as the executor's own minute tick would.
 			await ports.versions();
 			// Not merged yet: the newest green commit is read once, and again after ten minutes.
-			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], exceptions: [], sandboxed: false });
+			assert.deepEqual(await minute(), { fixes: [{ business: b, ticket: open, merge_request: 2, commit: early }], merges: [], exceptions: [], sandboxed: false });
 			assert.deepEqual((await minute()).fixes, [], "a read is not repeated within ten minutes");
 			await v.w.gl.api(AUTOMATION, "PUT", `/api/v4/projects/${encodeURIComponent(projectPath(b))}/merge_requests/2/merge`, {}, {});
 			await ports.preview({ business: b, app: v.app, commit: fixed, image: "registry.office.internal/pilot:fixed" });
@@ -294,7 +294,7 @@ test("PR-17: a venture goes from preview through QA's check and an approved depl
 			await control.ready;
 			const tool = async (r: { run: string; key: string }, name: string, input: unknown) =>
 				(await (await fetch(`http://127.0.0.1:${controlPort}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...r, tool: name, input }) })).json()) as { ok: boolean; result?: Record<string, unknown>; refused?: string };
-			const check = await tool(runs.qa, "decide", { revision, commit, decision: "pass", findings: [] });
+			const check = await tool(runs.qa, "decide", { request: revision, decision: { outcome: "pass", commit, findings: [] } });
 			assert.equal(check.ok, true, JSON.stringify(check));
 			const expires_at = new Date(Date.now() + 7 * 86_400_000).toISOString();
 			const sub = await tool(runs.dev, "request_action", { draft: { kind: "deploy.release", entity, business: v.business, app: v.app, commit, image, rollback: `${v.app}--base`, fixes: [], expires_at } });

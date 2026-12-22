@@ -33,7 +33,7 @@ import { confirmEndpoint, signupEndpoint } from "../../connectors/sendgrid/conta
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
 import { sandboxTokens } from "../delivery/sandbox.ts";
 import { delivery } from "../delivery/delivery.ts";
-import { openReleaseTasks, shipFixes } from "../delivery/release-tasks.ts";
+import { openReleaseTasks, returnFixes, shipFixes } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { accountDirectory } from "../authority/accounts.ts";
 import { authority, type ClaimSource } from "../authority/authority.ts";
@@ -694,6 +694,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
 			// A release the executor deployed ships the tickets it fixes, which ends an S1's checkout hold (16's tickets).
 			shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));
+			// A reviewed fix the executor could not merge goes back to its developer (L140).
+			returning ??= track(returnFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (returning = null));
 			// Bank lines in suspense, which stop every commitment, open the Controller's P0 task (05's reconciliation).
 			explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
@@ -728,6 +730,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let handing: Promise<unknown> | null = null;
 		let judging: Promise<unknown> | null = null;
 		let shipping: Promise<unknown> | null = null;
+		let returning: Promise<unknown> | null = null;
 		let explaining: Promise<unknown> | null = null;
 		// G-36: the pass's verdicts decide each evaluation key that is in its canary.
 		const canaries = async () => (await recordCanaries(pool, { entity, policy: OPERATING.loop.canary })).forEach((e) => log(`control: ${e.subject}'s canary ${e.passed ? "passed" : "failed"} on ${e.cases} runs`));

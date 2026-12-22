@@ -51,7 +51,7 @@ export type RecordsConfig = {
 	registry: Registry;
 	authority: Authority;
 	staffing: Staffing;
-	delivery: Pick<Delivery, "propose" | "approve" | "drop" | "file">;
+	delivery: Pick<Delivery, "propose" | "approve" | "drop" | "file" | "reviewFix">;
 	library: Pick<Library, "submit" | "approve" | "withdraw" | "record">;
 	ventures: Pick<ReturnType<typeof ventures>, "move" | "authorizeRecovery" | "ownerCapital">;
 	infra: Pick<Infra, "submit" | "vote" | "approveIncident" | "delegate">;
@@ -77,6 +77,7 @@ const id = (kind: IdKind): Schema => matching(new RegExp(`^${PREFIX[kind]}_[0-7]
 const either = (a: IdKind, b: IdKind): Schema => matching(new RegExp(`^(?:${PREFIX[a]}|${PREFIX[b]})_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, "u"));
 const day = matching(/^\d{4}-\d{2}-\d{2}$/u);
 const instant = matching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u);
+const commit = matching(/^[0-9a-f]{40}$/u);
 // A value an operation parses whole itself, naming each field it refuses.
 type Own = { own: string };
 type Fields = Record<string, Schema | Own>;
@@ -93,7 +94,7 @@ function say(s: Schema | Own): string {
 			return `[${say(s.items)}]`;
 		case "string": {
 			const prefix = s.pattern && /^\^(?:\(\?:)?([a-z|]+)\)?_\[0-7\]/.exec(s.pattern.source)?.[1]?.replaceAll("|", "_ or ");
-			return s.enum ? s.enum.join(" | ") : prefix ? `a ${prefix}_ id` : s.pattern === day_ ? "a day, YYYY-MM-DD" : s.pattern === instant_ ? "a time, YYYY-MM-DDTHH:MM:SSZ" : "text";
+			return s.enum ? s.enum.join(" | ") : prefix ? `a ${prefix}_ id` : s.pattern === day_ ? "a day, YYYY-MM-DD" : s.pattern === commit_ ? "a commit id, 40 hexadecimal digits" : s.pattern === instant_ ? "a time, YYYY-MM-DDTHH:MM:SSZ" : "text";
 		}
 		case "integer":
 			return s.minimum === 0 ? "a whole number, 0 or more" : "a whole number";
@@ -102,6 +103,7 @@ function say(s: Schema | Own): string {
 	}
 }
 const day_ = (day as Extract<Schema, { type: "string" }>).pattern;
+const commit_ = (commit as Extract<Schema, { type: "string" }>).pattern;
 const instant_ = (instant as Extract<Schema, { type: "string" }>).pattern;
 
 // Rows --------------------------------------------------------------------------------------------------------------
@@ -724,6 +726,14 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 	lib: [
 		{ by: ANYONE, does: "approve a submitted version as its kind's reviewer. You never approve your own", fields: { version: text(40), outcome: oneOf(["approved"]) }, run: (c) => c.cfg.library.approve({ role: c.by.role, item: c.item, version: c.x.version, at: c.at }) },
 		{ by: ANYONE, does: "withdraw an approved version, or turn a draft you would review down, with the reason", fields: { version: text(40), outcome: oneOf(["withdrawn"]), reason: text() }, run: (c) => c.cfg.library.withdraw({ role: c.by.role, item: c.item, version: c.x.version, reason: c.x.reason, at: c.at }) },
+	],
+	tkt: [
+		{
+			by: ["qa"],
+			does: "review the merge request of a ticket in review whose fix you wrote no part of, at the head commit you read. approved has the executor merge that commit once its CI is green, and changes sends the ticket back to its developer with your notes",
+			fields: { outcome: oneOf(["approved", "changes"]), commit, notes: text(4_000) },
+			run: (c) => c.cfg.delivery.reviewFix({ entity: c.by.entity, ticket: c.item, by: c.by.role, commit: c.x.commit, approved: c.x.outcome === "approved", notes: c.x.notes, at: c.at }),
+		},
 	],
 	cst: [
 		{ by: ASKED, does: "answer a question another role asked you. An answer is guidance: it approves nothing", fields: { answer: text(8_000) }, run: (c) => inTx(c, (db) => answer(db, { entity: c.by.entity, consult: c.item, by: c.by.role, answer: c.x.answer, at: c.at })) },

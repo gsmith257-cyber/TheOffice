@@ -50,6 +50,7 @@ const UNMOVED: Record<string, string> = {
 	unknown_ticket: "the task names no ticket of its venture",
 	not_triaged: "the ticket is still new: move it with submit, record kind ticket.triage or ticket.mark_duplicate, before you report",
 	not_in_review: "the ticket is not in review: claim it with submit, record kind ticket.claim, and name its merge request with ticket.open_review, before you report",
+	not_reviewed: "the merge request has no review from you: sign it with decide on the ticket's tkt_ id, approved or changes, naming the commit you read, before you report",
 	not_verified: "the ticket is still verifying: close it with submit, record kind ticket.verify, or send it back with ticket.reopen, before you report",
 };
 
