@@ -148,6 +148,10 @@ function asks(x: BatchItem): Html {
 ${c.terms ? h`<label class="wide">Data classes the vendor receives, separated by commas. Leave it empty if it receives none<input name="data_classes" maxlength="1000" autocomplete="off"></label>
 <div class="wide checks"><span>The vendor's terms allow</span><label><input type="checkbox" name="automated_access"> automated access</label><label><input type="checkbox" name="agent_use"> use by agents</label><label><input type="checkbox" name="commercial_use"> commercial use</label></div>` : null}</fieldset>`;
 	}
+	if (x.capital)
+		return h`<fieldset class="case"><legend>Your answer</legend>
+<label>Decision<select name="capital_outcome" required><option value="">Choose one</option><option value="approved">Approve</option><option value="declined">Decline</option></select></label>
+<label class="wide">Why, for the CEO, when you decline<input name="capital_reason" maxlength="500" autocomplete="off"></label></fieldset>`;
 	if (x.standing) return h``;
 	return h`<label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label>`;
 }
@@ -165,6 +169,15 @@ function proposal(s: NonNullable<BatchItem["standing"]>, csrf: string): { facts:
 }
 const dollarsOf = (cents: number) => (cents / 100).toFixed(2);
 
+// The CEO's proposal of more owner cash on its batch item: what the owner decides on, as control compared it (G-18).
+function capital(p: NonNullable<BatchItem["capital"]>): Html {
+	const after = p.venture_committed_cents + p.commitment_cents;
+	const share = (100 * after) / (p.portfolio_committed_cents + p.commitment_cents);
+	return h`<div><dt>Asks for</dt><dd>${money(p.commitment_cents)}. All this venture may ever spend rises from ${money(p.venture_committed_cents)} to ${money(after)}.</dd></div><div><dt>To pay for</dt><dd class="question">${p.purpose}</dd></div><div><dt>Stops when</dt><dd class="question">${p.stop_condition}</dd></div>
+<div><dt>If it goes badly</dt><dd>${p.loss_cents ? `It loses ${money(p.loss_cents)} in the CEO's low case` : "It loses nothing in the CEO's low case"}. The limit is ${money(p.downside_limit_cents)}.</dd></div><div><dt>Share of all ventures</dt><dd>${p.concentration === "checked" ? `${share.toFixed(1)}% of the money committed to ventures. The limit is ${limitValue("concentration_limit_bps", p.concentration_limit_bps)}.` : "No other venture holds money, so there is no share to limit."}</dd></div>
+<div><dt>The cash</dt><dd>Your answer moves no money. If the account does not hold it, record the deposit under <a href="/statement">Statement</a> before you send it.</dd></div>`;
+}
+
 export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
 	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
@@ -174,7 +187,7 @@ ${items.length ? h`<ol class="batch">${items.map((x) => item(x, csrf))}</ol>` : 
 function item(x: BatchItem, csrf: string): Html {
 	const p = x.standing ? proposal(x.standing, csrf) : null;
 	return h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
-<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}<div><dt>Where</dt><dd>${x.question || x.compliance || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}${x.capital ? capital(x.capital) : ""}<div><dt>Where</dt><dd>${x.question || x.compliance || x.capital || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.capital ? "Approved, the venture may spend up to the new figure. Declined, it stays as it is and the CEO reads why." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
 ${p?.form}<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${asks(x)}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`;
 }
 

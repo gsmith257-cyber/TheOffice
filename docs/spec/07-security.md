@@ -51,7 +51,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `owner_passkey` | `control`, only `entity`, `credential_id`, `act` and `document`, on the owner's console command, with the signature of the owner key or an enrolled passkey. The database numbers each row in `seq`, so control reads the rows in the order it wrote them, and a copy of a signed removal lands after the original. | nobody. A removal is a new row. |
 | `decision` | `control`, with the approver's signature | nobody |
 | `capability` | `control`, when it signs one | `executor`, only `claimed_at`, in the transaction that records `provider.called` |
-| `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents` and `limit_cents`, as reservations draw on it and release it, and when its cap is set again. A new tranche or cap is a new row. |
+| `ceiling` | `control`, when a tranche or a cap is set | `control`, only `used_cents` and `limit_cents`, as reservations draw on it and release it, and when its cap is set again or its venture's [next tranche](10-research-and-ventures.md#the-next-tranche) is released. A venture's first tranche and a new cap are new rows. |
 | `treasury` | `control`, when it opens an entity's treasury | `control`, only `cleared_cents`, `reserve_share_cents`, `limit_basis_cents` and `feed_as_of`, in the transaction that applies a treasury event |
 | `envelope` | `control`, when it opens an entity's treasury | `control`, only `remaining_cents` and `cut_cents`, as reservations draw on it and rebalancing moves it |
 | `treasury_key` | `control`, once per treasury input, with the event that records its outcome | nobody |

@@ -76,7 +76,7 @@ const all: Mutation[] = [
 	{ name: "c5: authority asks nobody's title before a request", file: AUTHORITY, from: 'if (!(REQUESTERS[d.kind] ?? [requester]).includes(requester)) return { ok: false, reason: "not_requester" };', to: "" },
 	{ name: "c6: a change to the latest address is accepted", file: AUTHORITY, from: 'if (now.address === address) return refuse("no_change");', to: "" },
 	// The approval reaches recordContact, and lands only with it.
-	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];', to: 'const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request"];' },
+	{ name: "c7: an approval lands without the apply registered", file: AUTHORITY, from: '["staffing.request", "customer.change_contact", ', to: '["staffing.request", ' },
 	{ name: "c8: the apply records nothing", file: CONTACT, from: "const contact = await recordContact(decisionPool(c), { business: a.business, customer: a.customer, address, at: d.at });", to: "const contact = { address, state: \"pending\", confirmation_sha256: \"\" };" },
 	// L53: the apply records the address of the row the action binds, only while it hashes to the approved one, and its
 	// answer to the approver's run names no address.
@@ -276,6 +276,8 @@ const all: Mutation[] = [
 	{ name: "L146: only the Platform lead revokes a connector", file: RECORDS, tests: R, from: "by: [\"platform_lead\", \"compliance\"],\n\t\t\tdoes: \"revoke", to: "by: [\"platform_lead\"],\n\t\t\tdoes: \"revoke" },
 	{ name: "L148: a plan condition is lost on the way", file: RECORDS, tests: R, from: "...(unit_cents === undefined ? {} : { plan: { unit_cents, min_term_months } })", to: "" },
 	{ name: "L148: half a plan condition is dropped unsaid", file: RECORDS, tests: R, from: "if ((unit_cents === undefined) !== (min_term_months === undefined)) return", to: "if (false) return" },
+	{ name: "L149: a request the owner answered still waits", file: VIEW, tests: Q, from: "coalesce(a.payload -> 'owner_capital' ->> 'outcome', 'waiting') as state", to: "'waiting' as state" },
+	{ name: "L149: every item of the owner's is a request for cash", file: VIEW, tests: Q, from: " and e.payload ? 'owner_capital' and e.at", to: " and e.at" },
 	{ name: "L146: a GM reads every venture's connectors", file: VIEW, tests: Q, from: "where b.entity = $1 and ($2::text[] is null or k.business = any ($2)) order by k.state = 'revoked'", to: "where b.entity = $1 and ($2::text[] is null or true) order by k.state = 'revoked'" },
 	{ name: "L146: a terms review nobody decided is listed", file: VIEW, tests: Q, from: "and k.state = 'decided' and ($2::text[]", to: "and k.state = k.state and ($2::text[]" },
 	{ name: "L146: the connectors view keeps the owner's session", file: VIEW, tests: Q, from: "- 'connector' - 'provider' - 'session')", to: "- 'connector' - 'provider')" },

@@ -274,6 +274,10 @@ async function treasuryView(v: V): Promise<unknown> {
 		obligations: await rows(v, "select o.id as obligation, o.business, o.kind, o.amount_cents, o.due_on from obligation o where o.entity = $1 and o.closed_at is null order by o.due_on nulls last, o.id limit 200", one),
 		// Each venture's contribution over its life: revenue less its own costs.
 		ventures: await rows(v, "select b.id as business, b.name, b.state, coalesce(-sum(p.amount_cents) filter (where p.account between '4000' and '5400'), 0) as contribution_cents from business b left join posting p on p.business = b.id where b.entity = $1 and not b.research group by b.id order by b.id", one),
+		// More owner cash the CEO asked for in the last 90 days, and what the owner answered (L149).
+		owner_capital: await rows(v, `select o.id as owner_exception, o.business, e.at as proposed_at, (e.payload -> 'owner_capital' ->> 'commitment_cents')::bigint as commitment_cents, coalesce(a.payload -> 'owner_capital' ->> 'outcome', 'waiting') as state, a.payload -> 'owner_capital' ->> 'reason' as reason, a.at as answered_at
+			from event e join owner_exception o on o.id = e.payload ->> 'owner_exception' left join event a on a.type = 'owner.exception_cleared' and a.payload ->> 'owner_exception' = o.id
+			where e.entity = $1 and e.type = 'owner.exception_opened' and e.payload ? 'owner_capital' and e.at > $2::timestamptz - interval '90 days' order by e.at desc, o.id`, [v.cfg.entity, v.at]),
 		memo: await row(v, "select id as event, at, payload -> 'ranking' as ranking from event where entity = $1 and type = 'capital.memo' order by seq desc limit 1", one),
 	};
 }

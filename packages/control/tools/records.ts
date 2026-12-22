@@ -392,7 +392,7 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	},
 	"venture.owner_capital": {
 		by: CEO,
-		does: "propose more owner cash for an operating venture that is an option of your latest capital memo",
+		does: "ask the owner for more cash for an operating venture that is an option of your latest capital memo, at the option's commitment. The owner answers on the weekly batch, and an approval raises the venture's tranche",
 		fields: { business: id("business"), use: shape({ purpose: text(), stop_condition: text() }) },
 		run: (c) => c.cfg.ventures.ownerCapital({ entity: c.by.entity, business: c.x.business, by: c.by.role, use: c.x.use }) as Promise<Done | Refused>,
 	},

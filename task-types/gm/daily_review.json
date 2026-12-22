@@ -18,6 +18,7 @@
 		"propose_improvement",
 		"submit",
 		"decide",
+		"request_action",
 		"consult"
 	],
 	"input": {

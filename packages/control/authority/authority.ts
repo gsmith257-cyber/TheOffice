@@ -26,7 +26,7 @@ import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, NO_APPROVER, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
 import type { ApplyRefusal, StaffingTerms } from "../../core/staffing/staffing.ts";
-import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type LibraryItemId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type ForecastId, type HoldId, type LegalEntityId, type LibraryItemId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
@@ -34,6 +34,7 @@ import { licenseExceptions } from "../delivery/gitlab-work.ts";
 import { vendorRows } from "./vendors.ts";
 import { type OwnerCase, type OwnerCaseRefusal, ownerDecidesCase } from "../compliance/cases.ts";
 import { ownerAnswers } from "../tasks/consult.ts";
+import { releaseTranche, type TrancheRefusal } from "../ventures/tranche.ts";
 import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
@@ -130,6 +131,12 @@ export type Refusal =
 	// A contact change's apply could not open Compliance's confirmation task (packages/control/tools/contact.ts, L68).
 	| "confirmation_refused"
 	| "correction_refused"
+	// The next tranche of a venture (packages/control/ventures/tranche.ts, L149).
+	| TrancheRefusal
+	| "tranche_pending"
+	| "capital_decision_required"
+	| "not_owner_capital"
+	| "capital_reason_required"
 	| ApplyRefusal
 	| StandingRefusal;
 
@@ -191,7 +198,10 @@ export type DecisionMade<K extends ActionKind = ActionKind> = { request: ActionR
 export type Apply<K extends ActionKind = ActionKind> = (c: pg.PoolClient, d: DecisionMade<K>) => Promise<{ ok: true; value: Readonly<Record<string, unknown>> } | { ok: false; reason: Refusal }>;
 // The kinds no decision may land on without its apply: deciding one where none is registered is refused. A contact
 // change's apply records the pending contact (packages/control/tools/contact.ts).
-const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact"];
+const APPLIED_KINDS: readonly ActionKind[] = ["staffing.request", "customer.change_contact", "venture.release_tranche"];
+
+// The owner's answer to a proposal of more owner cash. A decline says why, for the CEO.
+export type OwnerCapitalAnswer = { outcome: "approved" | "declined"; reason?: string };
 
 type Row = Record<string, unknown>;
 type Db = pg.PoolClient;
@@ -347,6 +357,11 @@ export function authority(cfg: Config) {
 			case "ledger.correction":
 			case "venture.wind_down":
 				return d;
+			case "venture.release_tranche": {
+				if ((await one(pool, "select state from business where id = $1 and entity = $2", [d.business, entity]))?.state !== "operating") return refuse("not_current");
+				const open = await one(pool, "select from action_request where state = 'pending_approval' and action ->> 'kind' = $1 and action ->> 'business' = $2", [d.kind, d.business]);
+				return open ? refuse("tranche_pending") : d;
+			}
 			case "refund":
 				return resolveRefund(pool, d);
 			case "billing.pause":
@@ -635,7 +650,7 @@ export function authority(cfg: Config) {
 	}
 
 	// The amount routing and materiality judge.
-	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" || a.kind === "infra.change" ? a.amount_cents : null);
+	const spendOf = (a: Action): Cents | null => (a.kind === "purchase" || a.kind === "refund" || a.kind === "infra.change" || a.kind === "venture.release_tranche" ? a.amount_cents : null);
 
 	async function openException(c: Db, q: Request, act: string, at: Instant): Promise<OwnerExceptionId> {
 		const ox = newId("owner_exception");
@@ -1375,7 +1390,7 @@ export function authority(cfg: Config) {
 	// a question no role could answer records the owner's answer in it (docs/spec/04-authority.md#escalating-a-question),
 	// and clearing a referred compliance case records the human decision on it
 	// (docs/spec/11-legal-compliance.md#one-role-several-playbooks).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number; case_decision?: OwnerCase }): Promise<Result<null>> {
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number; case_decision?: OwnerCase; owner_capital?: OwnerCapitalAnswer }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
@@ -1402,9 +1417,23 @@ export function authority(cfg: Config) {
 			// G-17: the exception that asks for the card's monthly limit clears only with it.
 			const card = Boolean(await one(c, "select from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'card_backstop_cents'", [entity, r.exception]));
 			if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");
+			// The CEO's proposal of more owner cash clears only with the owner's answer (G-18, L149). An approval raises the
+			// venture's tranche in this transaction, by the amount the owner read.
+			const capital = await one(c, "select payload -> 'owner_capital' as p from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'owner_capital'", [entity, r.exception]);
+			if (!capital !== (r.owner_capital === undefined)) return refuse(capital ? "capital_decision_required" : "not_owner_capital");
+			if (r.owner_capital) {
+				const why = String(r.owner_capital.reason ?? "").trim();
+				if (!["approved", "declined"].includes(r.owner_capital.outcome)) return refuse("capital_decision_required");
+				if ((r.owner_capital.outcome === "declined" && !why) || why.length > 500) return refuse("capital_reason_required");
+				const p = capital!.p as { forecast: ForecastId; commitment_cents: number };
+				if (r.owner_capital.outcome === "approved") {
+					const raised = await releaseTranche(c, { entity, business: x.business as BusinessId, forecast: p.forecast, amount: p.commitment_cents, by: r.owner, at: r.at });
+					if (!raised.ok) return refuse(raised.reason);
+				}
+			}
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
-			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);
+			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...(r.owner_capital ? { owner_capital: { outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? "").trim() || null } } : {}), ...withSession(r.session) }, r.owner);
 			if (card) await append(c, "card.limit_recorded", null, { owner_exception: r.exception, limit_cents: r.card_limit_cents, ...withSession(r.session) });
 			// The clear of a connector's vault exception (L61 C) records the owner's bootstrap (L74): a tested connector goes
 			// live in this transaction, whether its provider needs the bootstrap or its sandbox tests came first (L146). An

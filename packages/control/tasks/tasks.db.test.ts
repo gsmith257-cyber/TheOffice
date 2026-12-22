@@ -216,7 +216,7 @@ test("Result: the GM daily review runs as a registered task type, is judged, and
 	const req = await tc.request(task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ tool: "query", input: { view: "task" } }, { tool: "report", input: { kind: "venture.daily_report", body: report() } }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const t = registry.types.get("gm.daily_review")!;
-	assert.deepEqual([req.task_type, req.skill, req.identity, req.tier, req.tools, req.maxTurns, req.estimate_bps, req.data_classes], ["gm.daily_review", "gm", "gm", "strong", ["query", "report", "propose_improvement", "submit", "decide", "consult"], 20, 20, ["business_internal"]]);
+	assert.deepEqual([req.task_type, req.skill, req.identity, req.tier, req.tools, req.maxTurns, req.estimate_bps, req.data_classes], ["gm.daily_review", "gm", "gm", "strong", ["query", "report", "propose_improvement", "submit", "decide", "request_action", "consult"], 20, 20, ["business_internal"]]);
 	assert.ok(req.prompt.startsWith(t.playbook.text));
 	const o = await runAgent(req, await runnerDeps());
 	assert.equal(o.kind, "finished", JSON.stringify(o));

@@ -5,7 +5,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { Authority, OwnerSession } from "../control/authority/authority.ts";
+import type { Authority, OwnerCapitalAnswer, OwnerSession } from "../control/authority/authority.ts";
 import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
@@ -403,8 +403,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 							...(f.has("data_classes") ? { terms: { data_classes: listed("data_classes", ","), automated_access: on("automated_access"), agent_use: on("agent_use"), commercial_use: on("commercial_use") } } : {}),
 						}
 					: undefined;
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
+				// The answer to the CEO's proposal of more owner cash (L149). control refuses a decline with no reason.
+				const owner_capital = f.has("capital_outcome") ? { outcome: f.get("capital_outcome") as OwnerCapitalAnswer["outcome"], reason: (f.get("capital_reason") ?? "").trim() } : undefined;
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
 			}
 			case "/batch/objective": {
 				if (!cfg.objectives) break;

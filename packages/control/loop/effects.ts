@@ -6,6 +6,7 @@ import type { PolicyVersionId } from "../../core/ids.ts";
 import type { Authority, DecisionMade, Refusal } from "../authority/authority.ts";
 import { correctEntry, type Ctx, Refused } from "../ledger/ledger.ts";
 import type { Joinable } from "../tools/joined.ts";
+import { releaseByCeo } from "../ventures/tranche.ts";
 import type { ventures } from "../ventures/ventures.ts";
 
 export function decisionEffects(cfg: { joined: Joinable; authority: Pick<Authority, "onDecision" | "applyPaymentDetails">; ventures: Pick<ReturnType<typeof ventures>, "windDown"> }): void {
@@ -43,4 +44,8 @@ export function decisionEffects(cfg: { joined: Joinable; authority: Pick<Authori
 		const r = await joined.within(c, () => cfg.ventures.windDown({ entity: d.action.entity, business: d.action.business, by: d.approver, request: d.request, at: d.at }));
 		return r.ok ? { ok: true, value: { from: r.from, to: r.to } } : { ok: false, reason: r.reason as Refusal };
 	});
+
+	authority.onDecision("venture.release_tranche", async (c, d) =>
+		approved(d) ? releaseByCeo(c, { entity: d.action.entity, business: d.action.business, amount: d.action.amount_cents, by: d.approver, at: d.at }) : nothing,
+	);
 }

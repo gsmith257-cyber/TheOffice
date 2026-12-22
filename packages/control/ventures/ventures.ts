@@ -5,7 +5,7 @@
 import type { KeyObject } from "node:crypto";
 import type pg from "pg";
 import { type CeilingKey, type EventKey, type Instant } from "../../core/treasury/keys.ts";
-import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import { readMetric, type Scope } from "../../core/metrics/registry.ts";
 import { type CapitalFacts, type CapitalRefusal, type Comparison, type Limit, LIMIT_FIELDS, type LimitField, mayProposeOwnerCapital } from "../../core/ventures/capital.ts";
 import { type CloseRecords, closeProblems } from "../../core/ventures/close.ts";
@@ -17,10 +17,11 @@ import { ownerKeys } from "../authority/authority.ts";
 import { limitsInForce } from "./limits.ts";
 import { openMoney } from "./open-money.ts";
 import { closeSources } from "./sources.ts";
+import { released } from "./tranche.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 
-export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current"; connectors?: string[] };
+export type Refusal = { ok: false; reason: MoveRefusal | "unknown_business" | "unknown_role" | "ceiling_refused" | "not_permitted" | "not_current" | "already_proposed" | "tranche_released"; connectors?: string[] };
 class Refused extends Error {
 	readonly refusal: Refusal;
 	constructor(reason: Refusal["reason"], connectors?: string[]) {
@@ -51,6 +52,18 @@ export type VentureSources = {
 	liveSubscriptions(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
 	customersWithoutNotice(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
 	payingCustomers(c: pg.ClientBase, business: BusinessId): Promise<number | null>;
+};
+// What the owner reads and decides on, carried by the exception's event: the proposal and what it was compared with.
+export type OwnerCapitalAsk = Comparison & {
+	proposal: number;
+	forecast: string;
+	commitment_cents: number;
+	downside_limit_cents: number;
+	concentration_limit_bps: number;
+	venture_committed_cents: number;
+	portfolio_committed_cents: number;
+	purpose: string;
+	stop_condition: string;
 };
 const iso = (d: Date | string) => new Date(d).toISOString();
 const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
@@ -342,9 +355,10 @@ export function ventures(cfg: {
 	// their settings. A proposal that passes is recorded, with what it was compared with, and its event. A limit whose
 	// owner's latest row no longer verifies refuses as owner_resign_required, naming its field: the database still
 	// counts that row, so no proposal passes until the owner signs again. The proposal is dated by control's clock, not
-	// the caller's, since its time decides the 60-day condition.
+	// the caller's, since its time decides the 60-day condition. It asks the owner on the weekly batch: its owner exception
+	// carries what the owner decides on, and clears only with the answer (packages/control/authority, L149).
 	function ownerCapital(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; use: CapitalFacts["use"] }): Promise<
-		{ ok: true; proposal: number; comparison: Comparison; limits: Record<LimitField, Limit> } | { ok: false; reasons: CapitalRefusal[] } | { ok: false; reason: "owner_resign_required"; fields: LimitField[] } | Refusal
+		{ ok: true; proposal: number; owner_exception: OwnerExceptionId; comparison: Comparison; limits: Record<LimitField, Limit> } | { ok: false; reasons: CapitalRefusal[] } | { ok: false; reason: "owner_resign_required"; fields: LimitField[] } | Refusal
 	> {
 		return tx(async (c) => {
 			await c.query("select lock_chain_heads()");
@@ -384,6 +398,8 @@ export function ventures(cfg: {
 				at,
 			);
 			if (!decision.ok || !option || !x.use) return decision as { ok: false; reasons: CapitalRefusal[] };
+			if ((await c.query("select from owner_exception o join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = o.id where o.business = $1 and o.cleared_at is null and e.payload ? 'owner_capital'", [x.business])).rowCount) throw new Refused("already_proposed");
+			if (await released(c, x.entity, option.forecast)) throw new Refused("tranche_released");
 			const proposal = Number(
 				(
 					await c.query(
@@ -394,14 +410,15 @@ export function ventures(cfg: {
 					)
 				).rows[0].id,
 			);
-			await c.query("select append_event($1, 'owner_capital.proposed', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, $5)", [
-				newId("event"),
-				x.entity,
-				x.business,
-				{ proposal, forecast: option.forecast, commitment_cents: option.commitment_cents, ...decision.comparison, downside_limit_cents: d.value, concentration_limit_bps: k.value },
-				x.by,
-			]);
-			return { ok: true as const, proposal, comparison: decision.comparison, limits: { downside_limit_cents: d, concentration_limit_bps: k } };
+			const append = (type: string, payload: object) => c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6)", [newId("event"), type, x.entity, x.business, payload, x.by]);
+			const compared = { proposal, forecast: option.forecast, commitment_cents: option.commitment_cents, ...decision.comparison, downside_limit_cents: d.value, concentration_limit_bps: k.value };
+			await append("owner_capital.proposed", compared);
+			const ox = newId("owner_exception");
+			const act = "Decide the CEO's request for more of your cash in this venture";
+			await c.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3::timestamptz + interval '7 days', $4)", [ox, x.business, at, act]);
+			const asked: OwnerCapitalAsk = { ...compared, venture_committed_cents: Number(committed.venture), portfolio_committed_cents: Number(committed.portfolio), purpose: x.use.purpose, stop_condition: x.use.stop_condition };
+			await append("owner.exception_opened", { owner_exception: ox, act, owner_capital: asked });
+			return { ok: true as const, proposal, owner_exception: ox, comparison: decision.comparison, limits: { downside_limit_cents: d, concentration_limit_bps: k } };
 		});
 	}
 

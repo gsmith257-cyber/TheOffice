@@ -111,7 +111,7 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 | Rule | Enforced by |
 |---|---|
-| Each act has one named decider. A wind-down is the CEO's, after an independent challenge. The venture's GM requests it from a task of its own venture, since `venture.wind_down`'s approval is the CEO's alone and a fixed approver never requests what it decides ([intervention and shutdown](10-research-and-ventures.md#intervention-and-shutdown)). A hold release is Compliance's or the Controller's, by hold class. | the routing table below |
+| Each act has one named decider. A wind-down is the CEO's, after an independent challenge. The venture's GM requests it from a task of its own venture, since `venture.wind_down`'s approval is the CEO's alone and a fixed approver never requests what it decides ([intervention and shutdown](10-research-and-ventures.md#intervention-and-shutdown)). A venture's next tranche works the same way: its GM requests `venture.release_tranche`, and the CEO decides it, after an independent challenge when it is material ([the next tranche](10-research-and-ventures.md#the-next-tranche)). A hold release is Compliance's or the Controller's, by hold class. | the routing table below |
 | An approver is never the requester. | check constraint on `decision` |
 | The role whose request a hold blocks cannot release it. | `hold.release` check |
 | A budget approval cannot release a hold. | separate permission kinds |

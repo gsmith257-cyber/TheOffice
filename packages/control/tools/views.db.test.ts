@@ -210,6 +210,20 @@ test("L125: the treasury view is treasury's own derivation, and the close view's
 		const v = await read(await running(t.ceo.role, "ceo.capital_review", {}), "treasury");
 		assert.deepEqual([v.cleared_cents, v.free_cash_cents, v.reserve_cents, v.last_review !== null], [d.cleared, d.freeCash, d.reserveTarget, true]);
 		assert.deepEqual(v.ventures.map((x: { business: string }) => x.business), [biz.a, biz.b].sort());
+		// The CEO reads what the owner answered to each request for more cash, and which still waits (L149).
+		assert.deepEqual(v.owner_capital, []);
+		const said = (type: string, payload: object) => s.control.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, w.entity, biz.a, w.policyId, payload]);
+		const asked = async (extra: object) => {
+			const ox = newId("owner_exception");
+			await put("owner_exception", { id: ox, business: biz.a, act: "decide the cash", deadline: now() });
+			await said("owner.exception_opened", { owner_exception: ox, act: "decide the cash", ...extra });
+			return ox;
+		};
+		const [no, waits] = [await asked({ owner_capital: { commitment_cents: 40_000 } }), await asked({ owner_capital: { commitment_cents: 30_000 } })];
+		await asked({});
+		await said("owner.exception_cleared", { owner_exception: no, minutes: 2, owner_capital: { outcome: "declined", reason: "after March" } });
+		const cash = (await read(await running(t.ceo.role, "ceo.capital_review", {}), "treasury")).owner_capital as Record<string, unknown>[];
+		assert.deepEqual(new Map(cash.map((x) => [x.owner_exception, [x.business, x.commitment_cents, x.state, x.reason, x.answered_at !== null]])), new Map([[no, [biz.a, 40_000, "declined", "after March", true]], [waits, [biz.a, 30_000, "waiting", null, false]]]));
 		await c.query("begin");
 		await writeEntry(c, { entity: w.entity, policyVersion: w.policyId, actor: role.controller } as never, { memo: "hosting", effectiveOn: "2026-11-30", legs: [{ account: "5100", amount: 1200, business: biz.a }, { account: "1000", amount: -1200 }] } as never);
 		await writeEntry(c, { entity: w.entity, policyVersion: w.policyId, actor: role.controller } as never, { memo: "hosting", effectiveOn: "2026-12-01", legs: [{ account: "5100", amount: 700, business: biz.a }, { account: "1000", amount: -700 }] } as never);

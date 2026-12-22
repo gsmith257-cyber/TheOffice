@@ -160,6 +160,9 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L144 an objective in force for a month is told again", file: INBOX, from: "and state = 'active' and started_at > $2::timestamptz - interval '7 days' order by id", to: "and state = 'active' and $2::timestamptz is not null order by id", test: INBOX_TEST },
 	{ name: "L147 a role takes the repository's step down", file: INBOX, from: " or d -> 'creates' ->> 'kind' = 'repository')", to: ")", test: INBOX_TEST },
 	{ name: "L147 a financially closed venture's new steps wait on a role", file: INBOX, from: '"running" && !CLOSING.includes(s.business_state)', to: '"running" && !["winding_down", "commercially_closed"].includes(s.business_state)', test: INBOX_TEST },
+	{ name: "L149 a tranche is asked for before a memo ranks it", file: INBOX, from: "if (q.kind === \"venture.release_tranche\" && !q.ranked) return [];", to: "", test: INBOX_TEST },
+	{ name: "L149 a memo from before the request ranks it", file: INBOX, from: " and m.seq > a.seq and", to: " and", test: INBOX_TEST },
+	{ name: "L149 the CEO is not told how a tranche is decided", file: INBOX, from: "kind: q.kind === \"venture.release_tranche\" ? \"request.tranche\" : \"request\"", to: "kind: \"request\"", test: INBOX_TEST },
 ];
 
 const copy = (): string => wholeCopy(repo, "tasks-mutant-");

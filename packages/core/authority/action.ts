@@ -54,6 +54,8 @@ export type Drafts = {
 	"mail.cancel_scheduled": InBusiness<"mail.cancel_scheduled"> & { connector: ConnectorId };
 	"ledger.correction": Base<"ledger.correction"> & { business: BusinessId | null; entry: JournalEntryId; replacement: { effectiveOn: string; memo: string; legs: readonly LedgerDraftLeg[] } };
 	"venture.wind_down": InBusiness<"venture.wind_down"> & { reason: string };
+	// The amount joins what the venture may already spend: its tranche ceiling rises by it.
+	"venture.release_tranche": InBusiness<"venture.release_tranche"> & { amount_cents: Cents; purpose: string; stop_condition: string };
 	"billing.resume": InBusiness<"billing.resume"> & { connector: ConnectorId; pause: ActionRequestId };
 	// A change plan's cost: a venture's plan names its business, and company hosting none (G-55).
 	"infra.change": Base<"infra.change"> & { business: BusinessId | null; plan: ChangePlanId; category: Category; ceilings: readonly CeilingId[] };
@@ -110,6 +112,7 @@ export type Resolved = {
 	"mail.cancel_scheduled": { provider: string };
 	"ledger.correction": Record<never, never>;
 	"venture.wind_down": Record<never, never>;
+	"venture.release_tranche": Record<never, never>;
 	// The restores of the pause's writes that landed or whose answer was lost, one per target, and whether the pause
 	// voided invoices: what the owner approves restarting.
 	"billing.resume": { provider: string; void_open_invoices: boolean; restores: readonly StoredRestore[] };
@@ -166,6 +169,7 @@ export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Draf
 	"mail.cancel_scheduled": ["connector", "expires_at"],
 	"ledger.correction": ["entry", "replacement", "expires_at"],
 	"venture.wind_down": ["reason", "expires_at"],
+	"venture.release_tranche": ["amount_cents", "purpose", "stop_condition", "expires_at"],
 	"billing.resume": ["connector", "pause", "expires_at"],
 	"infra.change": ["plan", "category", "ceilings", "expires_at"],
 	"staffing.request": ["staffing", "expires_at"],
@@ -239,6 +243,7 @@ const DRAFT_SPECS: Record<ActionKind, Spec> = {
 	"mail.cancel_scheduled": { ...business, connector: id("connector") },
 	"ledger.correction": { business: nullable(id("business")), entry: id("journal_entry"), replacement: object({ effectiveOn: text, memo: text, legs: listOf(leg) }) },
 	"venture.wind_down": { ...business, reason: text },
+	"venture.release_tranche": { ...business, amount_cents: (raw, path) => (Number.isSafeInteger(raw) && (raw as number) > 0 ? ok(raw) : fail(path, "a whole number of cents above zero")), purpose: text, stop_condition: text },
 	"billing.resume": { ...business, connector: id("connector"), pause: id("action_request") },
 	"infra.change": { business: nullable(id("business")), plan: id("change_plan"), category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")) },
 	"staffing.request": { business: nullable(id("business")), staffing: id("staffing_request") },

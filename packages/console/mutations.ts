@@ -29,6 +29,7 @@ const TASKS = "packages/control/tasks/tasks.ts";
 type Mutation = { name: string; file: string; from: string; to: string; tests?: string[] };
 const P_CONNECTORS = "packages/console/connectors.ts";
 const CONNECTOR_TEST = ["--test-name-pattern=^L146", "packages/console/owner.db.test.ts"];
+const CASH_TEST = ["--test-name-pattern=^L149", "packages/console/owner.db.test.ts"];
 const STANDING_TEST = ["--test-name-pattern=^L148", "packages/console/owner.db.test.ts"];
 const CASE_TEST = ["--test-name-pattern=^L145", "packages/console/owner.db.test.ts"];
 const CASES = "packages/control/compliance/cases.ts";
@@ -107,6 +108,14 @@ const MUTATIONS: Mutation[] = [
 	{ name: "case: the decision names no exception", file: CASES, from: "owner_exception: x.exception }, x.at", to: "}, x.at", tests: CASE_TEST },
 	{ name: "case: a terms review shows no terms fields", file: "packages/console/read.ts", from: "'terms', o.payload ->> 'reason' = $3", to: "'terms', o.payload ->> 'reason' <> $3", tests: CASE_TEST },
 	{ name: "case: a ticked box is lost", file: SERVER, from: "const on = (name: string) => f.get(name) === \"on\";", to: "const on = (name: string) => f.get(name) === \"yes\";", tests: CASE_TEST },
+	// L149: the CEO's request for more owner cash, answered on its batch item.
+	{ name: "cash: the item is sorted as if it blocked nothing", file: "packages/console/read.ts", from: "(ask.capital ->> 'commitment_cents')::bigint, ", to: "", tests: CASH_TEST },
+	{ name: "cash: the page forgets what the venture already holds", file: "packages/console/page.ts", from: "const after = p.venture_committed_cents + p.commitment_cents;", to: "const after = p.commitment_cents;", tests: CASH_TEST },
+	{ name: "cash: the share is of the money before the request", file: "packages/console/page.ts", from: "(p.portfolio_committed_cents + p.commitment_cents)", to: "p.portfolio_committed_cents", tests: CASH_TEST },
+	{ name: "cash: a venture alone shows a share", file: "packages/console/page.ts", from: "p.concentration === \"checked\" ?", to: "p.concentration ?", tests: CASH_TEST },
+	{ name: "cash: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"capital_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: CASH_TEST },
+	{ name: "cash: the answer never reaches control", file: SERVER, from: "...(owner_capital ? { owner_capital } : {})", to: "", tests: CASH_TEST },
+	{ name: "cash: an approval reads as a decline", file: SERVER, from: "owner_capital ? (owner_capital.outcome === \"approved\" ?", to: "owner_capital ? (owner_capital.outcome === \"declined\" ?", tests: CASH_TEST },
 	// L148: the CEO's proposed standing authorization, signed from its batch item.
 	{ name: "proposal: the form loses the plan's price", file: "packages/console/page.ts", from: 'plan_unit: plan ? dollarsOf(plan.unit_cents) : ""', to: 'plan_unit: ""', tests: STANDING_TEST },
 	{ name: "proposal: the caps lose their cents", file: "packages/console/page.ts", from: "(cents / 100).toFixed(2)", to: "(cents / 100).toFixed(0)", tests: STANDING_TEST },

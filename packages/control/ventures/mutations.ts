@@ -1,6 +1,5 @@
 // Plant one defect at a time in the venture close sources (gate G-43, sources.ts) and the fulfillment opener (L66,
-// fulfill.ts) in a copy of the packages, and check
-// that this package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
+// fulfill.ts), and an operating venture's next tranche (L149, tranche.ts) in a copy of the packages, and check that this package's database tests fail, naming the test that catches it. The unmutated copy must pass first.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/ventures/mutations.ts [name ...]
 import { execFile } from "node:child_process";
@@ -17,6 +16,7 @@ type Mutation = { name: string; file: string; from: string; to: string };
 const SOURCES = "control/ventures/sources.ts";
 const FULFILL = "control/ventures/fulfill.ts";
 const VENTURES = "control/ventures/ventures.ts";
+const TRANCHE = "control/ventures/tranche.ts";
 const all: Mutation[] = [
 	// L74: the launch waits for every connector its launch plan made to be live, and names those that are not.
 	{ name: "L74: the launch ignores a planned connector that is not live", file: VENTURES, from: '.rowCount ? "connector_not_live" : null;', to: ".rowCount ? null : null;" },
@@ -60,6 +60,27 @@ const all: Mutation[] = [
 	{ name: "f5: a fulfillment task names its business, not its order", file: FULFILL, from: "customer: r.customer, order: r.order_ref }", to: "customer: r.customer, order: r.business }" },
 	// L69: the task opens on the recorded, verified sale, without waiting for the daily posting.
 	{ name: "f7: a sale opens its fulfillment task only once control posts it", file: FULFILL, from: "\tfrom processor_event p\n", to: "\tfrom processor_event p join event e on e.entity = p.entity and e.type = 'journal.posted' and e.payload ->> 'processor_event' = p.connector || '/' || p.id\n" },
+	// L149: the next tranche of an operating venture, from the CEO or the owner.
+	{ name: "L149: a venture on watch asks for a tranche", file: "control/authority/authority.ts", from: "?.state !== \"operating\") return refuse(\"not_current\");\n\t\t\t\tconst open", to: "?.state === undefined) return refuse(\"not_current\");\n\t\t\t\tconst open" },
+	{ name: "L149: two requests for one venture's tranche wait at once", file: "control/authority/authority.ts", from: "return open ? refuse(\"tranche_pending\") : d;", to: "return open && !d ? refuse(\"tranche_pending\") : d;" },
+	{ name: "L149: a material tranche needs no challenge", file: "control/authority/authority.ts", from: " || a.kind === \"venture.release_tranche\" ? a.amount_cents : null);", to: " ? a.amount_cents : null);" },
+	{ name: "L149: a rejection releases the tranche", file: "control/loop/effects.ts", from: "approved(d) ? releaseByCeo(", to: "approved(d) || true ? releaseByCeo(" },
+	{ name: "L149: a venture that left operating takes a tranche", file: TRANCHE, from: "if (state !== \"operating\") return", to: "if (state === undefined) return" },
+	{ name: "L149: the CEO passes the pilot envelope", file: TRANCHE, from: "forecast: option.forecast, cap: \"pilot\" });", to: "forecast: option.forecast });" },
+	{ name: "L149: the pilot bound forgets what the venture has left", file: TRANCHE, from: "if (Math.max(0, now.limit - now.used) + x.amount >", to: "if (x.amount >" },
+	{ name: "L149: the pilot bound counts what the venture has spent", file: TRANCHE, from: "Math.max(0, now.limit - now.used) + x.amount >", to: "now.limit + x.amount >" },
+	{ name: "L149: a release replaces the ceiling", file: TRANCHE, from: "const limit = now.limit + x.amount;", to: "const limit = x.amount;" },
+	{ name: "L149: a memo option pays out twice", file: TRANCHE, from: "id: spent(x.forecast)", to: "id: newId(\"event\") as string as EventKey" },
+	{ name: "L149: the CEO releases an amount no memo ranked", file: TRANCHE, from: "if (option.commitment_cents !== x.amount) return", to: "if (option.commitment_cents < x.amount) return" },
+	{ name: "L149: the owner is held to the pilot envelope", file: "control/authority/authority.ts", from: "amount: p.commitment_cents, by: r.owner, at: r.at });", to: "amount: p.commitment_cents, by: r.owner, at: r.at, cap: \"pilot\" });" },
+	{ name: "L149: Done alone clears the request for more cash", file: "control/authority/authority.ts", from: "if (!capital !== (r.owner_capital === undefined)) return", to: "if (!capital && r.owner_capital) return" },
+	{ name: "L149: another item takes an answer about cash", file: "control/authority/authority.ts", from: "if (!capital !== (r.owner_capital === undefined)) return", to: "if (capital && !r.owner_capital) return" },
+	{ name: "L149: the owner declines without a reason", file: "control/authority/authority.ts", from: "if ((r.owner_capital.outcome === \"declined\" && !why) || why.length > 500)", to: "if (why.length > 500)" },
+	{ name: "L149: a declined request raises the tranche", file: "control/authority/authority.ts", from: "if (r.owner_capital.outcome === \"approved\") {", to: "if (r.owner_capital.outcome) {" },
+	{ name: "L149: the CEO reads no reason", file: "control/authority/authority.ts", from: "{ outcome: r.owner_capital.outcome, reason: String(r.owner_capital.reason ?? \"\").trim() || null }", to: "{ outcome: r.owner_capital.outcome, reason: null }" },
+	{ name: "L149: the CEO asks the owner twice at once", file: VENTURES, from: "throw new Refused(\"already_proposed\");", to: "{}" },
+	{ name: "L149: the CEO asks the owner for an option already released", file: VENTURES, from: "throw new Refused(\"tranche_released\");", to: "{}" },
+	{ name: "L149: the owner reads no commitments beside the request", file: VENTURES, from: "venture_committed_cents: Number(committed.venture),", to: "venture_committed_cents: 0," },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-ventures-mutant-");

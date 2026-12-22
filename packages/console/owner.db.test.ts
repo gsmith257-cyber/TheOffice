@@ -530,8 +530,51 @@ test("A malformed form is refused, not answered with a server error", async () =
 	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
 });
 
-// Nothing else decides a referred case, so until this page took the decision every case no playbook covers held its
-// action for good, and no vendor's terms could be cited (L145).
+test("L149: the owner approves or declines the CEO's request for more cash on its batch item, which shows what it was compared with", async () => {
+	const c = await signedIn();
+	const [biz] = w.businesses as unknown as [string];
+	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
+	const before = (await rows("select state from business where id = $1", [biz]))[0].state;
+	const admin = await w.s.admin.connect();
+	const state = (to: string) => admin.query("set session_replication_role = replica").then(() => admin.query("update business set state = $2 where id = $1", [biz, to])).then(() => admin.query("reset session_replication_role"));
+	await state("operating");
+	const [had] = await rows("select limit_cents::int as cents from ceiling where business = $1 and kind = 'tranche'", [biz]);
+	const ask = async (over: Record<string, unknown> = {}) => {
+		const ox = newId("owner_exception");
+		const owner_capital = { proposal: 1, forecast: newId("forecast"), commitment_cents: 40_000, loss_cents: 12_000, concentration: "checked", downside_limit_cents: 50_000, concentration_limit_bps: 6_000, venture_committed_cents: 20_000, portfolio_committed_cents: 80_000, purpose: "a <second> channel", stop_condition: "stop at a $120 loss", ...over };
+		await rows("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'decide the cash')", [ox, biz]);
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, $4, $5)", [newId("event"), w.entity, biz, policyVersion, { owner_exception: ox, act: "decide the cash", owner_capital }]);
+		return ox;
+	};
+	const item = async (ox: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec((await c.get("/batch")).html)![0];
+	const done = async (ox: string) => (await rows("select cleared_at is not null as done from owner_exception where id = $1", [ox]))[0].done;
+	const tranche = async () => (await rows("select limit_cents::int as cents from ceiling where business = $1 and kind = 'tranche'", [biz]))[0]?.cents ?? 0;
+	try {
+		const ox = await ask();
+		const li = await item(ox);
+		assert.match(li, /<span class="n">\$400\.00<\/span>/, "it sorts by the cash it asks for");
+		assert.match(li, /\$400\.00\. All this venture may ever spend rises from \$200\.00 to \$600\.00\./);
+		assert.match(li, /a &lt;second&gt; channel/);
+		assert.match(li, /stop at a \$120 loss/);
+		assert.match(li, /It loses \$120\.00 in the CEO&#39;s low case\. The limit is \$500\.00\./);
+		assert.match(li, /50\.0% of the money committed to ventures\. The limit is 60\.00%\./);
+		assert.doesNotMatch(li, /Postal address/);
+		assert.match(await item(await ask({ loss_cents: 0, concentration: "single_venture", portfolio_committed_cents: 20_000 })), /It loses nothing[^]*No other venture holds money, so there is no share to limit\./);
+		assert.match((await c.post("/batch/clear", { exception: ox })).html, /Control refused: capital decision required\./, "Done alone answers nothing");
+		assert.match((await c.post("/batch/clear", { exception: ox, capital_outcome: "" })).html, /capital decision required/);
+		assert.match((await c.post("/batch/clear", { exception: ox, capital_outcome: "declined", capital_reason: " " })).html, /capital reason required/);
+		assert.equal(await done(ox), false);
+		assert.match((await c.post("/batch/clear", { exception: ox, capital_outcome: "declined", capital_reason: "after March" })).html, /recorded, and the CEO reads why you declined\./);
+		assert.deepEqual([await done(ox), await tranche()], [true, had?.cents ?? 0]);
+		const yes = await ask();
+		assert.match((await c.post("/batch/clear", { exception: yes, capital_outcome: "approved", capital_reason: "" })).html, /recorded, and the venture&#39;s tranche is raised\./);
+		assert.deepEqual([await done(yes), await tranche()], [true, (had?.cents ?? 0) + 40_000]);
+	} finally {
+		await state(before);
+		admin.release();
+	}
+});
+
 test("L148: the CEO's proposed standing authorization is signed from its batch item with the terms shown there, and the item then says so", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];
@@ -563,6 +606,8 @@ test("L148: the CEO's proposed standing authorization is signed from its batch i
 	assert.equal((await rows("select cleared_at is not null as done from owner_exception where id = $1", [ox]))[0].done, true);
 });
 
+// Nothing else decides a referred case, so until this page took the decision every case no playbook covers held its
+// action for good, and no vendor's terms could be cited (L145).
 test("L145: the owner records the decision on a referred case, which frees the action it held and says what a vendor's terms allow", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];

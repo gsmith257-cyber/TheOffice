@@ -16,7 +16,10 @@ import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { TOOL_NAMES } from "../tools/tools.ts";
 import { toolServer } from "../tools/server.ts";
-import { type Scratch, scratch, world } from "../treasury/fixture.ts";
+import { authority } from "../authority/authority.ts";
+import { decisionEffects } from "../loop/effects.ts";
+import { joinable } from "../tools/joined.ts";
+import { fund, type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { limitChanges, limitsInForce, ownerCapitalLimits } from "./limits.ts";
 import { ventures, type VentureSources } from "./ventures.ts";
 
@@ -343,7 +346,11 @@ const setState = async (biz: BusinessId, state: string) => {
 	await s.admin.query("alter table business enable trigger venture_state_rules");
 };
 const tranche = (biz: BusinessId, cents: number) => s.admin.query("insert into ceiling (id, business, kind, limit_cents) values ($1, $2, 'tranche', $3)", [newId("ceiling"), biz, cents]);
-const propose = (biz: BusinessId, by = roles.ceo as RoleId, e: World = w) => v.ownerCapital({ entity: e.entity, business: biz, by, use });
+// The tests of the limits propose again and again for one venture, so each earlier proposal counts as answered first.
+const propose = async (biz: BusinessId, by = roles.ceo as RoleId, e: World = w) => {
+	await s.admin.query("update owner_exception set cleared_at = now() where business = $1 and cleared_at is null", [biz]);
+	return v.ownerCapital({ entity: e.entity, business: biz, by, use });
+};
 const reasons = async (biz: BusinessId, e: World = w) => {
 	const r = await propose(biz, roles.ceo as RoleId, e);
 	return "reasons" in r ? r.reasons : r.ok ? [] : [r.reason];
@@ -648,4 +655,132 @@ test("G-18: when only the concentration limit's owner row no longer verifies, co
 	// Probe V3-R6: a $100 tranche losing $10 is inside every limit, but the concentration field waits for the owner.
 	assert.deepEqual(await propose(biz, roles.ceo as RoleId, e), { ok: false, reason: "owner_resign_required", fields: ["concentration_limit_bps"] });
 	assert.equal((await proposals(biz)).length, 0);
+});
+
+// An entity with $500 of cleared cash after its reserve review: a $400 limit basis and a $200 pilot envelope. The CEO, a
+// GM and the reviewer act under the owner's delegations, and approvals take effect as control's main wires them.
+let companies = 0;
+async function company() {
+	const e = await world(s);
+	await fund(e, 50_000, new Date().toISOString() as Instant);
+	const joined = joinable(s.control);
+	const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+	const a = authority({ pool: joined.pool, entity: e.entity, ownerKey: owner.publicKey, signingKey: owner.privateKey, operating, claims: async () => new Map() });
+	const by: Record<string, RoleId> = { gm: newId("role") as RoleId, independent_reviewer: newId("role") as RoleId };
+	const biz = await eligible(e);
+	await s.admin.query("insert into role values ($1, $2, 'gm'), ($3, null, 'independent_reviewer')", [by.gm, biz, by.independent_reviewer]);
+	const ceo = await a.delegate(signDocument({ role: roles.ceo, kind: "spend", scope: { entity: e.entity }, limits: {}, version: ++companies, revoked: false }, owner.privateKey));
+	assert.ok(ceo.ok, JSON.stringify(ceo));
+	const own = ventures({ pool: joined.pool, policy, sources: clean, ownerKey: owner.publicKey });
+	decisionEffects({ joined, authority: a, ventures: own });
+	const task = newId("task");
+	const type = (await s.admin.query("select id from task_type limit 1")).rows[0].id;
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '1 day')", [task, biz, type, by.gm]);
+	const now = () => new Date().toISOString() as Instant;
+	const inDays = (n: number) => new Date(Date.now() + n * DAY_MS).toISOString() as Instant;
+	const ask = (amount_cents: number, over: Record<string, unknown> = {}) =>
+		a.submit({ requester: by.gm!, task: task as never, draft: { kind: "venture.release_tranche", entity: e.entity, business: biz, amount_cents, ...use, expires_at: inDays(14), ...over }, at: now() });
+	const asked = async (amount: number) => {
+		const r = await ask(amount);
+		return r.ok ? r.value.request : assert.fail(r.reason);
+	};
+	const approve = async (request: string) => {
+		const challenger = (await s.admin.query("select challenger from challenge where action_request = $1", [request])).rows[0];
+		const r = await a.decide({ request: request as never, approver: roles.ceo as RoleId, outcome: { outcome: "approved", expires_at: inDays(2) }, ...challenger, at: now() });
+		return r.ok ? r.value.state : r.reason;
+	};
+	const reject = async (request: string) => assert.ok((await a.decide({ request: request as never, approver: roles.ceo as RoleId, outcome: { outcome: "rejected", reason: "not now" }, at: now() })).ok);
+	const challenge = async (request: string) =>
+		assert.ok((await a.recordChallenge({ request: request as never, challenge: { challenger: by.independent_reviewer!, evidence_at: ago(0.5) as Instant, conclusion_at: now(), challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false } })).ok);
+	const ceilings = async () => (await s.admin.query("select limit_cents::int as limit, used_cents::int as used from ceiling where business = $1 and kind = 'tranche'", [biz])).rows;
+	const clear = async (exception: string, over: Record<string, unknown> = {}) => {
+		const r = await a.clearException({ exception: exception as never, owner: roles.owner as RoleId, minutes: 2, at: now(), ...over });
+		return r.ok ? "cleared" : r.reason;
+	};
+	return { e, a, by, biz, own, ask, asked, approve, reject, challenge, ceilings, clear };
+}
+const stateOf = async (request: string) => (await s.admin.query("select state from action_request where id = $1", [request])).rows[0].state;
+
+test("L149: the CEO releases an operating venture's next tranche on the latest memo's option, once, up to the pilot envelope", async () => {
+	const x = await company();
+	await tranche(x.biz, 20_000);
+	await s.admin.query("update ceiling set used_cents = 15_000 where business = $1", [x.biz]);
+	await setState(x.biz, "watch");
+	assert.deepEqual(await x.ask(5_000), { ok: false, reason: "not_current" }, "only an operating venture");
+	await setState(x.biz, "operating");
+	assert.deepEqual(await x.ask(0), { ok: false, reason: "invalid_draft" });
+	const first = await x.asked(5_000);
+	assert.deepEqual(await x.ask(6_000), { ok: false, reason: "tranche_pending" }, "one request waits at a time");
+	assert.equal(await x.approve(first), "no_memo_option");
+	await option(x.biz, 5_001, -1_000, x.e);
+	assert.equal(await x.approve(first), "not_the_commitment");
+	await option(x.biz, 5_000, -1_000, x.e);
+	assert.deepEqual([await stateOf(first), await x.ceilings()], ["pending_approval", [{ limit: 20_000, used: 15_000 }]], "a refused approval leaves both as they were");
+	assert.equal(await x.approve(first), "approved");
+	assert.deepEqual(await x.ceilings(), [{ limit: 25_000, used: 15_000 }], "one ceiling, raised, with its use kept");
+	// The same option again, from a second request.
+	const again = await x.asked(5_000);
+	assert.equal(await x.approve(again), "tranche_released");
+	await x.reject(again);
+	assert.deepEqual(await x.ceilings(), [{ limit: 25_000, used: 15_000 }]);
+	// $100 is left on the tranche and the pilot envelope holds $200, so $100 more is the most the CEO may release. Above
+	// a quarter of the $400 limit basis, a release waits on its challenge.
+	await option(x.biz, 10_001, -1_000, x.e);
+	const over = await x.asked(10_001);
+	assert.equal(await x.approve(over), "challenge_missing");
+	await x.challenge(over);
+	assert.equal(await x.approve(over), "tranche_over_pilot");
+	await x.reject(over);
+	await option(x.biz, 10_000, -1_000, x.e);
+	assert.equal(await x.approve(await x.asked(10_000)), "approved");
+	assert.deepEqual(await x.ceilings(), [{ limit: 35_000, used: 15_000 }]);
+	const event = (await s.admin.query("select actor, payload from event where entity = $1 and type = 'ceiling.set' order by seq desc limit 1", [x.e.entity])).rows[0];
+	assert.deepEqual([event.actor, event.payload.limit], [`${roles.ceo}@office_control`, 35_000]);
+	// A venture that left operating while its request waited takes none.
+	await option(x.biz, 100, -1_000, x.e);
+	const late = await x.asked(100);
+	await setState(x.biz, "watch");
+	assert.equal(await x.approve(late), "not_current");
+});
+
+test("L149: the owner answers the CEO's request for more cash, and an approval raises the tranche past the pilot envelope", async () => {
+	const x = await company();
+	await tranche(x.biz, 20_000);
+	const forecast = await option(x.biz, 40_000, -10_000, x.e);
+	const cash = async () => {
+		const r = await x.own.ownerCapital({ entity: x.e.entity, business: x.biz, by: roles.ceo as RoleId, use });
+		return "owner_exception" in r ? r.owner_exception : assert.fail(JSON.stringify(r));
+	};
+	const first = await cash();
+	const shown = (await s.admin.query("select payload from event where type = 'owner.exception_opened' and payload ->> 'owner_exception' = $1", [first])).rows[0].payload.owner_capital;
+	assert.deepEqual([shown.forecast, shown.commitment_cents, shown.loss_cents, shown.venture_committed_cents, shown.portfolio_committed_cents, shown.concentration, shown.purpose, shown.stop_condition], [forecast, 40_000, 10_000, 20_000, 20_000, "single_venture", use.purpose, use.stop_condition]);
+	assert.deepEqual(await x.own.ownerCapital({ entity: x.e.entity, business: x.biz, by: roles.ceo as RoleId, use }), { ok: false, reason: "already_proposed" });
+	assert.equal(await x.clear(first), "capital_decision_required", "a clear with no answer");
+	assert.equal(await x.clear(first, { owner_capital: { outcome: "maybe" } }), "capital_decision_required");
+	assert.equal(await x.clear(first, { owner_capital: { outcome: "declined", reason: " " } }), "capital_reason_required");
+	assert.equal(await x.clear(first, { owner_capital: { outcome: "approved", reason: "x".repeat(501) } }), "capital_reason_required");
+	assert.equal(await x.clear(first, { owner_capital: { outcome: "declined", reason: "wait for March" } }), "cleared");
+	assert.deepEqual(await x.ceilings(), [{ limit: 20_000, used: 0 }]);
+	const answer = (await s.admin.query("select payload from event where type = 'owner.exception_cleared' and payload ->> 'owner_exception' = $1", [first])).rows[0].payload.owner_capital;
+	assert.deepEqual(answer, { outcome: "declined", reason: "wait for March" });
+	// Any other item takes no such answer.
+	const other = newId("owner_exception");
+	await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'Fixture')", [other, x.biz]);
+	assert.equal(await x.clear(other, { owner_capital: { outcome: "approved" } }), "not_owner_capital");
+	// $400 is twice the pilot envelope, which only the owner may pass.
+	const second = await cash();
+	await setState(x.biz, "watch");
+	assert.equal(await x.clear(second, { owner_capital: { outcome: "approved" } }), "not_current");
+	await setState(x.biz, "operating");
+	assert.equal(await x.clear(second, { owner_capital: { outcome: "approved" } }), "cleared");
+	assert.deepEqual(await x.ceilings(), [{ limit: 60_000, used: 0 }]);
+	// The option is spent, so the CEO asks the owner for it no more.
+	assert.deepEqual(await x.own.ownerCapital({ entity: x.e.entity, business: x.biz, by: roles.ceo as RoleId, use }), { ok: false, reason: "tranche_released" });
+	// One the CEO released while the owner's item waited pays out no second time.
+	await s.admin.query("update ceiling set used_cents = 60_000 where business = $1", [x.biz]);
+	await option(x.biz, 5_000, -1_000, x.e);
+	const third = await cash();
+	assert.equal(await x.approve(await x.asked(5_000)), "approved");
+	assert.equal(await x.clear(third, { owner_capital: { outcome: "approved" } }), "tranche_released");
+	assert.deepEqual([(await s.admin.query("select cleared_at from owner_exception where id = $1", [third])).rows[0].cleared_at, await x.ceilings()], [null, [{ limit: 65_000, used: 60_000 }]]);
 });

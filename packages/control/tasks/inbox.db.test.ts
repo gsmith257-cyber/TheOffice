@@ -116,6 +116,21 @@ test("the inbox: a request waits on each approver of its latest hop that has not
 	same(await waits(w), [...before.filter((x) => x[1] === "request"), ["ceo", "request", close, "ceo.inbox", null], ["ceo", "request", more, "ceo.inbox", null]], "a challenge and an input hand the decision to the CEO");
 });
 
+test("the inbox: a venture's next tranche waits for a capital memo filed after it, then on its challenge when it is material, then on the CEO (L149)", async () => {
+	const w = await company();
+	const ask = (cents: number) => w.request({ kind: "venture.release_tranche", amount_cents: cents }, { approvers: ["ceo"], requester: w.role.gm });
+	await w.event("capital.memo", {});
+	const [small, large] = [await ask(25_000), await ask(25_001)];
+	for (const r of [small, large]) await w.event("action.requested", { action_request: r }, w.role.gm, w.biz);
+	same(await waits(w), [], "the memo before them ranks neither");
+	await w.event("capital.memo", {});
+	const reviewer = ["independent_reviewer", "request.challenge", large, "reviewer.inbox", null];
+	const ceo = (r: string) => ["ceo", "request.tranche", r, "ceo.inbox", null];
+	same(await waits(w), [ceo(small), reviewer], "a quarter of the limit basis is not material, and a cent more is");
+	await put("challenge", { action_request: large });
+	same(await waits(w), [ceo(small), ceo(large)], "after the challenge both wait on the CEO");
+});
+
 test("the inbox: a returned request goes back to its requester or a worker's manager until it is sent again, for a week", async () => {
 	const w = await company();
 	const back = async (requester: RoleId, at: string) => {

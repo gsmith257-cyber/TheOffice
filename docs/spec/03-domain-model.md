@@ -137,7 +137,7 @@ Treasury reserves money only for a kind that draws on free cash: a `purchase`, a
 | `deploy.release`, `gitlab.create_project` | external | `control`'s minute dispatch, to the executor's deployer and project maker |
 | `infra.change` | external | none. It runs under its plan's infra grant, and its plan frees its cost ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)). |
 | `library.publish` | external | the executor's `/library/publish`. Only a library version's approval files it ([company library](19-company-library.md#design-and-code)). |
-| `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
+| `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `venture.release_tranche`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
 
 ### The lifecycle past ready
 

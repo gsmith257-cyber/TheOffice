@@ -64,7 +64,8 @@ A ceiling is a cap that applies on top of the envelope. Venture tranches, experi
 - Reserving adds the amount to each named ceiling's `used`. Releasing subtracts it. Settling adjusts `used` to the actual amount.
 - Rebalancing never changes a ceiling. A pilot's loss allowance is never restarted by a new cash event.
 - Lowering a limit below `used` blocks new reservations against it. It never cancels a signed reservation. The console flags the ceiling.
-- Setting a ceiling is an allocation decision, not a purchase, so the single-action limits do not apply to it. The CEO may set a venture tranche up to the `pilot` envelope. A larger tranche is an owner decision.
+- Setting a ceiling is an allocation decision, not a purchase, so the single-action limits do not apply to it. The CEO may set a venture tranche up to the `pilot` envelope. A larger tranche is an owner decision. What counts is what the venture may still spend once the tranche is set: for its first tranche the whole of it, and for a later one what is left of the earlier ones plus the new amount.
+- A venture has one tranche ceiling. [The next tranche](10-research-and-ventures.md#the-next-tranche) raises its limit by the amount released and leaves `used` as it is, so a reservation still names one tranche.
 
 ## Approval limits
 

@@ -40,6 +40,9 @@ export type InboxConfig = {
 // one task names it and it is done.
 export const KINDS = {
 	request: { how: 'read it in the requests view, then decide { request, decision }: { outcome: "approved", expires_at }, { outcome: "rejected", reason }, { outcome: "returned", fields } or { outcome: "escalated" }' },
+	"request.tranche": {
+		how: 'the GM asks for its venture\'s next tranche: read its use and stop condition in the requests view and your latest memo in the treasury view, then decide { request, decision } as any request. Approve only the amount the memo commits to it, inside the pilot envelope. When it needs more than that envelope holds, reject it, saying so, and ask the owner with submit venture.owner_capital { business, use }',
+	},
 	"request.challenge": { how: "challenge it independently: report kind challenge.evidence, then submit request.challenge { request, changed_outcome }" },
 	"request.returned": { once: true, how: "a request of yours or of your worker's came back: decision.fields says what to fix. Its requester sends it again with request_action and resubmits, or lets it go" },
 	objective: { how: 'decide { request, decision: { outcome: "approved" } }, or { outcome: "dropped", reason } to turn it down' },
@@ -119,12 +122,14 @@ const rows = async (x: X, sql: string, values: unknown[] = []): Promise<any[]> =
 // The sources -------------------------------------------------------------------------------------------------------
 
 // An action request: its challenge first, where G-28 asks for one, then each approver of its latest hop that has not
-// approved it. A staffing decision of the CEO's waits for the Controller's input (G-38).
+// approved it. A staffing decision of the CEO's waits for the Controller's input (G-38), and a venture's next tranche
+// for a capital memo that could rank it.
 const requests: Source = async (x) => {
 	const open = await rows(
 		x,
 		`select q.id, q.action ->> 'kind' as kind, t.business, (q.action ->> 'amount_cents')::bigint as amount, (q.action ->> 'expires_at')::timestamptz as due, q.action -> 'terms' ->> 'director' as director, h.approvers,
 			exists (select from challenge c where c.action_request = q.id) as challenged,
+			exists (select from event a join event m on m.chain = a.chain and m.seq > a.seq and m.type = 'capital.memo' and m.entity = $1 where a.type = 'action.requested' and a.payload ->> 'action_request' = q.id) as ranked,
 			(select coalesce(array_agg(r.name), '{}') from decision d join role r on r.id = d.approver where d.action_request = q.id and d.digest = q.digest and d.outcome = 'approved') as approved,
 			s.id as staffing, exists (select from staffing_input i where i.staffing_request = s.id) as input
 		from action_request q join task t on t.id = q.task left join staffing_request s on s.action_request = q.id
@@ -133,12 +138,14 @@ const requests: Source = async (x) => {
 	);
 	const basis = Number((await rows(x, "select limit_basis_cents as n from treasury where entity = $1"))[0]?.n ?? 0);
 	return open.flatMap((q): Found[] => {
+		// A tranche is decided on a capital memo (L149), so nobody is asked before the CEO files one after the request.
+		if (q.kind === "venture.release_tranche" && !q.ranked) return [];
 		const amount_cents = q.amount === null ? null : Number(q.amount);
 		if (!q.challenged && requiresChallenge({ kind: q.kind as ActionKind, amount_cents: amount_cents as never, limit_basis_cents: basis as never }, x.cfg.challenge)) return [{ kind: "request.challenge", item: q.id, due: q.due, title: "independent_reviewer", business: null }];
 		const senior = q.approvers.includes("ceo") || q.approvers.includes("owner");
 		const input: Found[] = q.staffing && !q.input && senior ? [{ kind: "staffing.input", item: q.staffing, due: q.due, title: "controller", business: null }] : [];
 		const waits = (q.approvers as RoleTitle[]).filter((t) => t !== "owner" && !q.approved.includes(t) && !(t === "ceo" && input.length) && !(t === "gm" && q.kind === "deploy.release"));
-		return [...input, ...waits.map((title): Found => ({ kind: "request", item: q.id, due: q.due, ...(title === "director" && q.director ? { role: q.director } : { title, business: q.business }) }))];
+		return [...input, ...waits.map((title): Found => ({ kind: q.kind === "venture.release_tranche" ? "request.tranche" : "request", item: q.id, due: q.due, ...(title === "director" && q.director ? { role: q.director } : { title, business: q.business }) }))];
 	});
 };
 

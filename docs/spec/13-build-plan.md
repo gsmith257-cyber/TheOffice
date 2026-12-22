@@ -453,6 +453,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Live: none until PR-17.
 - [ ] Perf: none.
 - Note (L66, L69, L74): `control` opens `venture.fulfill_order` once per recorded, unrefunded digital sale as soon as the executor records its verified `charge.succeeded`, and the move to `launched` refuses `connector_not_live` while a connector the launch plan made is not `live`.
+- Note (L149): an operating venture gets its [next tranche](10-research-and-ventures.md#the-next-tranche) from the CEO, who decides its GM's `venture.release_tranche` request, or from the owner, who answers the CEO's proposal of more owner cash on the weekly batch.
 
 ## PR-15c: Research team
 
