@@ -1,0 +1,52 @@
+{
+	"$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+	"contentVersion": "1.0.0.0",
+	"metadata": {
+		"description": "A venture's CI runner (docs/spec/18-venture-infrastructure.md#runners), a Container Apps job in infra/gitlab's internal environment cae-runners. Each execution runs one CI job with GitLab Runner's shell executor and exits. Azure pulls the CI image and reads the two secrets from the Key Vault with one identity, whose lifecycle None keeps it from the container (Microsoft Learn, Managed identities in Azure Container Apps, read 22 December 2026). packages/core/infra/runner-job.ts holds its rules."
+	},
+	"parameters": {
+		"business": { "type": "string" },
+		"location": { "type": "string" },
+		"image": { "type": "string" },
+		"identity": { "type": "string" },
+		"vault": { "type": "string" }
+	},
+	"resources": [
+		{
+			"type": "Microsoft.App/jobs",
+			"apiVersion": "2025-01-01",
+			"name": "[concat('job-', toLower(substring(parameters('business'), 4)))]",
+			"location": "[parameters('location')]",
+			"identity": { "type": "UserAssigned", "userAssignedIdentities": { "[parameters('identity')]": {} } },
+			"properties": {
+				"environmentId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-runners')]",
+				"workloadProfileName": "Consumption",
+				"configuration": {
+					"triggerType": "Manual",
+					"replicaTimeout": 3600,
+					"replicaRetryLimit": 0,
+					"manualTriggerConfig": { "parallelism": 1, "replicaCompletionCount": 1 },
+					"identitySettings": [{ "identity": "[parameters('identity')]", "lifecycle": "None" }],
+					"registries": [{ "server": "[first(split(parameters('image'), '/'))]", "identity": "[parameters('identity')]" }],
+					"secrets": [
+						{ "name": "runner-token", "keyVaultUrl": "[concat(parameters('vault'), '/secrets/', replace(parameters('business'), '_', '-'), '--gitlab-runner-token')]", "identity": "[parameters('identity')]" },
+						{ "name": "gitlab-ca", "keyVaultUrl": "[concat(parameters('vault'), '/secrets/platform--gitlab-ca')]", "identity": "[parameters('identity')]" }
+					]
+				},
+				"template": {
+					"containers": [
+						{
+							"name": "runner",
+							"image": "[parameters('image')]",
+							"args": ["run-single", "--url", "https://gitlab.office.internal", "--tls-ca-file", "/run/office/gitlab-ca.pem", "--executor", "shell", "--max-builds", "1", "--wait-timeout", "600", "--builds-dir", "/builds", "--cache-dir", "/cache"],
+							"env": [{ "name": "CI_SERVER_TOKEN", "secretRef": "runner-token" }],
+							"resources": { "cpu": 1, "memory": "2Gi" },
+							"volumeMounts": [{ "volumeName": "files", "mountPath": "/run/office" }]
+						}
+					],
+					"volumes": [{ "name": "files", "storageType": "Secret", "secrets": [{ "secretRef": "gitlab-ca", "path": "gitlab-ca.pem" }] }]
+				}
+			}
+		}
+	]
+}

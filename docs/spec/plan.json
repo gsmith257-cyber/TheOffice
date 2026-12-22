@@ -413,6 +413,7 @@
 			],
 			"may_touch": [
 				"infra/gitlab/",
+				"infra/ventures/",
 				"packages/connectors/gitlab/",
 				"packages/executor/infra/"
 			],

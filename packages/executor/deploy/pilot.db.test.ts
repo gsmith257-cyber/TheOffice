@@ -23,7 +23,7 @@ import { TOOL_NAMES } from "../../control/tools/tools.ts";
 import { type Scratch, scratch, world as treasuryWorld, vectors } from "../../control/treasury/fixture.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
-import { runnerJob } from "../infra/runners.ts";
+import { runnerJob } from "../../core/infra/runner-job.ts";
 import { CONTROL_KEY, executorPorts, GITLAB_AUTOMATION, INTERNAL_KEY, type MainClock, startExecutor, UNSUBSCRIBE_KEY } from "../main.ts";
 import type { Request } from "../connector.ts";
 import { PROCESS_SCOPE } from "../vault.ts";

@@ -17,7 +17,7 @@ import { ciCalls, ciStatus, installCi, JOBS, setExceptions, TEMPLATE } from "./c
 import { ciImage, type Ran } from "./fake.ts";
 import { allowedLicense } from "../../core/provisioning/license.ts";
 import { checkLicenses, licenseInputs } from "./license.ts";
-import { checkRunnerJob, type Template } from "./runner-job.ts";
+import { checkRunnerJob, runnerJobProblems, type Template } from "../../core/infra/runner-job.ts";
 
 const ALLOWED: readonly string[] = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning.open_source_allowed;
 const listed = (deps: Record<string, string>) => {
@@ -197,8 +197,8 @@ test("installCi first lets no one run a pipeline with variables, and stops on a 
 });
 
 test("the runner job definition runs one CI job, holds only its runner token, gives its container no identity, and grants no start right (G-77, L142)", () => {
-	const t = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as Template;
-	assert.deepEqual(checkRunnerJob(t), []);
+	const t = JSON.parse(readFileSync(new URL("../../control/infra/stack/runner-job.json", import.meta.url), "utf8")) as Template;
+	assert.deepEqual([checkRunnerJob(t), runnerJobProblems(t)], [[], []]);
 	const bad = (f: (job: Record<string, any>, t: Template) => void) => {
 		const c = structuredClone(t);
 		f(c.resources.find((r) => r.type === "Microsoft.App/jobs")!, c);
@@ -206,12 +206,14 @@ test("the runner job definition runs one CI job, holds only its runner token, gi
 	};
 	assert.match(bad((j) => j.properties.configuration.secrets.push({ name: "stripe-key", value: "x" })), /only secret/);
 	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "PROD_DB", secretRef: "db" })), /reads the secret db/);
+	// A plan's values are read by every board seat, so no secret's value stands in the template or comes from a parameter.
+	for (const over of [{ value: "glrt-x" }, { keyVaultUrl: undefined, value: "[parameters('token')]" }, { identity: "/subscriptions/0/id-executor" }]) assert.match(bad((j) => void Object.assign(j.properties.configuration.secrets[0], over)), /reads its secrets from the Key Vault/, JSON.stringify(over));
 	assert.match(bad((j) => j.properties.template.containers[0].env.push({ name: "STRIPE_SECRET_KEY", value: "sk_live" })), /plain text/);
 	assert.match(bad((j) => void j.properties.template.containers[0].args.splice(j.properties.template.containers[0].args.indexOf("--max-builds"), 2)), /one CI job/);
 	assert.match(bad((j) => void (j.properties.configuration.triggerType = "Event")), /Manual/);
 	assert.match(bad((j) => void (j.properties.configuration.manualTriggerConfig.parallelism = 3)), /one replica/);
 	// Its one identity pulls the image, and no code in the container can use it.
-	const PULL = "[parameters('ciIdentityId')]";
+	const PULL = "[parameters('identity')]";
 	assert.match(bad((j) => void (j.identity = { type: "SystemAssigned" })), /lifecycle is None/);
 	assert.match(bad((j) => void (j.identity.type = "SystemAssigned,UserAssigned")), /lifecycle is None/);
 	assert.match(bad((j) => void (j.identity.userAssignedIdentities["/subscriptions/0/id-executor"] = {})), /lifecycle is None/);

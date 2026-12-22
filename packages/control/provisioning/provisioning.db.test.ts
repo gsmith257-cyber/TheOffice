@@ -244,7 +244,7 @@ const dataDraft = (w: Pick<W, "entity" | "business">, provisioning?: { plan: Pro
 });
 
 // The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
-// configure steps report, the change plans go to the board (the domain all the way to applied, so DNS can start), and
+// configure steps report, the change plans go to the board (the DNS zone all the way to applied, so the domain can start), and
 // the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
 // minimum term.
 async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void = () => {}, minTerm = 1) {
@@ -254,16 +254,16 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
 	ok(await w.p.configured({ plan, step: "checkout", by: w.role.gm, at: T1 }));
 	const changes: Record<string, ChangePlanId> = {};
-	for (const step of ["runner", "app", "db", "domain"]) {
+	for (const step of ["runner", "app", "db", "dns"]) {
 		const c = ok(await w.p.startChange({ plan, step, by: await w.ownerOf(plan, step), body: w.body(step), task: w.task, category: "pilot", at: T1 }));
 		changes[step] = c.change_plan;
 		if (step === "app") await board2(w, c.change_plan, c.approvers);
-		if (step === "domain") await board2(w, c.change_plan, c.approvers, true);
+		if (step === "dns") await board2(w, c.change_plan, c.approvers, true);
 	}
 	ok(await w.p.advance({ plan, at: T1 }));
-	const dns = ok(await w.p.startChange({ plan, step: "dns", by: await w.ownerOf(plan, "dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 }));
-	changes.dns = dns.change_plan;
-	await board2(w, dns.change_plan, dns.approvers);
+	const domain = ok(await w.p.startChange({ plan, step: "domain", by: await w.ownerOf(plan, "domain"), body: w.body("domain"), task: w.task, category: "pilot", at: T1 }));
+	changes.domain = domain.change_plan;
+	await board2(w, domain.change_plan, domain.approvers);
 	// The owner does the batch: both accounts in one sitting.
 	await s.admin.query("update owner_exception set cleared_at = $2 from provisioning_step p where p.owner_exception = owner_exception.id and p.plan = $1", [plan, hoursAfter(T1, 1)]);
 	ok(await w.p.advance({ plan, at: T1 }));
@@ -348,10 +348,10 @@ test("Result: the example plan runs in dev: change plans at the board, two owner
 
 	const l = await launched();
 	const st = await l.stateOf(l.id);
-	assert.deepEqual(st, { repo: "done", runner: "started", app: "started", db: "started", domain: "done", dns: "started", mailbox: "done", sending: "pending", data_account: "done", data_plan: "done", checkout: "done", checks: "pending" });
+	assert.deepEqual(st, { repo: "done", runner: "started", app: "started", db: "started", domain: "started", dns: "done", mailbox: "done", sending: "pending", data_account: "done", data_plan: "done", checkout: "done", checks: "pending" });
 	assert.deepEqual(l.verified.sort(), ["data_account", "mailbox"]);
 	const boardStates = (await s.admin.query("select c.id, c.state from change_plan c where c.id = any($1)", [Object.values(l.changes)])).rows.reduce((m, r) => ({ ...m, [r.id]: r.state }), {} as Record<string, string>);
-	assert.deepEqual(Object.fromEntries(Object.entries(l.changes).map(([k, v]) => [k, boardStates[v]])), { runner: "submitted", app: "reserved", db: "submitted", domain: "applied", dns: "reserved" });
+	assert.deepEqual(Object.fromEntries(Object.entries(l.changes).map(([k, v]) => [k, boardStates[v]])), { runner: "submitted", app: "reserved", db: "submitted", domain: "reserved", dns: "applied" });
 	const register = await l.p.registered();
 	assert.deepEqual(
 		register.map((r) => [r.step, r.state, r.vendor, r.item_kind, r.unit_cents, r.renews_on, r.on_no_decision]),
@@ -392,7 +392,7 @@ test("Unit: a step starts only on its own path once its needs are done, and a fa
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	const by = (step: string) => w.ownerOf(plan, step);
-	assert.equal(reason(await w.p.startChange({ plan, step: "dns", by: await by("dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 })), "not_ready");
+	assert.equal(reason(await w.p.startChange({ plan, step: "domain", by: await by("domain"), body: w.body("domain"), task: w.task, category: "pilot", at: T1 })), "not_ready");
 	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
 	assert.equal(reason(await w.p.startChange({ plan, step: "db", by: await by("db"), body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
 	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
@@ -535,8 +535,8 @@ test("Unit: a subscription idle for provisioning.idle_days_before_cancel opens o
 
 test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, removal plans through the board, and the dispute window waited for", async () => {
 	const l = await launched();
-	// The app goes live too, so one step leaves through a removal plan before the window ends.
-	await applyIt(l, l.changes.app!, T1);
+	// The app and the domain go live too, so one step leaves through a removal plan before the window ends and one after.
+	for (const id of ["app", "domain"]) await applyIt(l, l.changes[id]!, T1);
 	ok(await l.p.advance({ plan: l.id, at: T1 }));
 	const subState = async (step: string) => (await s.admin.query("select state from subscription where id = $1", [await subOf(l, step)])).rows[0].state;
 	const removal = (step: string) => l.body(step, "remove");
@@ -547,10 +547,10 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	for (const by of [l.role.qa, l.role.platform_lead, newId("role") as RoleId]) assert.equal(reason(await run(T1, by)), "not_accountable");
 	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "running");
 	// Reverse order: what nothing needs comes down first. Steps that created nothing are done at once, even under the
-	// window, and the repository waits for the runner and the app that need it.
+	// window, the repository waits for the runner and the app that need it, and the DNS zone for its domain.
 	const first = ok(await run(hoursAfter(T1, 2)));
-	assert.deepEqual(first, { repo: "none", runner: "done", app: "started", db: "done", domain: "waiting", dns: "done", mailbox: "started", sending: "done", data_account: "started", data_plan: "done", checkout: "started", checks: "done" });
-	assert.deepEqual([await subState("app"), await subState("dns"), await subState("data_plan"), await subState("domain")], ["cancelled", "cancelled", "cancelled", "active"]);
+	assert.deepEqual(first, { repo: "none", runner: "done", app: "started", db: "done", domain: "waiting", dns: "none", mailbox: "started", sending: "done", data_account: "started", data_plan: "done", checkout: "started", checks: "done" });
+	assert.deepEqual([await subState("app"), await subState("dns"), await subState("data_plan"), await subState("domain")], ["cancelled", "active", "cancelled", "active"]);
 	const appRemoval = (await s.admin.query("select c.id, c.body -> 'resources' -> 0 ->> 'change' as change, c.state from provisioning_step p join change_plan c on c.id = p.removal_plan where p.plan = $1 and p.step = 'app'", [l.id])).rows[0];
 	assert.deepEqual([appRemoval.change, appRemoval.state], ["remove", "submitted"]);
 	// A role reports its own teardown; nobody else can.
@@ -573,14 +573,14 @@ test("Teardown at wind-down: reverse dependency order, subscriptions cancelled, 
 	assert.match((await s.admin.query("select payload ->> 'how' as how from event where type = 'provisioning.step_torn_down' and payload ->> 'plan' = $1 and payload ->> 'step' = 'repo'", [l.id])).rows[0].how, /archived read-only/);
 	// Past the dispute window the domain is cancelled and leaves through its own removal plan.
 	const late = ok(await run(hoursAfter(WEEK, 1)));
-	assert.equal(late.domain, "started");
+	assert.deepEqual([late.domain, late.dns], ["started", "none"], "the zone stays until its domain has gone");
 	assert.equal(await subState("domain"), "cancelled");
 	assert.equal((await s.admin.query("select state from provisioning_plan where id = $1", [l.id])).rows[0].state, "tearing_down");
 });
 
 test("L131: a closing venture's GM starts its teardown once, and control's minute carries it on with removal plans of its own, until one ends unapplied", async () => {
 	const l = await launched();
-	await applyIt(l, l.changes.app!, T1);
+	for (const id of ["app", "domain"]) await applyIt(l, l.changes[id]!, T1);
 	ok(await l.p.advance({ plan: l.id, at: T1 }));
 	// The venture's last sale opens the policy's 120-day dispute window.
 	const connector = newId("connector");
@@ -2008,7 +2008,7 @@ test("G-12: a change plan step's request names the ceilings its spend draws on, 
 	const set = await treasury(s.control, w.entity).post({ type: "ceiling.set", id: `${tranche}/set`, ceiling: tranche, limit: 50_000, at: T1, links: { business: w.business, kind: "tranche" } } as never);
 	assert.equal((set as { kind: string }).kind, "applied");
 	// Two steps that cost something: the runner costs nothing, so it reserves nothing.
-	const unnamed = ok(await w.p.startChange({ plan, step: "domain", by: await w.ownerOf(plan, "domain"), body: w.body("domain"), task: w.task, category: "pilot", at: T1 }));
+	const unnamed = ok(await w.p.startChange({ plan, step: "dns", by: await w.ownerOf(plan, "dns"), body: w.body("dns"), task: w.task, category: "pilot", at: T1 }));
 	const named = ok(await w.p.startChange({ plan, step: "app", by: await w.ownerOf(plan, "app"), body: w.body("app"), task: w.task, category: "pilot", ceilings: [tranche], at: T1 }));
 	const ceilingsOf = async (change: ChangePlanId) => (await s.admin.query("select q.action -> 'ceilings' as c from action_request q where q.action ->> 'plan' = $1", [change])).rows[0].c;
 	assert.deepEqual([await ceilingsOf(unnamed.change_plan), await ceilingsOf(named.change_plan)], [[], [tranche]]);
@@ -2053,7 +2053,7 @@ test("L52 (b): the minute's connectors pass first advances each running plan's s
 test("B2: the sending step names the business's sender on its own domain, and control writes it with the disclosure it renders", async () => {
 	const l = await launched(CONNECTED);
 	await applyIt(l, l.changes.app!, T1);
-	await applyIt(l, l.changes.dns!, T1);
+	await applyIt(l, l.changes.domain!, T1);
 	ok(await l.p.advance({ plan: l.id, at: T1 }));
 	const send = async (sender?: { email: string; name: string }, stepId = "sending") => l.p.configured({ plan: l.id, step: stepId, by: await l.ownerOf(l.id, stepId), at: T1, ...(sender ? { sender } : {}) });
 	assert.equal(reason(await send()), "sender_required");

@@ -25,7 +25,7 @@ import { BANK_FEED_TOKEN, MERCURY_SANDBOX_HOST } from "../connectors/mercury/fee
 import { approvedBody } from "../connectors/m365-mail/store.ts";
 import { withInboundWrites } from "./entry.ts";
 import { run as auditRun } from "../audit/job.ts";
-import { runnerJob } from "./infra/runners.ts";
+import { runnerJob } from "../core/infra/runner-job.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { BLOB_CALLS } from "./deploy/image.ts";

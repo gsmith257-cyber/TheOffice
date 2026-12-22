@@ -5,7 +5,7 @@ The operator's steps for the company's internal GitLab, deployed from [`infra/gi
 ## First start
 
 1. Read the NAT gateway's price from the Azure Retail Prices API for the region, and Container Apps' Consumption prices if it is not East US, and record them with the date.
-2. Confirm the api-versions: compute 2024-07-01 and Container Apps jobs 2025-01-01 in `infra/gitlab/main.json`, and compute 2024-07-01 and jobs 2024-03-01 in `packages/executor/infra/compute.json`.
+2. Confirm the api-versions: compute 2024-07-01 in `infra/gitlab/main.json`, Container Apps jobs 2025-01-01 in `packages/control/infra/stack/runner-job.json`, and compute 2024-07-01 and jobs 2024-03-01 in `packages/executor/infra/compute.json`.
 3. Deploy `infra/gitlab/main.json` with `upgradeEgress` true, as the operator steps in [`infra/gitlab/README.md`](../../infra/gitlab/README.md#operator-steps) say.
 4. Through Azure Bastion, as the owner, wait for cloud-init to finish, then read the initial root password once from `/etc/gitlab/initial_root_password` and set a new one that only the owner holds.
 5. Create the `ventures` group. Create a group access token on it with the Owner role and the scopes `api` and `create_runner`, and store it in the executor's platform vault scope as `platform/gitlab-automation-token`. Do not paste it anywhere else.

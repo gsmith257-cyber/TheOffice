@@ -119,7 +119,7 @@ const TAR = "packages/core/tar.ts";
 const BUILD_RECORD = "packages/executor/deploy/record.ts";
 const BUILDS_SQL = "packages/db/migrations/0077_image_build.sql";
 const VENTURE_IMAGE = "packages/executor/deploy/venture.Dockerfile";
-const RUNNER_JOB = "packages/executor/deploy/runner-job.ts";
+const RUNNER_JOB = "packages/core/infra/runner-job.ts";
 const PACKED = "a green commit is packed with the company's Dockerfile beside its folder, uploaded, scheduled and read until it is an image by digest";
 const GITLAB_OFF = "while GitLab is stopped no build starts";
 const FAILED_LOG = "a build that fails keeps the end of its log, with no terminal codes, and one whose log cannot be read says so";
@@ -338,7 +338,7 @@ const all: Mutation[] = [
 	m("the load takes a runner connector for a provider to load", EXECUTOR, "and ${SERVES} and c.provider <> all($2) order by c.id", "and ${SERVES} and $2::text[] is not null order by c.id", "executordb", "PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused"),
 	m("G-25: inbound mail is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", "for (const m of r.messages.map(redacted))", "for (const m of r.messages)", "maildb", MAIL_STORED),
 	m("G-25: an inbound mail's Reply-To is stored as Graph sent it", "packages/connectors/m365-mail/store.ts", 'const reply_to = m.reply_to.map((a) => redact(a, "store"));', "const reply_to = m.reply_to;", "maildb", MAIL_STORED),
-	m("the runner job keeps the business id's prefix", "packages/executor/infra/runners.ts", 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it"),
+	m("the runner job keeps the business id's prefix", RUNNER_JOB, 'business.slice(business.indexOf("_") + 1).toLowerCase()', "business.toLowerCase()", "runners", "PR-17: every business id maps to one valid Container Apps job name, the one the shipped runner template gives it (L156)"),
 	// PR-17 B5: the new venture's deploy path in the running executor.
 	m("a preview names a revoked Container Apps connector", MAIN, "c.state in ('approved', 'tested', 'live') order by c.id limit 1", "c.state <> 'proposed' order by c.id limit 1", "pilotdb", PILOT_ROUTES),
 	// L139: library reads, the VM a session needs, and the sandbox host's app.
@@ -663,6 +663,7 @@ const all: Mutation[] = [
 	m("L141: an archive is read as text", "packages/connectors/gitlab/transport.ts", "if (archive) return resolve(all);", "if (archive) return resolve(all.toString(\"utf8\"));", "transport", ARCHIVE_BYTES),
 	m("L141: an error on the archive's path is its bytes", "packages/connectors/gitlab/transport.ts", "const archive = ARCHIVE_ROUTE.test(r.path) && status >= 200 && status <= 299;", "const archive = ARCHIVE_ROUTE.test(r.path);", "transport", ARCHIVE_BYTES),
 	// L142: the job a venture's CI runs in.
+	m("L156: a venture's runner job runs in another environment", "packages/control/infra/stack/runner-job.json", "'cae-runners'", "'cae-sandbox'", "template", "runners and sandboxes have no route to the control plane, runners admit only their own environment, and a venture's runner job runs there (G-77, L142, L156)"),
 	m("L142: the job's identity reaches the CI job", RUNNER_JOB, "JSON.stringify(c.identitySettings) === JSON.stringify([{ identity: ids[0], lifecycle: \"None\" }])", "(c.identitySettings ?? []).length === 1", "ci", RUNNER_JOB_TEST),
 	m("L142: the job may hold a second identity", RUNNER_JOB, "ids.length === 1 && j.identity.type", "ids.length >= 1 && j.identity.type", "ci", RUNNER_JOB_TEST),
 	m("L142: the job pulls its image with a password", RUNNER_JOB, "JSON.stringify(Object.keys(c.registries[0]).sort()) !== '[\"identity\",\"server\"]' || c.registries[0].identity !== ids[0]", "false", "ci", RUNNER_JOB_TEST),

@@ -12,7 +12,8 @@ import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutat
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The file is a path under packages/control. `also` is a second edit in the same file, for a break that moves code.
-type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string } };
+// `unit` runs the shipped templates' test, which needs no database, instead of the database tests.
+type Mutation = { name: string; file: string; from: string; to: string; also?: { from: string; to: string }; unit?: true };
 
 const all: Mutation[] = [
 	// L131: a removal is deleted by its id with its template's api-version.
@@ -98,14 +99,31 @@ const all: Mutation[] = [
 	{ name: "L45: the driver records no reconciled answer", file: "infra/infra.ts", from: 'if (s.outcome === "succeeded" || s.outcome === "failed") {', to: "if (false) {" },
 	{ name: "L45: the driver keeps a change that never landed in flight", file: "infra/infra.ts", from: '} else if (s.outcome === "withdrawn")\n', to: "} else if (false)\n" },
 	{ name: "L45: the driver never reconciles", file: "infra/infra.ts", from: "if (open.length) {", to: "if (false) {" },
+	// L156: the stack's shipped templates, and the variables control fills in.
+	{ unit: true, name: "L156: a session keeps the variables it gave", file: "infra/stack.ts", from: "variables: m.variables(of) }", to: "variables: { ...m.variables(of), ...(r!.template as { variables?: object }).variables } }" },
+	{ unit: true, name: "L156: a change that names no template goes to the board", file: "infra/stack.ts", from: "r.template === undefined && [", to: "false && [" },
+	{ unit: true, name: "L156: a plan makes a resource in another group", file: "infra/stack.ts", from: "if (!id.value.startsWith(under) || !name", to: "if (!name" },
+	{ unit: true, name: "L156: a plan makes a child of the template's resource", file: "infra/stack.ts", from: "!name || name.includes(\"/\")", to: "!name" },
+	{ unit: true, name: "L156: a plan names another region than the resource's", file: "infra/stack.ts", from: "if (m.region && x.region !== s[m.region])", to: "if (false)" },
+	{ unit: true, name: "L156: one venture's plan makes another's runner", file: "infra/stack.ts", from: "(name === runnerJob(business) ? null", to: "(name ? null" },
+	{ unit: true, name: "L156: a domain whose agreements the owner never accepted is bought", file: "infra/stack.ts", from: "return accepted.includes(domainOf({ name })) ? null", to: "return name ? null" },
+	{ unit: true, name: "L156: a template is filled without a setting it needs", file: "infra/stack.ts", from: "if (missing.length) return {", to: "if (false) return {" },
+	{ unit: true, name: "L156: the CI image may be named by a tag", file: "infra/stack.ts", from: "{1,200}@sha256:[0-9a-f]{64}$/", to: "{1,200}[:@]/" },
+	{ unit: true, name: "L156: a registrant's country may be any text", file: "infra/stack.ts", from: " || !/^[A-Z]{2}$/.test(x.country)", to: "" },
+	{ unit: true, name: "L156: the registrar's agreements may be for any top-level domain", file: "infra/stack.ts", from: "TOP_LEVEL.includes(d) && ", to: "" },
+	{ unit: true, name: "L156: a shipped template changes under its version", file: "infra/stack/venture-domain.json", from: "\"autoRenew\": true", to: "\"autoRenew\": false" },
+	{ unit: true, name: "L156: no log line names a setting a template lacks", file: "infra/stack.ts", from: "(missingOf(t.slug, s).length ? [", to: "(false ? [" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-infra-mutant-");
 
-async function suite(dir: string): Promise<Failure | null> {
+const DB = (f: string) => f.endsWith(".db.test.ts");
+const UNIT = (f: string) => f === "stack.unit.test.ts";
+
+async function suite(dir: string, files: (f: string) => boolean): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/infra");
 	try {
-		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-concurrency=1", ...readdirSync(cwd).filter(files)], { cwd, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		return failure(err);
@@ -122,7 +140,7 @@ async function mutant(m: Mutation): Promise<string> {
 	const dir = copy();
 	try {
 		writeFileSync(join(dir, "packages/control", m.file), source);
-		const failed = await judged(() => suite(dir));
+		const failed = await judged(() => suite(dir, m.unit ? UNIT : DB));
 		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -137,7 +155,7 @@ if (!mutations.length) {
 	process.exit(1);
 }
 const baseline = copy();
-const broken = await suite(baseline).finally(() => rmSync(baseline, { recursive: true, force: true }));
+const broken = await suite(baseline, (f) => mutations.some((m) => (m.unit ? UNIT : DB)(f))).finally(() => rmSync(baseline, { recursive: true, force: true }));
 if (broken) {
 	console.log(unmutatedFails(broken));
 	process.exit(1);

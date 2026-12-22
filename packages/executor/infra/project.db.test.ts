@@ -17,7 +17,8 @@ import type { Request } from "../connector.ts";
 import { TEMPLATE } from "../deploy/ci.ts";
 import { deliveryRecord } from "../deploy/record.ts";
 import { projectArchiver, projectMaker } from "./project.ts";
-import { headReads, runnerJob } from "./runners.ts";
+import { runnerJob } from "../../core/infra/runner-job.ts";
+import { headReads } from "./runners.ts";
 import { direct } from "./send.ts";
 
 const signing = generateKeyPairSync("ed25519");

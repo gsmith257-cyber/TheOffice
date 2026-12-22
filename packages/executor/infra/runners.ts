@@ -9,6 +9,7 @@ import { calls } from "../../connectors/gitlab/gitlab.ts";
 import type { FixMerge, FixRead, GitLabWork } from "../../control/delivery/gitlab-work.ts";
 import type pg from "pg";
 import type { BusinessId, LegalEntityId } from "../../core/ids.ts";
+import { runnerJob } from "../../core/infra/runner-job.ts";
 import type { Power } from "./power.ts";
 import { armParams, OwnerStopped, type Send } from "./send.ts";
 
@@ -67,11 +68,6 @@ export type Runners = ReturnType<typeof runners>;
 // holds it, with the other providers that have no effects feed.
 export { RUNNER_PROVIDER } from "../../core/connector/manifest.ts";
 import { RUNNER_PROVIDER } from "../../core/connector/manifest.ts";
-
-// A venture's runner job's name: `job-` and the ULID of its business id in lower case, 30 characters. A Container Apps
-// job's name takes lower-case letters, digits and hyphens, starts with a letter and is under 32 characters, so the id's
-// `biz_` prefix cannot stay. infra/gitlab/main.json names each venture's job by the same rule.
-export const runnerJob = (business: BusinessId): string => `job-${business.slice(business.indexOf("_") + 1).toLowerCase()}`;
 
 // The poll's ventures, from the database: each business of the entity with a live runner connector. Its project's id is
 // read once from the internal GitLab by the venture's path, and its runner job is runnerJob's name in the VM's resource

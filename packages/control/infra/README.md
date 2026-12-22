@@ -20,6 +20,17 @@ The control layer for [infrastructure changes](../../../docs/spec/16-objectives-
 
 Migration `0021_infra_change_plans.sql` adds the plan's columns and the `change_vote`, `change_review`, `infra_grant`, `change_attempt` and `change_result` tables, in which each result names its attempt, lets a `reservation` or `subscription` name its entity in place of a business, and adds the `infra.change` kind, a `spend` kind (decision D3).
 
+## The standard stack's templates
+
+`stack.ts` holds the templates of `stack/`, one ARM template per file, and what `control` does with them ([spec 18](../../../docs/spec/18-venture-infrastructure.md#the-shipped-templates), L156):
+
+- `fileStack` files each version the library lacks at `control`'s start, in the Platform lead's name, for an infra reviewer to approve.
+- `stackView` is the `templates` part of the `hosting` view.
+- `filled` works out each variable of a plan's resource that names a shipped template, or refuses `template_missing`, `stack_setting_missing` or `stack_resource_wrong`. `change.plan` and `provisioning.change` call it before the plan is digested.
+- `stackRefusals` refuses a setting that is there but wrong at `control`'s start, and `stackFindings` logs each template no plan can use yet.
+
+To change a template, edit its file and give it a new version and SHA-256 in `VERSIONS`. `stack.unit.test.ts` fails until you do, since the library never changes a version it holds. A change to `runner-job.json` reaches an existing venture only through a change plan that resizes its job.
+
 An `infra.change` takes no capability: `authority.issue` refuses it with `no_capability`, and `treasury.recover()` leaves its reservations to the plan. Once its plan has a `change_attempt` that was not withdrawn, the owner's release by hand keeps its reservations with `change_attempted`, as it keeps one whose capability an executor claimed. An attempt the check at the call withdrew never went, so it keeps nothing.
 
 ## Tests

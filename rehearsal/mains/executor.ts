@@ -38,7 +38,7 @@ import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
 import type { Get } from "../../packages/executor/web/get.ts";
 import { SEARCHES } from "../../packages/core/web/sites.ts";
-import { runnerJob } from "../../packages/executor/infra/runners.ts";
+import { runnerJob } from "../../packages/core/infra/runner-job.ts";
 import { CHECKOUT_PATH, type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { type FileEntry, fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
 import { executorClock, offsetClock } from "../clock.ts";
@@ -133,19 +133,27 @@ const azure = new FakeAzure(clock, "arm-token-rehearsal");
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
 // apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).
-// Azure's registrar (L64): a deployment's Microsoft.DomainRegistration/domains resource registers its domain, with the
-// tags, auto-renew and privacy the template gives, as an App Service domain purchase does.
+// Azure's registrar and DNS (L64, L156): a deployment's Microsoft.DomainRegistration/domains resource registers its domain
+// with the tags, auto-renew and privacy the template gives, as an App Service domain purchase does, once the DNS zone of
+// that name stands. A deployment of a runner job makes the job, with the values its plan gave.
+const zones = new Set<string>();
 const domains = new Map<string, { tags: Record<string, string>; autoRenew: boolean; privacy: boolean }>();
+const jobs = new Map<string, Record<string, string>>();
 const register = (body: unknown): void => {
-	type Domain = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { autoRenew?: unknown; privacy?: unknown } };
-	const p = (body as { properties?: { template?: { resources?: Domain[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+	type Resource = { type?: unknown; name?: unknown; tags?: Record<string, unknown>; properties?: { autoRenew?: unknown; privacy?: unknown } };
+	const p = (body as { properties?: { template?: { resources?: Resource[] }; parameters?: Record<string, { value?: unknown }> } } | null)?.properties ?? {};
+	const given = Object.fromEntries(Object.entries(p.parameters ?? {}).map(([k, v]) => [k, String(v.value)]));
 	const value = (x: unknown): string => {
 		const m = typeof x === "string" ? /^\[parameters\('([^']+)'\)\]$/.exec(x) : null;
-		return String(m ? p.parameters?.[m[1]!]?.value : x);
+		return String(m ? given[m[1]!] : x);
 	};
-	for (const r of p.template?.resources ?? [])
-		if (r.type === "Microsoft.DomainRegistration/domains" && !domains.has(value(r.name)))
-			domains.set(value(r.name), { tags: Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)])), autoRenew: r.properties?.autoRenew === true, privacy: r.properties?.privacy === true });
+	for (const r of p.template?.resources ?? []) {
+		const name = value(r.name);
+		if (r.type === "Microsoft.Network/dnsZones") zones.add(name);
+		if (r.type === "Microsoft.App/jobs") jobs.set(runnerJob(given.business as BusinessId), given);
+		if (r.type === "Microsoft.DomainRegistration/domains" && zones.has(name) && !domains.has(name))
+			domains.set(name, { tags: Object.fromEntries(Object.entries(r.tags ?? {}).map(([k, v]) => [k, value(v)])), autoRenew: r.properties?.autoRenew === true, privacy: r.properties?.privacy === true });
+	}
 };
 azure.onDeployed = (body) => {
 	register(body);
@@ -361,17 +369,13 @@ try {
 			}
 			return `${id}, ${subs.length} notification${subs.length === 1 ? "" : "s"}`;
 		},
-		// The Resource Manager id the venture's app has in VENTURE_APPS's group, which a launch plan's app step creates.
-		appResource: async (a) => {
-			const [subscription, group] = String(e.VENTURE_APPS).split("/");
-			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.App/containerApps/${String(a.app)}`;
+		// A venture's runner job, with the values its deployment gave it, or null.
+		job: async (a) => {
+			const name = runnerJob(String(a.business) as BusinessId);
+			const parameters = jobs.get(name);
+			return parameters ? { name, parameters } : null;
 		},
-		// The Resource Manager id of a venture's App Service domain in VENTURE_APPS's group, which a domain step creates, and
-		// the registrar's record of the domain once its deployment succeeded, or null.
-		domainResource: async (a) => {
-			const [subscription, group] = String(e.VENTURE_APPS).split("/");
-			return `/subscriptions/${subscription}/resourceGroups/${group}/providers/Microsoft.DomainRegistration/domains/${String(a.domain)}`;
-		},
+		// The registrar's record of a venture's domain once its deployment succeeded, or null.
 		domain: async (a) => {
 			const d = domains.get(String(a.domain));
 			return d ? { domain: String(a.domain), ...d } : null;

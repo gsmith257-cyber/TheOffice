@@ -10,6 +10,7 @@
 //   [TRANSCRIPTS_ACCOUNT_URL=https://<transcripts>.blob.core.windows.net AUDIT_ACCOUNT_URL=https://<audit>.blob.core.windows.net] \
 //   [SITES_DOMAIN=...] [HEARTBEAT_CONTAINER=https://...] [OFFICE_CLOCK_FILE=...] \
 //   [VENTURE_APPS=<subscription>/<group> VENTURE_LOCATION=<region>] [GITLAB_VM=<resource id> GITLAB_LOCATION=<region>] \
+//   [CI_IMAGE=<registry>.azurecr.io/<name>@sha256:<64 hex>] [CI_IDENTITY_ID=<resource id>] [KEY_VAULT_URL=https://...] [DOMAIN_REGISTRANT=<JSON>] \
 //   [BRAIN_DIR=<bare repository> BRAIN_WORKER_URL=http://... BRAIN_BUNDLES=<container URL or directory> [BRAIN_WORKER_APP_ID=<the worker's app client id>]] node main.ts
 import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -48,6 +49,7 @@ import { launchOf } from "../compliance/gate.ts";
 import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
+import { fileStack, stackFindings } from "../infra/stack.ts";
 import { library } from "../library/library.ts";
 import { connectorPort } from "../provisioning/connectors.ts";
 import { provisioning } from "../provisioning/provisioning.ts";
@@ -235,6 +237,8 @@ export type ControlDeps = {
 	repo?: string;
 	// The folder of R-01's memos, research/ in the entry. Without it control imports none.
 	memos?: string;
+	// The entry files the stack's shipped infra templates in the library at its start (L156). Without it control files none.
+	stack?: boolean;
 	// Replaces the rollback of a release whose check failed, which is otherwise the executor's (ports.rollback).
 	rollback?: Rollback;
 	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
@@ -379,6 +383,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			},
 		});
 		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open, publish: a.filePublish });
+		if (deps.stack) {
+			const s = await fileStack({ pool, entity, library: lib, role: r.platform_lead, at: clock.now() });
+			if (s.filed.length) log(`control: filed ${s.filed.join(", ")} in the library as the Platform lead, for an infra reviewer to approve`);
+			for (const x of s.refused) log(`control: the library refused the shipped template ${x}`);
+		}
 		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
 		// The executor's deployer rolls a release back (its /rollback route), unless a test gives its own.
@@ -443,6 +452,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			provisioning: prov,
 			brain: mind?.transition ? { transition: mind.transition } : null,
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
+			hosting: env,
 		});
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, workersShare: staffingPolicy.value.workers_share_bps, board: OPERATING.review_board.members, hosting: env, ...(env.SITES_DOMAIN ? { site } : {}), inbox: waits, environment: env.OFFICE_ENV, library: lib, libraryFiles: deps.ports.libraryFiles ?? null, web: deps.ports.web ?? null, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
@@ -621,6 +631,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		}
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
 		if (!env.COMMIT) findings.push("deploy record: COMMIT and IMAGE_DIGEST are unset, so this start records no platform.deployed");
+		if (deps.stack) findings.push(...stackFindings(env));
 		if (!mind?.claims) findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
 
 		// Each cycle run here is live from its first recorded run, or from now.
@@ -897,6 +908,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		...(e.VENTURE_LOCATION ? { VENTURE_LOCATION: e.VENTURE_LOCATION } : {}),
 		...(e.GITLAB_VM ? { GITLAB_VM: e.GITLAB_VM } : {}),
 		...(e.GITLAB_LOCATION ? { GITLAB_LOCATION: e.GITLAB_LOCATION } : {}),
+		...(e.KEY_VAULT_URL ? { KEY_VAULT_URL: e.KEY_VAULT_URL } : {}),
+		...(e.CI_IMAGE ? { CI_IMAGE: e.CI_IMAGE } : {}),
+		...(e.CI_IDENTITY_ID ? { CI_IDENTITY_ID: e.CI_IDENTITY_ID } : {}),
+		...(e.DOMAIN_REGISTRANT ? { DOMAIN_REGISTRANT: e.DOMAIN_REGISTRANT } : {}),
 		...(e.COMMIT ? { COMMIT: e.COMMIT } : {}),
 		...(e.IMAGE_DIGEST ? { IMAGE_DIGEST: e.IMAGE_DIGEST } : {}),
 	};
@@ -922,7 +937,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
 				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleStore(e.BRAIN_BUNDLES, () => new Date(clock.now()), async () => (await import("../../audit/job.ts")).storageToken(e, fetch)), at: () => clock.now() }) }
 				: {};
-		const control = await startControl(env, { clock, keys, ports, memos: join(REPO, "research"), ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
+		const control = await startControl(env, { clock, keys, ports, memos: join(REPO, "research"), stack: true, ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);

@@ -38,6 +38,7 @@ import type { Chain } from "../packages/audit/trail.ts";
 import { recorded as unexplainedRecorded, judge as unexplainedJudge } from "./drills/unexplained.ts";
 import { judge as writeOnceJudge, writeOnce } from "./drills/write-once.ts";
 import { nightEvaluations, recordEvaluations } from "./agents/evaluations.ts";
+import { HOSTING } from "./agents/launch.ts";
 import { auditJob } from "./job.ts";
 import { CONTACT_SQL, CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type QuestionKey, type Questions, questionText, restartFailures, restoreInOrder, scriptSteps } from "./night.ts";
 import { cluster } from "./postgres.ts";
@@ -242,10 +243,8 @@ const MAILBOX = "support@venture.example.com";
 // one outside every business, which the venture's app must be denied, and a scope change a day before the night.
 const ISOLATION = (now: number) => ({ M365_SCAN_CLIENT_ID: "scan-rehearsal", M365_DENY: "support@other-venture.example.com", M365_OUTSIDE: "owner@owner.example.com", M365_SCOPE_CHANGED_AT: iso(now - DAY) });
 const NIGHT_DAYS = 21;
-// The internal GitLab's VM, which the executor's GitLab path starts, stops and backs up on the fake Azure.
-const GITLAB_VM = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
-// The ventures' Container Apps apps' subscription and resource group, where the executor's deployer previews and releases.
-const VENTURE_APPS = "00000000-0000-4000-8000-00000000000a/rg-ventures";
+// The night's hosting settings (agents/launch.ts): the executor and control read the same groups, region and VM.
+const { GITLAB_VM, GITLAB_LOCATION, VENTURE_APPS } = HOSTING;
 // The registry their images are built in, and the identity each app pulls them with (L141).
 const VENTURE_REGISTRY = `${VENTURE_APPS}/officeventures`;
 const VENTURE_PULL_IDENTITY = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-ventures/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-ventures-pull";
@@ -383,7 +382,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const base = { OFFICE_ENV: "development", ENTITY: entity, OFFICE_CLOCK_FILE: clockFile };
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
-			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION: "eastus2", VENTURE_APPS, VENTURE_REGISTRY, VENTURE_PULL_IDENTITY },
+			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION, VENTURE_APPS, VENTURE_REGISTRY, VENTURE_PULL_IDENTITY },
 			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
 			sandbox: { THIRD_PARTY_ROOT: join(work, "runner", "third") },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },

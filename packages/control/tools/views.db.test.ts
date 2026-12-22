@@ -16,6 +16,7 @@ import { recordCitation, storedTranscript, transcriptName } from "../../audit/tr
 import { openCase, tx } from "../compliance/cases.ts";
 import { fileOffer } from "../compliance/launch.ts";
 import { IN_FORCE } from "../compliance/playbook.ts";
+import { fileStack, STACK } from "../infra/stack.ts";
 import { writeEntry } from "../ledger/ledger.ts";
 import { library, type LibraryFiles } from "../library/library.ts";
 import type { WebAnswer, WebCall, WebPort } from "../../core/web/sites.ts";
@@ -38,6 +39,9 @@ const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operatin
 const COMMIT = "a".repeat(40);
 const LAST = "b".repeat(40);
 
+let lib: ReturnType<typeof library>;
+// The owner's registrant and the registrar agreements accepted for .com, as the setting holds them (L156).
+const REGISTRANT = JSON.stringify({ nameFirst: "Ada", nameLast: "Owner", organization: "The Office LLC", email: "owner@example.com", phone: "+1.8015550100", address1: "1 Main St", city: "Salt Lake City", state: "UT", postalCode: "84101", country: "US", agreements: { com: ["DNRA"] }, agreedAt: "2026-12-20T00:00:00Z", agreedBy: "203.0.113.7" });
 let s: Scratch;
 let w: World;
 let t: Team;
@@ -89,8 +93,8 @@ before(async () => {
 		read: async (x: { path: string }) => (asked.push({ read: x }), x.path === CLAIM.id ? { ok: true as const, value: { path: "portfolio/refunds.md", claim: CLAIM, cited_by: [] } } : { ok: false as const, reason: "forbidden_scope" }),
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [{ claim: CLAIM.id, path: "portfolio/refunds.md", title: CLAIM.title, description: CLAIM.description, status: CLAIM.status, passage: CLAIM.body, score: 0.03 }], refused: [] } }),
 	};
-	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, site: (app) => `https://${app}.sites.example`, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus" }, environment: "development", wip: OPERATING.loop.wip, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, site: (app) => `https://${app}.sites.example`, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus", CI_IMAGE: `officeacr.azurecr.io/ci@sha256:${"a".repeat(64)}`, DOMAIN_REGISTRANT: REGISTRANT }, environment: "development", wip: OPERATING.loop.wip, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -667,6 +671,17 @@ test("L153: hosting names where a resource goes, what stands now with the plan b
 	const all = await read(await running(role.controller, "views.smoke"), "hosting");
 	assert.deepEqual(all.resources.map((r: { resource: string }) => r.resource).sort(), [app, other, vm].map((x) => x.toLowerCase()).sort());
 	assert.match(all.places.gitlab.ids.runner_job, /job-<the business id/);
+	// L156: the shipped template that makes each part of the stack, what it still lacks, and the domains the owner accepts.
+	const of = (v: { templates: { makes: string; id: string; template: { item: string | null; version: string; sha256: string }; status: string; missing: string[] }[] }) => v.templates.map((t) => [t.id.split("/providers/")[1], t.status, t.missing]);
+	const job = `Microsoft.App/jobs/job-${biz.a.slice(4).toLowerCase()}`;
+	const lacks = ["CI_IDENTITY_ID", "KEY_VAULT_URL"];
+	assert.deepEqual(of(mine), [["Microsoft.App/containerApps/<the app's name>", "not filed", []], ["Microsoft.Network/dnsZones/<the domain>", "not filed", []], ["Microsoft.DomainRegistration/domains/<the domain>", "not filed", []], [job, "not filed", lacks]]);
+	assert.deepEqual(mine.top_level_domains, ["com"]);
+	assert.deepEqual((await fileStack({ pool: s.control, entity: w.entity, library: lib, role: role.controller as RoleId, at: now() })).refused, []);
+	const filed = await read(await running(role.gm, "views.smoke", {}, biz.a), "hosting");
+	assert.deepEqual(filed.templates.map((t: { status: string }) => t.status), ["draft", "draft", "draft", "draft"]);
+	const items = (await s.admin.query("select i.name, i.id, v.version, v.files -> 0 ->> 'sha256' as sha256 from library_item i join library_version v on v.item = i.id where i.name = any ($1)", [STACK.map((t) => t.slug)])).rows;
+	assert.deepEqual(filed.templates.map((t: { template: object }) => t.template), STACK.map((t) => { const i = items.find((x) => x.name === t.slug); return { item: i.id, version: i.version, sha256: i.sha256 }; }), "a plan copies its template from here");
 });
 
 test("L133: the launch gate view shows the templates before an offer is filed, then its terms, its documents word for word and what still blocks it", async () => {

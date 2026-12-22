@@ -17,7 +17,7 @@ import { calls, projectPath, SANDBOX_TOKEN_DAYS } from "../../connectors/gitlab/
 import { type Call, errorStatus, type Request, requestDigest } from "../connector.ts";
 import { installCi } from "../deploy/ci.ts";
 import { capabilityCalls, type ClaimRefusal, Unclaimed } from "./claim.ts";
-import { runnerJob } from "./runners.ts";
+import { runnerJob } from "../../core/infra/runner-job.ts";
 import type { Send } from "./send.ts";
 
 // `failed`: the run claimed its capability and was cut off, and its receipt records that, so the request ends failed.

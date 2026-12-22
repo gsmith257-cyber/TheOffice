@@ -57,7 +57,7 @@ Some state the night needs has no producer in the spec yet. The night creates th
 
 The pilot's deploy path has no seeded row since lane R3a6's night n5, and `QUESTIONS` holds no key since lane R3a7 (L57). A seeded step that names a key `QUESTIONS` does not hold fails. The deploy path runs through production paths:
 
-- The owner records the company's Azure account, the Platform lead's infra library item is approved, and the GM's app step goes through the board, the spend approval, treasury's reservation and the GM's grant; `control`'s apply tick applies it through the executor's `/infra/apply`, and the connectors pass writes its `azure-containerapps` connector.
+- The owner records the company's Azure account. `control` filed the stack's shipped templates at its start, and the Controller approves them. The launch plan's runner, app, DNS zone and domain steps each go through the board, the spend approval, treasury's reservation and the GM's grant. `control`'s apply tick applies each through the executor's `/infra/apply`, and the connectors pass writes the venture's `gitlab-runner` and `azure-containerapps` connectors.
 - `control`'s tick opens the GM's `gm.launch_plan`, and the runner's session on it submits the launch plan.
 - `control`'s minute tick sends the approved `gitlab.create_project`, and the executor starts the GitLab VM and makes the project, its runner and its CI template.
 - The developer's change runs its CI on the venture's runner, and the executor's dispatch minute reads the merged commit's CI, which opens `developer.release`, whose session asks for the preview.

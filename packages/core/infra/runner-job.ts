@@ -1,8 +1,14 @@
-// The runner job's definition (build plan PR-12e's part of gate G-77; the job itself is PR-12h's, in
-// infra/gitlab/main.json). A runner job runs one CI job and exits, holds no secret but its runner token, gives its
-// container no identity, and only the executor's identity can start or change it: the template grants no role on a runner job or on any scope
-// above one, so the only start right is the one the operator gives the executor (packages/executor/infra/compute.json's
-// bootstrap step). checkRunnerJob holds these rules on the template the operator deploys.
+// A venture's runner job (gate G-77, docs/spec/18-venture-infrastructure.md#runners): its name, and the rules its
+// definition keeps. A runner job runs one CI job and exits, holds no secret but its runner token, gives its container no
+// identity, and only the executor's identity can start or change it: the template grants no role on a runner job or on any
+// scope above one, so the only start right is the one the operator gives the executor
+// (packages/executor/infra/compute.json's bootstrap step). The library refuses an infra item that breaks one (L156).
+import type { BusinessId } from "../ids.ts";
+
+// `job-` and the ULID of its business id in lower case, 30 characters. A Container Apps job's name takes lower-case
+// letters, digits and hyphens, starts with a letter and is under 32 characters, so the id's `biz_` prefix cannot stay.
+// The stack's runner-job template (packages/control/infra/stack/) names each venture's job by the same rule.
+export const runnerJob = (business: BusinessId): string => `job-${business.slice(business.indexOf("_") + 1).toLowerCase()}`;
 
 type Resource = { type: string; name: string; identity?: any; scope?: unknown; properties: Record<string, any> };
 export type Template = { resources: Resource[] };
@@ -43,9 +49,12 @@ export function checkRunnerJob(t: Template): string[] {
 		if (c.replicaRetryLimit !== 0) out.push(`${j.name}: a failed execution is not retried into a second job`);
 		const secrets = (c.secrets ?? []).map((s: { name: string }) => s.name);
 		if (JSON.stringify(secrets) !== JSON.stringify([RUNNER_TOKEN, GITLAB_CA])) out.push(`${j.name}: the only secret is ${RUNNER_TOKEN}, beside GitLab's certificate ${GITLAB_CA}, not ${secrets.join(", ")}`);
-		// The one identity only pulls the image. With the lifecycle None, Azure gives it to no container of the job (Microsoft
-		// Learn, "Managed identities in Azure Container Apps", read 22 December 2026), so the CI job cannot sign in as it.
+		// The one identity pulls the image and reads the two secrets. With the lifecycle None, Azure gives it to no container
+		// of the job (Microsoft Learn, "Managed identities in Azure Container Apps", read 22 December 2026), so the CI job
+		// cannot sign in as it.
 		const ids = Object.keys(j.identity?.userAssignedIdentities ?? {});
+		// A value would stand in the change plan every board seat reads, so each secret stays in the Key Vault.
+		if ((c.secrets ?? []).some((s: { value?: unknown; keyVaultUrl?: unknown; identity?: unknown }) => s.value !== undefined || typeof s.keyVaultUrl !== "string" || s.identity !== ids[0])) out.push(`${j.name}: a runner job reads its secrets from the Key Vault with its identity, and its template holds no value`);
 		const pulls = ids.length === 1 && j.identity.type === "UserAssigned" && JSON.stringify(c.identitySettings) === JSON.stringify([{ identity: ids[0], lifecycle: "None" }]);
 		if (!pulls) out.push(`${j.name}: a runner job has one identity, whose lifecycle is None, so no code in its container can use it`);
 		if (c.registries?.length !== 1 || JSON.stringify(Object.keys(c.registries[0]).sort()) !== '["identity","server"]' || c.registries[0].identity !== ids[0]) out.push(`${j.name}: a runner job pulls its image with that identity, and holds no registry credential`);
@@ -71,4 +80,12 @@ export function checkRunnerJob(t: Template): string[] {
 		if (scope === null || scope === "parent" || scope === JOB) out.push(`${r.name}: the template grants a role on a runner job or a scope above one; only the executor's identity may start or change one`);
 	}
 	return out;
+}
+
+// The problems of an infra template that defines a runner job: one that holds a venture's runner token or takes a CI job.
+// A template with no such job has none.
+export function runnerJobProblems(template: Readonly<Record<string, unknown>> | undefined): string[] {
+	const resources = (Array.isArray(template?.resources) ? template.resources : []) as Partial<Resource>[];
+	const runs = resources.some((r) => String(r?.type).toLowerCase() === JOB && /runner-token|run-single/.test(JSON.stringify(r.properties ?? {})));
+	return runs ? checkRunnerJob(template as unknown as Template) : [];
 }

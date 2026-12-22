@@ -28,6 +28,7 @@ import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { gitlabWork } from "../delivery/gitlab-work.ts";
 import { authority } from "../authority/authority.ts";
+import { fileStack } from "../infra/stack.ts";
 import { library } from "../library/library.ts";
 import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
@@ -996,6 +997,24 @@ test("L126: control imports the memo folder's files as the Research lead when it
 	}
 });
 
+test("L156: control's entry files the stack's shipped templates once as the Platform lead, for an infra reviewer, and its log names each owner's setting a template still lacks", async () => {
+	const entity = await world();
+	const lead = (await s.admin.query("select min(id) as id from role where business is null and name = 'platform_lead'")).rows[0].id;
+	const held = async () => (await s.admin.query("select i.name, v.version, v.status, v.author from library_item i join library_version v on v.item = i.id where i.entity = $1 order by i.name", [entity])).rows;
+	const want = ["runner-job", "venture-app", "venture-dns-zone", "venture-domain"].map((name) => ({ name, version: "1.0.0", status: "draft", author: lead }));
+	for (const line of [/filed venture-app@1\.0\.0, venture-dns-zone@1\.0\.0, venture-domain@1\.0\.0, runner-job@1\.0\.0 in the library as the Platform lead/, null]) {
+		const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { stack: true });
+		await x.c.stop();
+		assert.deepEqual(await held(), want);
+		assert.equal(x.log.some((l) => (line ?? /in the library as the Platform lead/).test(l)), line !== null, x.log.join("\n"));
+		assert.ok(!x.log.some((l) => /refused the shipped template/.test(l)), "a version the library holds is not sent again");
+		assert.ok(x.c.findings.some((f) => f.startsWith("template runner-job: GITLAB_VM, GITLAB_LOCATION, CI_IMAGE, CI_IDENTITY_ID, KEY_VAULT_URL unset")), x.c.findings.join("\n"));
+	}
+	const other = await world();
+	const no = await fileStack({ pool: s.control, entity: other, library: { submit: async () => ({ ok: false, reason: "scan" }) as never }, role: lead, at: at(Date.parse("2026-12-09T15:00:00.000Z")) });
+	assert.deepEqual([no.filed, no.refused.length, no.refused[0]], [[], 4, "venture-app@1.0.0: scan"]);
+});
+
 test("L129: control's daily pass at 07:00 stores each registered metric's reading, and the brain's rebuild and sweep run on their cycles", async () => {
 	const entity = await world();
 	const dir = mkdtempSync(join(tmpdir(), "control-brain-"));
@@ -1774,8 +1793,11 @@ test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry 
 	const done = restore(fresh);
 	assert.equal(done.status, 0, done.stderr);
 	const said = JSON.parse(done.stdout) as { blob: string; commit: string; events: unknown[]; malformed: unknown[] };
-	const headOf = (dir: string) => spawnSync("git", ["--git-dir", dir, "rev-parse", "main"], { encoding: "utf8" }).stdout.trim();
-	assert.deepEqual([said.commit, headOf(fresh), said.events, said.malformed], [headOf(brainEnv.BRAIN_DIR), headOf(brainEnv.BRAIN_DIR), [], []]);
+	// The library's cards may land in the brain after the bundle was made, so its commit is one of the brain's, not always
+	// its newest.
+	const commitsOf = (dir: string) => spawnSync("git", ["--git-dir", dir, "rev-list", "main"], { encoding: "utf8" }).stdout.trim().split("\n");
+	assert.deepEqual([said.commit, said.events, said.malformed], [commitsOf(fresh)[0], [], []]);
+	assert.ok(commitsOf(brainEnv.BRAIN_DIR).includes(said.commit), said.commit);
 	const over = restore(brainEnv.BRAIN_DIR);
 	assert.deepEqual([over.status, /is not empty/.test(over.stderr)], [2, true], over.stderr);
 	assert.match(restore(join(tmpdir(), `never-${process.pid}`), "brain/none.bundle").stderr, /none\.bundle is not in the bundle store/);

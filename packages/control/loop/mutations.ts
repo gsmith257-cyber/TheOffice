@@ -200,7 +200,7 @@ const all: Mutation[] = [
 	m("PR-17: control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
 	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: policySummary(inForce.id, inForce.document, OPERATING) });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
 	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
-	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "memos: join(REPO, \"research\"), ...brainDep, ", "memos: join(REPO, \"research\"), ", "BRAIN_DIR", "main"),
+	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "stack: true, ...brainDep, ", "stack: true, ", "BRAIN_DIR", "main"),
 	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
 	m("L43: control's settled() ignores an in-flight mint", MAIN, "answer = await track(mintFor(body.task));", "answer = await mintFor(body.task);", "waits on an in-flight", "main"),
 	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
@@ -253,7 +253,7 @@ const all: Mutation[] = [
 	// Item 4: 17's platform.deployed at control's start.
 	m("17: control's start records no deploy", MAIN, "if (env.COMMIT && env.IMAGE_DIGEST) await recordDeploy(pool, entity, env.COMMIT, env.IMAGE_DIGEST);", "", "^17: ", "main"),
 	m("17: each start records its deploy again", MAIN, "if (!seen.rowCount) await c.query(\"select append_event($1, 'platform.deployed'", "await c.query(\"select append_event($1, 'platform.deployed'", "^17: ", "main"),
-	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env));", "", "^17: ", "main"),
+	m("17: a production start without its deploy is not refused", MAIN, "lacking.push(...deployRefusals(env), ...hostingRefusals(env));", "lacking.push(...hostingRefusals(env));", "^17: ", "main"),
 	m("17: a half-given deploy is not refused outside production", MAIN, 'const needed = env.OFFICE_ENV === "production" || env.COMMIT !== undefined || env.IMAGE_DIGEST !== undefined;', 'const needed = env.OFFICE_ENV === "production";', "^17: ", "main"),
 	m("17: any image digest is taken", MAIN, "/^sha256:[0-9a-f]{64}$/", "/./", "^17: ", "main"),
 	m("PR-17: control's port serves no agent tool", MAIN, 'if ((path === "/tool" || path === "/hook") && req.method === "POST") {', 'if (false) {', "serves the agent tools", "main"),
@@ -368,6 +368,11 @@ const all: Mutation[] = [
 	// L144: from an empty company to its first idea.
 	m("L144: the console's approval comes from another role", MAIN, "objectives: objectivePort(tickets, entity, r.owner!),", "objectives: objectivePort(tickets, entity, r.ceo!),", "L144: an empty company gets from no objective to its first idea", "main"),
 	m("L144: the CEO reads a route's share of another policy", MAIN, "workersShare: staffingPolicy.value.workers_share_bps,", "workersShare: 10_000,", "L144: an empty company gets from no objective to its first idea", "main"),
+	// L156: the stack's shipped templates reach the library at control's start.
+	m("L156: control files no shipped template", MAIN, "if (deps.stack) {\n", "if (false) {\n", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L156: control files each shipped template again at every start", "packages/control/infra/stack.ts", "if (held.rowCount) continue;", "", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L156: the start log names no setting a template lacks", MAIN, "if (deps.stack) findings.push(...stackFindings(env));", "", "L156: control's entry files the stack's shipped templates", "main"),
+	m("L156: a template the library refuses goes unsaid", "packages/control/infra/stack.ts", "else refused.push(`${t.slug}@${t.version}: ${r.reason}`);", "", "L156: control's entry files the stack's shipped templates", "main"),
 	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
 	// L148: the CEO's proposed standing authorizations.
 	m("L148: a request the CEO could decide counts as the owner's", STANDING, "h.hop = 1 and h.approvers = '{owner}'", "h.hop = 1", PROPOSED, "standing"),

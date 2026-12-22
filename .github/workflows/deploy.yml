@@ -28,10 +28,10 @@ name: deploy
 # tagged with the commit. Each digest comes from that push's own output, so every app and job gets an image built here
 # from this commit, by digest: the office apps and the audit jobs the office image's, BRAIN_APP the brain image's and
 # RUNNER_APP and SANDBOX_APP the runner image's (L108, L139). The office apps also get COMMIT and IMAGE_DIGEST, which a production control
-# refuses to start without and records in platform.deployed (L27). The CI image goes on no app: only the executor may
-# touch a venture's runner job, so the job prints its digest, and the owner's next deploy of infra/gitlab/main.json sets
-# it (L142). No variable holds a digest. Every step that reads a
-# variable but SANDBOX_APP refuses before its first az or docker call when that variable is empty.
+# refuses to start without and records in platform.deployed (L27), and CI_IMAGE, the CI image by its digest. The CI
+# image goes on no app: control puts it in the change plan that makes a venture's runner job, and only the executor
+# touches such a job (L142, L156). No variable holds a digest. Every step that reads a variable but SANDBOX_APP refuses
+# before its first az or docker call when that variable is empty.
 
 on:
   workflow_dispatch:
@@ -177,7 +177,6 @@ jobs:
           push brain "$BRAIN_IMAGE_REPOSITORY"
           push runner "$RUNNER_IMAGE_REPOSITORY"
           push ci "$CI_IMAGE_REPOSITORY"
-          echo "for infra/gitlab/main.json's ciImage: $CI_IMAGE_REPOSITORY@$digest"
       # az containerapp update (Azure CLI reference, https://learn.microsoft.com/cli/azure/containerapp, read 20 December
       # 2026): --image sets the container image, and --set-env-vars adds or updates the named variables and leaves the
       # others as they are. The command waits for the update unless --no-wait is given. Each update makes a new revision.
@@ -191,6 +190,7 @@ jobs:
           IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
           BRAIN_IMAGE_REPOSITORY: ${{ vars.BRAIN_IMAGE_REPOSITORY }}
           RUNNER_IMAGE_REPOSITORY: ${{ vars.RUNNER_IMAGE_REPOSITORY }}
+          CI_IMAGE_REPOSITORY: ${{ vars.CI_IMAGE_REPOSITORY }}
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
           BRAIN_APP: ${{ vars.BRAIN_APP }}
           RUNNER_APP: ${{ vars.RUNNER_APP }}
@@ -199,16 +199,17 @@ jobs:
           IMAGE_DIGEST: ${{ steps.image.outputs.office }}
           BRAIN_DIGEST: ${{ steps.image.outputs.brain }}
           RUNNER_DIGEST: ${{ steps.image.outputs.runner }}
+          CI_DIGEST: ${{ steps.image.outputs.ci }}
         run: |
-          : "${AZURE_RESOURCE_GROUP:?is empty}" "${IMAGE_REPOSITORY:?is empty}" "${BRAIN_IMAGE_REPOSITORY:?is empty}" "${RUNNER_IMAGE_REPOSITORY:?is empty}"
+          : "${AZURE_RESOURCE_GROUP:?is empty}" "${IMAGE_REPOSITORY:?is empty}" "${BRAIN_IMAGE_REPOSITORY:?is empty}" "${RUNNER_IMAGE_REPOSITORY:?is empty}" "${CI_IMAGE_REPOSITORY:?is empty}"
           : "${CONTAINER_APPS:?is empty}" "${BRAIN_APP:?is empty}" "${RUNNER_APP:?is empty}" "${AUDIT_JOB:?is empty}"
-          : "${IMAGE_DIGEST:?is empty}" "${BRAIN_DIGEST:?is empty}" "${RUNNER_DIGEST:?is empty}"
+          : "${IMAGE_DIGEST:?is empty}" "${BRAIN_DIGEST:?is empty}" "${RUNNER_DIGEST:?is empty}" "${CI_DIGEST:?is empty}"
           query="{name:name, revision:properties.latestRevisionName}"
           for app in $CONTAINER_APPS; do
             echo "updating $app"
             az containerapp update --name "$app" --resource-group "$AZURE_RESOURCE_GROUP" \
               --image "$IMAGE_REPOSITORY@$IMAGE_DIGEST" \
-              --set-env-vars "COMMIT=$GITHUB_SHA" "IMAGE_DIGEST=$IMAGE_DIGEST" \
+              --set-env-vars "COMMIT=$GITHUB_SHA" "IMAGE_DIGEST=$IMAGE_DIGEST" "CI_IMAGE=$CI_IMAGE_REPOSITORY@$CI_DIGEST" \
               --query "$query" --output tsv
           done
           echo "updating $BRAIN_APP"

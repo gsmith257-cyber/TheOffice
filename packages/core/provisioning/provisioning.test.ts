@@ -54,13 +54,13 @@ test("only hosting, domains and mailboxes renew with nobody deciding", () => {
 	assert.deepEqual(check(p, limits), []);
 	p.steps.find((s) => s.id === "data_plan")!.on_no_decision = "renew";
 	assert.deepEqual(check(p, limits), [{ step: "data_plan", code: "renew_not_allowed" }]);
-	assert.deepEqual(plans.example.steps.map((s) => [s.id, itemKind(s)]).filter(([, k]) => k), [["runner", "hosting"], ["app", "hosting"], ["db", "hosting"], ["domain", "domain"], ["dns", "hosting"], ["data_plan", "license"]]);
+	assert.deepEqual(plans.example.steps.map((s) => [s.id, itemKind(s)]).filter(([, k]) => k), [["runner", "hosting"], ["app", "hosting"], ["db", "hosting"], ["dns", "hosting"], ["domain", "domain"], ["data_plan", "license"]]);
 });
 
 test("steps start once their needs are done, and owner exceptions open together", () => {
 	const p = plans.example;
 	const state = new Map<string, StepState>();
-	assert.deepEqual(nextSteps(p, state), { ready: ["repo", "db", "domain", "checkout"], exceptions: ["mailbox", "data_account"], blocked: [] });
+	assert.deepEqual(nextSteps(p, state), { ready: ["repo", "db", "dns", "checkout"], exceptions: ["mailbox", "data_account"], blocked: [] });
 	// An owner exception that needs another step holds the whole batch until that step is done.
 	const waits = structuredClone(p);
 	waits.steps.find((s) => s.id === "mailbox")!.needs = ["dns"];

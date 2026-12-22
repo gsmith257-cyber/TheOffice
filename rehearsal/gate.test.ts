@@ -188,7 +188,7 @@ const VARS = {
 	AUDIT_JOB: ["segments", "verify"].map((t) => `/subscriptions/s-a/resourceGroups/audit-a/providers/Microsoft.App/jobs/audit-${t}`).join(" "),
 };
 const DIGEST = { office: `sha256:${"e".repeat(64)}`, brain: `sha256:${"b".repeat(64)}`, runner: `sha256:${"c".repeat(64)}`, ci: `sha256:${"a".repeat(64)}` };
-const DIGESTS = { IMAGE_DIGEST: DIGEST.office, BRAIN_DIGEST: DIGEST.brain, RUNNER_DIGEST: DIGEST.runner };
+const DIGESTS = { IMAGE_DIGEST: DIGEST.office, BRAIN_DIGEST: DIGEST.brain, RUNNER_DIGEST: DIGEST.runner, CI_DIGEST: DIGEST.ci };
 function fakes() {
 	const dir = mkdtempSync(join(tmpdir(), "deploy-fakes-"));
 	writeFileSync(join(dir, "az"), '#!/bin/sh\nprintf "az %s\\n" "$*" >> "$FAKE_DIR/calls"\n');
@@ -212,7 +212,7 @@ test("deploy.yml signs in with azure/login pinned by commit, then updates the of
 	assert.deepEqual(all[login]!.filter((l) => / uses: /.test(l)), ["        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0"]);
 	const update = all.findIndex((s) => (script(s) ?? "").includes("az containerapp update"));
 	assert.ok(update > login, "the update runs after the sign-in");
-	for (const [name, image] of [["IMAGE_DIGEST", "office"], ["BRAIN_DIGEST", "brain"], ["RUNNER_DIGEST", "runner"]]) {
+	for (const [name, image] of [["IMAGE_DIGEST", "office"], ["BRAIN_DIGEST", "brain"], ["RUNNER_DIGEST", "runner"], ["CI_DIGEST", "ci"]]) {
 		assert.match(all[update]!.join("\n"), new RegExp(`^ {10}${name}: \\$\\{\\{ steps\\.image\\.outputs\\.${image} \\}\\}$`, "m"), `${name} is the digest the ${image} image's push printed`);
 	}
 	const f = fakes();
@@ -221,7 +221,7 @@ test("deploy.yml signs in with azure/login pinned by commit, then updates the of
 		assert.equal(r.status, 0, r.stdout + r.stderr);
 		const query = "--query {name:name, revision:properties.latestRevisionName} --output tsv";
 		const app = (name: string, image: string) => `az containerapp update --name ${name} --resource-group rg-a --image reg.azurecr.io/${image}`;
-		const office = (name: string) => `${app(name, `office@${DIGEST.office}`)} --set-env-vars COMMIT=${A} IMAGE_DIGEST=${DIGEST.office} ${query}`;
+		const office = (name: string) => `${app(name, `office@${DIGEST.office}`)} --set-env-vars COMMIT=${A} IMAGE_DIGEST=${DIGEST.office} CI_IMAGE=reg.azurecr.io/ci@${DIGEST.ci} ${query}`;
 		const job = (task: string) => `az containerapp job update --ids /subscriptions/s-a/resourceGroups/audit-a/providers/Microsoft.App/jobs/${task} --image reg.azurecr.io/office@${DIGEST.office} --query name --output tsv`;
 		assert.deepEqual(f.calls(), [
 			office("control-a"),
@@ -328,7 +328,6 @@ test("deploy.yml builds the office, brain, runner and CI images from this commit
 		const ok = bash(script(all[build]!)!, { ...f.env, ...VARS });
 		assert.equal(ok.status, 0, ok.stdout + ok.stderr);
 		assert.deepEqual(f.calls(), images.flatMap(built));
-		assert.match(ok.stdout, new RegExp(`^for infra/gitlab/main\\.json's ciImage: reg\\.azurecr\\.io/ci@${DIGEST.ci}$`, "m"), "no app runs the CI image, so the owner reads its digest here");
 		assert.equal(readFileSync(f.env.GITHUB_OUTPUT, "utf8"), images.map((i) => `${i}=${DIGEST[i]}\n`).join(""), "the update step gets the digest each push printed");
 		// A push that prints no digest stops the deploy there, and hands on no digest for it or a later image.
 		for (const [k, image] of images.entries()) {

@@ -79,6 +79,7 @@ export const KINDS = {
 	"claim.cited": { once: true, how: "a decision you made cites a memory claim that is now contested (the decision, then the claim): read both, and undo or change what no longer stands with its own record" },
 	question: { how: 'read it below, then decide { request, decision: { answer } }, or { outcome: "escalated" } to pass it up' },
 	"provisioning.step": { how: "every step it needs is done: start or finish it with provisioning.change, provisioning.purchase or provisioning.configured, by its kind" },
+	"provisioning.failed": { once: true, how: "the step after the slash failed, so each step that needs it is blocked: read the reason in the venture view, then submit provisioning.plan with another label and only the steps still to do, or let it go" },
 	"connector.proposed": { how: "a GM proposed it: read it in the connectors view. Compare its provider with at least one other way, open a case with the reason vendor_terms when no review covers it, and decide it approved { comparison, terms_case, request }, or revoked { reason } to turn it down. Then file propose_improvement for its adapter: a builder adds the manifest, the adapter and its plan step" },
 	"connector.adapted": { how: "the company has its adapter now: submit provisioning.plan with a step that names the connector" },
 	"connector.untested": { how: "its venture is past its launch tests, so no launch test covers it. Read what the adapter's sandbox tests with synthetic data showed, then decide it { outcome: tested | failed, evidence }" },
@@ -398,6 +399,8 @@ const provisioning: Source = async (x) => {
 		...steps.flatMap((s): Found[] => {
 			const item = `${s.plan}/${s.step}`;
 			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
+			// A failed step ends, so whoever files its plan plans what is left again (L156).
+			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "failed") return [{ kind: "provisioning.failed", item, title: s.business ? "gm" : "platform_lead", business: s.business }];
 			return s.teardown === "started" && !s.controls && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];
 		}),
 		...closing.map(([plan, business]): Found => ({ kind: "provisioning.teardown", item: plan, title: "gm", business })),

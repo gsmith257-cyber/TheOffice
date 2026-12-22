@@ -30,7 +30,6 @@
 	"packages/core/metrics/registry.ts checkRegistry": "Checks the committed metric registry when pnpm test runs.",
 	"packages/core/provisioning/subscription.ts transition": "Reads one row of the lifecycle the database's trigger enforces, for the test that compares the two.",
 	"packages/core/treasury/treasury.ts parseRouteRequest": "Reads the treasury vectors' routing steps, which the tests replay against the model and the database.",
-	"packages/executor/deploy/runner-job.ts checkRunnerJob": "Holds the runner job's template to its rules when pnpm test runs. The operator deploys the template.",
 	"packages/executor/infra/power.ts power().backups": "Lets a test read the backups in memory. Production records each one through `record`.",
 	"packages/executor/mail/apps.ts mailApps().apps": "Lets a test read the loaded apps. Production loads and sends through the same object.",
 	"packages/executor/main.ts executorPorts().effects": "Lets a test and the rehearsal ask for the feeds at once. In production the executor's own timer reads them.",

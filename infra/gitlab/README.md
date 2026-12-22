@@ -14,7 +14,7 @@ The company's own GitLab, reachable only inside the company network, as [the int
 | Key Vault `kv-gitlab-<hash>` | the secrets file and the TLS key and certificate. RBAC only, purge protection on, and only the tools subnet reaches it. |
 | two role assignments | the VM's identity gets Storage Blob Data Contributor on the backup container and Key Vault Secrets Officer on the vault. |
 | Container Apps environment `cae-runners` | internal, in the runner subnet, Consumption profile. |
-| job `job-<ulid>` per venture, `<ulid>` the business id's ULID in lower case, so the name fits Container Apps' 32 characters | GitLab Runner with the shell executor. A manual trigger, one replica, no retry, an hour's timeout, and the venture's runner token as its one secret. It runs [the CI image](../../images/README.md#the-ci-image), which Azure pulls with the identity `ciIdentityId`, whose lifecycle `None` keeps it from the container. GitLab's certificate is its one mounted file, and `--tls-ca-file` names it. `gitlab-runner run-single` takes one CI job and exits. The container runs the image's own entrypoint with those args, with no command or init container, and the template grants no role on the job or on the resource group above it (PR-12e's `checkRunnerJob`). |
+| no runner job | each venture's job, `job-<ulid>`, comes into `cae-runners` from its launch plan, on [the stack's `runner-job` template](../../docs/spec/18-venture-infrastructure.md#the-shipped-templates), which the executor applies (L156). [Runners](../../docs/spec/18-venture-infrastructure.md#runners) says what such a job may hold. |
 | Container Apps environment `cae-sandboxes`, its storage `accounts`, and a private DNS zone for its domain | internal, in the sandbox subnet, Consumption profile. Its own identity mounts the plan accounts' share, `plan-accounts`, by a name the template fixes: [the brain's lint](../brain/README.md) reads no expression there (G-26). Deployed only when `sandboxImage` is set. |
 | app `sandbox` | the [sandbox host](../../packages/runner/sandbox/README.md), from the runner's image: 2 vCPU and 4 GiB, one replica at most and none while no session runs. Its ingress is `external`, which in an internal environment means the virtual network and not the internet. Its one identity pulls the image and reads the host's key, with the lifecycle `None`, so no code in the container can use it. |
 | NAT gateway `nat-upgrade-egress` and its address | exist only while `upgradeEgress` is true. |
@@ -47,14 +47,28 @@ The template's `price` metadata, from East US list prices the Azure Retail Price
 
 ## Operator steps
 
-1. Confirm the api-versions in `main.json` and in `packages/executor/infra/compute.json`: compute 2024-07-01, Container Apps jobs 2025-01-01 (the executor starts them at 2024-03-01), and the sandbox's 2025-01-01 and 2026-03-02-preview.
+1. Confirm the api-versions in `main.json`, in `packages/control/infra/stack/runner-job.json` and in `packages/executor/infra/compute.json`: compute 2024-07-01, Container Apps jobs 2025-01-01 (the executor starts them at 2024-03-01), and the sandbox's 2025-01-01 and 2026-03-02-preview.
 2. Deploy with `upgradeEgress` true, the owner's SSH key, the Bastion range, the executor's range and the pinned `gitlabVersion`.
 3. Follow the runbook's first start: wait for cloud-init, create the `ventures` group and the automation token, and store the token in the executor's platform vault scope.
 4. Redeploy with `upgradeEgress` false, and remove the NAT gateway and its address.
-5. Give the executor's identity a custom role on `vm-gitlab` that holds only `Microsoft.Compute/virtualMachines/read`, `start/action`, `deallocate/action`, `instanceView/read` and the `runCommands` read, write and delete actions, so it cannot resize. On each runner job, give it a second custom role that holds only `Microsoft.App/jobs/read`, `Microsoft.App/jobs/start/action` and `Microsoft.App/jobs/executions/read`. Not the built-in Container Apps Jobs Operator: its `Microsoft.App/jobs/*/action` includes `listSecrets`, which returns the job's runner token in plain text ([Jobs in Azure Container Apps, permissions](https://learn.microsoft.com/azure/container-apps/jobs#permissions), read 11 December 2026). No other identity gets either role.
+5. Give the executor's identity a custom role on `vm-gitlab` that holds only `Microsoft.Compute/virtualMachines/read`, `start/action`, `deallocate/action`, `instanceView/read` and the `runCommands` read, write and delete actions, so it cannot resize. On this resource group, give it a second custom role, so that it can make, start and remove the ventures' runner jobs in `cae-runners` (L156):
+
+   ```sh
+   group=$(az group show --name <GitLab's group> --query id --output tsv)
+   az role definition create --role-definition '{
+     "Name": "Office runner jobs", "Description": "Make, start and remove runner jobs, and read no secret",
+     "Actions": ["Microsoft.App/jobs/read", "Microsoft.App/jobs/write", "Microsoft.App/jobs/delete", "Microsoft.App/jobs/start/action",
+       "Microsoft.App/jobs/executions/read", "Microsoft.App/managedEnvironments/read", "Microsoft.App/managedEnvironments/join/action",
+       "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Resources/deployments/read", "Microsoft.Resources/deployments/write",
+       "Microsoft.Resources/deployments/operations/read", "Microsoft.Resources/deployments/operationstatuses/read"],
+     "AssignableScopes": ["'"$group"'"] }'
+   az role assignment create --assignee-object-id <executor principalId> --assignee-principal-type ServicePrincipal --role "Office runner jobs" --scope "$group"
+   ```
+
+   Not Contributor, nor the built-in Container Apps Jobs roles: their `Microsoft.App/jobs/*/action` includes `listSecrets`, which returns a job's runner token in plain text ([Jobs in Azure Container Apps, permissions](https://learn.microsoft.com/azure/container-apps/jobs#permissions), read 11 December 2026), and Contributor would also read the sandbox's key. No other identity gets either role.
 6. If the control plane's apps run in another virtual network, peer it with `vnet-office` and link the private zones `office.internal` and the output `sandboxDomain` to it. The executor and the runner resolve GitLab and the sandbox through them.
 7. Once a deploy has pushed the runner's image, redeploy with the sandbox's parameters, as the [first pilot runbook](../../docs/runbooks/first-pilot.md#6-connect-the-providers) says. From then on give `sandboxImage` on each redeploy the digest that the sandbox runs, or the redeploy sets back an older image.
-8. Redeploy with each new venture in `ventures`, its runner token in `runnerTokens`, `ciImage` at the digest the last deploy printed as `for infra/gitlab/main.json's ciImage`, `ciIdentityId`, and `gitlabCa`. Redeploy also when `images/ci.Dockerfile`, the license check or impeccable's pin changed: `deploy.yml` pushes the new image and never sets it, because only the executor may touch a runner job.
+8. Store GitLab's certificate in the office's Key Vault as `platform--gitlab-ca`, as the [first pilot runbook](../../docs/runbooks/first-pilot.md#6-connect-the-providers) says. Each venture's runner job reads it there. No redeploy of this template adds a venture (L156).
 
 ## Not here yet
 
@@ -63,4 +77,4 @@ From the executor's [list of what later pull requests do](../../packages/executo
 - The Live checks, which wait on the operator's Azure, not on code. `packages/executor/main.ts` imports and wires the Azure applier, `power` and the two cycle ports, `runners.dispatch` and `self_hosted.version_check`, into the running executor. Nothing starts, stops, backs up or patches the VM until the operator deploys the executor on Azure with its managed identity, so most of the runbook's [Live checks](../../docs/runbooks/gitlab.md#live-checks-for-pr-12h) wait for that.
 - The reconciliation job that runs the applier's `lookup` over change attempts with no result. The lookup is built, and tells a deployment still running from one that never landed.
 - A `provider.called` row for each call on the `Send` seam. The seam already checks the owner stop before each call.
-- Rotating each venture's runner token into its job's secret, and sending `runners.register`'s `runners.create` under a capability. PR-12e registers venture runners.
+- Rotating each venture's runner token. Its job reads the newest one from the Key Vault, so a rotation needs no redeploy.

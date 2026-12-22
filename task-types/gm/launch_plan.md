@@ -10,11 +10,12 @@ Task type `gm.launch_plan`, opened by `control` for the GM of a venture in `incu
    | the private project | `configure` | nothing | a `repository` | none | `platform-lead` | 0 |
    | the CI runner | `change_plan` | the project | a `resource` | `gitlab-runner` | `platform-lead` | 0 |
    | the app, scaled to zero | `change_plan` | the project | a `resource`, the app's name | `azure-containerapps` | `gm` | its price, cancelled by `api` |
-   | the sending domain | `change_plan` | nothing | a `domain` | none | `gm` | its price and term, cancelled by `api`, `on_no_decision` `renew`, `after_dispute_window` true |
+   | the domain's DNS zone | `change_plan` | nothing | a `resource`, the domain | none | `gm` | its price, cancelled by `api`, `on_no_decision` `renew`, `after_dispute_window` true |
+   | the sending domain | `change_plan` | its DNS zone | a `domain` | none | `gm` | its price and term, cancelled by `api`, `on_no_decision` `renew`, `after_dispute_window` true |
    | the support mailbox | `configure` | nothing | a `setting` | `m365-mail` | `gm` | 0 |
    | each partner of the pitch, under its own name | `configure` | nothing, but `sendgrid` waits for the domain | a `setting` | the partner, when it is `stripe` or `sendgrid` | `gm` | 0 |
 
-   - The `hosting` view gives each price under `prices`, as `plan_cents_a_month` and `min_term_months`.
+   - The `hosting` view gives each price under `prices`, as `plan_cents_a_month` and `min_term_months`. Its `templates` hold what makes each of these resources, and its `top_level_domains` the endings your domain may have. If a template you need lists a setting under `missing`, or no ending is there, file the plan anyway and tell the owner which setting is missing with `submit`, record kind `owner.exception`.
    - A partner in `packets` is that packet's step instead, copied unchanged, with the partner's name as its id.
    - Add a database or a paid tool only when the pitch's bill names it. If your offer needs a bigger app, ask the Platform lead for its price with `consult`.
    - The plan commits each monthly charge for three months, or for its term when that is longer.

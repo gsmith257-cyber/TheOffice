@@ -397,9 +397,27 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	await step("stripe", "owner_exception", w.role.gm);
 	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
 	same(await waits(w), [["platform_lead", "provisioning.step", `${plan}/db`, "platform.inbox", "biz"], sells], "the owner's own step is in the owner's batch");
-	for (const state of ["commercially_closed", "financially_closed", "winding_down"]) {
-		await free.query("update business set state = $2 where id = $1", [w.biz, state]);
-		same(await waits(w), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], `nothing starts once the venture closes: ${state}`);
+	await free.query("update provisioning_step set state = case step when 'db' then 'failed' else 'blocked' end where plan = $1 and step in ('db', 'app')", [plan]);
+	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], sells], "L156: the GM plans again what a failed step stopped, once for the step that failed");
+	const own = newId("provisioning_plan");
+	await put("provisioning_plan", { id: own, entity: w.entity, body: { steps: [{ id: "vm", needs: [] }] }, state: "running" });
+	await put("provisioning_step", { plan: own, step: "vm", kind: "change_plan", owner_role: w.role.platform_lead, state: "failed", teardown: "none" });
+	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], ["platform_lead", "provisioning.failed", `${own}/vm`, "platform.inbox", null], sells], "L156: a company plan's failed step is the Platform lead's");
+	await free.query("update provisioning_step set state = 'done' where plan = $1", [own]);
+	// The step stays failed whatever the GM plans next, so the report's word that it is dealt with is taken.
+	const tc = control(w);
+	await tc.sync();
+	for (const ms of [0, HOUR]) await openInboxTasks(s.control, tc, w.cfg, later(ms));
+	const told = (await opened(w)).find((t) => t.type === "gm.inbox");
+	assert.ok(told.items.includes(`${plan}/db`));
+	assert.equal(await unsettled(s.control, w.cfg, told.id, { done: [`${plan}/db`] }, later(HOUR)), null);
+	// Neither a failed step nor one that could start waits on anybody once the venture closes.
+	for (const db of ["failed", "pending"]) {
+		await free.query("update provisioning_step set state = $2 where plan = $1 and step = 'db'", [plan, db]);
+		for (const state of ["commercially_closed", "financially_closed", "winding_down"]) {
+			await free.query("update business set state = $2 where id = $1", [w.biz, state]);
+			same(await waits(w), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], `nothing starts once the venture closes: ${state}, ${db}`);
+		}
 	}
 	const removal = await put("change_plan", { id: newId("change_plan"), entity: w.entity, business: w.biz, requester: w.role.platform_lead, state: "approved", body: {} });
 	await free.query("update provisioning_plan set state = 'tearing_down' where id = $1", [plan]);

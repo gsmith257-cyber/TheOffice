@@ -9,8 +9,9 @@ import { loadTaskTypes } from "../packages/control/tasks/load.ts";
 import { bindingFor, parseRegistry } from "../packages/runner/registry.ts";
 import { evaluationKey } from "../packages/runner/run.ts";
 import { NIGHT_REGISTRY, nightStart, ROOT, TZ } from "./run.ts";
-import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, DOMAIN_TEMPLATE, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
-import { LAUNCH_PLAN_ACT, launchPlan, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_SENDER } from "./agents/launch.ts";
+import { BUSINESS_EVENTS_SQL, businessEvents, claimReviewBy, closeOutcome, LAUNCH_TESTS, LOGGED_SQL, launchRefused, OWNER_RECORDS, officeDisagrees, onLog, PILOT_PITCH, type VentureWorld, ventureSteps } from "./venture.ts";
+import { stackFindings, stackRefusals } from "../packages/control/infra/stack.ts";
+import { HOSTING, LAUNCH_PLAN_ACT, launchPlan, PILOT_DOMAIN, PILOT_MAILBOX, PILOT_SENDER } from "./agents/launch.ts";
 import { check, type ProvisioningStep, totals } from "../packages/core/provisioning/plan.ts";
 import { accountReaders } from "../packages/core/connector/account.ts";
 import { type Schema, validate } from "../packages/core/tasks/schema.ts";
@@ -358,7 +359,7 @@ test("venture: the GM's launch plan answers to the pitch's stack budget, carries
 	}
 });
 
-test("L64: the pilot's plan buys its sending domain by change plan on a pinned domain template, its SendGrid step waits for it, and its support mailbox's m365-mail connector comes from a configure step", () => {
+test("L64: the pilot's plan buys its sending domain by change plan once its DNS zone stands, its SendGrid step waits for it, and its support mailbox's m365-mail connector comes from a configure step", () => {
 	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning, account_readers: accountReaders() };
 	const plan = launchPlan({ business: "biz_a", app: "pilot-web", pitch: { ...PILOT_PITCH, packets: {} } });
 	const step = (id: string) => plan.steps.find((s) => s.id === id) ?? assert.fail(`no ${id} step`);
@@ -366,16 +367,15 @@ test("L64: the pilot's plan buys its sending domain by change plan on a pinned d
 	assert.deepEqual([domain.kind, domain.creates?.kind, domain.monthly_cents, domain.min_term_months, domain.on_no_decision, domain.connector], ["change_plan", "domain", 109, 12, "renew", undefined]);
 	assert.deepEqual([step("mailbox").kind, step("mailbox").connector], ["configure", "m365-mail"]);
 	assert.deepEqual(step("sendgrid").needs, ["domain"], "the sender is named on the domain the domain step bought");
-	assert.equal(totals(plan, limits).committed_cents, 300 * 3 + 109 * 12);
+	assert.deepEqual([step("dns").kind, step("dns").creates?.kind, step("dns").monthly_cents, domain.needs], ["change_plan", "resource", 50, ["dns"]], "the domain's record names its zone (L156)");
+	assert.equal(totals(plan, limits).committed_cents, 300 * 3 + 50 * 3 + 109 * 12);
 	// Spec 03 and STEP_CONNECTORS: an owner exception makes no connector, so the mailbox's connector cannot ride on one.
 	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
 	const exception = { ...example.steps.find((s) => s.id === "mailbox")!, connector: "m365-mail" };
 	assert.deepEqual(check({ ...plan, steps: plan.steps.map((s) => (s.id === "mailbox" ? exception : s)) }, limits).map((p) => [p.step, p.code]), [["mailbox", "connector_not_allowed"]]);
-	// The domain's infra template: one App Service domain, tagged for its business, privacy and auto-renew on, every value
-	// a string parameter the plan fills.
-	const r = DOMAIN_TEMPLATE.resources[0]!;
-	assert.deepEqual([r.type, r.tags["office-business"], r.properties.privacy, r.properties.autoRenew], ["Microsoft.DomainRegistration/domains", "[parameters('business')]", true, true]);
-	assert.ok(Object.values(DOMAIN_TEMPLATE.parameters).every((p) => p.type === "string"));
+	// control can fill every shipped template from the night's settings, and the registrant accepted the domain's ending.
+	assert.deepEqual([stackRefusals(HOSTING), stackFindings(HOSTING)], [[], []]);
+	assert.deepEqual(Object.keys(JSON.parse(HOSTING.DOMAIN_REGISTRANT).agreements), [PILOT_DOMAIN.slice(PILOT_DOMAIN.indexOf(".") + 1)]);
 	assert.ok(PILOT_SENDER.email.endsWith(`@${PILOT_DOMAIN}`) && PILOT_MAILBOX.endsWith(`@${PILOT_DOMAIN}`));
 });
 

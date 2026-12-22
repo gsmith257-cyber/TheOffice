@@ -15,11 +15,11 @@ import { jobOf, runnerImage, registerRunner, world } from "./world.ts";
 // A minute control has no GitLab work for.
 const NO_WORK = { fixes: [], merges: [], exceptions: [], archives: [], sandboxed: false };
 
-test("PR-17: every business id maps to one valid Container Apps job name, the one infra/gitlab's template gives it", async () => {
-	const template = JSON.parse(readFileSync(new URL("../../../infra/gitlab/main.json", import.meta.url), "utf8")) as { resources: { type: string; name: string }[] };
-	assert.equal(template.resources.find((r) => r.type === "Microsoft.App/jobs")?.name, "[concat('job-', toLower(last(split(parameters('ventures')[copyIndex()], '_'))))]");
+test("PR-17: every business id maps to one valid Container Apps job name, the one the shipped runner template gives it (L156)", async () => {
+	const template = JSON.parse(readFileSync(new URL("../../control/infra/stack/runner-job.json", import.meta.url), "utf8")) as { resources: { type: string; name: string }[] };
+	assert.equal(template.resources.find((r) => r.type === "Microsoft.App/jobs")?.name, "[concat('job-', toLower(substring(parameters('business'), 4)))]");
 	// The template's expression as ARM evaluates it, on a business id in either case.
-	const arm = (b: string) => `job-${String(b.split("_").at(-1)).toLowerCase()}`;
+	const arm = (b: string) => `job-${b.substring(4).toLowerCase()}`;
 	const ids = [...Array.from({ length: 2000 }, () => newId("business")), "biz_00000000000000000000000000", "biz_7ZZZZZZZZZZZZZZZZZZZZZZZZZ"] as BusinessId[];
 	const vm = "/subscriptions/00000000-0000-4000-8000-00000000000a/resourceGroups/rg-office-tools/providers/Microsoft.Compute/virtualMachines/vm-gitlab";
 	const read = venturesOf({ pool: { query: async () => ({ rows: ids.map((business) => ({ business })) }) } as never, entity: "ent_a" as never, vm, gitlab: async () => ({ id: 1 }) });

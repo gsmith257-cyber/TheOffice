@@ -27,6 +27,7 @@ import { checkOffer, fileOffer } from "../compliance/launch.ts";
 import { LAUNCH } from "../compliance/playbook.ts";
 import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
+import { filled, type StackSettings } from "../infra/stack.ts";
 import { type Library, PLAYBOOKS, TEXTS, textSha } from "../library/library.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import * as connectors from "../provisioning/connectors.ts";
@@ -64,6 +65,8 @@ export type RecordsConfig = {
 	brain: Pick<Brain, "transition"> | null;
 	// The partners' manifests, each with the date the owner verified its account, read when a venture incubates.
 	research: { policy: IncubatePolicy; holdbacks: Holdbacks; manifests: () => Promise<ManifestOf> };
+	// The owner's hosting settings, from which control fills the variables of the stack's shipped templates (L156).
+	hosting: StackSettings;
 };
 
 // Shapes ------------------------------------------------------------------------------------------------------------
@@ -123,6 +126,8 @@ const ANYONE: readonly RoleTitle[] = ["ceo", "director", "research_lead", "gm", 
 const pool = (c: Call) => c.cfg.joined.pool;
 // A change plan's body with the company, whose id no session is told, and the business it is for when it names none (L152).
 const withIds = (body: unknown, entity: string, business: string | null): unknown => (typeof body === "object" && body !== null && !Array.isArray(body) ? { entity, business, ...body } : body);
+// And with the variables of each shipped template it names, which control works out (L156).
+const planned = (c: Call, body: unknown, business: string | null) => filled(withIds(body, c.by.entity, business), c.cfg.hosting);
 const refuse = (reason: string, message?: string): Refused => ({ ok: false, reason, ...(message === undefined ? {} : { message }) });
 
 // A venture's GM holds its venture's staffing, and a department's lead its department's: neither is named by the agent.
@@ -594,7 +599,10 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 		does: "submit a change plan to the review board outside a provisioning plan",
 		fields: { plan: own(CHANGE_PLAN), category: oneOf(CATEGORIES) },
 		optional: { ceilings: list(id("ceiling"), 10) },
-		run: (c) => c.cfg.infra.submit({ requester: c.by.role, task: c.by.task, plan: withIds(c.x.plan, c.by.entity, c.business), category: c.x.category, ceilings: c.x.ceilings ?? [], at: c.at }) as Promise<Done | Refused>,
+		run: async (c) => {
+			const plan = planned(c, c.x.plan, c.business);
+			return plan.ok ? (c.cfg.infra.submit({ requester: c.by.role, task: c.by.task, plan: plan.body, category: c.x.category, ceilings: c.x.ceilings ?? [], at: c.at }) as Promise<Done | Refused>) : plan;
+		},
 	},
 	"change.delegate": {
 		by: ["ceo", "director", "gm"],
@@ -612,7 +620,8 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 			// startChange prices the body before the board's parser reads it.
 			if (typeof body?.cost?.terms !== "object" || body.cost.terms === null) return refuse("invalid_plan", "the body states its cost's terms");
 			const of = (await pool(c).query("select business from provisioning_plan where id = $1", [plan])).rows[0]?.business ?? null;
-			return c.cfg.provisioning.startChange({ plan, step, by: c.by.role, body: withIds(body, c.by.entity, of) as typeof body, task: c.by.task, category, ceilings: ceilings ?? [], at: c.at }) as Promise<Done | Refused>;
+			const full = planned(c, body, of);
+			return full.ok ? (c.cfg.provisioning.startChange({ plan, step, by: c.by.role, body: full.body as typeof body, task: c.by.task, category, ceilings: ceilings ?? [], at: c.at }) as Promise<Done | Refused>) : full;
 		},
 	},
 	"provisioning.purchase": {

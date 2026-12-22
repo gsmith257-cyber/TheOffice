@@ -51,6 +51,7 @@ const all: Mutation[] = [
 	{ name: "db-legal-without-counsel", file: DOWN, from: "if new.status = 'approved' and new.reviewer is not null and k = 'legal' and not exists", to: "if false and not exists" },
 	{ name: "db-counsel-path-climbs-out", file: DOWN, from: "f ->> 'path' ~ '^playbooks/([a-z0-9-]+/)*[a-z0-9-]+\\.md$'", to: "starts_with(f ->> 'path', 'playbooks/')" },
 	// G-82: versions are semver.
+	{ name: "core-unsafe-runner-job", file: CORE, from: "for (const problem of runnerJobProblems(item.template)) out", to: "for (const problem of [] as string[]) out", suite: "core" },
 	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", suite: "core" },
 	// G-81: a reusable result is accepted only with its search record, in control and in the database.
 	{ name: "control-no-search-record", file: TASKS, from: "const reuse = t.reusable_kind && output", to: "const reuse = false && output" },

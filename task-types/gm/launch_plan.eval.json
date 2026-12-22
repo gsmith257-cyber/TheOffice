@@ -6,7 +6,7 @@
 			"input": { "business": "biz_01JF0000000000000000000000" },
 			"output": {
 				"plan": "prv_01JF0000000000000000000001",
-				"summary": "The standard stack for the digest: its private project, its CI runner, its app at $3 a month, its sending domain at $1.09 a month for 12 months, its support mailbox, and its setup in the company's Stripe and SendGrid accounts. It commits $22.08 of the $40 stack budget and takes none of the owner's time."
+				"summary": "The standard stack for the digest: its private project, its CI runner, its app at $3 a month, its domain's DNS zone at $0.50 a month, its sending domain at $1.09 a month for 12 months, its support mailbox, and its setup in the company's Stripe and SendGrid accounts. It commits $23.58 of the $40 stack budget and takes none of the owner's time."
 			},
 			"accepted": true,
 			"replay": {
@@ -59,8 +59,45 @@
 										"dns_zone": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.Network/dnszones/<the domain>"
 									}
 								},
-								"gitlab": null
+								"gitlab": {
+									"region": "eastus",
+									"ids": {
+										"runner_job": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.App/jobs/job-01jf0000000000000000000000",
+										"gitlab_vm": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab"
+									}
+								}
 							},
+							"templates": [
+								{
+									"makes": "a venture's app",
+									"id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.App/containerApps/<the app's name>",
+									"template": { "item": "lib_01JF6Q3M8V0000000000000021", "version": "1.0.0", "sha256": "4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c4a1c" },
+									"status": "approved",
+									"missing": []
+								},
+								{
+									"makes": "a venture's DNS zone, before its domain",
+									"id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.Network/dnsZones/<the domain>",
+									"template": { "item": "lib_01JF6Q3M8V0000000000000022", "version": "1.0.0", "sha256": "7be07be07be07be07be07be07be07be07be07be07be07be07be07be07be07be0" },
+									"status": "approved",
+									"missing": []
+								},
+								{
+									"makes": "a venture's domain, after its DNS zone",
+									"id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-ventures/providers/Microsoft.DomainRegistration/domains/<the domain>",
+									"template": { "item": "lib_01JF6Q3M8V0000000000000023", "version": "1.0.0", "sha256": "c35dc35dc35dc35dc35dc35dc35dc35dc35dc35dc35dc35dc35dc35dc35dc35d" },
+									"status": "approved",
+									"missing": []
+								},
+								{
+									"makes": "a venture's CI runner job",
+									"id": "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.App/jobs/job-01jf0000000000000000000000",
+									"template": { "item": "lib_01JF6Q3M8V0000000000000024", "version": "1.0.0", "sha256": "19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa19fa" },
+									"status": "approved",
+									"missing": []
+								}
+							],
+							"top_level_domains": ["com"],
 							"resources": [],
 							"prices": {
 								"read_on": "2026-11-29",
@@ -81,6 +118,13 @@
 										"price": "inside the free grant at a venture's volume"
 									},
 									{
+										"item": "a DNS zone",
+										"type": "Microsoft.Network/dnszones",
+										"plan_cents_a_month": 50,
+										"min_term_months": 0,
+										"price": "$0.50 a month for each of the first 25 public zones"
+									},
+									{
 										"item": "a domain",
 										"type": "Microsoft.DomainRegistration/domains",
 										"plan_cents_a_month": 109,
@@ -91,7 +135,7 @@
 							}
 						}
 					},
-					{ "tool": "submit", "of": "provisioning.plan", "result": { "plan": "prv_01JF0000000000000000000001", "committed_cents": 2208, "owner_minutes": 0 } }
+					{ "tool": "submit", "of": "provisioning.plan", "result": { "plan": "prv_01JF0000000000000000000001", "committed_cents": 2358, "owner_minutes": 0 } }
 				],
 				"expect": { "plan": "prv_01JF0000000000000000000001" }
 			}

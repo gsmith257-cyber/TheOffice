@@ -44,7 +44,7 @@ const denies = (rules: Rule[], to: string, before: string) => {
 	assert.ok(at >= 0 && at < rules.findIndex((r) => r.name === before), `${to} is denied before ${before} allows the internet`);
 };
 
-test("runners and sandboxes have no route to the control plane, runners admit only their own environment, and no runner job's code has an identity (G-77, L142)", () => {
+test("runners and sandboxes have no route to the control plane, runners admit only their own environment, and a venture's runner job runs there (G-77, L142, L156)", () => {
 	const runners = "[variables('runnersPrefix')]";
 	// What Container Apps needs of a workload profile environment's own subnet, and nothing from any other machine.
 	assert.deepEqual(
@@ -57,14 +57,11 @@ test("runners and sandboxes have no route to the control plane, runners admit on
 		[["[variables('gitlabIp')]", "443"], [runners, "*"], ["Internet", "443"]],
 	);
 	for (const [group, internet] of [["nsg-workers", "registries-out"], ["nsg-sandboxes", "https-out"]] as const) for (const to of ["[parameters('executorAddressPrefix')]", "VirtualNetwork"]) denies(out(group), to, internet);
-	const jobs = of("Microsoft.App/jobs");
-	assert.equal(jobs.length, 1, "one copy loop, one job per venture");
-	const job = jobs[0]!;
-	assert.deepEqual(job.properties.configuration.identitySettings, [{ identity: "[parameters('ciIdentityId')]", lifecycle: "None" }]);
-	assert.equal(job.properties.configuration.triggerType, "Manual");
-	assert.deepEqual([job.properties.configuration.manualTriggerConfig.parallelism, job.properties.configuration.replicaRetryLimit], [1, 0]);
-	assert.deepEqual(job.properties.configuration.registries, [{ server: "[first(split(parameters('ciImage'), '/'))]", identity: "[parameters('ciIdentityId')]" }], "the platform pulls the image, and the job holds no registry credential");
-	assert.ok(job.properties.template.containers[0].args.includes("run-single"), "one CI job, then exit");
+	// Each venture's job comes from its launch plan (L156): the shipped template puts it in this group's own environment.
+	assert.deepEqual(of("Microsoft.App/jobs"), []);
+	const [job] = read("packages/control/infra/stack/runner-job.json").resources as Resource[];
+	const env = of("Microsoft.App/managedEnvironments").find((e) => String(job!.properties.environmentId).includes(`'${e.name}'`)) ?? assert.fail("no environment of the template holds the runner jobs");
+	assert.match(JSON.stringify(env.properties.vnetConfiguration), /variables\('runners'\)/);
 	for (const e of of("Microsoft.App/managedEnvironments")) assert.equal(e.properties.vnetConfiguration.internal, true, e.name);
 	assert.equal(of("Microsoft.App/managedEnvironments").length, 2);
 });

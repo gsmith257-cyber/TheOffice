@@ -25,6 +25,7 @@ import { openCase, tx } from "../compliance/cases.ts";
 import { TRIGGER as COUNTRY } from "../compliance/country.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { infra } from "../infra/infra.ts";
+import { fileStack, STACK } from "../infra/stack.ts";
 import { library } from "../library/library.ts";
 import { provisioning } from "../provisioning/provisioning.ts";
 import { importMemo } from "../research/research.ts";
@@ -48,7 +49,13 @@ const value = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T 
 const owner = generateKeyPairSync("ed25519");
 const signing = generateKeyPairSync("ed25519");
 
+// The owner's hosting settings, and each change plan's body as it reached the board or a provisioning plan's step.
+const SUB = "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups";
+const HOSTING = { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: `${SUB}/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab`, GITLAB_LOCATION: "westus3" };
+const plans: any[] = [];
+
 let s: Scratch;
+let lib: ReturnType<typeof library>;
 let home: string;
 let b: Brain;
 let server: ReturnType<typeof toolServer>;
@@ -91,6 +98,8 @@ before(async () => {
 	if (!staff.ok || !board.ok) throw new Error("the launch policy does not parse");
 	const tasks = taskControl({ pool, registry, policy: OPERATING.loop.ladder, briefingCap: 6_000, tz: "UTC", caps: { tasks_per_role_per_day: 50, open_tasks_per_role: 50 }, now: () => Date.now() });
 	const inf = infra({ pool, entity, authority: a, board: board.value, tz: "UTC" });
+	lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open, publish: a.filePublish });
+	const prov = provisioning({ pool, entity, tz: "UTC", infra: inf, tasks, roles: { ceo: role.ceo, owner: role.ceo, leads: {} }, limits: { forecast_horizon_months: 3, ...OPERATING.provisioning, account_readers: [] } } as never);
 	const filed = records({
 		joined,
 		entity,
@@ -100,10 +109,11 @@ before(async () => {
 		staffing: staffing({ pool, entity, authority: a, registry, policy: staff.value }),
 		delivery: delivery({ pool, tasks, policy: OPERATING }),
 		tasks,
-		library: library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open, publish: a.filePublish }),
+		library: lib,
 		ventures: ventures({ pool, policy: OPERATING.ventures, ownerKey: owner.publicKey, now }),
-		infra: inf,
-		provisioning: provisioning({ pool, entity, tz: "UTC", infra: inf, tasks, roles: { ceo: role.ceo, owner: role.ceo, leads: {} }, limits: { forecast_horizon_months: 3, ...OPERATING.provisioning, account_readers: [] } } as never),
+		infra: { ...inf, submit: (r) => (plans.push(r.plan), inf.submit(r)) },
+		provisioning: { ...prov, startChange: (r) => (plans.push(r.body), prov.startChange(r)) },
+		hosting: HOSTING,
 		brain: b,
 		research: { policy: OPERATING, holdbacks: (vectors.policy as { holdbacks: never }).holdbacks, manifests: async () => manifestFor },
 	});
@@ -624,12 +634,15 @@ test("L126: a role submits a library item, its kind's reviewer approves it, and 
 	done(await decide("ceo", item, { version: "1.0.0", outcome: "withdrawn", reason: "a new logo" }));
 });
 
+// A change plan's fields but its resources.
+const AZURE = (resources: object[]) => ({
+	provider: "azure", region: "westus3", resources,
+	cost: { terms: { period: "month", unit_cents: 100, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the Azure price list", priced_on: "2026-12-07" },
+	lifetime: { removal_condition: "the tool is retired" }, data: ["business_internal"], network: { public_endpoint: false, egress: [] }, rollback: "resize it back", test: "it starts", incident: null, expires_at: inDays(5),
+});
+
 test("L152: a change plan needs no company id, and a refused one names each field, also through a plan's step", async () => {
-	const plan = {
-		provider: "azure", region: "westus3", resources: [{ id: "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/office/providers/Microsoft.App/containerApps/gitlab", change: "resize", size: "4 GB" }],
-		cost: { terms: { period: "month", unit_cents: 100, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the Azure price list", priced_on: "2026-12-07" },
-		lifetime: { removal_condition: "the tool is retired" }, data: ["business_internal"], network: { public_endpoint: false, egress: [] }, rollback: "resize it back", test: "it starts", incident: null, expires_at: inDays(5),
-	};
+	const plan = AZURE([{ id: `${SUB}/office/providers/Microsoft.App/containerApps/gitlab`, change: "stop", size: "4 GB" }]);
 	const filed = await submit("platform_lead", "change.plan", { plan, category: "tools" });
 	assert.equal(filed.refused, "unknown_vendor", "the plan itself passes: only its vendor is not on file here");
 	const { region: _, ...bad } = plan;
@@ -638,6 +651,41 @@ test("L152: a change plan needs no company id, and a refused one names each fiel
 	for (const f of ["plan.size is not a field", "plan.region must be"]) assert.ok(no.message!.includes(f), no.message);
 	assert.ok(!no.message!.includes("entity"), no.message);
 	assert.equal((await submit("platform_lead", "change.plan", { plan: { ...plan, entity: newId("legal_entity") }, category: "tools" })).refused, "wrong_entity", "a plan that names another company is judged, not corrected");
+});
+
+test("L156: control files each shipped template once as the Platform lead, an infra reviewer approves it, and a plan that names it gives no variables", async () => {
+	const at = now();
+	const file = () => fileStack({ pool: s.control, entity, library: lib, role: role.platform_lead, at });
+	assert.deepEqual(await file(), { filed: STACK.map((t) => `${t.slug}@${t.version}`), refused: [] });
+	assert.deepEqual(await file(), { filed: [], refused: [] }, "a second start files none");
+	const held = (await s.admin.query("select i.name, i.id, v.version, v.status, v.author, i.business from library_item i join library_version v on v.item = i.id where i.entity = $1 and i.name = any ($2)", [entity, STACK.map((t) => t.slug)])).rows;
+	assert.deepEqual([held.length, ...new Set(held.map((h) => `${h.status} ${h.author} ${h.business}`))], [4, `draft ${role.platform_lead} null`]);
+	const app = held.find((h) => h.name === "venture-app");
+	const template = { item: app.id, version: app.version, sha256: STACK.find((t) => t.slug === "venture-app")!.sha256, variables: {} };
+	const plan = AZURE([{ id: `${SUB}/rg-ventures/providers/Microsoft.App/containerApps/pilot-web`, change: "create", size: "1 vCPU", template }]);
+	assert.equal((await submit("gm", "change.plan", { plan: { ...plan, business }, category: "pilot" })).refused, "template_not_approved");
+	assert.equal((await decide("platform_lead", app.id, { version: app.version, outcome: "approved" })).ok, false, "its author does not approve it");
+	done(await decide("controller", app.id, { version: app.version, outcome: "approved" }));
+	assert.equal((await submit("gm", "change.plan", { plan: { ...plan, business }, category: "pilot" })).refused, "unknown_vendor", "the plan itself passes: only its vendor is not on file here");
+	const want = { appName: "pilot-web", business, location: "westus3" };
+	assert.deepEqual(plans.at(-1).resources[0].template, { ...template, variables: want });
+	// The same through a step of a provisioning plan, whose business the body need not name.
+	const prv = newId("provisioning_plan");
+	await s.admin.query("insert into provisioning_plan (id, business, entity, label, body, accepted_at) values ($1, $2, $3, 'stack', $4, now())", [prv, business, entity, { steps: [] }]);
+	await submit("gm", "provisioning.change", { plan: prv, step: "app", body: plan, category: "pilot" });
+	assert.deepEqual([plans.at(-1).business, plans.at(-1).resources[0].template.variables], [business, want]);
+	// What control cannot fill never reaches the board, and its refusal says why.
+	const reached = plans.length;
+	for (const [resource, reason, says] of [
+		[{ ...plan.resources[0]!, template: undefined }, "template_missing", /the hosting view lists the stack's templates/],
+		[{ ...plan.resources[0]!, id: `${SUB}/rg-office/providers/Microsoft.App/containerApps/pilot-web` }, "stack_resource_wrong", /rg-ventures/],
+		[{ id: `${SUB}/rg-gitlab/providers/Microsoft.App/jobs/job-x`, change: "create", size: "s", template: { ...template, sha256: STACK.find((t) => t.slug === "runner-job")!.sha256 } }, "stack_setting_missing", /has not set CI_IMAGE, CI_IDENTITY_ID, KEY_VAULT_URL/],
+	] as const)
+		for (const r of [await submit("gm", "change.plan", { plan: { ...plan, business, resources: [resource] }, category: "pilot" }), await submit("gm", "provisioning.change", { plan: prv, step: "app", body: { ...plan, resources: [resource] }, category: "pilot" })]) {
+			assert.equal(r.refused, reason, r.message);
+			assert.match(r.message!, says);
+		}
+	assert.equal(plans.length, reached);
 });
 
 test("L126: a move two roles sign needs the first one's proposal since the last move, and its verifier's decision reaches the move's guards", async () => {
