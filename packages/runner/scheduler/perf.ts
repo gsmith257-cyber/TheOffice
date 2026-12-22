@@ -9,8 +9,8 @@
 //   - Every turn's input counts at full price, the fixed part included. A provider's prompt cache would charge the
 //     repeated prefix less on each later turn, and the uncapped briefing repeats the larger prefix, so the model
 //     overstates the cap's saving in usage; it is a saving in tokens sent.
-//   - The fixture fills metrics and claims, which the loader shows as not available until PR-15b and PR-13, so the
-//     numbers say what the cap does once those sections hold data.
+//   - The fixture draws the size of every section within what the loader makes: at most every registered metric, 10
+//     claims of 600 characters, and up to 110 open tasks.
 // Each seed draws a different fixture week: seven days of projections whose sizes vary, so some days are over the cap.
 //   node packages/runner/scheduler/perf.ts [seeds]
 import { spawnSync } from "node:child_process";
@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { compose, type Projections, sections } from "../../control/briefings/briefing.ts";
-import { MISSING } from "../../control/briefings/load.ts";
+import { METRICS } from "../../core/metrics/registry.ts";
 import { CHECKS } from "../../core/tasks/accept.ts";
 
 const here = new URL(".", import.meta.url).pathname;
@@ -65,11 +65,11 @@ function week(seed: number): { day: string; state: string; p: Projections }[] {
 			day,
 			state: "operating",
 			p: {
-				work: { tasks: Array.from({ length: n(3, 110) }, (_, i) => ({ id: `tsk_${d}_${i}`, type: "support.reply", priority: `P${n(0, 3)}`, deadline: `${day}T17:00:00Z` })), decisions: [] },
-				metrics: Array.from({ length: n(4, 80) }, (_, i) => ({ metric: `metric_${i}`, target: String(n(1, 900)), change: words(r, n(3, 12)) })),
+				work: { tasks: Array.from({ length: n(3, 110) }, (_, i) => ({ id: `tsk_${d}_${i}`, type: "support.reply", priority: `P${n(0, 3)}`, deadline: `${day}T17:00:00Z` })), decisions: [], waiting: [], more: 0 },
+				metrics: Array.from({ length: n(2, METRICS.length) }, (_, i) => ({ metric: METRICS[i]!.name, business: "biz_fixture", value: n(1, 900), as_of: `${day}T06:00:00Z`, change: n(-90, 90), since: `${day}T00:00:00Z`, targets: [] })),
 				alerts: { watchdog: Array.from({ length: n(0, 12) }, (_, i) => ({ key: `tasks/tsk_${d}_${i}`, subject: words(r, n(6, 20)), at: `${day}T06:00:00Z` })), capped: [], holds: [], exceptions: [] },
-				claims: Array.from({ length: 10 }, (_, i) => ({ path: `ventures/biz_fixture/claims/c${i}.md`, text: words(r, n(30, 400)) })),
-				budget: { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: MISSING.role, route: MISSING.route },
+				claims: { index: null, verified: Array.from({ length: 10 }, (_, i) => ({ claim: `clm_${i}`, path: `ventures/biz_fixture/claims/c${i}.md`, title: words(r, 4), passage: words(r, n(30, 80)) })) },
+				budget: { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: null, routes: [{ route: "claude-a", state: "active" as const, used_bps: n(0, 9000), left_before_switch_bps: n(0, 8000), week_resets_at: null }] },
 			},
 		};
 	});

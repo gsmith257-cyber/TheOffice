@@ -63,6 +63,8 @@ export const KINDS = {
 	"staffing.input": { how: "submit staffing.input { request, recommendation, reason }" },
 	"venture.verify": { how: "read the venture view, then decide { request, decision: { verify: the event after the slash } }" },
 	"claim.verify": { how: "read it in the claims view, then decide { request, decision: { act } }" },
+	"claim.recheck": { once: true, how: "agents read this claim more than most this week: check it against its source in the claims view, and contest it with decide { request, decision: { act: \"contest\" } } if it no longer holds. The item is the claim, then the week's run" },
+	"claim.cited": { once: true, how: "a decision you made cites a memory claim that is now contested (the decision, then the claim): read both, and undo or change what no longer stands with its own record" },
 	question: { how: 'read it below, then decide { request, decision: { answer } }, or { outcome: "escalated" } to pass it up' },
 	"provisioning.step": { how: "every step it needs is done: start or finish it with provisioning.change, provisioning.purchase or provisioning.configured, by its kind" },
 	"provisioning.teardown": { how: "the venture is winding down: submit provisioning.teardown { plan }, and control takes its steps down in order. Submit it again when a removal plan was turned down" },
@@ -289,17 +291,23 @@ const moves: Source = async (x) => {
 };
 
 // A memory claim that is proposed, contested or past its review date waits on the first role that may verify it, which is
-// never its author.
+// never its author. So does each claim the week's sample named (09, review windows), to check that it still holds. A
+// decision that cites a contested claim goes back to the role that made it.
+const SAMPLED_DAYS = 7;
 const claims: Source = async (x) => {
 	const latest = await rows(
 		x,
-		`select c.claim, c.scope, a.id as author, a.business from (
+		`select c.claim, c.scope, c.status, s.run, a.id as author, a.business from (
 			select distinct on (e.payload ->> 'claim') e.payload ->> 'claim' as claim, e.payload ->> 'scope' as scope, e.payload ->> 'to' as status from event e
 			where e.entity = $1 and e.type in ('claim.proposed', 'claim.transitioned') order by e.payload ->> 'claim', e.seq desc) c
 		cross join lateral (select split_part(p.actor, '@', 1) as role from event p where p.type = 'claim.proposed' and p.payload ->> 'claim' = c.claim order by p.seq limit 1) p join role a on a.id = p.role
-		where c.status in ('proposed', 'contested', 'expired') order by c.claim`,
+		cross join lateral (select max(r.id) as run from (select id, output from cycle_run where entity = $1 and loop = 'brain.reverify' and state = 'completed' and recorded_at > $2::timestamptz - make_interval(days => $3) order by planned_at desc limit 1) r
+			where r.output -> 'sampled' ? c.claim) s
+		where c.status in ('proposed', 'contested', 'expired') or (c.status = 'verified' and s.run is not null) order by c.claim`,
+		[x.at, SAMPLED_DAYS],
 	);
-	const out: Found[] = [];
+	const cited = await rows(x, "select t.decision, t.claim, d.approver from decision_citation t join decision d on d.id = t.decision where t.claim = any ($2) and $1::text is not null order by t.decision, t.claim", [latest.filter((c) => c.status === "contested").map((c) => c.claim)]);
+	const out: Found[] = cited.map((c) => ({ kind: "claim.cited", item: `${c.decision}/${c.claim}`, role: c.approver }));
 	for (const c of latest) {
 		const scope = parseScope(c.scope);
 		if (!scope) continue;
@@ -312,7 +320,8 @@ const claims: Source = async (x) => {
 				break;
 			}
 		}
-		out.push({ kind: "claim.verify", item: c.claim, ...(role ? { role } : { title: "worker", business: null }) });
+		const waits = role ? { role } : { title: "worker" as const, business: null };
+		out.push(c.status === "verified" ? { kind: "claim.recheck", item: `${c.claim}/${c.run}`, ...waits } : { kind: "claim.verify", item: c.claim, ...waits });
 	}
 	return out;
 };

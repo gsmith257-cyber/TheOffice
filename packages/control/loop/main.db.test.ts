@@ -802,6 +802,33 @@ test("L125: control's port answers the views its policy, treasury, library and b
 	}
 });
 
+test("L134: the runner's request for a live task holds the policy's limits, the brain's index, the records that wait on the role and each route's room", async () => {
+	const entity = await world();
+	const t = Date.parse("2026-12-09T15:00:00.000Z");
+	const dir = mkdtempSync(join(tmpdir(), "control-briefs-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(t) });
+	const x = await stepped(entity, t, { brain });
+	try {
+		const ceo = (await s.admin.query("select min(id) as id from role where business is null and name = 'ceo'")).rows[0].id;
+		const task = newId("task");
+		await s.admin.query("insert into task (id, task_type, owner_role, input, state, priority, deadline) select $1, id, $2, $3, 'open', 'P1', $4 from task_type where name = 'ceo.inbox'", [task, ceo, { items: [] }, at(t + 86_400_000)]);
+		await s.control.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), '{}', null, $3)", [newId("event"), entity, task]);
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Quiet Hours', 'incubating')", [business, entity]);
+		const objective = newId("objective");
+		await s.admin.query("insert into objective (id, entity, level, business, statement, owner_role, deadline, proposed_at) values ($1, $2, 'venture', $3, 'first ten orders', $4, $5, $6)", [objective, entity, business, ceo, at(t + 30 * 86_400_000), at(t)]);
+		await s.admin.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, reported_at) values ('claude-brief', 'claude-code', 9101, 1200, $1, $2) on conflict (id) do nothing", [at(t + 86_400_000), at(t)]);
+		const r = await fetch(`${x.c.url}/runner/request`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${INTERNAL}` }, body: JSON.stringify({ task }) });
+		const answer = (await r.json()) as { ok?: false; reason?: string; prompt: string };
+		assert.equal(answer.ok, undefined, JSON.stringify(answer));
+		for (const part of ["## Policy in force (pol_", '"single_action_limits":{', '"wip":{', "The index of portfolio:", objective, '"route":"claude-brief","state":"active","used_bps":1200']) assert.ok(answer.prompt.includes(part), `${part} in ${answer.prompt.slice(-3000)}`);
+		assert.ok(!answer.prompt.includes('"watchdog":{"p0_ceo_hours"'), "how control works is not the agent's to plan by");
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("L126: control imports the memo folder's files as the Research lead when it starts and before the weekly research review, once each, and a memo it refuses is logged", async () => {
 	const entity = await world();
 	const dir = mkdtempSync(join(tmpdir(), "control-memos-"));

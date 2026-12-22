@@ -291,8 +291,28 @@ test("the inbox: a proposed venture move waits on the other signer, and a memory
 		return id;
 	};
 	const [portfolio, venture, contested] = [await claim("portfolio", w.role.ceo, null), await claim(`ventures/${w.biz}`, w.role.gm, w.biz), await claim("departments/platform", w.role.platform_lead, null, "contested")];
-	await claim("portfolio", w.role.ceo, null, "verified");
-	same(await waits(w), [["independent_reviewer", "claim.verify", portfolio, "reviewer.inbox", null], ["ceo", "claim.verify", venture, "ceo.inbox", null], ["ceo", "claim.verify", contested, "ceo.inbox", null]], "never on its author");
+	const used = await claim("portfolio", w.role.ceo, null, "verified");
+	const verify = [["independent_reviewer", "claim.verify", portfolio, "reviewer.inbox", null], ["ceo", "claim.verify", venture, "ceo.inbox", null], ["ceo", "claim.verify", contested, "ceo.inbox", null]];
+	same(await waits(w), verify, "never on its author");
+
+	// L134: the week's sample goes back to a verifier, once a run, and a contested claim to whoever's decision cites it.
+	const sampled = (claims: string[], at: string, state = "completed") => put("cycle_run", { id: newId("cycle_run"), entity: w.entity, loop: "brain.reverify", planned_at: at, recorded_at: at, state, output: { sampled: claims, expired: [] } });
+	await sampled([used], later(-8 * 24 * HOUR));
+	same(await waits(w), verify, "last week's sample is over");
+	await sampled([used], later(-HOUR), "missed");
+	same(await waits(w), verify, "and a missed run sampled nothing");
+	const run = await sampled([used, contested], later(-2 * HOUR));
+	const recheck = ["independent_reviewer", "claim.recheck", `${used}/${run}`, "reviewer.inbox", null];
+	same(await waits(w), [...verify, recheck], "a contested claim is already its verifier's");
+	const cites = async (approver: RoleId, claim: string) => {
+		const d = await put("decision", { id: newId("decision"), action_request: newId("action_request"), digest: "d", approver, outcome: "approved" });
+		await put("decision_citation", { decision: d, claim });
+		return d;
+	};
+	const relied = await cites(w.role.gm, contested);
+	await cites(w.role.gm, used);
+	await cites(w.role.owner, contested);
+	same(await waits(w), [...verify, recheck, ["gm", "claim.cited", `${relied}/${contested}`, "gm.inbox", "biz"]], "the owner's own decision opens no agent's task");
 });
 
 test("the inbox: a question waits on the role it was asked, in the specialty it names, and its venture's task", async () => {

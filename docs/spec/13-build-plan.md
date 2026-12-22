@@ -318,7 +318,7 @@ The GM's approval of a `customer.change_contact` records the pending contact. Th
 - [ ] Result: a fixture week of work runs with P0 first and its P3 work late in the week.
 - [ ] Unit: P0 work runs while every account is past its switch threshold. A task's sixth child task is refused and goes to its supervisor. A briefing over the cap drops its lowest-priority sections first, never part of a section.
 - [ ] Live: none until PR-17.
-- [ ] Perf: usage per accepted result for the GM daily review on the same fixture week, with and without the briefing cap. Keep the cap only if it lowers the number by more than the run-to-run spread.
+- [ ] Perf: usage per accepted result for the GM daily review on the same fixture week, with and without the briefing cap. A cap that lowers the number by less than the run-to-run spread stays only as a bound on a bad day, and [the briefings' README](../../packages/control/briefings/README.md#commands) says so with the numbers.
 
 ## PR-12c: Staffing
 

@@ -8,6 +8,7 @@
 | `due.ts` | spec 14's redo rule as SQL over a task `t`: `DUE_SQL`, `RUNS_SQL` and `SPENT_SQL`, read by `tasks.ts` and the runner's queue |
 | `tasks.ts` | `taskControl`: opens tasks and adhoc tasks, builds the runner's request from a task's type, judges each finished run, and moves task types on the ladder; and `supervisorOf`, the role a role answers to, which accountability's chain reads too |
 | `consult.ts` | a question from one role's task to another role: asking it, answering it once, passing it up a level by hand or past its due time, and the owner's answer to one no role could answer ([escalating a question](../../../docs/spec/04-authority.md#escalating-a-question)) |
+| `inbox.ts` | what waits on each role (`waitingNow`), how a role answers each kind (`KINDS`), the minute that opens each role's inbox task, and the check that an item called done waits no longer ([the inbox](../../../docs/spec/14-operating-loop.md#the-inbox)) |
 | `wait.ts` | a task that waits: a run's `task.blocked` report names the records it waits on, and `reopen` opens the task again once they are settled or the wait is `loop.inbox.wait_days` old ([what a task waits on](../../../docs/spec/14-operating-loop.md#what-a-task-waits-on)) |
 
 ## The rules

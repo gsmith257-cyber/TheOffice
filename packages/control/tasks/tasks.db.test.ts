@@ -23,7 +23,8 @@ import { parseRegistry } from "../../runner/registry.ts";
 import { type Deps, evaluationKey, runAgent } from "../../runner/run.ts";
 import { localStore } from "../../runner/transcript.ts";
 import { authority } from "../authority/authority.ts";
-import { projections } from "../briefings/load.ts";
+import type { Reads } from "../briefings/claims.ts";
+import { type BriefingSources, projections } from "../briefings/load.ts";
 import { addDays, cycleNamed, dayOf, plan, zoned } from "../loop/cycles.ts";
 import { toolServer } from "../tools/server.ts";
 import { close, type Scratch, scratch, vectors } from "../treasury/fixture.ts";
@@ -1542,18 +1543,18 @@ test("S6: a run's briefing holds the role's open tasks, the decisions waiting on
 	const forGm = await projections(s.control, { entity: w.entity, task: g1, role: gm, budget: t.budget, now: Date.now() });
 	const iso = (v: unknown) => new Date(v as string).toISOString();
 	const row = (await s.admin.query("select deadline, priority from task where id = $1", [g2])).rows[0];
-	assert.deepEqual(forGm.work, { tasks: [{ id: g2, type: "support.note", priority: "P2", deadline: iso(row.deadline) }], decisions: [{ request: waiting, kind: "purchase", business: x, hop: 1 }] });
+	assert.deepEqual(forGm.work, { tasks: [{ id: g2, type: "support.note", priority: "P2", deadline: iso(row.deadline) }], decisions: [{ request: waiting, kind: "purchase", business: x, hop: 1 }], waiting: [], more: 0 });
 	assert.deepEqual(forGm.alerts.watchdog.map((a) => [a.key, a.subject]), [[`tasks/${x}/gm`, `subject of tasks/${x}/gm`]]);
 	assert.deepEqual(
 		forGm.alerts.capped.map(({ at, ...c }) => (assert.ok(Date.parse(at) > 0), c)),
 		[{ cap: "open_tasks_per_role", role: w1, task_type: "support.note", owner: w1, creator: gm, day: dayOf(Date.now(), "UTC") }],
 	);
-	assert.deepEqual([forGm.metrics, forGm.claims], [{ missing: "the metric registry comes with PR-15b" }, { missing: "claims come with the brain, PR-13" }]);
+	assert.deepEqual(forGm.claims, { missing: "control serves no brain here" });
 	assert.deepEqual(forGm.budget.task, t.budget);
 	// The GM's run carries all of it: the capped work reaches the supervisor's briefing.
 	const req = await tc1.request(g1, { entity: w.entity, policy: "" });
 	assert.ok(!("ok" in req), JSON.stringify(req));
-	for (const part of ["## Work", g2, waiting, "## Alerts", `subject of tasks/${x}/gm`, `"cap":"open_tasks_per_role"`, `"owner":"${w1}"`, "Not available: the metric registry comes with PR-15b", "Not available: claims come with the brain, PR-13"]) assert.ok(req.prompt.includes(part), part);
+	for (const part of ["## Work", g2, waiting, "## Alerts", `subject of tasks/${x}/gm`, `"cap":"open_tasks_per_role"`, `"owner":"${w1}"`, "Not available: control serves no brain here"]) assert.ok(req.prompt.includes(part), part);
 	for (const part of [escalated, "gm-cleared", "other-gm", `p0/${x}/ceo`]) assert.ok(!req.prompt.includes(part), part);
 	// The CEO, a role over the whole entity, sees the alert addressed to it and none of the GM's.
 	const c1 = await opened(await note(ceo, null, "P1", null));
@@ -1637,6 +1638,114 @@ test("SF-2: the daily cap counts the tasks a role created in the control plane's
 	const last = (await events("task.capped")).at(-1);
 	assert.deepEqual([last.cap, last.role, last.day], ["tasks_per_role_per_day", gm, today]);
 	await s.admin.query("update task set state = 'cancelled' where owner_role = $1", [w1]);
+});
+
+// L134: the sections that waited on the metric table, the brain, staffing and the inbox.
+test("L134: a briefing holds the metrics that changed or are aimed at, the claims ranked for the task, every record that waits on the role, and the usage its hire and routes have left", async () => {
+	const x = await publishedEntity();
+	const put = (sql: string, v: unknown[]) => s.admin.query(sql, v);
+	const [ceo, dev] = [newId("role"), newId("role")];
+	await put("insert into role values ($1, null, 'ceo'), ($2, $3, 'worker')", [ceo, dev, x.business]);
+	const other = newId("business");
+	await put("insert into business (id, entity, name, state) values ($1, $2, 'Another shop', 'operating')", [other, x.entity]);
+	const aim = (await put("select metric, target, baseline, o.id from key_result k join objective o on o.id = k.objective where k.id = $1", [await keyResult(x.entity, x.business, x.gm)])).rows[0];
+	const metrics = ["venture.orders", "venture.contribution", "venture.net_revenue"];
+	await put("insert into metric (name, description) select m, m from unnest($1::text[]) m on conflict (name) do nothing", [metrics]);
+	const [d1, d2] = [new Date(Date.now() - 86_400_000).toISOString(), new Date(Date.now() - 3_600_000).toISOString()];
+	const read = (metric: string, business: string | null, value: number, at: string, recorded = at) => put("insert into metric_reading (metric, entity, business, value, as_of, recorded_at) values ($1, $2, $3, $4, $5, $6)", [metric, x.entity, business, value, at, recorded]);
+	await read("venture.orders", x.business, 4, d1);
+	await read("venture.orders", x.business, 9, d1, d2);
+	await read("venture.orders", x.business, 7, d2);
+	await read("venture.contribution", x.business, 500, d1);
+	await read("venture.contribution", x.business, 500, d2);
+	await read("venture.orders", other, 1, d1);
+	await read("venture.orders", other, 2, d2);
+	await read("venture.net_revenue", null, 100, d1);
+	await read("venture.net_revenue", null, 300, d2);
+	await read("venture.net_revenue", null, 999, new Date(Date.now() + 86_400_000).toISOString());
+	const t = registry.types.get("support.note")!;
+	const g = await tc.open({ type: "support.note", entity: x.entity, business: x.business, owner: x.gm, creator: null, input: { business: x.business }, deadline: deadline() });
+	assert.ok(g.ok, JSON.stringify(g));
+
+	const asked: { role: string; scopes: readonly string[]; query: string; counted?: boolean }[] = [];
+	let up = true;
+	const hit = { claim: "clm_fixture", path: `ventures/${x.business}/a.md`, title: "Carriers", description: "d", status: "verified", passage: "p".repeat(900), score: 1 };
+	const brain = {
+		search: async (q: (typeof asked)[number]) => (asked.push(q), up ? { ok: true, value: { hits: [hit], refused: [] } } : Promise.reject(new Error("connect ECONNREFUSED"))),
+		browse: async (q: { dir: string }) => ({ ok: true, value: `# ${q.dir}\n` }),
+	} as unknown as Reads;
+	const inbox = { entity: x.entity as never, tz: "UTC", board: operating.review_board.members, challenge: operating.challenge, wip: operating.loop.wip, inbox: operating.loop.inbox };
+	const from: BriefingSources = { inbox, brain: () => brain, switchAtBps: 8000 };
+	const brief = (role: string, task = g.task) => projections(s.control, { entity: x.entity, task, role, budget: t.budget, now: Date.now() }, from);
+	// A request two roles approve: the GM already did, so only the other waits.
+	const both = newId("action_request");
+	await put("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [both, g.task, dev, sha256(both), { kind: "purchase", entity: x.entity, business: x.business, expires_at: deadline() }]);
+	await put("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{gm,ceo}', 'routed')", [both]);
+	assert.deepEqual((await brief(x.gm)).work.decisions.map((d) => d.request), [both]);
+	const c0 = await s.admin.connect();
+	try {
+		await c0.query("begin; set local session_replication_role = replica");
+		await c0.query("insert into decision (id, action_request, digest, requester, approver, outcome, decided_at, expires_at, policy_version) values ($1, $2, $3, $4, $5, 'approved', now(), $6, 'pol_x')", [newId("decision"), both, sha256(both), dev, x.gm, deadline()]);
+		await c0.query("commit");
+	} finally {
+		c0.release(true);
+	}
+	assert.deepEqual([(await brief(x.gm)).work.decisions, (await brief(ceo)).work.decisions.map((d) => d.request)], [[], [both]]);
+	asked.length = 0;
+
+	const gm = await brief(x.gm);
+	const orders = gm.metrics.find((m) => m.metric === "venture.orders");
+	assert.deepEqual([orders?.business, orders?.value, orders?.change, orders?.as_of, orders?.since], [x.business, 7, -2, d2, d1], "the later reading of a day replaces the earlier one");
+	assert.deepEqual(gm.metrics.find((m) => m.metric === aim.metric)?.targets.map((k) => [k.objective, k.target]), [[aim.id, Number(aim.target)]]);
+	assert.ok(!gm.metrics.some((m) => m.metric === "venture.contribution" && m.targets.length === 0), "an unchanged metric no objective aims at is left out");
+	assert.ok(gm.metrics.every((m) => m.business === x.business), "another venture's and the company's figures are not the GM's");
+	assert.deepEqual(gm.claims, { index: { scope: `ventures/${x.business}`, readme: `# ventures/${x.business}\n` }, verified: [{ claim: "clm_fixture", path: hit.path, title: "Carriers", passage: "p".repeat(600) }] });
+	assert.deepEqual([asked[0]!.role, asked[0]!.scopes, asked[0]!.query], [x.gm, [`ventures/${x.business}`, "portfolio", "roles/gm"], "support note"]);
+	const chief = await brief(ceo);
+	const revenue = chief.metrics.find((m) => m.metric === "venture.net_revenue" && m.business === null);
+	assert.deepEqual([revenue?.value, revenue?.change], [300, 200], "a reading dated ahead is not read");
+	assert.deepEqual(chief.metrics.filter((m) => m.business !== null).map((m) => [m.metric, m.business, m.targets.length]), [[aim.metric, x.business, 1]], "a venture's metric reaches the CEO only where an objective aims at it");
+	assert.deepEqual(asked.at(-1)!.scopes, ["portfolio", `ventures/${x.business}`]);
+
+	// A brain that does not answer costs the section, never the run.
+	up = false;
+	assert.deepEqual((await brief(x.gm)).claims, { missing: "the brain did not answer" });
+	up = true;
+	// Every kind of record but a request, which the decisions already hold, in the order it is due.
+	const lead = (await put("select id from role where business = $1 and name = 'gm'", [x.business])).rows[0].id;
+	assert.equal(lead, x.gm);
+	const plan = newId("provisioning_plan");
+	await put("insert into provisioning_plan (id, entity, business, label, body, accepted_at) values ($1, $2, $3, 'launch', '{\"steps\": []}', now())", [plan, x.entity, x.business]);
+	assert.deepEqual((await brief(x.gm)).work.waiting, [{ kind: "offer.file", item: `${x.business}/no_offer`, business: x.business, due_at: null }]);
+	assert.deepEqual((await brief(ceo)).work.waiting.filter((w) => w.kind === "offer.file"), []);
+
+	// A hire's allowance and its own route; a role that is no hire sees every route.
+	assert.equal(gm.budget.role, null);
+	const free = await s.admin.connect();
+	try {
+		await free.query("begin; set local session_replication_role = replica");
+		await free.query("insert into plan_account (id, tool, route_order, used_bps, week_resets_at, reported_at) values ('claude-a', 'claude-code', 9001, 900, now() + interval '3 days', now()), ('claude-b', 'claude-code', 9002, 8500, now() + interval '3 days', now()) on conflict (id) do update set used_bps = excluded.used_bps, week_resets_at = excluded.week_resets_at, reported_at = excluded.reported_at");
+		await free.query("insert into worker (role, entity, business, skill, task_types, tier, route, allowance_bps, state, manager, request, hired_at) values ($1, $2, $3, 'developer', '{support.note}', 'fast', 'claude-a', 300, 'active', $4, $5, now())", [dev, x.entity, x.business, x.gm, newId("staffing_request")]);
+		await free.query("commit");
+	} finally {
+		free.release(true);
+	}
+	const routes = (await brief(x.gm)).budget.routes;
+	assert.deepEqual(routes.filter((r) => /^claude-[ab]$/.test(r.route)).map((r) => [r.route, r.used_bps, r.left_before_switch_bps]), [["claude-a", 900, 7100], ["claude-b", 8500, 0]]);
+	const hired = await brief(dev);
+	assert.deepEqual([hired.budget.role, hired.budget.routes.map((r) => r.route)], [{ route: "claude-a", allowance_bps: 300, used_bps: 0, left_bps: 300 }, ["claude-a"]]);
+
+	// The run's own prompt holds them, and a task that waits for its run counts its claims as read once.
+	const tcb = taskControl({ ...tcConfig(), briefing: from });
+	asked.length = 0;
+	for (let i = 0; i < 2; i++) {
+		const req = await tcb.request(g.task, { entity: x.entity, policy: "" });
+		assert.ok(!("ok" in req), JSON.stringify(req));
+		for (const part of ["## Metrics", `"change":-2`, "## Claims", "clm_fixture", `The index of ventures/${x.business}:`, `${x.business}/no_offer`, '"left_before_switch_bps":7100']) assert.ok(req.prompt.includes(part), part);
+	}
+	assert.deepEqual(asked.map((q) => q.counted), [true, false]);
+	await put("delete from worker where role = $1", [dev]).catch(() => undefined);
+	await put("update task set state = 'cancelled' where id = $1", [g.task]);
 });
 
 // PR-12b fix round 5 (rv3 SF-3, probe RV3-6, plant Q3): approval routes a request to the title `gm` whatever its

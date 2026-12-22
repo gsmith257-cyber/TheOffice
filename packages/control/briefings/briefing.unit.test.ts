@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { loadTaskTypes } from "../tasks/load.ts";
-import { compose, DROP_ORDER, fixedPart, type Section, sections, tokens } from "./briefing.ts";
+import { compose, DROP_ORDER, fixedPart, type Projections, type Section, sections, tokens } from "./briefing.ts";
+import { mainScope, queryOf } from "./claims.ts";
+import { policySummary } from "./policy.ts";
 
 const CAP: number = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).loop.briefing_max_tokens;
 const block = (name: Section["name"], bytes: number): Section => ({ name, text: `${name}:`.padEnd(bytes, "x") });
@@ -89,22 +91,42 @@ test("a briefing's count includes the blank line between its parts, so its text 
 	}
 });
 
-test("each projection renders as its own section, an empty one is left out, and one with no store says which entry adds it", () => {
-	const budget = { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: { missing: "allowances come later" }, route: { missing: "shares come later" } };
-	const s = sections({
-		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], decisions: [] },
+test("L134: each projection renders as its own section, an empty one is left out, and a brain that did not answer says so", () => {
+	const p: Projections = {
+		work: { tasks: [{ id: "tsk_1", type: "gm.daily_review", priority: "P1", deadline: "2026-12-08T09:00:00Z" }], decisions: [], waiting: [{ kind: "claim", item: "clm_1", business: null, due_at: null }], more: 3 },
 		metrics: [],
 		alerts: { watchdog: [{ key: "routes/early/claude-a", subject: "plan account claude-a used 81% of its week in its first 4 days", at: "2026-12-08T06:00:00Z" }], capped: [{ cap: "open_tasks_per_role", role: "role_w", at: "2026-12-08T07:00:00Z" }], holds: [{ hold: "hold_1", scope: "business", scope_ref: "biz_1", class: "compliance", at: "2026-12-08T05:00:00Z" }], exceptions: [{ owner_exception: "ox_1", business: "biz_1", act: "review the card limit", deadline: "2026-12-15T05:00:00Z" }] },
-		claims: { missing: "claims come with the brain, PR-13" },
-		budget,
-	});
-	assert.deepEqual(
-		s.map((x) => x.name),
-		["work", "alerts", "claims", "budget"],
-	);
-	assert.match(s[0]!.text, /tsk_1/);
+		claims: { missing: "the brain did not answer" },
+		budget: { task: { calls: 20, tokens: 60000, usage_bps: 20 }, role: null, routes: [{ route: "claude-a", state: "active", used_bps: 900, left_before_switch_bps: 7100, week_resets_at: null }] },
+	};
+	const s = sections(p);
+	assert.deepEqual(s.map((x) => x.name), ["work", "alerts", "claims", "budget"]);
+	assert.deepEqual(s[0]!.text.split("\n").map((l) => Object.keys(JSON.parse(l))[0]), ["open_task", "waiting", "more_waiting"]);
 	// Capped work, holds and owner exceptions are alerts: they drop after the open work, with the other alerts.
 	assert.deepEqual(s[1]!.text.split("\n").map((l) => Object.keys(JSON.parse(l))[0]), ["alert", "capped", "hold", "exception"]);
-	assert.equal(s[2]!.text, "Not available: claims come with the brain, PR-13.");
-	assert.match(s[3]!.text, /Not available: allowances come later\./);
+	assert.equal(s[2]!.text, "Not available: the brain did not answer.");
+	assert.match(s[3]!.text, /no allowance of its own[\s\S]*"left_before_switch_bps":7100/);
+	const read = sections({ ...p, claims: { index: { scope: "portfolio", readme: "# portfolio\n" }, verified: [{ claim: "clm_1", path: "portfolio/a.md", title: "A", passage: "text" }] } });
+	assert.match(read[2]!.text, /^\{"claim":\{"claim":"clm_1".*\}\}\n\nThe index of portfolio:\n\n# portfolio$/);
+	assert.ok(!sections({ ...p, claims: { index: null, verified: [] } }).some((x) => x.name === "claims"), "no claim and no index is no section");
+});
+
+test("L134: the policy summary states the money policy whole and the limits an agent plans by, in its own keys", () => {
+	const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../spec/${p}`, import.meta.url), "utf8"));
+	const [money, operating] = [read("treasury/policy.launch.json"), read("policy/operating.launch.json")];
+	const text = policySummary("pol_1", money, operating);
+	assert.ok(text.includes(JSON.stringify(money)));
+	for (const v of [operating.loop.wip, operating.loop.fan_out, operating.staffing, operating.challenge, operating.review_board, operating.tickets, operating.provisioning, operating.ventures]) assert.ok(text.includes(JSON.stringify(v)));
+	assert.ok(!text.includes("undefined") && !text.includes("watchdog") && !text.includes("inference_split_bps"));
+	assert.ok(tokens(text) * 5 <= operating.loop.briefing_max_tokens, `${tokens(text)} tokens is over a fifth of the cap`);
+});
+
+test("L134: a role's main scope is its venture's, its department's or the portfolio's, and a task is searched by its words, not its ids", () => {
+	const asker = { role: "role_1", title: "worker" as const, business: null, department: null, about: null };
+	assert.deepEqual(
+		[mainScope({ ...asker, business: "biz_1" }), mainScope({ ...asker, department: "research" }), mainScope({ ...asker, title: "controller" }), mainScope({ ...asker, title: "ceo" }), mainScope({ ...asker, title: "director" })],
+		["ventures/biz_1", "departments/research", "departments/finance", "portfolio", "portfolio"],
+	);
+	assert.equal(queryOf("gm.daily_review", { business: `biz_${"0".repeat(26)}`, day: "2026-12-08", items: [{ note: "late  carrier" }, "a".repeat(40)], n: 4 }), "gm daily review late carrier");
+	assert.equal(queryOf("x", { text: "word ".repeat(400) }).length, 500);
 });

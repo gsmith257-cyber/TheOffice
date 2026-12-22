@@ -689,8 +689,9 @@ export function brain(cfg: Config) {
 			}),
 		// A search of the named scopes. Only those the caller may read reach the worker; the rest come back in `refused`. The
 		// worker returns a proposed claim only from a scope the caller verifies, or one the caller wrote, so a hidden
-		// proposal is never a hit and costs control no file read.
-		search: (c: { role: RoleId; scopes: readonly string[]; query: string; limit: number; mode: Mode; at: Instant }) =>
+		// proposal is never a hit and costs control no file read. `counted: false` keeps a read out of the re-verification
+		// sample's counts: a briefing built again for a task that still waits for its run.
+		search: (c: { role: RoleId; scopes: readonly string[]; query: string; limit: number; mode: Mode; at: Instant; counted?: boolean }) =>
 			run(async () => {
 				if (!Number.isInteger(c.limit) || c.limit < 1 || c.limit > MAX_SEARCH_LIMIT) refuse("invalid_limit");
 				const reader = await readerOf(c.role);
@@ -722,7 +723,7 @@ export function brain(cfg: Config) {
 					seen.add(h.path);
 					return [{ claim: claim.id, path: h.path, title: claim.title, description: claim.description, status: claim.status, passage: h.passage, score: h.score }];
 				}).slice(0, c.limit);
-				if (current) await retrieved(hits.map((h) => h.claim), c.at);
+				if (current && c.counted !== false) await retrieved(hits.map((h) => h.claim), c.at);
 				return { hits, refused };
 			}),
 		// authority's ClaimSource (G-29): the claims with these ids, at the head.

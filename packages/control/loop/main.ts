@@ -76,6 +76,7 @@ import { limitsOf } from "./watchdog.ts";
 import { azureStore, type BlobStore } from "../../audit/store.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
 import { passOverdue } from "../tasks/consult.ts";
+import { policySummary } from "../briefings/policy.ts";
 import { INBOX_TYPES, type InboxConfig, openInboxTasks, unsettled } from "../tasks/inbox.ts";
 import { reopen } from "../tasks/wait.ts";
 import { showResult, waitingResults } from "../tasks/waiting.ts";
@@ -301,6 +302,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const accounts = accountDirectory({ pool, entity });
 		// The brain's claims, set below once the brain is built. Until then authority knows none.
 		let claims: ClaimSource = async () => new Map();
+		let reads: Brain["reads"] | null = null;
 		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: (ids) => claims(ids), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
@@ -332,6 +334,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			registry,
 			policy: OPERATING.loop.ladder,
 			briefingCap: OPERATING.loop.briefing_max_tokens,
+			briefing: { inbox: waits, brain: () => reads ?? null, switchAtBps: OPERATING.plan_usage.switch_at_bps },
 			// No reviewer port: control's judging pass parks a run a reviewer accepts on a reviewer.acceptance task, and the
 			// reviewer run's accepted verdict records it (docs/spec/14-operating-loop.md#task-types).
 			tz,
@@ -404,6 +407,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// The brain's cycles, built on this pool when deps gives a factory (the entry's brainCycles), so control opens one pool.
 		const mind = typeof deps.brain === "function" ? await deps.brain(pool) : deps.brain;
 		if (mind?.claims) claims = mind.claims;
+		reads = mind?.reads ?? null;
 		const proposeClaim = mind?.propose;
 		// QA's release check (decide with a revision) and the GM's launch plan (submit provisioning.plan) reach their owners
 		// through the same route as every other tool call.
@@ -809,7 +813,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			} else {
 				// The runner's request for a task's run, with control's briefing, or the refusal.
 				if (typeof body.task !== "string") return void res.writeHead(400).end();
-				answer = await tasks.request(body.task, { entity, policy: await policyVersion() });
+				const inForce = (await pool.query("select id, document from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0];
+				answer = await tasks.request(body.task, { entity, policy: policySummary(inForce.id, inForce.document, OPERATING) });
 			}
 			const text = JSON.stringify(answer);
 			res.writeHead(200, { "content-type": "application/json", [MAC_HEADER]: macOf(keys.internal, path, text) }).end(text);

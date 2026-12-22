@@ -64,7 +64,6 @@ BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-
 
 ## Not here yet
 
-- A task that assigns each sampled or contested claim's revalidation to its scope's verifier, and the notice to the GMs whose decisions cite a contested claim: both need a task type. The cycles' outputs list the claims and the citing decisions.
 - Task scratch with its 7-day deletion.
 - An orphan call claim: if `control` stops mid-call, nothing runs the undo, so the call's claim stays on the branch, visible to its author and verifiers, until the next `open` replays and takes it off. A reviewer who verifies it in the meantime loses that verification then, since the call never committed.
 - A reviewer's transition on a call's claim keeps its event when the call rolls back, though the removal takes the claim off.

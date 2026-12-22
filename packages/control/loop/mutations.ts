@@ -69,6 +69,10 @@ const CONSOLE = "packages/console/server.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L134: a live briefing names the policy's id and none of its limits", MAIN, "policy: policySummary(inForce.id, inForce.document, OPERATING)", "policy: String(inForce.id)", "^L134: the runner's request", "main"),
+	m("L134: control gives its briefings no brain", MAIN, "brain: () => reads ?? null,", "brain: () => null,", "^L134: the runner's request", "main"),
+	m("L134: control gives its briefings no inbox", MAIN, "briefing: { inbox: waits,", "briefing: {", "^L134: the runner's request", "main"),
+	m("L134: control gives its briefings no route's room", MAIN, "switchAtBps: OPERATING.plan_usage.switch_at_bps", "", "^L134: the runner's request", "main"),
 	m("L133: Compliance's differences do not block", GATE, "for (const what of differs) failures.push(", "for (const what of differs) [].concat(", "^Result: a venture sells nothing", "launch"),
 	m("L133: a gate run takes a release check QA failed", LAUNCHES, 'if (!p.passed) throw new CaseRefused("preview_not_passed", x.preview_check);', "", "^Result: a venture sells nothing", "launch"),
 	m("L133: a gate run takes an old release check", LAUNCHES, 'if (!p.latest && !p.live) throw new CaseRefused("preview_replaced", x.preview_check);', "", "^Result: a venture sells nothing", "launch"),
@@ -166,7 +170,7 @@ const all: Mutation[] = [
 	m("PR-17: the scheduler reads the system clock", MAIN, "const t = Date.parse(clock.now());", "const t = Date.now();", "virtual Monday", "main"),
 	m("PR-17: control's port serves a forward without its key", MAIN, 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', "", "port", "main"),
 	m("PR-17: control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
-	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: await policyVersion() });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
+	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: policySummary(inForce.id, inForce.document, OPERATING) });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
 	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
 	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "memos: join(REPO, \"research\"), ...brainDep, ", "memos: join(REPO, \"research\"), ", "BRAIN_DIR", "main"),
 	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),

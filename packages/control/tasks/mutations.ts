@@ -20,10 +20,29 @@ const INBOX = "packages/control/tasks/inbox.ts";
 const DUE = "packages/control/tasks/due.ts";
 const EVALUATIONS = "packages/control/tasks/evaluations.ts";
 const CANARY = "packages/control/tasks/canary.ts";
+const LOAD = "packages/control/briefings/load.ts";
+const CLAIMS = "packages/control/briefings/claims.ts";
 // `test` is the file that must fail, which is TESTS unless a mutation names another.
 type Mutation = { name: string; file: string; from: string; to: string; test?: string };
 
 const MUTATIONS: Mutation[] = [
+	{ name: "L134 a briefing shows a request its role already approved", file: LOAD, from: "d.approver = $4 and d.outcome = 'approved'", to: "d.approver = $4 and d.outcome = 'never'" },
+	{ name: "L134 a briefing shows a metric that did not change", file: LOAD, from: "where a.targets is not null or l.value <> p.value order by", to: "where a.targets is not null or l.value is not null order by" },
+	{ name: "L134 a briefing shows a reading dated ahead", file: LOAD, from: "and r.as_of <= $4\n", to: "and $4::timestamptz is not null\n" },
+	{ name: "L134 a day's corrected reading is not the one shown", file: LOAD, from: "order by r.as_of desc, r.recorded_at desc limit 1) p on true", to: "order by r.as_of desc, r.recorded_at limit 1) p on true" },
+	{ name: "L134 a GM's briefing shows the company's metrics", file: LOAD, from: "case when $2::text[] is null then array[null::text] else $2 end", to: "array[null::text] || coalesce($2, '{}')" },
+	{ name: "L134 a briefing leaves out a target with no reading", file: LOAD, from: "union select metric, business from aims", to: "union select metric, business from aims where false" },
+	{ name: "L134 a briefing names no other record that waits on the role", file: LOAD, from: "from.inbox ? (await waitingNow", to: "false ? (await waitingNow" },
+	{ name: "L134 a briefing names what waits on other roles", file: LOAD, from: 'w.role === x.role && w.kind !== "request"', to: 'w.kind !== "request"' },
+	{ name: "L134 a hire sees every route", file: LOAD, from: "hire ? [hire.route] : null", to: "null" },
+	{ name: "L134 a route's room is its whole week", file: LOAD, from: "Math.max(0, from.switchAtBps! - used)", to: "Math.max(0, 10_000 - used)" },
+	{ name: "L134 a brain that is down stops the run", file: CLAIMS, from: '	} catch {\n		return { missing: "the brain did not answer" };', to: "	} catch (e) {\n		throw e;" },
+	{ name: "L134 a briefing searches another venture's scope", file: CLAIMS, from: "if (a.business) return `ventures/${a.business}`;", to: 'if (a.business) return "ventures/other";' },
+	{ name: "L134 a queued task's claims count as read each round", file: TASKS, from: "cfg.briefing, !briefed.has(task));", to: "cfg.briefing, true);" },
+	{ name: "L134 the week's sampled claims wait on nobody", file: INBOX, from: "or (c.status = 'verified' and s.run is not null) order by", to: "order by", test: INBOX_TEST },
+	{ name: "L134 an old sample is named again", file: INBOX, from: "recorded_at > $2::timestamptz - make_interval(days => $3)", to: "recorded_at > $2::timestamptz - make_interval(days => $3 * 9)", test: INBOX_TEST },
+	{ name: "L134 a contested claim's decision tells nobody", file: INBOX, from: "const out: Found[] = cited.map(", to: "const out: Found[] = [].map(", test: INBOX_TEST },
+	{ name: "L134 a sound claim's decision is sent back", file: INBOX, from: 'latest.filter((c) => c.status === "contested")', to: "latest.filter(() => true)", test: INBOX_TEST },
 	{ name: "L33 an accepted review records nothing on the run it reviews", file: TASKS, from: "if (v.accepted && s.task_type === REVIEW_TYPE) await reviewed(", to: "if (false) await reviewed(" },
 	{ name: "L33 the review may go to the claimant", file: TASKS, from: "where business is null and name = 'independent_reviewer' and id <> $1 order by id", to: "where business is null and name = 'independent_reviewer' and $1::text is not null order by id" },
 	{ name: "L33 a second judgment opens a second review", file: TASKS, from: "if (had) return { ok: true as const, review: String(had.id) };", to: "" },

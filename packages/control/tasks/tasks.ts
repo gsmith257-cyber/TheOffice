@@ -16,7 +16,7 @@ import { reuseProblem, updateProblem } from "../library/library.ts";
 import type { RunRequest } from "../../runner/run.ts";
 import type { OwnerSession } from "../authority/authority.ts";
 import { compose, fixedPart, sections } from "../briefings/briefing.ts";
-import { TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
+import { type BriefingSources, TASK_ENTITY as ENTITY, projections } from "../briefings/load.ts";
 import { type Filing, file, runsUsage } from "../improvement/improvement.ts";
 import { addDays, dayOf, type Owner, supervisor, zoned } from "../loop/cycles.ts";
 import { reviewMissed } from "../loop/store.ts";
@@ -174,6 +174,8 @@ export function taskControl(cfg: {
 	registry: Registry;
 	policy: LadderPolicy;
 	briefingCap: number;
+	// What a run's briefing reads beside control's own rows (packages/control/briefings).
+	briefing?: BriefingSources;
 	review?: Reviewer;
 	tz: string;
 	caps: RoleCaps;
@@ -186,6 +188,8 @@ export function taskControl(cfg: {
 	const { pool, registry, policy } = cfg;
 	const draw = cfg.draw ?? (() => randomInt(10_000));
 	const now = cfg.now ?? Date.now;
+	// The tasks whose briefing this process has built, so a queued task's next one counts no claim as read again.
+	const briefed = new Set<string>();
 	const stamp = () => new Date(now()).toISOString();
 	const typeOf = (name: string, adhoc: { role: string; skill: string } | null) => typeNamed(registry, name, adhoc);
 
@@ -418,7 +422,8 @@ export function taskControl(cfg: {
 		// The runner reads no verdicts, so it asks here whether the task is due a run, before any briefing is built.
 		if (!(await isDue(pool, task)))
 			return refuse("not_due", `task ${task} is due no run: it is closed, a run of it is going, waits for its verdict or was accepted, its S1 ticket waits for triage, or it has used its ${MAX_RUNS} runs`);
-		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() });
+		const loaded = await projections(pool, { entity: x.entity, task, role: r.owner_role, budget: t.budget, now: now() }, cfg.briefing, !briefed.has(task));
+		briefed.add(task);
 		// A research team run carries the company's budget and resource constraints in the fixed part (G-84).
 		const research = RESEARCH_SKILLS.includes(t.skill) ? await researchSection(pool, x.entity as LegalEntityId, new Date(now()).toISOString() as Instant, cfg.briefingCap, cfg.ownerKey ?? null) : null;
 		if (research && !research.ok) return refuse("constraints_over_share", `the research constraints are ${research.tokens} tokens, over their share of ${research.share}`);

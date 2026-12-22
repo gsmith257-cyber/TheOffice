@@ -90,6 +90,7 @@ test("Unit: the weekly sample ranks current claims by retrieval in the last 7 da
 	for (let i = 0; i < 3; i++) value(await read(`${V}/offer/newest.md`, 6));
 	value(await b.search({ role: role.gm, scopes: [V], query: "middle claim", limit: 1, mode: "current", at: at(5) }));
 	value(await read(`${V}/offer/middle.md`, 7));
+	for (let i = 0; i < 4; i++) value(await b.search({ role: role.gm, scopes: [V], query: "oldest claim", limit: 1, mode: "current", at: at(5), counted: false }));
 	value(await read(`${V}/offer/oldest.md`, 7, "historical"));
 	for (let i = 0; i < 5; i++) value(await read(`${V}/offer/oldest.md`, -1));
 	// The stale claim is the most retrieved, then passes its review_by day.

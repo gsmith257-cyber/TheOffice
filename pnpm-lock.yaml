@@ -105,7 +105,15 @@ importers:
         specifier: 8.23.1
         version: 8.23.1
 
-  packages/control/briefings: {}
+  packages/control/briefings:
+    dependencies:
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+    devDependencies:
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
 
   packages/control/compliance:
     dependencies:
