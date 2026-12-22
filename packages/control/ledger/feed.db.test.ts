@@ -12,6 +12,7 @@ import type { Cents } from "../../core/cents.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { type Scratch, scratch, vectors } from "../treasury/fixture.ts";
 import { openTreasury } from "../treasury/treasury.ts";
+import { type Deposit, depositPort, deposits } from "./deposit.ts";
 import { bankFeed } from "./feed.ts";
 import { clearSuspense, openSuspense, recordFinancing } from "./ledger.ts";
 import type { IsoDate } from "./statement.ts";
@@ -107,6 +108,41 @@ test("L121: lines that do not add up to the bank's balance post nothing and leav
 	const other = await world();
 	other.bank.add("txn-1", -7_00, day(1), "Shop");
 	assert.equal((await other.run()).lines, 1);
+});
+
+test("L135: a deposit the owner recorded posts by itself when its line arrives, one that would leave its line ambiguous is refused, a corrected one is not, and one no line came for shows as expired", async () => {
+	const w = await world();
+	const owner = newId("role") as RoleId;
+	await s.admin.query("insert into role values ($1, null, 'owner')", [owner]);
+	const port = depositPort({ pool: s.control, entity: w.entity, policyVersion: async () => w.policy });
+	const at = new Date().toISOString() as Instant;
+	const give = (x: Partial<Deposit> & { owner?: RoleId; at?: Instant } = {}) => port.record({ form: "loan", amount_cents: 250_00, reference: " Example Owner ", on: day(1).slice(0, 10), owner, at, session: { id: "s", oid: "o", signed_in_at: at }, ...x });
+	const no = async (x: Parameters<typeof give>[0], reason: string) => assert.deepEqual(await give(x), { ok: false, reason });
+	await no({ owner: w.controller }, "not_owner");
+	await no({ form: "gift" as never }, "bad_form");
+	for (const amount_cents of [0, -1, 0.5, Number.NaN]) await no({ amount_cents }, "bad_amount");
+	for (const on of ["2026-02-30", "tomorrow", ""]) await no({ on }, "bad_date");
+	for (const on of [day(61), day(-61)]) await no({ on: on.slice(0, 10) }, "far_date");
+	for (const reference of ["Jo", "x".repeat(81)]) await no({ reference }, "bad_reference");
+	assert.deepEqual(await deposits(s.control, w.entity, at), []);
+
+	// The first names another bank's spelling, so no line will carry it, and the second corrects it.
+	assert.ok((await give({ reference: "Exmaple Owner" })).ok);
+	const good = await give();
+	assert.ok(good.ok);
+	await no({ on: day(-3).slice(0, 10) }, "already_recorded");
+	await no({ reference: "Example Owner LLC" }, "already_recorded");
+	assert.ok((await give({ amount_cents: 251_00 })).ok, "another amount is another deposit");
+	assert.deepEqual((await deposits(s.control, w.entity, at)).map((d) => d.state), ["waiting", "waiting", "waiting"]);
+
+	w.bank.add("txn-1", 250_00, day(0), "Example Owner");
+	assert.deepEqual(await w.run(), { read: true, lines: 1, matched: 1, suspense: 0, balance_cents: 250_00 });
+	const [posted] = await w.rows("select payload from event where entity = $1 and type = 'journal.posted'");
+	assert.deepEqual(posted.payload.postings.map((p: { account: string; amount: number }) => [p.account, p.amount]), [["1000", 250_00], ["3000", -250_00]]);
+	const later = new Date(Date.now() + 7 * DAY).toISOString() as Instant;
+	const by = Object.fromEntries((await deposits(s.control, w.entity, later)).map((d) => [`${d.reference} ${d.amount_cents}`, d.state]));
+	assert.deepEqual(by, { "Exmaple Owner 25000": "expired", "Example Owner 25000": "matched", "Example Owner 25100": "expired" });
+	assert.ok((await give()).ok, "a deposit after the one that came is a new one");
 });
 
 test("L121: with no token in the vault the run says so, posts nothing and moves no feed time", async () => {

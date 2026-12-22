@@ -66,7 +66,7 @@ export const identifies = (reference: string) => words(reference).join("").lengt
 
 // A run of the description's whole words spells the reference: `Example Tools` is in
 // `EXAMPLETOOLS INC` and `PAY*EXAMPLE-TOOLS`, and `AWS` is not in `PAWS GROOMING`.
-function carries(description: string, reference: string): boolean {
+export function carries(description: string, reference: string): boolean {
 	if (!identifies(reference)) return false;
 	const spelled = [...words(reference).join("")].join(" ?");
 	return new RegExp(`(?:^| )${spelled}(?: |$)`, "u").test(words(description).join(" "));

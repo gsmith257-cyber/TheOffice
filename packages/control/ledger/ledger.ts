@@ -134,9 +134,9 @@ export const closePeriod = (db: Db, ctx: Ctx, period: string) => transaction(db,
 // chain matches the deposit whose description carries the reference, such as the sender's name as
 // the bank prints it, within its window of the day the owner sends the transfer, and the deposit
 // posts to owner financing in this legal form.
-export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan", amount: Cents, reference: string, on: IsoDate) {
+export async function recordFinancing(db: Db, ctx: Ctx, form: "equity" | "loan", amount: Cents, reference: string, on: IsoDate, session: object = {}): Promise<EventId> {
 	if (!identifies(reference)) throw new Refused(`financing reference "${reference}" has fewer than three letters and digits, so no bank line can carry it`);
-	return transaction(db, () => appendEvent(db, ctx, "financing.recorded", { form, amount, reference, on }));
+	return appendEvent(db, ctx, "financing.recorded", { form, amount, reference, on, ...session });
 }
 
 // A reservation is taken once a bank line explains it: an imported line matched it, or the

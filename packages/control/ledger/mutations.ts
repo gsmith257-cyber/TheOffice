@@ -23,8 +23,9 @@ const POSTINGS_TESTS = ["packages/connectors/processor/processor.db.test.ts"];
 // The automatic bank feed and the suspense task (L121), with the fake Mercury.
 const FEED = `${LEDGER}/feed.ts`;
 const OPENER = `${LEDGER}/suspense.ts`;
+const DEPOSIT = `${LEDGER}/deposit.ts`;
 const FEED_TESTS = [`${LEDGER}/feed.db.test.ts`];
-const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : file === FEED || file === OPENER ? FEED_TESTS : LEDGER_TESTS);
+const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : file === FEED || file === OPENER || file === DEPOSIT ? FEED_TESTS : LEDGER_TESTS);
 
 // name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
 type Mutation = [name: string, file: string, ...edits: [from: string, to: string][]];
@@ -42,6 +43,15 @@ const mutations: Mutation[] = [
 	["a commitment with no ledger account still matches", `${LEDGER}/match.ts`, ["if (!debit || !credit) return undefined;", ""]],
 	["identical lines in one file share a key", `${LEDGER}/statement.ts`, ["seen.set(same, ordinal + 1);", ""]],
 	["a pending line is imported", `${LEDGER}/statement.ts`, ["if (mapping.cleared && !mapping.cleared", "if (false && mapping.cleared && !mapping.cleared"]],
+	// L135: the owner's record of a deposit.
+	["a role other than the owner records a deposit", DEPOSIT, ["where id = $1 and name = 'owner'", "where id = $1"]],
+	["a deposit is recorded for a day far off", DEPOSIT, ["> FAR_DAYS * DAY_MS", "> 9_999 * DAY_MS"]],
+	["a deposit's day may be one no calendar holds", DEPOSIT, [" && new Date(s).toISOString().startsWith(s)", ""]],
+	["two waiting deposits fit one line", DEPOSIT, ["if (twice) {", "if (false as boolean) {"]],
+	["a deposit recorded from another day hides an ambiguous one", DEPOSIT, ["<= (WINDOW.before + WINDOW.after) * DAY_MS", "<= 0"]],
+	["a corrected sender's name is refused as recorded", DEPOSIT, [" && (carries(d.reference, reference) || carries(reference, d.reference))", ""]],
+	["a deposit no line came for waits for good", DEPOSIT, ["(WINDOW.after + 1) * DAY_MS", "999 * DAY_MS"]],
+	["a deposit is posted on the sender's name with its spaces", DEPOSIT, ['String(x.reference ?? "").trim()', 'String(x.reference ?? "")']],
 	// I24 (L99): the owner's upload imports as the Controller, and a line uploaded again records nothing.
 	["an upload imports as a role other than the Controller", `${LEDGER}/upload.ts`, ["role: cfg.controller };", "role: cfg.owner };"]],
 	["a second upload of a line records again", `${LEDGER}/statement.ts`, ["sha256([...content, ordinal])", "sha256([...content, ordinal, Math.random()])"]],
@@ -210,9 +220,10 @@ function packageOf(file: string): string | null {
 }
 
 // The processor suite checks capability_operation against every connector's manifest.json, which it lists with
-// readdirSync, so reached() cannot see them: the copy holds each connector package that has one.
+// readdirSync, so reached() cannot see them: the copy holds each connector package that has one. The processor's modules
+// also load the compliance playbooks, by a folder's URL.
 const MANIFESTS = readdirSync(join(repo, "packages/connectors")).map((d) => join(repo, "packages/connectors", d, "manifest.json")).filter((f) => existsSync(f));
-const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS]), ...MANIFESTS].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
+const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS]), ...MANIFESTS, join(repo, "playbooks")].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));

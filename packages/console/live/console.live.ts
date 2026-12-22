@@ -316,6 +316,14 @@ try {
 	};
 	await page.goto(`${w.base}/statement`);
 	await shot("26-statement", "the Statement page states the 256 KB limit and the 24-hour feed before the upload");
+	// L135: the owner records a deposit before sending it.
+	await page.getByLabel("Amount, dollars").fill("500");
+	await page.getByLabel("Day you send it").fill(new Date().toISOString().slice(0, 10));
+	await page.getByLabel("Sender's name, as your bank prints it").fill("Example Owner");
+	await page.getByRole("button", { name: "Record deposit" }).click();
+	await banner(/^Recorded: your \$500\.00 deposit\./);
+	assert.equal(await count("select count(*)::int as n from event where type = 'financing.recorded' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
+	await shot("33-deposit-recorded", "the owner's deposit, recorded with their session and waiting for its bank line");
 	await upload(page);
 	assert.equal(await count("select count(*)::int as n from event where type = 'statement.imported' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
 	await shot("27-statement-imported", "imported as the Controller: each line's outcome, and each row not imported with its reason");

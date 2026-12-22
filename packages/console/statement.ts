@@ -7,8 +7,9 @@ import type { LegalEntityId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { AccountCode } from "../control/ledger/chart.ts";
 import { CHART } from "../control/ledger/chart.ts";
+import { type DepositRefusal, type DepositRow, deposits, REFERENCE_MAX } from "../control/ledger/deposit.ts";
 import { type ImportResult, type LineOutcome, STATEMENT_MAX_BYTES } from "../control/ledger/upload.ts";
-import { type Html, h, money, when } from "./page.ts";
+import { csrfField, type Html, h, money, when } from "./page.ts";
 
 const LIMIT_KB = STATEMENT_MAX_BYTES / 1024;
 const OUTCOME: Record<LineOutcome, string> = { matched: "Matched and posted", suspense: "In suspense for the Controller", duplicate: "Already imported, nothing recorded" };
@@ -24,15 +25,17 @@ export type FeedView = {
 	run: { at: Instant; state: "completed" | "missed"; read: boolean; balance_cents: number | null; difference_cents: number | null; refused: boolean; reason: string | null } | null;
 	lines: FeedLine[];
 	total: number;
+	deposits: DepositRow[];
 };
 
 export async function feedView(pool: pg.Pool, entity: LegalEntityId, now: Instant, maxAgeHours: number): Promise<FeedView> {
 	const rows = async (sql: string, values: unknown[] = [entity]) => (await pool.query(sql, values)).rows;
-	const [[feed], [run], lines, [n]] = await Promise.all([
+	const [[feed], [run], lines, [n], financing] = await Promise.all([
 		rows("select feed_as_of from treasury where entity = $1"),
 		rows("select planned_at, state, output, reason from cycle_run where entity = $1 and loop = 'bank.feed' order by planned_at desc limit 1"),
 		rows(`select key, to_char(posted_on, 'YYYY-MM-DD') as posted_on, amount_cents::text as amount, description from statement_line where entity = $1 order by posted_on desc, key limit ${LINES}`),
 		rows("select count(*)::int as n from statement_line where entity = $1"),
+		deposits(pool, entity, now),
 	]);
 	// A line that opened a suspense item is there until the Controller cleared it. The clearing's journal.posted event, which
 	// names it as the cause, follows it on the chain in the same transaction, and its postings name the account.
@@ -57,6 +60,7 @@ export async function feedView(pool: pg.Pool, entity: LegalEntityId, now: Instan
 			: null,
 		lines: lines.map((l) => ({ posted_on: l.posted_on, amount_cents: Number(l.amount), description: l.description, outcome: outcome.get(l.key) ?? "matched" })),
 		total: n?.n ?? 0,
+		deposits: financing,
 	};
 }
 
@@ -96,6 +100,29 @@ ${r.lines.length ? h`<table class="statement-lines"><thead><tr><th scope="col">R
 ${r.skipped.length ? h`<table><thead><tr><th scope="col">Row</th><th scope="col">Reason</th></tr></thead><tbody>${r.skipped.map((s) => h`<tr><td class="num">${s.row}</td><td>${s.reason}</td></tr>`)}</tbody></table>` : h`<p class="empty">Every row of the file was imported.</p>`}</section>`;
 }
 
+export const DEPOSIT_REFUSED: Record<DepositRefusal, string> = {
+	not_owner: "Control refused: only the owner records a deposit.",
+	bad_form: "Say whether the deposit is equity or a loan.",
+	bad_amount: "The amount is dollars and cents, over zero.",
+	bad_date: "The day is not a calendar date.",
+	far_date: "The day is more than 60 days from today. Record a deposit close to the day you send it.",
+	bad_reference: `The sender's name needs at least three letters or digits, and at most ${REFERENCE_MAX} characters.`,
+	already_recorded: "A deposit of that amount, from that sender and around that day, is already recorded and waiting for its line.",
+};
+const STANDS: Record<DepositRow["state"], Html> = { matched: h`Matched and posted`, waiting: h`<span class="pill">Waiting for its line</span>`, expired: h`<span class="pill warn">No line came</span>` };
+
+// The owner's record of a deposit, before the bank shows it.
+const financing = (rows: readonly DepositRow[], csrf: string): Html => h`<section class="panel" aria-labelledby="deposits"><h2 id="deposits">Your deposits</h2>
+<p class="meta">Record a deposit before you send it. The feed then matches its bank line by the amount, the day and the sender's name, and posts it to owner financing. A line that comes first waits in suspense for the Controller.</p>
+<form method="post" action="/statement/deposit" class="statement">${csrfField(csrf)}
+<label>Amount, dollars <input name="amount" inputmode="decimal" required></label>
+<label>Kind <select name="form"><option value="equity">an equity contribution</option><option value="loan">a loan to the company</option></select></label>
+<label>Day you send it <input type="date" name="on" required></label>
+<label>Sender's name, as your bank prints it <input name="reference" maxlength="${REFERENCE_MAX}" required></label>
+<button type="submit">Record deposit</button>
+</form>
+${rows.length ? h`<div class="table-wrap"><table class="bank-lines"><thead><tr><th scope="col">Sent</th><th scope="col">Sender</th><th scope="col" class="n">Amount</th><th scope="col">State</th></tr></thead><tbody>${rows.map((d) => h`<tr><td class="posted">${d.on}</td><td class="what">${d.reference} <span class="sub">${d.form === "loan" ? "loan" : "equity"}</span></td><td class="n">${money(d.amount_cents)}</td><td class="outcome">${STANDS[d.state]}</td></tr>`)}</tbody></table></div>` : null}</section>`;
+
 const upload = (banks: readonly string[], csrf: string): Html => h`<section class="panel" aria-labelledby="upload"><h2 id="upload">Upload a CSV export</h2>
 <p class="meta">For a bank the feed cannot read: one bank, one file of at most ${LIMIT_KB} KB. Control imports it as the Controller and records your upload. A line imported before records nothing.</p>
 <form method="post" action="/statement" enctype="multipart/form-data" class="statement">
@@ -110,6 +137,7 @@ export function statementPage(feed: FeedView, banks: readonly string[], csrf: st
 	return h`${last ? result(last) : ""}<section class="panel" aria-labelledby="feed"><h2 id="feed">Bank feed${feed.run?.balance_cents == null ? "" : h` <span class="figure">${money(feed.run.balance_cents)}</span>`}</h2>
 ${status(feed)}
 ${freshness(feed)}</section>
+${financing(feed.deposits, csrf)}
 <section class="panel" aria-labelledby="lines"><h2 id="lines">Bank lines</h2>
 ${feed.lines.length ? h`${feed.total > feed.lines.length ? h`<p class="meta">The latest ${feed.lines.length} of ${feed.total}.</p>` : ""}<div class="table-wrap"><table class="bank-lines"><thead><tr><th scope="col">Posted</th><th scope="col">Description</th><th scope="col" class="n">Amount</th><th scope="col">Outcome</th></tr></thead><tbody>${feed.lines.map((l) => h`<tr><td class="posted">${l.posted_on}</td><td class="what">${l.description}</td><td class="n">${money(l.amount_cents)}</td><td class="outcome">${became(l.outcome)}</td></tr>`)}</tbody></table></div>` : h`<p class="empty">No bank line is on file. Each settled line appears here after the read that finds it.</p>`}</section>
 ${banks.length ? upload(banks, csrf) : ""}`;

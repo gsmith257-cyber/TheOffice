@@ -17,6 +17,7 @@ import { close, fund, hoursAfter, scratch, vectors, type World } from "../contro
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
 import { ownerCapitalLimits } from "../control/ventures/limits.ts";
 import { consoleListener } from "../control/loop/console.ts";
+import { depositPort } from "../control/ledger/deposit.ts";
 import { BANKS, statementImport } from "../control/ledger/upload.ts";
 import { accepting } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
@@ -131,10 +132,12 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// Control's /console routes on their own listener with a console key, and the console calling them through its client,
 	// as the console's production main does (D11 b, L88).
 	const consoleKey = randomBytes(32).toString("base64url");
+	const policyVersion = async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id);
 	const serveConsole = consoleListener(consoleKey, {
 		accounts: accountDirectory({ pool: s.control, entity }),
 		authority: a,
-		statement: statementImport({ pool: s.control, entity, banks: BANKS, controller: role.controller, owner: role.owner, policyVersion: async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id) }),
+		financing: depositPort({ pool: s.control, entity, policyVersion }),
+		statement: statementImport({ pool: s.control, entity, banks: BANKS, controller: role.controller, owner: role.owner, policyVersion }),
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },
 		capital: limits,
 		results: { waiting: () => waitingResults(s.control, entity, registry), accept: (x) => (accepts.push(x), tasks.acceptByPerson(x)) },

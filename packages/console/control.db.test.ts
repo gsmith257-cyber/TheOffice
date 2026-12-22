@@ -42,7 +42,7 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "accounts.list", "accounts.confirm"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
 const OUTSIDE = ["submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
@@ -200,17 +200,19 @@ test("D11 b (L88, L99): the route table holds exactly the 22 allowlisted names, 
 		"results.accept": () => p.results.accept({ task: "task_00000000000000000000000000", run, by: w.role.owner, accepted: true, reason: null, session: by }),
 		"withheld.read": () => p.withheld.read(by, task, "run_00000000000000000000000000"),
 		"statement.import": () => p.statement.import(by, { bank: "other-bank", csv: "" }),
+		"financing.record": () => p.financing.record({ form: "gift" as never, amount_cents: 1, reference: "Fixture Owner", on: at.slice(0, 10), owner: w.role.owner, at, session: by }),
 		"accounts.list": () => p.accounts.list(),
 		"accounts.confirm": () => p.accounts.confirm({ provider: "no-such-provider", business: null, recoverable: true, renews_on: null, owner: w.role.owner, at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 22);
+	assert.equal(Object.keys(answers).length, 23);
 	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
 	assert.ok(Array.isArray((answers.startCheck as { refusals: unknown }).refusals));
 	assert.ok(Array.isArray(answers["capital.changes"]));
 	assert.deepEqual(answers["transcripts.read"], { ok: false, reason: "not_stored" });
+	assert.deepEqual(answers["financing.record"], { ok: false, reason: "bad_form" });
 	assert.deepEqual(answers["accounts.confirm"], { ok: false, reason: "unknown_provider" });
 	assert.ok((answers["accounts.list"] as { provider: string }[]).some((x) => x.provider === "stripe"));
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });
@@ -288,6 +290,25 @@ test("L121: the Statement page shows what the bank feed last read and what each 
 	assert.match(page.html, /Owner deposit[\s\S]*?\$80\.00[\s\S]*?Cleared to 3000 Owner financing/);
 	assert.match(page.html, /Wire fee[\s\S]*?−\$5\.00[\s\S]*?In suspense/);
 	assert.ok(!statementPage(await reads(s.admin, entity).feed(on), LIVE_BANKS, "csrf-a", null).html.includes("multipart/form-data"), "production maps no bank, so it takes no upload");
+});
+
+test("L135: the owner records a deposit on the Statement page with their session, sees it wait for its line, and is told what is wrong with one control refuses", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const today = new Date().toISOString().slice(0, 10);
+	const events = async () => (await w.s.admin.query("select split_part(actor, '@', 1) as by, payload from event where entity = $1 and type = 'financing.recorded' order by seq", [w.entity])).rows;
+	const post = async (x: Record<string, string>) => (await c.post("/statement/deposit", { amount: "500.00", form: "equity", on: today, reference: "Fixture <Owner>", ...x })).html;
+	assert.match(await post({ amount: "five" }), /The amount is dollars and cents, over zero\./);
+	assert.match(await post({ reference: "Jo" }), /at least three letters or digits/);
+	assert.match(await post({ on: "2026-02-30" }), /not a calendar date/);
+	assert.deepEqual(await events(), []);
+	const page = await post({});
+	assert.match(page, /Recorded: your \$500\.00 deposit\./);
+	assert.match(page, new RegExp(`${today}[\\s\\S]*?Fixture &lt;Owner&gt;[\\s\\S]*?equity[\\s\\S]*?\\$500\\.00[\\s\\S]*?Waiting for its line`));
+	const [one, ...more] = await events();
+	assert.deepEqual([one.by, one.payload.form, one.payload.amount, one.payload.on, one.payload.reference, one.payload.session.oid, more.length], [w.role.owner, "equity", 500_00, today, "Fixture <Owner>", OWNER.oid, 0]);
+	assert.match(await post({}), /already recorded and waiting for its line/);
+	assert.equal((await events()).length, 1);
 });
 
 test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {

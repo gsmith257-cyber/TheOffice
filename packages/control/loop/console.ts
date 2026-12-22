@@ -10,17 +10,19 @@ import type { IsoDay } from "../../core/authority/owner-decisions.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
 import type { AccountDirectory } from "../authority/accounts.ts";
 import type { Authority, OwnerSession } from "../authority/authority.ts";
+import type { DepositPort } from "../ledger/deposit.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../ledger/upload.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Viewed, Waiting } from "../tasks/waiting.ts";
 import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 
 // What control serves the console with: its authority, the owner's transcript read, the owner-capital limits, the
-// waiting results and acceptByPerson, Show's recorded read, the owner's bank statement upload (L99), and the account
-// directory (L127).
+// waiting results and acceptByPerson, Show's recorded read, the owner's bank statement upload (L99), the account
+// directory (L127), and the owner's record of a deposit (L135).
 export type ConsoleTargets = {
 	accounts: Pick<AccountDirectory, "list" | "confirm">;
 	statement: StatementPort;
+	financing: DepositPort;
 	authority: Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys" | "delegate">;
 	transcripts: { read(by: OwnerSession, run: string, reason: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> };
 	capital: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
@@ -32,7 +34,7 @@ export type ConsoleTargets = {
 // nothing and takes a null session; every other route needs the owner's.
 type Route = { args: "record" | "text" | "none" | "read"; call(t: ConsoleTargets, session: OwnerSession, args: any): Promise<unknown> };
 
-// The allowlist (L88, L99's statement.import, L127's accounts and L132's delegate): every method the console may call,
+// The allowlist (L88, L99's statement.import, L127's accounts, L132's delegate and L135's financing.record): every method the console may call,
 // and no other. A name outside it answers 404.
 export const CONSOLE_ROUTES = {
 	decide: { args: "record", call: (t, session, x) => t.authority.decide({ ...x, session }) },
@@ -55,6 +57,7 @@ export const CONSOLE_ROUTES = {
 	"results.accept": { args: "record", call: (t, session, x) => t.results.accept({ ...x, session }) },
 	"withheld.read": { args: "record", call: (t, session, x) => t.withheld.read(session, String(x.task), String(x.run)) },
 	"statement.import": { args: "record", call: (t, session, x) => t.statement.import(session, { bank: String(x.bank), csv: String(x.csv) }) },
+	"financing.record": { args: "record", call: (t, session, x) => t.financing.record({ ...x, session }) },
 	"accounts.list": { args: "read", call: (t) => t.accounts.list() },
 	"accounts.confirm": { args: "record", call: (t, session, x) => t.accounts.confirm({ ...x, session }) },
 } satisfies Record<string, Route>;

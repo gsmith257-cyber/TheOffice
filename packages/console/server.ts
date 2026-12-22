@@ -14,7 +14,7 @@ import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
-import { batchPage, cashPage, decisionsPage, h, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { batchPage, cashPage, decisionsPage, h, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, money, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { effectiveLimits, isLimitField, LIMIT_REASON_MAX, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
 import type { OwnerCapitalLimits } from "../control/ventures/limits.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
@@ -29,12 +29,13 @@ import { auditPage, type TranscriptPort, transcriptPage } from "./audit/audit.ts
 import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
+import type { DepositPort } from "../control/ledger/deposit.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
 import type { AccountDirectory } from "../control/authority/accounts.ts";
 import { nextOf } from "../control/authority/delegations.ts";
 import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
 import { permissionsPage, says, waitingRoles } from "./permissions.ts";
-import { statementPage } from "./statement.ts";
+import { DEPOSIT_REFUSED, statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
@@ -73,6 +74,8 @@ export type ConsoleConfig = {
 	// The owner's daily bank statement upload, through control's statement.import, which imports it as the Controller
 	// (L99), and the banks whose export it takes. Without either the Statement page has no upload form.
 	statement?: StatementPort;
+	// The owner's record of a deposit before its bank line arrives (L135).
+	financing?: DepositPort;
 	uploadBanks?: readonly string[];
 	// The account directory, through control: the owner's confirmation that each provider account can be recovered (L127).
 	accounts?: Pick<AccountDirectory, "list" | "confirm">;
@@ -371,6 +374,13 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const answer = f.get("answer")?.trim();
 				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }) });
 				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : ""}.`);
+			}
+			case "/statement/deposit": {
+				if (!cfg.financing) break;
+				const amount = dollars(f.get("amount"));
+				const r = await cfg.financing.record({ form: f.get("form") as "equity" | "loan", amount_cents: amount, reference: f.get("reference") ?? "", on: f.get("on") ?? "", owner: cfg.owner, at, session: by });
+				session.notice = r.ok ? { kind: "done", text: `Recorded: your ${money(amount)} deposit. The feed posts it to owner financing when its line arrives.` } : { kind: "refused", text: DEPOSIT_REFUSED[r.reason] };
+				return redirect("/statement");
 			}
 			case "/accounts/confirm": {
 				if (!cfg.accounts) break;

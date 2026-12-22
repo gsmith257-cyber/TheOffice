@@ -6,6 +6,7 @@
 |---|---|
 | `statement.ts` | the CSV parser and `MAPPINGS`, the column mapping of each bank |
 | `match.ts` | `CHAINS`, the match chains as data, and the one matcher that walks them |
+| `deposit.ts` | the owner's record of a deposit from the console's Statement page (`financing.record`), what it refuses, and where each one stands |
 | `ledger.ts` | the transactions: `postEntry`, `correctEntry`, `closePeriod`, `recordFinancing`, `importStatement`, `openSuspense`, `clearSuspense` |
 | `feed.ts` | `bankFeed`, the run of the `bank.feed` cycle: it checks that the executor's read adds up to the bank's balance, then imports the new lines ([bank feed](../../../docs/spec/05-treasury.md#bank-feed)) |
 | `suspense.ts` | the Controller's work on suspense: the `suspense` view, one clearing, and the P0 `controller.suspense` task |

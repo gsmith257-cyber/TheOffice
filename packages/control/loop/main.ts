@@ -84,6 +84,7 @@ import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
 import { bankFeed } from "../ledger/feed.ts";
 import { openSuspenseTask } from "../ledger/suspense.ts";
+import { depositPort } from "../ledger/deposit.ts";
 import { LIVE_BANKS, statementImport } from "../ledger/upload.ts";
 
 const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
@@ -753,6 +754,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const serveConsole = consoleListener(keys.console, {
 			accounts,
 			authority: a,
+			financing: depositPort({ pool, entity, policyVersion }),
 			statement: statementImport({ pool, entity, banks: LIVE_BANKS, controller: r.controller, owner: r.owner, policyVersion }),
 			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },
 			capital,
