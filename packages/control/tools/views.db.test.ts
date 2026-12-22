@@ -304,6 +304,18 @@ test("L146: a GM reads its own venture's connectors with their history, the CEO 
 	assert.ok(!JSON.stringify(all).includes(elsewhere));
 });
 
+test("L148: the CEO and the Controller read what goes to the owner alone, by kind, business and counterparty", async () => {
+	const request = newId("action_request");
+	const task = (await running(role.gm, "gm.launch_plan", { business: biz.a }, biz.a)).task;
+	await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [request, task, role.gm, "0".repeat(64), { kind: "refund", entity: w.entity, business: biz.a, charge: "ch_fixture_1", amount_cents: 4_900 }]);
+	await s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{owner}', 'routed')", [request]);
+	await s.control.query("select append_event($1, 'action.requested', $2, $3, $4, $5, $6)", [newId("event"), w.entity, biz.a, w.policyId, { action_request: request }, role.gm]);
+	for (const by of [t.ceo.role, role.controller]) {
+		const v = await read(await running(by, "views.smoke", {}), "standing");
+		assert.deepEqual([v.to_owner.map((g: { kind: string; business: string; counterparty: string; requests: number; cents: number }) => [g.kind, g.business, g.counterparty, g.requests, g.cents]), v.authorizations, v.proposals, v.longest_days], [[["refund", biz.a, "ch_fixture_1", 1, 4_900]], [], [], 90]);
+	}
+});
+
 test("L125: a role reads its own subscriptions and those of its venture, each with the vendor's quotes", async () => {
 	const sub = async (business: string | null, owner: string, vendor: string) => {
 		const id = newId("subscription");

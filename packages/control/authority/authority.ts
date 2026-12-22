@@ -23,7 +23,7 @@ import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/aut
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
 import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
-import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
+import { coverMiss, isCoverable, NO_APPROVER, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
 import type { ApplyRefusal, StaffingTerms } from "../../core/staffing/staffing.ts";
 import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type LibraryItemId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
@@ -740,7 +740,7 @@ export function authority(cfg: Config) {
 		if (auto) return { request: id, digest, state, approvers: [], owner_exception: null, standing: null };
 		const approvers: readonly RoleTitle[] = routed.route === "approvers" ? routed.titles : ["owner"];
 		await addHop(c, q, 1, approvers, "routed");
-		const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: nobody below the owner can approve it`, r.at) : null;
+		const ox = routed.route === "owner_exception" ? await openException(c, q, `approve ${action.kind}: ${NO_APPROVER}`, r.at) : null;
 		const standing = routed.route === "approvers" && approvers.length === 1 && approvers[0] === "owner" ? await approveUnderStanding(c, q, r.at) : null;
 		return { request: id, digest, state: standing ? "approved" : state, approvers, owner_exception: ox, standing };
 	}

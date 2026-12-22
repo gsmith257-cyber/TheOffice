@@ -19,6 +19,7 @@ import type { Schema } from "../../core/tasks/schema.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { derive } from "../../core/treasury/treasury.ts";
 import { monthOf } from "../accountability/accountability.ts";
+import { standingView } from "../authority/standing.ts";
 import { vendorRows } from "../authority/vendors.ts";
 import type { Brain } from "../brain/brain.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
@@ -667,6 +668,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	launch_gate: launchGate,
 	task_types: taskTypes,
 	connectors: connectorsView,
+	standing: (v) => standingView(v.db, v.cfg.entity, v.at),
 	reviewed,
 	views: async (v) => ({ views: viewsOf(v.title) }),
 };

@@ -532,6 +532,37 @@ test("A malformed form is refused, not answered with a server error", async () =
 
 // Nothing else decides a referred case, so until this page took the decision every case no playbook covers held its
 // action for good, and no vendor's terms could be cited (L145).
+test("L148: the CEO's proposed standing authorization is signed from its batch item with the terms shown there, and the item then says so", async () => {
+	const c = await signedIn();
+	const [biz] = w.businesses as unknown as [string];
+	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
+	const ox = newId("owner_exception");
+	const standing = { kind: "purchase", business: biz, counterparty: "example-<hosting>", caps: { per_action_cents: 33_605, period_cents: 67_210, period_days: 30 }, conditions: [{ condition: "plan", period: "month", unit_cents: 2_800, min_term_months: 12 }], days: 60, reason: "You approved the plan's last two renewals", past: { requests: 2, cents: 67_210, missed: 1, instances: [{ request: newId("action_request"), at: "2026-11-02T09:00:00.000Z", cents: 33_605, state: "pending_approval" }, { request: newId("action_request"), at: "2026-12-02T09:00:00.000Z", cents: 33_605, state: "succeeded" }] } };
+	await rows("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'decide the proposal')", [ox, biz]);
+	await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, $4, $5)", [newId("event"), w.entity, biz, policyVersion, { owner_exception: ox, act: "decide the proposal", standing }]);
+	const item = (html: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec(html)![0];
+	const li = item((await c.get("/batch")).html);
+	assert.match(li, /purchase from example-&lt;hosting&gt;, only at \$28\.00 a month for at least 12 months/);
+	assert.match(li, /\$336\.05 each, \$672\.10 in any 30 days/);
+	assert.match(li, /60 days from your signature/);
+	assert.match(li, /It would have approved 2 requests that came to you, \$672\.10 in all, and left you 1 outside its terms\./);
+	assert.match(li, /2026-11-02 09:00 UTC · \$336\.05 · pending approval/);
+	assert.doesNotMatch(li, /Postal address/);
+	// Its form opens the document the owner signs, with the proposal's own terms.
+	const fields = Object.fromEntries([...li.split("</form>")[0]!.matchAll(/<input type="hidden" name="(\w+)" value="([^"]*)">/g)].map((m) => [m[1]!, m[2]!.replaceAll("&lt;", "<").replaceAll("&gt;", ">")]));
+	const { csrf: _, ...asked } = fields;
+	const sign = (await c.post("/standing/draft", asked)).html;
+	const body = JSON.parse(/<textarea[^>]*>([^<]*)<|<pre[^>]*>([^<]*)</.exec(sign)!.slice(1).find(Boolean)!.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">"));
+	assert.deepEqual([body.kind, body.business, body.counterparty, body.caps, body.conditions, (Date.parse(body.expires_at) - Date.parse(body.signed_at)) / 86_400_000], ["purchase", biz, standing.counterparty, standing.caps, standing.conditions, 60]);
+	// Signed, the item says when and offers no second signature. Done closes it.
+	await rows("insert into standing_authorization (entity, owner, kind, business, counterparty, caps, conditions, signed_at, expires_at, id, signature) values ($1, $2, 'purchase', $3, $4, $5, $6, now(), now() + interval '60 days', $7, 'x')", [w.entity, w.role.owner, biz, standing.counterparty, standing.caps, JSON.stringify(standing.conditions), newId("standing_authorization")]);
+	const signed = item((await c.get("/batch")).html);
+	assert.match(signed, /You signed one for this on /);
+	assert.doesNotMatch(signed, /\/standing\/draft/);
+	await c.post("/batch/clear", { exception: ox });
+	assert.equal((await rows("select cleared_at is not null as done from owner_exception where id = $1", [ox]))[0].done, true);
+});
+
 test("L145: the owner records the decision on a referred case, which frees the action it held and says what a vendor's terms allow", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];

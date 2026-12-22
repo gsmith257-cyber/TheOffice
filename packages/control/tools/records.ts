@@ -5,6 +5,7 @@
 // commits with the call's agent.tool_called row or not at all (G-70).
 import type pg from "pg";
 import { ACTION_KINDS, type RoleTitle } from "../../core/authority/kinds.ts";
+import { COVERABLE, STANDING_MAX_DAYS } from "../../core/authority/standing.ts";
 import { type AgentRunId, type BusinessId, ID_PREFIXES, type IdKind, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import { DEPARTMENTS, LEVELS } from "../../core/objectives/objectives.ts";
 import { badReport, type Registry, typeNamed } from "../../core/tasks/registry.ts";
@@ -17,6 +18,7 @@ import { BREAKS, KINDS as TICKET_KINDS, SEVERITIES, SOURCES } from "../../core/t
 import { ventureLifecycle, type VentureEvent, type VentureRow } from "../../core/ventures/lifecycle.ts";
 import { CITING, citable, recordCitation } from "../../audit/transcripts.ts";
 import type { Authority } from "../authority/authority.ts";
+import { proposeStanding } from "../authority/standing.ts";
 import type { Brain } from "../brain/brain.ts";
 import { ACTS } from "../brain/claim.ts";
 import { CaseRefused, decideTerms, openCase, referCase, reopenCase } from "../compliance/cases.ts";
@@ -529,9 +531,22 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 			return { ok: true, value: { run: c.x.run, released: true } };
 		},
 	},
+	"standing.propose": {
+		by: ["ceo"],
+		does: "ask the owner to sign a standing authorization in place of an approval the owner keeps giving, for one kind of action, business and counterparty. `standing` lists what went to the owner. It is refused when its terms would have covered none of it. `days` is how long it lasts, 90 at most, and the two plan fields together keep a purchase to one monthly price and term",
+		fields: { kind_of_action: oneOf(COVERABLE), business: id("business"), counterparty: text(200), per_action_cents: whole(1), period_cents: whole(1), period_days: whole(1, STANDING_MAX_DAYS), days: whole(1, STANDING_MAX_DAYS), reason: text(1_000) },
+		optional: { plan_cents_a_month: whole(1), plan_min_term_months: whole() },
+		run: async (c) => {
+			const b = await named(c);
+			if (!b.ok) return b;
+			const { kind_of_action: kind, plan_cents_a_month: unit_cents, plan_min_term_months: min_term_months, business: _, ...x } = c.x as any;
+			if ((unit_cents === undefined) !== (min_term_months === undefined)) return refuse("bad_input", "plan_cents_a_month and plan_min_term_months go together");
+			return inTx(c, (db) => proposeStanding(db, { entity: c.by.entity, role: c.by.role, task: c.by.task, policyVersion: c.ctx.policyVersion, at: c.at }, { ...x, kind, business: b.business, ...(unit_cents === undefined ? {} : { plan: { unit_cents, min_term_months } }) }));
+		},
+	},
 	"owner.exception": {
 		by: ANYONE,
-		does: "ask the owner for an act only a person can do, such as signing a standing authorization or a form. Say exactly what to do and why. It waits in the owner's console",
+		does: "ask the owner for an act only a person can do, such as signing a form. Say exactly what to do and why. It waits in the owner's console",
 		fields: { act: text(1_000), deadline: instant },
 		optional: { business: id("business") },
 		run: async (c) => {

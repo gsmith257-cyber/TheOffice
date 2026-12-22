@@ -7,6 +7,7 @@
 | `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `onDecision`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `advance`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
 | `accounts.ts` | `accountDirectory(config)`: `confirm`, the owner's word on a provider login or one business's account there, `list` for the console, and `manifests`, which dates a pitch partner's manifest by it (L127) |
 | `delegations.ts` | `deciders(db, entity)`: each role the owner delegates to, with the kinds it holds, waits on and lost, and `nextOf`, the next version of each, for the document the owner signs ([what the owner delegates](../../../docs/spec/04-authority.md#what-the-owner-delegates), L132) |
+| `standing.ts` | `proposeStanding(client, ctx, terms)`, the CEO's proposed standing authorization, and `standingView`, what the CEO reads to propose one (L148) |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
 | `accounts.db.test.ts` | G-24's owner command. Its plants are in `packages/control/loop/mutations.ts`, suite `accounts` |
@@ -56,6 +57,8 @@ Lock order: every transaction calls `lock_chain_heads()` before it locks or writ
 ## Standing authorizations
 
 `signStanding` stores an owner-signed `sta_` record with its `standing_authorization.signed` event. `submit` covers a request whose first hop routes to the owner alone: it takes the live authorizations of the request's kind and business, earliest expiry first, and approves under the first one `coverMiss` passes. The decision names the authorization's owner as approver, expires no later than the authorization, and cites it, so `reserve` hands treasury the approver `standing`, which counts toward the velocity cap (G-09). The period cap counts every request approved under the authorization, including one treasury later rejected, so it fails closed. Migration 0009 refuses an authorization for a kind without standing cover, one not signed by an owner role, one that lives over 90 days, and a decision that cites an authorization outside its kind, business or lifetime.
+
+`proposeStanding` opens the owner exception that asks for a signature. Its `owner.exception_opened` event carries `standing`: the terms, the CEO's reason and the past requests they would have covered. It reads the terms with `parseStanding`, so nothing the owner could not sign is proposed, and works out the past requests with `coverMiss`, as `submit` does. The proposal has no table: the weekly batch reads the event, and an authorization for the same kind, business and counterparty signed after it answers it.
 
 ## Left to later pull requests
 

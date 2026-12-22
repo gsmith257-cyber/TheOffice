@@ -76,6 +76,7 @@ before(async () => {
 		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, $6)", [run, task, role[t], entity, createHash("sha256").update(key).digest("hex"), TOOL_NAMES]);
 		runs[t] = { run, key };
 	}
+	await s.admin.query("insert into role values ($1, null, 'owner')", [newId("role")]);
 	await openTreasury(s.control, entity);
 	home = mkdtempSync(join(tmpdir(), "records-tool-"));
 	const joined = joinable(s.control);
@@ -159,7 +160,7 @@ const filled = (r: { fields: Record<string, Schema | { own: string }> }) => Obje
 
 test("L126: every record a role may submit or decide reaches its operation, which answers for itself", async () => {
 	// The fields only one of which a row takes, or that an operation parses whole.
-	const over: Record<string, object> = { "connector.propose": { provider: "example-crm" }, "incident.record": { incident: newId("ticket") }, "incident.review": { incident: newId("compliance_case") }, "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
+	const over: Record<string, object> = { "connector.propose": { provider: "example-crm" }, "incident.record": { incident: newId("ticket") }, "incident.review": { incident: newId("compliance_case") }, "staffing.assign": { business }, "standing.propose": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
 	const answers: Record<string, string | undefined> = {};
 	for (const [kind, r] of Object.entries(SUBMITS)) {
 		const a = await submit(r.by[0] as Title, kind, { ...filled(r), ...over[kind] });
@@ -202,6 +203,7 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"hold.place": "unknown_connector",
 		"transcript.hold": "no_transcript",
 		"transcript.release": "no_open_hold",
+		"standing.propose": "covers_nothing",
 		"owner.exception": "ok",
 		"library.submit": "bad_version",
 		"library.use": "unknown_item",
@@ -308,6 +310,26 @@ test("L126: a GM opens a compliance case only for its own venture, its hold land
 	assert.equal((await decide("compliance", review.case, { ...allow, terms: { ...terms, agent_use: "yes" } })).refused, "bad_input");
 	assert.equal((await decide("compliance", review.case, { ...allow, terms })).refused, "no_matching_playbook");
 	assert.equal((await decide("compliance", review.case, { ...allow, outcome: "block" })).refused, "no_matching_playbook", "a blocked review says nothing of what is allowed");
+});
+
+test("L148: the CEO proposes a standing authorization for what went to the owner, and no other title files one", async () => {
+	const request = newId("action_request");
+	const action = { kind: "purchase", entity, business, vendor: "example-hosting", terms: { period: "month", unit_cents: 2_800, min_term_months: 12 }, amount_cents: 33_600 };
+	const task = (await s.admin.query("select task from agent_run where id = $1", [runs.gm.run])).rows[0].task;
+	await s.admin.query("insert into action_request (id, task, requester, digest, action) values ($1, $2, $3, $4, $5)", [request, task, role.gm, "0".repeat(64), action]);
+	await s.admin.query("insert into approval_hop (action_request, hop, approvers, reason) values ($1, 1, '{owner}', 'routed')", [request]);
+	await s.control.query("select append_event($1, 'action.requested', $2, $3, $4, $5, $6)", [newId("event"), entity, business, policyVersion, { action_request: request }, role.gm]);
+	const wish = { kind_of_action: "purchase", business, counterparty: "example-hosting", per_action_cents: 33_600, period_cents: 33_600, period_days: 30, days: 90, reason: "the plan renews on the same terms" };
+	const plan = { plan_cents_a_month: 2_800, plan_min_term_months: 12 };
+	assert.equal((await submit("gm", "standing.propose", wish)).refused, "not_yours");
+	assert.equal((await submit("ceo", "standing.propose", { ...wish, kind_of_action: "staffing.request" })).refused, "bad_input");
+	assert.equal((await submit("ceo", "standing.propose", { ...wish, business: newId("business") })).refused, "unknown_business");
+	assert.deepEqual([(await submit("ceo", "standing.propose", { ...wish, plan_cents_a_month: 2_800 })).message, (await submit("ceo", "standing.propose", { ...wish, ...plan, plan_min_term_months: 11 })).refused], ["control refused standing.propose: bad_input (plan_cents_a_month and plan_min_term_months go together)", "covers_nothing"]);
+	const filed = done(await submit("ceo", "standing.propose", { ...wish, ...plan })) as { owner_exception: string; past: { requests: number } };
+	assert.equal(filed.past.requests, 1);
+	const [e] = (await events("owner.exception_opened")).filter((x) => x.payload.standing);
+	assert.deepEqual([e.actor, e.business, e.payload.owner_exception, e.payload.standing.conditions, e.payload.standing.days], [`${role.ceo}@office_control`, business, filed.owner_exception, [{ condition: "plan", period: "month", unit_cents: 2_800, min_term_months: 12 }], 90]);
+	assert.equal((await submit("ceo", "standing.propose", { ...wish, ...plan })).refused, "already_proposed");
 });
 
 test("L146: a GM proposes a connector for its own venture, the Platform lead decides it by what its decision names, and Compliance or the lead revokes it", async () => {

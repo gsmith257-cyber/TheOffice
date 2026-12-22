@@ -249,6 +249,8 @@ test("L138: while the VM runs, the dispatch minute sets each venture's license e
 	assert.equal(starts, 1, "L140: an approved fix starts a deallocated VM, once");
 	await at("deallocated")({ ...work, merges: [] });
 	assert.equal(starts, 2, "L147: and so does a repository to archive");
+	await at("deallocated")({ ...work, archives: [] });
+	assert.equal(starts, 3, "or a fix alone");
 	assert.deepEqual(did, [], "nothing is asked of a deallocated GitLab");
 	const on = dispatchPort({ dispatch: async () => [] }, { state: () => "running" }, heads as never, act);
 	assert.deepEqual((await on(work)).unread, [

@@ -7,6 +7,7 @@ import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import { deciders } from "../control/authority/delegations.ts";
+import { SIGNED_AFTER, type StandingProposal } from "../control/authority/standing.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { VENDOR_TERMS } from "../control/research/terms.ts";
@@ -42,6 +43,9 @@ export type BatchItem = {
 	// The referred compliance case the exception asks to have decided: its facts, whom it went to, and whether its decision
 	// says what a vendor's terms allow.
 	compliance: { id: string; activity: string; authorities: string[]; referee: string; terms: boolean } | null;
+	// The standing authorization the CEO proposes, with what its terms would have covered, and when the owner signed one
+	// for the same kind, business and counterparty since (L148).
+	standing: (StandingProposal & { signedAt: Instant | null }) | null;
 };
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
@@ -127,7 +131,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 				(select jsonb_build_object('id', cc.id, 'activity', o.payload ->> 'activity', 'authorities', coalesce(o.payload -> 'authorities', '[]'), 'terms', o.payload ->> 'reason' = $3,
 					'referee', (select f.payload ->> 'to' from event f where f.type = 'case.referred' and f.payload ->> 'case' = cc.id order by f.seq desc limit 1))
 					from event e join compliance_case cc on cc.id = e.payload ->> 'case' and cc.state = 'referred' join event o on o.type = 'case.opened' and o.payload ->> 'case' = cc.id
-					where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id) as compliance
+					where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id) as compliance,
+				(select (e.payload -> 'standing') || jsonb_build_object('signedAt', ${SIGNED_AFTER("e")}) from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'standing') as standing
 			from owner_exception x
 			left join business b on b.id = x.business
 			left join action_request r on r.id = x.action_request
@@ -156,6 +161,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
 			card: x.card,
 			compliance: x.compliance,
+			standing: x.standing,
 		}));
 	}
 

@@ -44,6 +44,7 @@ const SUITES = {
 	inbox: ["packages/control/tasks/inbox.db.test.ts"],
 	records: ["packages/control/tools/records.db.test.ts"],
 	views: ["packages/control/tools/views.db.test.ts"],
+	standing: ["packages/control/authority/standing.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -68,6 +69,8 @@ const DECIDERS = "packages/control/authority/delegations.ts";
 const PERMISSIONS = "packages/console/permissions.ts";
 const CONSOLE = "packages/console/server.ts";
 const VENDOR_ROWS = "packages/control/authority/vendors.ts";
+const STANDING = "packages/control/authority/standing.ts";
+const PROPOSED = "L148: the CEO proposes";
 const CARD = "packages/control/loop/card.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
@@ -366,6 +369,19 @@ const all: Mutation[] = [
 	m("L144: the console's approval comes from another role", MAIN, "objectives: objectivePort(tickets, entity, r.owner!),", "objectives: objectivePort(tickets, entity, r.ceo!),", "L144: an empty company gets from no objective to its first idea", "main"),
 	m("L144: the CEO reads a route's share of another policy", MAIN, "workersShare: staffingPolicy.value.workers_share_bps,", "workersShare: 10_000,", "L144: an empty company gets from no objective to its first idea", "main"),
 	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
+	// L148: the CEO's proposed standing authorizations.
+	m("L148: a request the CEO could decide counts as the owner's", STANDING, "h.hop = 1 and h.approvers = '{owner}'", "h.hop = 1", PROPOSED, "standing"),
+	m("L148: an act no authorization answers counts as covered", STANDING, " like '%' || $4)", " like $4)", PROPOSED, "standing"),
+	m("L148: another entity's requests count", STANDING, "e.type = 'action.requested' and e.entity = $1 and", "e.type = 'action.requested' and $1::text is not null and", PROPOSED, "standing"),
+	m("L148: requests of any age count", STANDING, "e.entity = $1 and e.at > $2::timestamptz and q.action", "e.entity = $1 and $2::text is not null and q.action", PROPOSED, "standing"),
+	m("L148: the period cap counts nothing before", STANDING, "coverMiss(s, q.action, q.at, used)", "coverMiss(s, q.action, q.at, 0)", PROPOSED, "standing"),
+	m("L148: the period never rolls", STANDING, "out.filter((o) => Date.parse(o.at) >= since)", "out", PROPOSED, "standing"),
+	m("L148: a proposal that covers nothing reaches the owner", STANDING, "if (!met.length) return", "if (!same.length) return", PROPOSED, "standing"),
+	m("L148: the CEO asks twice for the same", STANDING, "if (open.rowCount) return", "if (open.rowCount && !open) return", PROPOSED, "standing"),
+	m("L148: the terms are not checked", STANDING, "p.days),\n\t});\n\tif (!parsed.ok) return { ok: false, reason: parsed.reason, message: parsed.errors.join(\"; \") };", "Math.min(p.days, 90)),\n\t});\n\tif (!parsed.ok) return { ok: false, reason: parsed.reason, message: parsed.errors.join(\"; \") };", PROPOSED, "standing"),
+	m("L148: an earlier signature answers a proposal", STANDING, " and s.signed_at >= ${e}.at)`", ")`", PROPOSED, "standing"),
+	m("L148: a proposal the owner left unsigned still waits", STANDING, "when o.cleared_at is null then 'waiting' else 'not_signed' end", "else 'waiting' end", PROPOSED, "standing"),
+	m("L148: an authorization's use counts every authorization", STANDING, "where d.standing_authorization = s.id and", "where d.standing_authorization is not null and", PROPOSED, "standing"),
 ];
 
 const copy = (): string => wholeCopy(repo, "loop-mutant-");

@@ -36,6 +36,11 @@ export const STANDING_KEYS = ["business", "caps", "conditions", "counterparty", 
 // A kind a standing authorization may cover. Every other act is excluded: the owner-only acts, which are owner
 // exceptions and never action kinds, a policy change, a hold release, and each kind whose row says no.
 export const isCoverable = (k: unknown): k is ActionKind => isActionKind(k) && ACTION_KINDS[k].standingCover;
+export const COVERABLE: readonly ActionKind[] = (Object.keys(ACTION_KINDS) as ActionKind[]).filter(isCoverable);
+
+// The end of the act that asks the owner to approve what nobody below the owner can. Such a request opens an exception
+// instead of a route to the owner, so no authorization answers it.
+export const NO_APPROVER = "nobody below the owner can approve it";
 
 export type StandingRefusal = "excluded_act" | "expiry_over_90_days" | "invalid_standing";
 

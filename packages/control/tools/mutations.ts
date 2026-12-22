@@ -274,6 +274,8 @@ const all: Mutation[] = [
 	{ name: "L145: a blocked review owes the facts too", file: "control/compliance/cases.ts", tests: R, from: "=== VENDOR_TERMS && d.outcome !== \"block\" && !terms", to: "=== VENDOR_TERMS && !terms" },
 	{ name: "L146: a GM proposes a connector as control", file: RECORDS, tests: R, from: "connectors.propose(db, { entity: c.by.entity, role: c.by.role, at: c.at }", to: "connectors.propose(db, { entity: c.by.entity, role: null, at: c.at }" },
 	{ name: "L146: only the Platform lead revokes a connector", file: RECORDS, tests: R, from: "by: [\"platform_lead\", \"compliance\"],\n\t\t\tdoes: \"revoke", to: "by: [\"platform_lead\"],\n\t\t\tdoes: \"revoke" },
+	{ name: "L148: a plan condition is lost on the way", file: RECORDS, tests: R, from: "...(unit_cents === undefined ? {} : { plan: { unit_cents, min_term_months } })", to: "" },
+	{ name: "L148: half a plan condition is dropped unsaid", file: RECORDS, tests: R, from: "if ((unit_cents === undefined) !== (min_term_months === undefined)) return", to: "if (false) return" },
 	{ name: "L146: a GM reads every venture's connectors", file: VIEW, tests: Q, from: "where b.entity = $1 and ($2::text[] is null or k.business = any ($2)) order by k.state = 'revoked'", to: "where b.entity = $1 and ($2::text[] is null or true) order by k.state = 'revoked'" },
 	{ name: "L146: a terms review nobody decided is listed", file: VIEW, tests: Q, from: "and k.state = 'decided' and ($2::text[]", to: "and k.state = k.state and ($2::text[]" },
 	{ name: "L146: the connectors view keeps the owner's session", file: VIEW, tests: Q, from: "- 'connector' - 'provider' - 'session')", to: "- 'connector' - 'provider')" },

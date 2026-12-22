@@ -10,7 +10,7 @@ import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
 import { type IsoDay, parseOwnerDecisions } from "../core/authority/owner-decisions.ts";
-import { isCoverable, parseStanding } from "../core/authority/standing.ts";
+import { COVERABLE, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant, VendorKey } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
@@ -176,7 +176,6 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 	const signins = new Map<string, Pending & { expires: number }>();
 	const assets = Object.fromEntries(Object.entries(STATIC).map(([path, [type, file]]) => [path, [type, readFileSync(new URL(`./static/${file}`, import.meta.url))] as const]));
 	const cookie = (name: string, value: string, ms: number) => `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(ms / 1000)}${cfg.secureCookies ? "; Secure" : ""}`;
-	const coverable = Object.keys(ACTION_KINDS).filter((k) => isCoverable(k as ActionKind));
 	const staffingPolicy = ((p) => (p.ok ? p.value : null))(parsePolicy(cfg.operating));
 	const sweep = (m: Map<string, { expires: number }>) => {
 		const t = clock();
@@ -263,7 +262,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					// The ladder thresholds of the operating policy, from config: the policy in force holds treasury keys only.
 					return show("Task types", h`${taskTypesPage(await cfg.reads.taskTypes(), ladderOf(cfg.operating))}${assignedPage(await cfg.reads.assigned(), session.csrf, cfg.tz)}`);
 				case "/standing":
-					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), coverable, session.csrf));
+					return show("Standing authorizations", standingPage(await cfg.reads.standing(at), await cfg.reads.businesses(), COVERABLE, session.csrf));
 				case "/policy": {
 					const [p, { state, policy }, kept, businesses] = await Promise.all([cfg.reads.policy(), cfg.reads.state(at), cfg.reads.kept(), cfg.reads.businesses()]);
 					return show("Policy", policyPage(p.document, p.version, session.csrf, null, null, { rows: unapproved(state, policy, at), kept, businesses }));

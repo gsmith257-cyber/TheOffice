@@ -29,6 +29,7 @@ const TASKS = "packages/control/tasks/tasks.ts";
 type Mutation = { name: string; file: string; from: string; to: string; tests?: string[] };
 const P_CONNECTORS = "packages/console/connectors.ts";
 const CONNECTOR_TEST = ["--test-name-pattern=^L146", "packages/console/owner.db.test.ts"];
+const STANDING_TEST = ["--test-name-pattern=^L148", "packages/console/owner.db.test.ts"];
 const CASE_TEST = ["--test-name-pattern=^L145", "packages/console/owner.db.test.ts"];
 const CASES = "packages/control/compliance/cases.ts";
 
@@ -106,6 +107,11 @@ const MUTATIONS: Mutation[] = [
 	{ name: "case: the decision names no exception", file: CASES, from: "owner_exception: x.exception }, x.at", to: "}, x.at", tests: CASE_TEST },
 	{ name: "case: a terms review shows no terms fields", file: "packages/console/read.ts", from: "'terms', o.payload ->> 'reason' = $3", to: "'terms', o.payload ->> 'reason' <> $3", tests: CASE_TEST },
 	{ name: "case: a ticked box is lost", file: SERVER, from: "const on = (name: string) => f.get(name) === \"on\";", to: "const on = (name: string) => f.get(name) === \"yes\";", tests: CASE_TEST },
+	// L148: the CEO's proposed standing authorization, signed from its batch item.
+	{ name: "proposal: the form loses the plan's price", file: "packages/console/page.ts", from: 'plan_unit: plan ? dollarsOf(plan.unit_cents) : ""', to: 'plan_unit: ""', tests: STANDING_TEST },
+	{ name: "proposal: the caps lose their cents", file: "packages/console/page.ts", from: "(cents / 100).toFixed(2)", to: "(cents / 100).toFixed(0)", tests: STANDING_TEST },
+	{ name: "proposal: a signed one is offered again", file: "packages/console/page.ts", from: "if (s.signedAt) return { facts,", to: "if (s.signedAt && !plan) return { facts,", tests: STANDING_TEST },
+	{ name: "proposal: the item hides what it would have missed", file: "packages/console/page.ts", from: "s.past.missed ? `, and left", to: "s.past.missed > 1 ? `, and left", tests: STANDING_TEST },
 	{ name: "connector: the owner revokes one with no reason", file: SERVER, from: "if (!reason) return send(400, \"text/plain\", \"a reason is required\");", to: "", tests: CONNECTOR_TEST },
 	{ name: "connector: a refused revocation reads as done", file: SERVER, from: "session.notice = r.ok ? { kind: \"done\", text: \"Revoked. ", to: "session.notice = r ? { kind: \"done\", text: \"Revoked. ", tests: CONNECTOR_TEST },
 	{ name: "connector: a revocation carries no session", file: "packages/control/provisioning/connectors.ts", from: "role: owner, at, ...(session ? { session } : {}) }", to: "role: owner, at }", tests: CONNECTOR_TEST },

@@ -120,6 +120,12 @@ async function rich(): Promise<void> {
 		const card = newId("owner_exception");
 		await w.s.admin.query("insert into owner_exception (id, deadline, act, opened_at) values ($1, now() + interval '7 days', 'Raise the company card''s monthly limit', now())", [card]);
 		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, null, null)", [newId("event"), w.entity, { owner_exception: card, card_backstop_cents: 500_000 }]);
+		// The CEO's proposal to sign a standing authorization for a plan's renewals.
+		const proposed = newId("owner_exception");
+		const act = "Decide the CEO's proposed standing authorization: purchase from example-hosting";
+		const past = [58, 27].map((days) => ({ request: newId("action_request"), at: new Date(Date.now() - days * DAY).toISOString(), cents: 33_600, state: "succeeded" }));
+		await w.s.admin.query("insert into owner_exception (id, business, deadline, act, opened_at) values ($1, $2, now() + interval '7 days', $3, now())", [proposed, biz, act]);
+		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, (select id from policy_version where entity = $2 order by version desc limit 1), $4, null, null)", [newId("event"), w.entity, biz, { owner_exception: proposed, act, standing: { kind: "purchase", business: biz, counterparty: "example-hosting", caps: { per_action_cents: 33_600, period_cents: 33_600, period_days: 30 }, conditions: [{ condition: "plan", period: "month", unit_cents: 2_800, min_term_months: 12 }], days: 90, reason: "The hosting plan renews on the same terms each month, and you approved each of the last two renewals within a day.", past: { requests: 2, cents: 67_200, missed: 1, instances: past } } }]);
 		await w.s.admin.query("insert into owner_capital_limit (entity, field, value, set_by, title, set_at, reason) values ($1, 'downside_limit_cents', 150000, $2, 'ceo', now(), 'The spring launch needs more room for its low case than the launch default leaves it')", [w.entity, w.role.ceo]);
 
 		// Results the owner accepts: one with a withheld customer field, one with none the console may show.
@@ -201,8 +207,13 @@ async function rich(): Promise<void> {
 		});
 		await see("batch-open", "/batch", () => run(page, "for (const d of document.querySelectorAll('.batch details')) d.open = true"));
 		// One item opens at a time, so each kind of form is a state of its own.
-		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(fieldset.case):not(:has(.checks))"], ["terms", ":has(.checks)"]] as const)
+		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(fieldset.case):not(:has(.checks))"], ["terms", ":has(.checks)"], ["proposal", ":has(form.propose)"]] as const)
 			await see(`batch-${name}`, "/batch", () => run(page, `document.querySelector(${JSON.stringify(`.batch details${has}`)}).open = true`));
+		await see("batch-proposal-sign", "/batch", async () => {
+			await run(page, "document.querySelector('.batch details:has(form.propose)').open = true");
+			await page.locator("form.propose button").first().click();
+			await page.getByRole("button", { name: "Sign with passkey" }).waitFor();
+		});
 		await see("batch-limit-sign", "/batch", async () => {
 			await page.getByLabel("New value").fill("2500");
 			await page.getByLabel("Reason").fill("Room for the spring launch");

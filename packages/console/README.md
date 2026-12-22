@@ -47,7 +47,7 @@
 | Resume | `releaseHold` | an open reconciliation difference (G-10) |
 | Release a one-off reservation the Policy page flags under the policy in force | `releaseReservation`, which calls treasury's `releaseByHand` with the owner's session on `reservation.released` | an executor claimed its capability: `capability_claimed`; a subscription's month, which only cancelling the subscription ends: `subscription_month`; the policy in force still approves it: `not_flagged`; or treasury holds no such open reservation |
 | Sign a policy version | `publishPolicy` with the document the owner's key signed | the signature does not verify, `parsePolicy` refuses it (G-08), or its effective time is not after the latest version's: `stale_policy`. A version with a key the policy does not define: `unknown_policy_key`. The console refuses a policy that fails `parsePolicy`, or holds such a key, before it offers a signature. |
-| Sign a standing authorization | `signStanding` | `parseStanding` refuses it: an excluded act, over 90 days, bad caps |
+| Sign a standing authorization | `signStanding`. The CEO's proposal in the weekly batch opens the same document with its own terms (L148) | `parseStanding` refuses it: an excluded act, over 90 days, bad caps |
 | Sign what one role may decide, or every waiting role at once, or take one role's permissions back, on the Permissions page | `delegate` with one document for all of them, `{ delegations, entity }` | the signature does not verify: `owner_signature_required`; or a delegation changed since the page showed it: `delegation_version_exists` |
 | Add a passkey, or paste the operator's signed record for the first | `enrollPasskey` | neither the owner key nor an enrolled passkey signed the record, or the passkey was removed: `passkey_removed`; the record names another entity: `wrong_entity` |
 | Remove a passkey with another passkey, or paste the removal the operator signed with the owner key | `removePasskey` | the signature does not verify, or the passkey is not enrolled: `wrong_state`; the removal names another entity: `wrong_entity` |
@@ -122,5 +122,5 @@ The operating policy is `spec/policy/operating.launch.json`, as `control`'s main
 
 - `control` keeps no passkey signature counter, so it cannot tell a cloned authenticator. Each assertion is bound to its body's digest, and a replayed document adds nothing: a policy version or an owner decision record must take effect after the latest one (`stale_policy`, `stale_record`), and a standing authorization's or delegation's replay returns the record it already made.
 - A batch item that names no request has no deep link: no code opens one yet. The stop runbook's exceptions, which 07-security gives a deep link, add a column for it.
-- The weekly batch lists owner exceptions. The CEO's proposed standing authorizations and onboarding packets join it when their records exist.
+- The weekly batch lists owner exceptions. Onboarding packets join it when their records exist.
 - The metric views: PR-15b. The office's facts that no event carries yet, as [office/README.md](office/README.md#not-available) lists.

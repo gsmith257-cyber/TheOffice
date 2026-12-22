@@ -7,11 +7,12 @@ import { after, before, test } from "../../db/db-test.ts";
 import { type RoleTitle } from "../../core/authority/kinds.ts";
 import { canonical } from "../../core/authority/digest.ts";
 import { signDocument } from "../../core/authority/signed.ts";
-import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type BusinessId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { fund, hoursAfter, type Scratch, scratch, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { authority } from "./authority.ts";
+import { type ProposalInput, proposeStanding, standingView } from "./standing.ts";
 
 const operating = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 const owner = generateKeyPairSync("ed25519");
@@ -248,4 +249,75 @@ test("G-09: the velocity cap counts decisions approved under a standing authoriz
 	const small = ok(await v.submit(v.purchase(v.oneOff)));
 	ok(await v.a.decide({ request: small.request, approver: v.role.gm, outcome: { outcome: "approved", expires_at: WEEK }, at: T1 }));
 	ok(await v.a.reserve({ request: small.request, at: T1 }));
+});
+
+test("L148: the CEO proposes to the owner only terms that some of what went to the owner would have met, once at a time, and the proposal carries what they would have covered", async () => {
+	const w = await world();
+	const ctx = { entity: w.entity, role: w.role.ceo, task: newId("task"), policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [w.entity])).rows[0].id as string, at: T1 };
+	const terms: ProposalInput = { kind: "purchase", business: w.business, counterparty: w.hosting, per_action_cents: 33_600, period_cents: 67_200, period_days: 30, days: 90, reason: "the plan renews each month and you approved each one", plan: { unit_cents: 2800, min_term_months: 12 } };
+	const propose = async (over: Partial<ProposalInput> = {}) => {
+		const c = await s.control.connect();
+		try {
+			await c.query("begin");
+			await c.query("select lock_chain_heads()");
+			const r = await proposeStanding(c, ctx, { ...terms, ...over });
+			await c.query("commit");
+			return r;
+		} finally {
+			c.release();
+		}
+	};
+	const opened = async () => (await s.admin.query("select o.business, o.act, e.payload, e.actor, o.cleared_at from owner_exception o join event e on e.payload ->> 'owner_exception' = o.id where e.entity = $1 and e.payload ? 'standing'", [w.entity])).rows;
+	// Nothing went to the owner yet. The CEO's own approvals are none of the owner's, so a proposal cannot replace them.
+	ok(await w.submit(w.purchase(w.oneOff)));
+	assert.deepEqual([reason(await propose()), reason(await propose({ counterparty: "example-mail", plan: undefined }))], ["covers_nothing", "covers_nothing"]);
+	const asked = [];
+	for (let i = 0; i < 4; i++) asked.push(ok(await w.submit(w.purchase())).request);
+	// The first of them went to the owner 40 days before the rest, outside the 30-day period.
+	const c = await s.admin.connect();
+	await c.query("set session_replication_role = replica");
+	await c.query("update event set at = at - interval '40 days' where type = 'action.requested' and payload ->> 'action_request' = $1", [asked[0]]);
+	await c.query("reset session_replication_role");
+	c.release();
+	// A request that nobody below the owner could approve opened an exception of its own, which no authorization answers.
+	const alone = ok(await w.submit(w.purchase())).request;
+	await s.admin.query("insert into owner_exception (id, business, deadline, act, action_request) values ($1, $2, now(), 'approve purchase: nobody below the owner can approve it', $3)", [newId("owner_exception"), w.business, alone]);
+	const other = await world();
+	ok(await other.submit(other.purchase()));
+	// Terms the owner could not sign, and terms none of the four would have met.
+	assert.equal(reason(await propose({ kind: "staffing.request" })), "excluded_act");
+	assert.equal(reason(await propose({ days: 91 })), "expiry_over_90_days");
+	assert.equal(reason(await propose({ per_action_cents: 70_000 })), "invalid_standing");
+	const none = await propose({ per_action_cents: 33_599 });
+	assert.deepEqual([reason(none), (none as { message?: string }).message], ["covers_nothing", "of 4 such requests that went to the owner in the last 90 days, these terms would have covered none"]);
+	assert.equal(reason(await propose({ plan: { unit_cents: 2900, min_term_months: 12 } })), "covers_nothing");
+	assert.deepEqual(await opened(), []);
+	// The period cap takes two of the last three, and the one before them counts toward an earlier period.
+	const first = ok((await propose()) as { ok: true; value: { owner_exception: OwnerExceptionId; past: { requests: number; cents: number; missed: number; instances: { request: string }[] } } });
+	assert.deepEqual([first.past.requests, first.past.cents, first.past.missed, first.past.instances.map((p) => p.request)], [3, 100_800, 1, asked.slice(0, 3)]);
+	const [ox] = await opened();
+	assert.deepEqual([ox.business, ox.act, ox.actor, ox.payload.standing.caps, ox.payload.standing.conditions, ox.payload.standing.days], [w.business, "Decide the CEO's proposed standing authorization: purchase from example-hosting", `${w.role.ceo}@office_control`, { per_action_cents: 33_600, period_cents: 67_200, period_days: 30 }, [{ condition: "plan", period: "month", unit_cents: 2800, min_term_months: 12 }], 90]);
+	assert.equal(reason(await propose({ period_cents: 100_800 })), "already_proposed");
+	assert.equal(ok(await w.submit(w.purchase())).state, "pending_approval", "a proposal approves nothing");
+
+	// What the CEO reads: the five that still go to the owner, the proposal that waits, and then what the owner did.
+	const view = async () => standingView(s.control, w.entity, T1);
+	const v = await view();
+	assert.deepEqual(v.to_owner.map(({ first: _, last: __, ...g }) => g), [{ kind: "purchase", business: w.business, counterparty: w.hosting, requests: 5, approved_by_authorization: 0, cents: 168_000, largest_cents: 33_600 }]);
+	assert.deepEqual([v.authorizations, v.proposals.map((p) => p.state), v.kinds], [[], ["waiting"], ["purchase", "refund", "mail.send"]]);
+	ok(await w.a.clearException({ exception: first.owner_exception, owner: w.role.owner, minutes: 2, at: T1 }));
+	assert.deepEqual((await view()).proposals.map((p) => p.state), ["not_signed"]);
+	// The owner's signature, later than the proposal, answers it. An earlier one for the same thing does not.
+	const now = new Date().toISOString() as Instant;
+	ok((await propose()) as never);
+	const early = ok(await w.a.signStanding(w.standing()));
+	assert.deepEqual((await view()).proposals.map((p) => p.state).sort(), ["not_signed", "waiting"]);
+	const sta = ok(await w.a.signStanding(w.standing({ signed_at: hoursAfter(now, 1), expires_at: hoursAfter(now, 24 * 90) })));
+	const covered = ok(await w.submit(w.purchase()));
+	assert.equal(covered.standing, early, "the one that expires first");
+	const after = await view();
+	assert.deepEqual(after.proposals.map((p) => p.state), ["signed", "signed"]);
+	assert.deepEqual(after.authorizations.map((x) => [x.standing_authorization, x.requests, x.used_cents]), [[early, 1, 33_600], [sta, 0, 0]]);
+	assert.deepEqual([after.to_owner[0]?.requests, after.to_owner[0]?.approved_by_authorization], [6, 1]);
+	assert.deepEqual((await standingView(s.control, w.entity, hoursAfter(now, 24 * 95))).to_owner, [], "what is older than 90 days is not repeated");
 });
