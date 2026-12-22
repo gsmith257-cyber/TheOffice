@@ -215,7 +215,7 @@ async function release(v: V): Promise<unknown> {
 			order by app`,
 			[b],
 		),
-		open_tickets: await rows(v, "select id as ticket, severity, state, pull_request, due_at from ticket where business = $1 and severity in ('S1', 'S2') and state in ('new', 'triaged', 'in_progress', 'in_review', 'verifying') order by severity, id", [b]),
+		open_tickets: await rows(v, `select id as ticket, severity, state, pull_request, due_at from ticket where business = $1 and severity in ('S1', 'S2') and state in ${OPEN_TICKET} order by severity, id`, [b]),
 		// Each ticket in review, with the executor's latest read of whether this commit carries its merge (L138), which a
 		// release that names it in `fixes` needs: null until read, and read again every ten minutes until it merges.
 		in_review: await rows(
