@@ -88,7 +88,7 @@ const all: Mutation[] = [
 	m("PR-17: control's entry sends the executor another key", MAIN, "executorPorts(env.EXECUTOR_INTERNAL, async () => keys.internal, fetch)", 'executorPorts(env.EXECUTOR_INTERNAL, async () => "", fetch)', "entry runs its cycles", "main"),
 	m("PR-17: control answers the runner's request without taskControl", MAIN, "answer = await tasks.request(body.task, { entity, policy: await policyVersion() });", 'answer = { ok: false, reason: "unknown_task", message: "" };', "port answers", "main"),
 	m("G-42: control evaluates no venture unless a test gives it sources", MAIN, "const ven = ventures({", "const ven = deps.ventureSources === undefined ? null : ventures({", "virtual Monday", "main"),
-	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "{ clock, keys, ports, ...brainDep, ", "{ clock, keys, ports, ", "BRAIN_DIR", "main"),
+	m("PR-17: control's entry gives no brain with its three variables set", MAIN, "memos: join(REPO, \"research\"), ...brainDep, ", "memos: join(REPO, \"research\"), ", "BRAIN_DIR", "main"),
 	m("PR-17: control's entry builds the brain without BRAIN_BUNDLES", MAIN, "e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES", "e.BRAIN_DIR && e.BRAIN_WORKER_URL", "BRAIN_DIR", "main"),
 	m("L43: control's settled() ignores an in-flight mint", MAIN, "answer = await track(mintFor(body.task));", "answer = await mintFor(body.task);", "waits on an in-flight", "main"),
 	m("PR-17: control's port answers the deployer's recheck with no refusal", MAIN, 'answer = { refusal: (await pool.query("select release_refusal($1::jsonb, $2) as why", [JSON.stringify(body.action), body.release])).rows[0].why ?? null };', "answer = { refusal: null };", "port answers", "main"),
@@ -199,6 +199,10 @@ const all: Mutation[] = [
 	m("G-54: a ticket past its due time raises nothing", WATCH, ".filter((t) => t.due <= s.now)", ".filter((t) => t.due > s.now)", "^G-54: ", "unit"),
 	m("G-54: dueTickets returns a closed ticket", STORE, "t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2", "t.due_at <= $2", "^G-54: dueTickets", "store"),
 	m("G-54: one ticket raises two alerts for one due time", WATCH, "key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,", "key: `tickets/${t.business}/${t.id}/${iso(s.now)}`,", "^G-54: ", "unit"),
+	// G-47: the brain near its limits alerts the Platform lead.
+	m("G-47: the rebuild's scopes are timed one by one", WATCH, "scopes.reduce((n, x) => n + x.seconds, 0)", "Math.max(0, ...scopes.map((x) => x.seconds))", "^G-47: ", "unit"),
+	m("G-47: a slow scope raises nothing", WATCH, " || (x.p95_ms ?? 0) > BRAIN_LIMITS.scope_p95_ms)", ")", "^G-47: ", "unit"),
+	m("G-47: the pass reads no rebuild", STORE, "brain: await brainRebuild(db, entity),", "", "^L129: control's daily pass", "main"),
 	m("G-54: an S1 past its due time never reaches the CEO", WATCH, 't.severity === "S1" ? [at("gm", t.business), at("ceo")] :', 'false ? [at("gm", t.business), at("ceo")] :', "^G-54: ", "unit"),
 	// L75: a skipped mail subscription with nothing to explain it.
 	m("L75: a skipped subscription is silent", WATCH, "return (s.skipped ?? []).map((k) => ({", "return [].map((k: { connector: string; business: string | null }) => ({", "^L75: ", "loop"),
@@ -230,7 +234,16 @@ const all: Mutation[] = [
 	m("L121: a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^L121: ", "unit"),
 	m("L125: control's tool server serves no views", MAIN, "views: seen, pool,", "pool,", "^L125: control's port", "main"),
 	m("L125: control's views read no brain", MAIN, "brain: mind?.reads ?? null });", "brain: null });", "^L125: control's port", "main"),
-	m("L125: control's brain offers no reads", MAIN, "card: publisher.card, reads: publisher };", "card: publisher.card };", "^L125: control's port", "main"),
+	m("L125: control's brain offers no reads", MAIN, "card: publisher.card, reads: publisher,", "card: publisher.card,", "^L125: control's port", "main"),
+	// L126 and L129: what control's cycles produce from the memo folder, the metric registry and the brain.
+	m("L126: control imports the memos only at its start", MAIN, 'if (name === "research.weekly_review") await takeMemos();', "", "^L126: control imports", "main"),
+	m("L126: control imports the memos only before the review", MAIN, "\t\tawait takeMemos();\n\t\tconst agents", "\t\tconst agents", "^L126: control imports", "main"),
+	m("L126: a refused memo is left out of the log", "packages/control/research/memos.ts", "else out.refused.push({ source,", "else if (false) out.refused.push({ source,", "^L126: control imports", "main"),
+	m("L126: the folder's README is imported as a memo", "packages/control/research/memos.ts", ' && f !== "README.md"', "", "^L126: control imports", "main"),
+	m("L129: the daily pass reads nothing", MAIN, "() => tickets.review({ entity, at: now() })", "async () => ({ read: 0, decided: [], refused: [] })", "^L129: control's daily pass", "main"),
+	m("L129: control's brain offers no rebuild", MAIN, "reads: publisher, rebuild: rebuild(cfg),", "reads: publisher,", "^L129: control's daily pass", "main"),
+	m("L129: control's brain offers no sweep", MAIN, "sweep: sweep(cfg),", "", "^L129: control's daily pass", "main"),
+	m("G-29: authority asks no brain for a decision's claims", MAIN, "if (mind?.claims) claims = mind.claims;", "", "^G-29: an approval on control's port", "main"),
 	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true });", "suspense: true });", "^G-18: the CEO's weekly", "main"),
 ];
 

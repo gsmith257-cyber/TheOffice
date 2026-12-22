@@ -78,8 +78,13 @@ export const CYCLES: readonly Cycle[] = [
 	// operating venture after the day's processor backfill, and the brain's weekly reverification and nightly bundle.
 	{ name: "library.updates", scope: "entity", trigger: "daily", reads: "the library's versions, each venture's instances", produces: "library.update_opened", output: { opened: "array", skipped: "array", cards_refused: "array" }, period: { every: "day", at: "00:00" }, deadline: { at: "08:00" }, owner: "control" },
 	{ name: "venture.evaluation", scope: "entity", trigger: "daily, after processor.backfill", reads: "each operating venture's windows and payment feed", produces: "venture.evaluated", output: { evaluated: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "09:00" }, owner: "control" },
+	// L129: each metric's reading, which key results and the GM's daily review read, and the verdict of each objective whose
+	// deadline has passed.
+	{ name: "objectives.daily_review", scope: "entity", trigger: "daily, after processor.backfill", reads: "the metric registry, active objectives", produces: "objectives.reviewed", output: { read: "number", decided: "array", refused: "array" }, period: { every: "day", at: "07:00" }, deadline: { at: "09:00" }, owner: "control" },
 	{ name: "brain.reverify", scope: "entity", trigger: "weekly", reads: "a sample of the brain's verified claims", produces: "brain.reverified", output: { sampled: "array" }, period: { every: "week", day: "sun", at: "04:00" }, deadline: { minutes: 24 * 60 }, owner: "control" },
 	{ name: "brain.bundle", scope: "entity", trigger: "nightly", reads: "the brain's repository", produces: "brain.bundled", output: { blob: "string" }, period: { every: "day", at: "02:00" }, deadline: { at: "06:00" }, owner: "control" },
+	{ name: "brain.rebuild", scope: "entity", trigger: "nightly", reads: "the brain's repository", produces: "brain.rebuilt", output: { commit: "string?", expired: "array", scopes: "array" }, period: { every: "day", at: "03:00" }, deadline: { at: "06:00" }, owner: "control" },
+	{ name: "brain.sweep", scope: "entity", trigger: "monthly", reads: "the brain's current claims and their links", produces: "brain.swept", output: { contested: "array", stale: "array" }, period: { every: "month", business_day: 1, at: "04:00" }, deadline: { business_day: 2 }, owner: "control" },
 ];
 
 export const cycleNamed = (name: string, registry: readonly Cycle[] = CYCLES): Cycle | undefined => registry.find((c) => c.name === name);

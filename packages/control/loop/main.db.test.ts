@@ -17,6 +17,7 @@ import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
 import { tagFile } from "../../core/library/library.ts";
+import { METRICS } from "../../core/metrics/registry.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
 import { recordContact } from "../../connectors/sendgrid/contact.ts";
 import { runLaunchGate } from "../compliance/gate.ts";
@@ -50,7 +51,7 @@ const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operatin
 // and records it once that output lands.
 const ELSEWHERE = ["venture.daily_review", "research.weekly_review", "capital.weekly_review", "close.monthly", "scoring.monthly", "audit.segment", "audit.verification", "transcript.purge"];
 // Item 5: what a full start leaves as a finding, each waiting on a question.
-const FINDINGS = ["port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)"];
+const FINDINGS: string[] = [];
 
 let s: Scratch;
 let controlUrl: string;
@@ -149,7 +150,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 		clock: loopClock(clock),
 		keys,
 		ports: fakePorts,
-		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }), card: async (x) => (cards.set(x.path, x.text), { ok: true, value: { path: x.path, commit: "a".repeat(40), changed: true } }) },
+		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }), rebuild: async () => ({ expired: [], scopes: [] }), sweep: async () => ({ contested: [], stale: [] }), claims: async () => new Map(), card: async (x) => (cards.set(x.path, x.text), { ok: true, value: { path: x.path, commit: "a".repeat(40), changed: true } }) },
 		fetchFn: async (url) => (fetched.push(String(url)), new Response("", { status: 200 })),
 		rollback: async () => ({ revision: "rev-a" }),
 		beat: async (b) => void beats.push(b),
@@ -186,7 +187,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 			assert.ok((r.recorded_at as Date).getTime() <= p.deadline, `${x.name} at ${at(p.planned)} recorded by its deadline ${at(p.deadline)}`);
 		}
 	}
-	for (const name of ["reconcile.daily", "treasury.weekly_review", "money.invariants", "library.updates", "venture.evaluation", "brain.bundle", "brain.reverify", "synthetic.hourly", "mail.subscriptions", "mail.isolation_test"])
+	for (const name of ["reconcile.daily", "treasury.weekly_review", "money.invariants", "library.updates", "venture.evaluation", "objectives.daily_review", "brain.bundle", "brain.rebuild", "brain.reverify", "synthetic.hourly", "mail.subscriptions", "mail.isolation_test"])
 		assert.ok(rows.some((r) => r.loop === name && r.state === "completed"), `${name} ran that day`);
 	// Control started each run of the day whose output comes from elsewhere: the research review, the capital review
 	// and every audit segment, verification and purge.
@@ -470,6 +471,11 @@ async function stepped(entity: LegalEntityId, t0: number, deps: Partial<ControlD
 			ticks[0]?.();
 			await c.settled();
 		},
+		// The watchdog's pass, which control schedules after its tick.
+		watch: async () => {
+			ticks[1]?.();
+			await c.settled();
+		},
 	};
 }
 
@@ -635,7 +641,7 @@ async function officeRun(entity: LegalEntityId, title: string, type: string) {
 	const tty = (await s.admin.query("insert into task_type values ($1, $2, 'reviewer') on conflict (name) do update set name = excluded.name returning id", [newId("task_type"), type])).rows[0].id;
 	const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
 	await s.admin.query("insert into task (id, task_type, owner_role, deadline) values ($1, $2, $3, now() + interval '1 day')", [task, tty, role]);
-	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,submit,decide,report}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query,submit,decide,report,propose_claim}')", [run, task, role, entity, createHash("sha256").update(key).digest("hex")]);
 	return { run, key, role };
 }
 const toolOf = (url: string, r: { run: string; key: string }) => async (tool: string, input: object) =>
@@ -706,6 +712,98 @@ test("L125: control's port answers the views its policy, treasury, library and b
 		assert.match(String(await read("claims", { dir: "portfolio" })), /^# portfolio\n[^]*None current\.\n$/);
 		assert.deepEqual((await read("change_plan")).change_plans, []);
 		assert.equal((await ceo("query", { view: "close" })).refused, "not_yours");
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L126: control imports the memo folder's files as the Research lead when it starts and before the weekly research review, once each, and a memo it refuses is logged", async () => {
+	const entity = await world();
+	const dir = mkdtempSync(join(tmpdir(), "control-memos-"));
+	const memos = new URL("../../../research/", import.meta.url);
+	for (const f of ["grant-prospect-research.md", "merchant-feed-repair.md"]) writeFileSync(join(dir, f), readFileSync(new URL(f, memos)));
+	writeFileSync(join(dir, "half.md"), "# Half a memo\n");
+	writeFileSync(join(dir, "README.md"), "# Not a memo\n");
+	const lead = (await s.admin.query("select min(id) as id from role where business is null and name = 'research_lead'")).rows[0].id;
+	const imported = async () => (await s.admin.query("select actor, payload ->> 'source' as source from event where entity = $1 and type = 'idea.filed' order by seq", [entity])).rows;
+	const want = ["research/grant-prospect-research.md", "research/merchant-feed-repair.md"].map((source) => ({ actor: `${lead}@office_control`, source }));
+	for (const [start, line] of [["the first", /imported 2 research memos, 0 wait for room in Screen, research\/half\.md was refused /], ["the second", /imported 0 research memos/]] as const) {
+		const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { memos: dir });
+		await x.c.stop();
+		assert.deepEqual(await imported(), want, `${start} start`);
+		assert.ok(x.log.some((l) => line.test(l)), x.log.join("\n"));
+	}
+	// A memo that lands while control runs waits for Monday 09:00's review.
+	const x = await stepped(entity, zoned("2026-12-14", "08:58", TZ), { memos: dir });
+	try {
+		writeFileSync(join(dir, "website-chatbot.md"), readFileSync(new URL("website-chatbot.md", memos)));
+		await x.tick(60_000);
+		assert.deepEqual(await imported(), want);
+		await x.tick(60_000);
+		assert.deepEqual((await imported()).map((m) => m.source), [...want.map((m) => m.source), "research/website-chatbot.md"], x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L129: control's daily pass at 07:00 stores each registered metric's reading, and the brain's rebuild and sweep run on their cycles", async () => {
+	const entity = await world();
+	const dir = mkdtempSync(join(tmpdir(), "control-brain-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: "a".repeat(40), scopes: { portfolio: { chunks: 3, seconds: 3_660, p95_ms: 12 } } }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.parse("2027-02-01T10:00:00.000Z")) });
+	// Monday 1 February 2027 is the month's first business day: the rebuild is due at 03:00, the sweep at 04:00.
+	const x = await stepped(entity, zoned("2027-02-01", "02:59", TZ), { brain });
+	const run = async (loop: string) => (await s.admin.query("select state, output from cycle_run where entity = $1 and loop = $2 and planned_at >= $3", [entity, loop, at(zoned("2027-02-01", "00:00", TZ))])).rows;
+	try {
+		await x.tick(60_000);
+		assert.deepEqual(await run("brain.rebuild"), [{ state: "completed", output: { commit: "a".repeat(40), expired: [], scopes: [{ scope: "portfolio", chunks: 3, seconds: 3_660, p95_ms: 12 }] } }], x.log.join("\n"));
+		assert.deepEqual((await s.admin.query("select scope, chunks::int from brain_rebuild where entity = $1", [entity])).rows, [{ scope: "portfolio", chunks: 3 }]);
+		await x.tick(60 * 60_000);
+		await x.watch();
+		// G-47: the 61-minute rebuild alerts, and the watchdog's alert files one improvement item that cites ADR 0002.
+		const items = (await s.admin.query("select problem, evidence from improvement_item where entity = $1 and source = 'watchdog_alert' and source_key like 'watchdog/brain/%'", [entity])).rows;
+		assert.deepEqual(items.map((i) => [i.problem, i.evidence.alerts]), [["The watchdog raised a brain alert: the brain's nightly rebuild took 61 minutes (ADR 0002)", ["brain/rebuild"]]]);
+		assert.deepEqual(await run("brain.sweep"), [{ state: "completed", output: { contested: [], stale: [] } }], x.log.join("\n"));
+		await x.tick(3 * 60 * 60_000);
+		assert.deepEqual(await run("objectives.daily_review"), [{ state: "completed", output: { read: 1, decided: [], refused: [] } }], x.log.join("\n"));
+		assert.equal((await s.admin.query("select count(distinct metric)::int as n from metric_reading where entity = $1", [entity])).rows[0].n, METRICS.length);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("G-29: an approval on control's port cites claims of the brain control was given: one still proposed is refused as stale, and once verified it is recorded with the decision", async () => {
+	const entity = await world();
+	const business = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Fixture C', 'operating')", [business, entity]);
+	const dir = mkdtempSync(join(tmpdir(), "control-cites-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.now()) });
+	const x = await stepped(entity, Date.now(), { brain });
+	try {
+		assert.deepEqual(x.c.findings.filter((f) => f.startsWith("port claims")), []);
+		const [ceo, reviewer] = [await officeRun(entity, "ceo", "ceo.capital_review"), await officeRun(entity, "independent_reviewer", "reviewer.challenge")];
+		const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+		const proposed = await toolOf(x.c.url, ceo)("propose_claim", { path: "portfolio/thesis-false.md", scope: "portfolio", title: "The thesis is false", description: "The thesis is false.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: day(0), confidence: "high", review_by: day(30), body: "No order repeats." });
+		assert.equal(proposed.ok, true, JSON.stringify(proposed));
+		const claim = (proposed.result as { claim: string }).claim;
+		// The wind-down waits for the CEO, with its challenge on record.
+		const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+		const yes = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => (r.ok ? r.value : assert.fail(r.reason));
+		yes(await a.delegate(signDocument({ role: ceo.role, kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+		const gm = newId("role") as RoleId;
+		await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
+		const task = newId("task");
+		await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, now() + interval '1 day' from task_type where name = 'ceo.capital_review'", [task, business, gm]);
+		const { request } = yes(await a.submit({ requester: gm, task: task as never, draft: { kind: "venture.wind_down", entity, business, reason: "the thesis is false", expires_at: at(Date.now() + 3 * 86_400_000) }, at: at(Date.now()) }));
+		yes(await a.recordChallenge({ request, challenge: { challenger: reviewer.role, evidence_at: at(Date.now() - 3_600_000), conclusion_at: at(Date.now()), challenger_route: "codex-a", proposer_route: "claude-a", routes_available: 2, changed_outcome: false } }));
+		const approve = () => toolOf(x.c.url, ceo)("decide", { request, decision: { outcome: "approved", expires_at: at(Date.now() + 2 * 86_400_000) }, citations: [claim] });
+		assert.equal((await approve()).refused, "stale_citation");
+		const verified = await toolOf(x.c.url, reviewer)("decide", { request: claim, decision: { act: "verify" } });
+		assert.equal(verified.ok, true, JSON.stringify(verified));
+		const r = await approve();
+		assert.equal(r.ok, true, JSON.stringify(r));
+		assert.deepEqual((await s.admin.query("select c.claim from decision_citation c join decision d on d.id = c.decision where d.action_request = $1", [request])).rows, [{ claim }]);
 	} finally {
 		await x.c.stop();
 	}
@@ -1354,16 +1452,16 @@ test("PR-17: with BRAIN_WORKER_APP_ID control's brain worker client sends a toke
 	assert.deepEqual(seen, ["Bearer tok-brain-a", undefined], "the token goes to the worker, and no app id sends none");
 });
 
-test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify and brain.bundle, and without them both stay findings", async () => {
+test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry runs brain.reverify, brain.bundle and brain.rebuild, and without them the brain's four cycles stay findings", async () => {
 	const [entity, other] = [await world(), await world()];
-	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, neither cycle asks it.
+	// The brain worker's fake, with an empty search and rebuild. With no verified claim to sample, only the rebuild asks it.
 	const worker = createServer((req, res) => {
 		const answer = req.url === "/search" ? { commit: null, hits: [] } : req.url === "/rebuild" ? { commit: null, scopes: {} } : {};
 		req.resume().once("end", () => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(answer)));
 	});
 	await new Promise<void>((resolve) => worker.listen(0, resolve));
-	// 05:00 on a Sunday at least a day ahead: inside brain.reverify's window (Sunday 04:00, a day long) and brain.bundle's
-	// (02:00 to 06:00).
+	// 05:00 on a Sunday at least a day ahead: inside brain.reverify's window (Sunday 04:00, a day long), brain.bundle's
+	// (02:00 to 06:00) and brain.rebuild's (03:00 to 06:00).
 	let day = dayOf(Date.now() + 86_400_000, TZ);
 	while (new Date(`${day}T12:00:00Z`).getUTCDay() !== 0) day = addDays(day, 1);
 	const clockFile = join(mkdtempSync(join(tmpdir(), "control-clock-")), "offset");
@@ -1375,21 +1473,22 @@ test("PR-17: with BRAIN_DIR, BRAIN_WORKER_URL and BRAIN_BUNDLES control's entry 
 	const good = entry(entity, "internal-key-a", { EXECUTOR_INTERNAL: "http://127.0.0.1:9", OFFICE_CLOCK_FILE: clockFile, ...brainEnv });
 	const bare = entry(other, "internal-key-a", { EXECUTOR_INTERNAL: "http://127.0.0.1:9", OFFICE_CLOCK_FILE: clockFile, BRAIN_DIR: brainEnv.BRAIN_DIR, BRAIN_WORKER_URL: brainEnv.BRAIN_WORKER_URL });
 	try {
-		const both = async () => (await completed(entity, "brain.reverify")) > 0 && (await completed(entity, "brain.bundle")) > 0;
-		assert.ok(await until(both, 20_000), `brain.reverify and brain.bundle completed through the entry:\n${good.lines.join("\n")}`);
+		const all = async () => (await Promise.all(["brain.reverify", "brain.bundle", "brain.rebuild"].map((c) => completed(entity, c)))).every((n) => n > 0);
+		assert.ok(await until(all, 20_000), `brain.reverify, brain.bundle and brain.rebuild completed through the entry:\n${good.lines.join("\n")}`);
 		assert.ok(await until(() => bare.lines.some((l) => l.startsWith("control: started")), 10_000), `the entry without BRAIN_BUNDLES started:\n${bare.lines.join("\n")}`);
 		assert.ok(bare.lines.some((l) => l.startsWith("control: started") && l.endsWith("every cycle on its spec cadence")), `the entry sets no cadence override:\n${bare.lines.join("\n")}`);
 	} finally {
 		await Promise.all([good.stop(), bare.stop()]);
 		await new Promise<void>((resolve) => worker.close(() => resolve()));
 	}
-	assert.deepEqual(good.lines.filter((l) => /finding: cycle brain\./.test(l)), [], "with all three set, neither brain cycle is a finding");
+	assert.deepEqual(good.lines.filter((l) => /finding: cycle brain\./.test(l)), [], "with all three set, no brain cycle is a finding");
 	const blobs = readdirSync(join(bundles, "general"), { recursive: true }).map(String);
 	assert.ok(blobs.some((b) => b.endsWith(".bundle")), `the nightly bundle is in BRAIN_BUNDLES: ${blobs.join(", ")}`);
 	assert.deepEqual(
 		bare.lines.filter((l) => /finding: cycle brain\./.test(l)).map((l) => l.replace(/: no brain was given.*/, "")),
-		["control: finding: cycle brain.reverify", "control: finding: cycle brain.bundle"],
-		"with one variable missing, both brain cycles stay findings",
+		["control: finding: cycle brain.reverify", "control: finding: cycle brain.bundle", "control: finding: cycle brain.rebuild", "control: finding: cycle brain.sweep"],
+		"with one variable missing, the brain's cycles stay findings",
 	);
+	assert.deepEqual([good, bare].map((e) => e.lines.some((l) => l.startsWith("control: finding: port claims"))), [false, true], "without a brain, no decision may cite a claim");
 	assert.equal((await completed(other, "brain.reverify")) + (await completed(other, "brain.bundle")), 0);
 });

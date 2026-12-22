@@ -186,6 +186,11 @@ export async function dueTickets(db: pg.Pool | pg.ClientBase, entity: string, no
 	return r.rows.map((t) => ({ id: String(t.id), business: String(t.business), severity: String(t.severity), due: new Date(t.due_at).getTime() }));
 }
 
+// G-47: each scope's row of the latest nightly rebuild, which wrote them all at one time.
+async function brainRebuild(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ scope: string; chunks: number; seconds: number; p95_ms: number | null }[]> {
+	return (await db.query("select scope, chunks, seconds, p95_ms from brain_rebuild where entity = $1 and at = (select max(at) from brain_rebuild where entity = $1) order by scope", [entity])).rows;
+}
+
 // L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
 // revoke explains, by the connector's state, or an open hold on the connector or its business.
 async function skippedSubscriptions(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ connector: string; business: string | null }[]> {
@@ -530,6 +535,7 @@ export function loop(cfg: LoopConfig) {
 			noProject: await noProjects(db, entity),
 			skipped: await skippedSubscriptions(db, entity),
 			tickets: await dueTickets(db, entity, now),
+			brain: await brainRebuild(db, entity),
 		};
 	}
 

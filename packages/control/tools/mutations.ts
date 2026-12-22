@@ -30,6 +30,7 @@ const VIEW = "control/tools/views.ts";
 const Q = ["views.db.test.ts"];
 const J = ["joined.db.test.ts"];
 const DELIVERY = "control/delivery/delivery.ts";
+const D = ["decide.db.test.ts"];
 const all: Mutation[] = [
 	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
 	// sender from an inbound message of the business, which the action binds as a reply binds its lead.
@@ -188,6 +189,12 @@ const all: Mutation[] = [
 	{ name: "q20: a release task reads another venture's request", file: VIEW, tests: Q, from: " and action ->> 'business' = $2\", [v.task.input.request, b]", to: " and $2::text is not null\", [v.task.input.request, b]" },
 	{ name: "q21: a hire's allowance shows none of it used", file: VIEW, tests: Q, from: "- coalesce((select sum(w.allowance_bps)", to: "- 0 * coalesce((select sum(w.allowance_bps)" },
 	{ name: "q22: a review reads its own ticket view", file: SERVER, tests: Q, from: "const ticket = await ticketView(db, as);", to: "const ticket = await ticketView(db, run);" },
+	// L126: decide on a routed request passes it up, cites claims, and finds the recorded challenge (decide.db.test.ts).
+	{ name: "e1: decide passes no request up", file: SERVER, tests: D, from: 'if (typeof d === "object" && d?.outcome === "escalated") {', to: "if (false as boolean) {" },
+	{ name: "e2: a request is passed up beside other fields", file: SERVER, tests: D, from: "if (Object.keys(d).length !== 1 || cites.length) return refuse(", to: "if (cites.length) return refuse(" },
+	{ name: "e3: a decision's citations are dropped", file: SERVER, tests: D, from: "outcome: i.decision as never, citations: cites,", to: "outcome: i.decision as never," },
+	{ name: "e4: citations take any text", file: SERVER, tests: D, from: 'if (!Array.isArray(cites) || cites.some((c) => !parseId("memory_claim", c).ok)) return', to: "if (false) return" },
+	{ name: "e5: a recorded challenge is not found", file: SERVER, tests: D, from: "...(challenger ? { challenger } : {}), at }, db);", to: "at }, db);" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

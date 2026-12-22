@@ -264,7 +264,7 @@ test("PR-17: a jump of the clock that fires a day of poll ticks at one instant s
 test("L66: settled() resolves only once every round in flight has ended, including one a tick started while a round ran", async () => {
 	let t = Date.parse("2027-01-04T10:00:00.000Z");
 	let tick = () => {};
-	const clock = { now: () => new Date(t).toISOString() as Instant, every: (_ms: number, f: () => void) => ((tick = f), () => {}) };
+	const clock = { now: () => new Date(t).toISOString() as Instant, every: (ms: number, f: () => void) => (ms === 2_000 && (tick = f), () => {}) };
 	await openTask();
 	// Each round's request for the queue's first task waits until the test opens its gate, as a session's CLI runs between
 	// Postgres statements; every other request answers at once.

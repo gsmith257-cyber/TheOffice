@@ -9,7 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
-import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, parseId, type ProvisioningPlanId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
 import type { Authority } from "../authority/authority.ts";
@@ -310,10 +310,22 @@ export function toolServer(cfg: {
 						return r.ok ? { ok: true, result: { hold: i.request, released: true } } : refuse(r.reason, `control refused the release: ${r.reason}`);
 					};
 				}
+				const cites = i.citations ?? [];
+				if (!Array.isArray(cites) || cites.some((c) => !parseId("memory_claim", c).ok)) return refuse("bad_input", "citations lists the clm_ ids of the claims your decision rests on");
 				return async (db) => {
 					// authority answers wrong_state for an id it cannot load, which would tell the agent the request exists.
 					if (typeof i.request !== "string" || !(await db.query("select from action_request where id = $1", [i.request])).rowCount) return refuse("unknown_request", "no action request has that id");
-					const r = await authority.decide({ request: i.request as ActionRequestId, approver: run.role, outcome: i.decision as never, at }, db);
+					const request = i.request as ActionRequestId;
+					// The approver passes the decision up a level instead of deciding (spec 04, escalation).
+					const d = i.decision as Record<string, unknown> | null;
+					if (typeof d === "object" && d?.outcome === "escalated") {
+						if (Object.keys(d).length !== 1 || cites.length) return refuse("bad_input", 'to pass a decision up, decide { "outcome": "escalated" } alone');
+						const up = await authority.escalate({ request, by: run.role, at }, db);
+						return up.ok ? { ok: true, result: up.value } : refuse(up.reason, `control refused to pass it up: ${up.reason}`);
+					}
+					// The request's recorded challenge, which authority requires before some approvals (spec 04, independent challenge).
+					const challenger = (await db.query("select challenger from challenge where action_request = $1 order by conclusion_at desc limit 1", [request])).rows[0]?.challenger as RoleId | undefined;
+					const r = await authority.decide({ request, approver: run.role, outcome: i.decision as never, citations: cites, ...(challenger ? { challenger } : {}), at }, db);
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the decision: ${r.reason}`);
 				};
 			}

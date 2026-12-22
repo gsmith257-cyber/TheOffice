@@ -19,8 +19,9 @@ export type Worker = {
 	// Index the repository up to this commit.
 	sync(commit: string): Promise<void>;
 	search(q: SearchRequest): Promise<{ commit: string | null; hits: Hit[] }>;
-	// The nightly full rebuild, with each scope's chunk count and build seconds.
-	rebuild(): Promise<{ commit: string | null; scopes: Record<string, { chunks: number; seconds: number }> }>;
+	// The nightly full rebuild, with each scope's chunk count, build seconds and p95 search time since the last one, null
+	// when nothing searched it.
+	rebuild(): Promise<{ commit: string | null; scopes: Record<string, { chunks: number; seconds: number; p95_ms?: number | null }> }>;
 };
 
 // The worker answers only a request with an Entra token from control's managed identity (packages/brain/auth.py).

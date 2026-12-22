@@ -3,7 +3,8 @@
 // scheduler's round (scheduler/schedule.ts), and runs each it may as one agent session through runAgent, with the CLI it
 // is given. A task is claimed by a session-level advisory lock held for its run and by its agent_run row, so a second
 // runner neither starts it while it runs nor after. A sandboxed task opens its sandbox through openSandbox first. stop()
-// ends the rounds and waits for the session in flight, whose child process exits before stop resolves.
+// ends the rounds and waits for the session in flight, whose child process exits before stop resolves. Beside the
+// rounds it runs each simulation an analyst submitted (G-65), so a session that waits for its runs reads them.
 //   OFFICE_ENV=dev DATABASE_URL=... ENTITY=ent_... RUNNER_CLI=<claude> RUNNER_SETUP=<setup.json> OFFICE_CONTROL_URL=... INTERNAL_KEY=<file> [OFFICE_CLOCK_FILE=...] node packages/runner/main.ts
 import { readFileSync, writeFileSync, chmodSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { projectPath } from "../connectors/gitlab/gitlab.ts";
 import type { Environment } from "../core/connector/manifest.ts";
-import type { BusinessId, LegalEntityId } from "../core/ids.ts";
+import type { BusinessId, LegalEntityId, SimulationRunId } from "../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../core/mac.ts";
 import type { Clock as LoopClock } from "../control/loop/store.ts";
 import { DUE_SQL, RUNS_SQL } from "../control/tasks/due.ts";
@@ -21,6 +22,7 @@ import { parseRegistry } from "./registry.ts";
 import { type Deps, type RunOutcome, type RunRequest, runAgent } from "./run.ts";
 import { openSandbox, SANDBOX_KINDS, type SandboxKind, type SandboxToken } from "./sandbox/sandbox.ts";
 import { schedule } from "./scheduler/schedule.ts";
+import { runSubmitted } from "./simulation/run.ts";
 import { localStore } from "./transcript.ts";
 import type { PlanUsagePolicy } from "./usage.ts";
 
@@ -49,10 +51,12 @@ const QUEUE = `select t.id, t.priority, t.deadline, ${RUNS_SQL}::int as runs fro
 	where ${DUE_SQL} and t.priority is not null
 	and (t.business is null or exists (select from business b where b.id = t.business and b.entity = $1))`;
 const LOCK = "hashtext('theoffice runner task'), hashtext($1)";
+// How often the runner looks for a submitted simulation. An analyst's session waits for it.
+const SIMULATE_MS = 10_000;
 
 export type Runner = { stop(): Promise<void>; round(): Promise<Ran[]>; settled(): Promise<void> };
 
-export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; log?: (line: string) => void }): Promise<Runner> {
+export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli: string; setup?: RunnerSetup; simulate?: typeof runSubmitted; log?: (line: string) => void }): Promise<Runner> {
 	const log = deps.log ?? ((l: string) => process.stderr.write(`${l}\n`));
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
 	const setup = deps.setup;
@@ -143,6 +147,15 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		inFlight = inFlight.then(next, next);
 		return inFlight;
 	};
+	// The simulation runs submitted and not yet run, oldest first, one at a time. They need no plan usage and no setup.
+	let simulating: Promise<void> | null = null;
+	async function simulate(): Promise<void> {
+		for (const r of (await pool.query("select id from simulation_run where entity = $1 and state = 'submitted' order by submitted_at, id", [env.ENTITY])).rows) {
+			if (stopping) return;
+			const done = await (deps.simulate ?? runSubmitted)(pool, r.id as SimulationRunId);
+			if (done) log(`runner: simulation ${done.run} ${done.outcome.ok ? "succeeded" : `failed ${done.outcome.failure}`}`);
+		}
+	}
 	// A jump of the rehearsal's clock fires one tick for each interval it skips, all at one instant, so a tick within one
 	// poll interval of the last round's start starts none.
 	const pollMs = setup?.pollMs ?? 60_000;
@@ -153,6 +166,10 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		last = t;
 		void round().catch((e) => log(`runner round failed: ${(e as Error).message}`));
 	});
+	const cancelSimulations = deps.clock.every(SIMULATE_MS, () => {
+		if (!stopping) simulating ??= simulate().catch((e) => log(`runner: the simulation pass failed: ${(e as Error).message}`)).finally(() => (simulating = null));
+	});
+
 	return {
 		round,
 		// Resolves once no round is in flight, including one that a tick started while an earlier round ran, so a driver
@@ -160,14 +177,16 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 		async settled() {
 			for (let p = inFlight; ; p = inFlight) {
 				await p.catch(() => []);
-				if (p === inFlight) return;
+				await simulating;
+				if (p === inFlight && !simulating) return;
 			}
 		},
 		// No new round starts; the one in flight finishes its session, so no child outlives the runner.
 		async stop() {
 			stopping = true;
 			cancel();
-			await inFlight.catch(() => []);
+			cancelSimulations();
+			await Promise.all([inFlight.catch(() => []), simulating]);
 			await pool.end();
 		},
 	};

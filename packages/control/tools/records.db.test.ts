@@ -13,7 +13,6 @@ import { type BusinessId, ID_PREFIXES, type IdPrefix, type LegalEntityId, newId,
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import { parsePolicy as parseStaffing } from "../../core/staffing/staffing.ts";
 import type { Schema } from "../../core/tasks/schema.ts";
-import { syncRegistry } from "../../core/metrics/registry.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { openHolds } from "../../audit/transcripts.ts";
 import { after, before, test } from "../../db/db-test.ts";
@@ -249,7 +248,6 @@ test("L126: the CEO assigns an allowance, and the GM hires, resizes and retires 
 });
 
 test("L126: the Research lead proposes its department's objective, the CEO approves it, and its setter's level is never the agent's word", async () => {
-	await syncRegistry(s.control);
 	const kr = { metric: "loop.l3_run_share_bps", baseline: 1_000, target: 5_000, deadline: inDays(20) };
 	done(await submit("research_lead", "objective.propose", { statement: "More of the loop runs at L3", deadline: inDays(21), key_results: [kr] }));
 	const o = (await s.admin.query("select id, level, department, business, state from objective where entity = $1", [entity])).rows;

@@ -66,6 +66,14 @@ const all: Mutation[] = [
 	m("L122: the view offers a paused worker as an owner", VIEW, " and state = 'active'", "", "tickets"),
 	m("L122: a report's words lose their untrusted label", VIEW, 'report: { label: "untrusted", source:', 'report: { label: "trusted" as never, source:', "tickets"),
 	m("L122: the S1's fix holds no submit, so its session moves nothing", "task-types/developer/fix_s1_ticket.json", '\t\t"submit",\n', "", "tickets"),
+	// L129: control's daily pass over the metrics and the objectives past their deadlines.
+	m("L129: the daily pass reads a closed venture", DEL, "where entity = $1 and state <> all ($2) and not research order by id\", [x.entity, CLOSED]", "where entity = $1 and $2::text[] is not null and not research order by id\", [x.entity, CLOSED]", "delivery"),
+	m("L129: the daily pass keeps no reading of the whole company", DEL, "for (const business of [null, ...ventures])", "for (const business of ventures)", "delivery"),
+	m("L129: a verdict reads the key result as of today, not its deadline", DEL, "await recordReading({ entity: x.entity, business: o.business, ...k });", "await recordReading({ entity: x.entity, business: o.business, ...k, as_of: x.at });", "delivery"),
+	m("L129: a verdict rests on the last daily reading", DEL, "for (const k of o.krs) await recordReading({ entity: x.entity, business: o.business, ...k });", "", "delivery"),
+	m("L129: the daily pass decides nothing", DEL, "where o.entity = $1 and o.state = 'active' and o.deadline <= $2", "where o.entity = $1 and o.state = 'draft' and o.deadline <= $2", "delivery"),
+	m("L129: a company objective reads no venture's sales", "packages/core/metrics/registry.ts", "where entity = $1 and ($2::text is null or business = $2) and type = 'charge.succeeded'", "where entity = $1 and business = $2 and type = 'charge.succeeded'", "delivery"),
+	m("L129: propose writes no metric row", DEL, "await syncRegistry(c, [...new Set(x.key_results.map((k) => k.metric))]);", "", "delivery"),
 	// G-53: objectives and key results.
 	m("core takes an unregistered metric", OBJ, 'if (typeof k.metric !== "string" || !registered(k.metric))', 'if (typeof k.metric !== "string")', "core"),
 	m("the database takes an unregistered metric", MIG, "alter table key_result add foreign key (metric) references metric (name);\n", "", "delivery"),

@@ -40,7 +40,7 @@ control's side of [the brain](../../../docs/spec/09-memory.md), build plan [PR-1
 | `expire(cfg)(at)` | `brain.expire(at)`, as `{ expired }`. |
 | `reverify(cfg)(at)` | Expire first, then the `sample` (10 by default) current claims that current retrieval returned most in the 7 UTC days up to `at`'s, most first and then by id; a claim with no retrieval that week is not sampled. Returns `{ sampled, expired }`. |
 | `sweep(cfg)(at)` | `brain.sweep(at)`, as `{ contested, stale }`. |
-| `rebuild(cfg)(at)` | Calls `worker.rebuild()` and inserts one `brain_rebuild` row per scope with `at`, the commit, the chunk count and the build seconds, which G-47's check reads. The worker reports no p95 yet. |
+| `rebuild(cfg)(at)` | Expires first, as `expire` does, then calls `worker.rebuild()` and inserts one `brain_rebuild` row per scope with `at`, the commit, the chunk count, the build seconds and the p95 of its search times since the last rebuild, null when nothing searched it. The watchdog's `brain` check reads the latest ones (G-47). |
 | `bundle(cfg)(at)` | A `git bundle` of the branch, created once as `brain/<entity>/<at>-<commit>.bundle` in the bundle store, a write-once port shaped like one container of `packages/audit/store.ts`. A head already bundled writes nothing and names its blob. Returns `{ blob, commit }`. |
 | `restoreBrain(o, at)` | The named or latest bundle into a new bare repository, then `open(at)`, whose replay appends every write's missing event and takes off a call's claim whose call the restored database does not hold. |
 
@@ -64,9 +64,6 @@ BRAIN_PYTHON=.venv/bin/python DATABASE_URL=... pnpm --filter @theoffice/control-
 
 ## Not here yet
 
-- The agent tools: `query` has no brain view, so no agent reads a claim through `browse`, `read` or `search` yet. `propose_claim` calls `propose` since [PR-17](../../../docs/spec/13-build-plan.md#pr-17-nightly-rehearsal) ([the tools README](../tools/README.md)).
-- authority's `start.ts` still passes an empty claim source. It takes `claims` from here once control opens the brain at start.
-- The watchdog's G-47 check over `brain_rebuild` (PR-15a), and each scope's p95, which the worker's rebuild does not report.
 - A task that assigns each sampled or contested claim's revalidation to its scope's verifier, and the notice to the GMs whose decisions cite a contested claim: both need a task type. The cycles' outputs list the claims and the citing decisions.
 - Task scratch with its 7-day deletion.
 - An orphan call claim: if `control` stops mid-call, nothing runs the undo, so the call's claim stays on the branch, visible to its author and verifiers, until the next `open` replays and takes it off. A reviewer who verifies it in the meantime loses that verification then, since the call never committed.

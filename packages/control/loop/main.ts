@@ -14,6 +14,7 @@ import { createPrivateKey, createPublicKey, type KeyObject } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
@@ -35,10 +36,10 @@ import { delivery } from "../delivery/delivery.ts";
 import { openReleaseTasks, shipFixes } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { accountDirectory } from "../authority/accounts.ts";
-import { authority } from "../authority/authority.ts";
+import { authority, type ClaimSource } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
 import { type Brain as Publisher, brain } from "../brain/brain.ts";
-import { type BundleStore, bundle, reverify } from "../brain/cycles.ts";
+import { type BundleStore, bundle, rebuild, reverify, sweep } from "../brain/cycles.ts";
 import { httpWorker, managedIdentityToken, type Worker } from "../brain/worker.ts";
 import { reopenDue } from "../compliance/cases.ts";
 import { checkoutEndpoint } from "../compliance/checkout.ts";
@@ -51,6 +52,7 @@ import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
 import { recordCanaries, recordReplays } from "../tasks/evaluations.ts";
+import { importMemos } from "../research/memos.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { type OnAccept, taskControl } from "../tasks/tasks.ts";
 import { contactChange } from "../tools/contact.ts";
@@ -132,8 +134,8 @@ async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer; console?: string };
 // `propose`, `transition` and `card`, when present, are the process's publisher's: the agent tools propose_claim and
 // decide call the first two, and library.updates writes the library's cards with the third. `reads` is what the claims
-// view reads.
-export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"]; transition?: Publisher["transition"]; card?: Publisher["card"]; reads?: Pick<Publisher, "browse" | "read" | "search"> };
+// view reads, and `claims` what authority checks a decision's citations against (G-29).
+export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"]; transition?: Publisher["transition"]; card?: Publisher["card"]; reads?: Pick<Publisher, "browse" | "read" | "search">; claims?: ClaimSource; rebuild?: ReturnType<typeof rebuild>; sweep?: ReturnType<typeof sweep> };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
 // which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
 export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
@@ -141,7 +143,7 @@ export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Wor
 		const publisher = brain({ pool, entity: o.entity, dir: o.dir, worker: o.worker });
 		await publisher.open(o.at());
 		const cfg = { brain: publisher, pool, entity: o.entity, dir: o.dir, worker: o.worker, bundles: o.bundles };
-		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose, transition: publisher.transition, card: publisher.card, reads: publisher };
+		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose, transition: publisher.transition, card: publisher.card, reads: publisher, rebuild: rebuild(cfg), sweep: sweep(cfg), claims: publisher.claims };
 	};
 }
 
@@ -216,6 +218,8 @@ export type ControlDeps = {
 	fetchFn?: typeof fetch;
 	// Where the committed replay results are (evaluations/), which is this process's own files unless a test gives a folder.
 	repo?: string;
+	// The folder of R-01's memos, research/ in the entry. Without it control imports none.
+	memos?: string;
 	// Replaces the rollback of a release whose check failed, which is otherwise the executor's (ports.rollback).
 	rollback?: Rollback;
 	// The dead-man's switch store, heartbeat.ts's heartbeats() in production.
@@ -254,6 +258,8 @@ export const MISSING: Readonly<Record<string, string>> = {
 	"synthetic.hourly": "SITES_DOMAIN is unset, so no venture's site can be reached",
 	"brain.reverify": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 	"brain.bundle": "no brain was given (lane D's packages/control/brain/cycles.ts)",
+	"brain.rebuild": "no brain was given (lane D's packages/control/brain/cycles.ts)",
+	"brain.sweep": "no brain was given (lane D's packages/control/brain/cycles.ts)",
 };
 
 const ROLES = ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead"] as const;
@@ -290,7 +296,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	try {
 		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
 		const accounts = accountDirectory({ pool, entity });
-		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
+		// The brain's claims, set below once the brain is built. Until then authority knows none.
+		let claims: ClaimSource = async () => new Map();
+		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: (ids) => claims(ids), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
 		if (refusals.length) throw new StartRefused(refusals);
@@ -389,6 +397,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const now = () => clock.now();
 		// The brain's cycles, built on this pool when deps gives a factory (the entry's brainCycles), so control opens one pool.
 		const mind = typeof deps.brain === "function" ? await deps.brain(pool) : deps.brain;
+		if (mind?.claims) claims = mind.claims;
 		const proposeClaim = mind?.propose;
 		// QA's release check (decide with a revision) and the GM's launch plan (submit provisioning.plan) reach their owners
 		// through the same route as every other tool call.
@@ -439,6 +448,14 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const week = async (_b: string | null, p: number) => ({ week: dayOf(p, tz) });
 		const month = (key: string) => async (_b: string | null, p: number) => ({ [key]: monthBefore(dayOf(p, tz)) });
 		const asIs = (x: Record<string, unknown>) => x;
+		// R-01's committed memos, imported as the Research lead now and before each weekly research review (L126).
+		const takeMemos = async () => {
+			const [memos, role] = [deps.memos, r.research_lead];
+			if (!memos || !role) return;
+			const m = await importMemos(pool, { entity, policyVersion: (await policyVersion()) as PolicyVersionId, role }, OPERATING, memos, now());
+			if (m.imported.length + m.refused.length) log(`control: imported ${m.imported.length} research memos, ${m.waiting.length} wait for room in Screen${m.refused.map((x) => `, ${x.source} was refused ${x.reason}`).join("")}`);
+		};
+		await takeMemos();
 		const agents: Record<string, AgentCycle> = {
 			"venture.daily_review": {
 				type: "gm.daily_review",
@@ -464,6 +481,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const begin =
 			(name: string): Producer =>
 			async (planned) => {
+				if (name === "research.weekly_review") await takeMemos();
 				const c = cycleNamed(name, cycles) as Cycle;
 				const p = Date.parse(planned);
 				const deadline = deadlineOf(c, p, tz);
@@ -544,6 +562,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"library.updates": (p) => l.run("library.updates", null, p, async () => ({ ...(await lib.updates(now())), cards_refused: mind?.card ? (await lib.cards(now(), { card: mind.card })).refused : [] }), now),
 			"brain.reverify": mind ? (p) => l.run("brain.reverify", null, p, async () => ({ sampled: (await mind.reverify(now())).sampled }), now) : null,
 			"brain.bundle": mind ? (p) => l.run("brain.bundle", null, p, async () => ({ blob: (await mind.bundle(now())).blob }), now) : null,
+			"brain.rebuild": mind?.rebuild ? (p) => l.run("brain.rebuild", null, p, () => mind.rebuild!(now()), now) : null,
+			"brain.sweep": mind?.sweep ? (p) => l.run("brain.sweep", null, p, () => mind.sweep!(now()), now) : null,
+			"objectives.daily_review": (p) => l.run("objectives.daily_review", null, p, () => tickets.review({ entity, at: now() }), now),
 			// G-42: each operating venture's evaluation, after the day's processor backfill.
 			"venture.evaluation": ven
 				? (p) =>
@@ -574,7 +595,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		}
 		if (!deps.beat) findings.push("port heartbeat: no heartbeat store, so the dead-man's switch hears nothing");
 		if (!env.COMMIT) findings.push("deploy record: COMMIT and IMAGE_DIGEST are unset, so this start records no platform.deployed");
-		findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
+		if (!mind?.claims) findings.push("port claims: authority reads no memory claims, so a decision that cites one is refused (lane D)");
 
 		// Each cycle run here is live from its first recorded run, or from now.
 		const start = Date.parse(clock.now());
@@ -836,7 +857,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 			e.BRAIN_DIR && e.BRAIN_WORKER_URL && e.BRAIN_BUNDLES
 				? { brain: brainCycles({ entity: env.ENTITY, dir: e.BRAIN_DIR, worker: brainWorker(e, e.BRAIN_WORKER_URL), bundles: bundleDir(e.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) }
 				: {};
-		const control = await startControl(env, { clock, keys, ports, ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
+		const control = await startControl(env, { clock, keys, ports, memos: join(REPO, "research"), ...brainDep, ...(beat ? { beat } : {}), ...(transcripts ? { transcripts } : {}) });
 		const stop = () => void control.stop().then(() => process.exit(0));
 		process.once("SIGTERM", stop);
 		process.once("SIGINT", stop);

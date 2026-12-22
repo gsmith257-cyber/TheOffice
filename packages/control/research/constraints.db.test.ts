@@ -10,7 +10,7 @@ import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type IdeaId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { after, before, test } from "../../db/db-test.ts";
-import { compose, sections, tokens } from "../briefings/briefing.ts";
+import { compose, fixedPart, sections, tokens } from "../briefings/briefing.ts";
 import { projections } from "../briefings/load.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
@@ -721,7 +721,7 @@ test("G-84 briefing: a research run's briefing carries the constraints in its fi
 	const type = registry.types.get("ceo.review_manager")!;
 	const loaded = await projections(s.control, { entity: w.entity, task: ceoTask, role: t.ceo.role, budget: type.budget, now: Date.now() });
 	const input = (await s.admin.query("select input from task where id = $1", [ceoTask])).rows[0].input;
-	const expected = compose({ fixed: [type.playbook.text, "Policy summary.", `## Task ${ceoTask}\n\n${JSON.stringify(input)}`], sections: sections(loaded), cap: OPERATING.loop.briefing_max_tokens });
+	const expected = compose({ fixed: fixedPart(type, { id: ceoTask, input }, ["Policy summary."]), sections: sections(loaded), cap: OPERATING.loop.briefing_max_tokens });
 	assert.ok(expected.ok);
 	assert.equal(plain.prompt, expected.briefing.text);
 });

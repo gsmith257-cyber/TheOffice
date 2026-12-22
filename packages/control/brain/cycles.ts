@@ -65,18 +65,20 @@ export function reverify(cfg: BrainCycleConfig): (at: Instant) => Promise<{ samp
 // (brain.ts sweep).
 export const sweep = (cfg: Pick<BrainCycleConfig, "brain">) => (at: Instant) => cfg.brain.sweep(at);
 
-// The nightly rebuild (09, search): the worker rebuilds every index, and control records each scope's chunk count and
-// build time, one brain_rebuild row per scope, which G-47's check reads.
-export function rebuild(cfg: Pick<BrainCycleConfig, "pool" | "entity" | "worker">) {
+// The nightly rebuild (09, search): G-45's expire runs first, then the worker rebuilds every index, and control records
+// each scope's chunk count, build time and p95 search time, one brain_rebuild row per scope, which the watchdog's brain
+// check reads (G-47).
+export function rebuild(cfg: Pick<BrainCycleConfig, "brain" | "pool" | "entity" | "worker">) {
 	return async (at: Instant) => {
+		const { expired } = await expire(cfg)(at);
 		const r = await cfg.worker.rebuild();
-		const scopes = Object.entries(r.scopes).map(([scope, s]) => ({ scope, chunks: s.chunks, seconds: s.seconds }));
+		const scopes = Object.entries(r.scopes).map(([scope, s]) => ({ scope, chunks: s.chunks, seconds: s.seconds, p95_ms: s.p95_ms ?? null }));
 		await cfg.pool.query(
-			`insert into brain_rebuild (entity, at, commit, scope, chunks, seconds)
-			select $1, $2, $3, s.scope, s.chunks, s.seconds from jsonb_to_recordset($4::jsonb) as s(scope text, chunks int, seconds float8)`,
+			`insert into brain_rebuild (entity, at, commit, scope, chunks, seconds, p95_ms)
+			select $1, $2, $3, s.scope, s.chunks, s.seconds, s.p95_ms from jsonb_to_recordset($4::jsonb) as s(scope text, chunks int, seconds float8, p95_ms float8)`,
 			[cfg.entity, at, r.commit, JSON.stringify(scopes)],
 		);
-		return { commit: r.commit, scopes };
+		return { ...(r.commit ? { commit: r.commit } : {}), expired, scopes };
 	};
 }
 

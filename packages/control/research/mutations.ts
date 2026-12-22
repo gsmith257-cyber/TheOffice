@@ -417,8 +417,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 P20 the section dropped at the cap",
 		file: K,
-		from: 'x.policy, research?.text ?? "", `## Task',
-		to: "x.policy, `## Task",
+		from: '[x.policy, research?.text ?? ""]',
+		to: "[x.policy]",
 		also: { from: "\t\t\tprompt: b.briefing.text,\n", to: "\t\t\tprompt: b.briefing.dropped.length || !research ? b.briefing.text : `${b.briefing.text}\\n\\n${research.text}`,\n" },
 	},
 	{ name: "G-84 P21 a research skill left out of the team", file: CN, from: '"pattern-analyst", "quant-analyst",', to: '"pattern-analyst",' },
@@ -426,8 +426,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 P23 the section placed after the task",
 		file: K,
-		from: 'x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`]',
-		to: 'x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`, research?.text ?? ""]',
+		from: 'fixedPart(t, { id: task, input: r.input }, [x.policy, research?.text ?? ""]),',
+		to: '[...fixedPart(t, { id: task, input: r.input }, [x.policy]), research?.text ?? ""],',
 	},
 	{
 		name: "G-84 P24 no treasury reads as nothing to fund but a figure",
@@ -487,8 +487,8 @@ const all: Mutation[] = [
 	{
 		name: "G-84 V17 the section placed in the droppable part",
 		file: K,
-		from: 'fixed: [t.playbook.text, x.policy, research?.text ?? "", `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded),',
-		to: 'fixed: [t.playbook.text, x.policy, `## Task ${task}\\n\\n${JSON.stringify(r.input)}`].filter((f) => f !== ""), sections: sections(loaded).map((q) => (research && q.name === "claims" ? { ...q, text: `${research.text}\\n\\n${q.text}` } : q)),',
+		from: '[x.policy, research?.text ?? ""]), sections: sections(loaded),',
+		to: '[x.policy]), sections: sections(loaded).map((q) => (research && q.name === "claims" ? { ...q, text: `${research.text}\\n\\n${q.text}` } : q)),',
 	},
 	{
 		name: "G-84 V18 Model compares the downside's max loss, not the test's spend ceiling",

@@ -943,12 +943,12 @@ export function authority(cfg: Config) {
 	}
 
 	// The approver passes the decision up a level instead of deciding.
-	async function escalateRequest(r: { request: ActionRequestId; by: RoleId; at: Instant }) {
+	async function escalateRequest(r: { request: ActionRequestId; by: RoleId; at: Instant }, db?: Db) {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "pending_approval") return refuse("wrong_state");
 			return escalateIn(c, q, await routedTitle(c, q, r.by), "escalated", r.at);
-		});
+		}, db);
 	}
 
 	async function recordChallenge(r: { request: ActionRequestId; challenge: Challenge }): Promise<Result<null>> {

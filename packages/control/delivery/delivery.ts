@@ -4,7 +4,7 @@
 // refuse the same changes when a caller skips this module.
 import type pg from "pg";
 import { newId } from "../../core/ids.ts";
-import { metricNamed, readMetric, syncRegistry } from "../../core/metrics/registry.ts";
+import { metricNamed, readMetric, readMetrics, syncRegistry, VIEWS } from "../../core/metrics/registry.ts";
 import { approverOf, checkObjective, type Department, type KeyResultInput, type Level, setterOf, verdict } from "../../core/objectives/objectives.ts";
 import { type Actor, type Breaks, checkSeverity, dueAt, holdsCheckout, type Kind, KINDS, may, mayFile, needsP0, p0Work, type Severity, SOURCES, type Source, type TicketEvent, type TicketPolicy, type TicketState, type TicketView } from "../../core/tickets/tickets.ts";
 import { supervisorOf, type taskControl } from "../tasks/tasks.ts";
@@ -26,6 +26,7 @@ type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
 // The registered task type of an S1's P0 task (task-types/developer/fix_s1_ticket.json).
 export const P0_TASK_TYPE = "developer.fix_s1_ticket";
 const iso = (d: Date | string | null) => (d === null ? null : new Date(d).toISOString());
+const CLOSED = ["commercially_closed", "financially_closed"];
 const TERMINAL_TASK = ["done", "failed", "cancelled"];
 // The task types of a ticket's stages (release-tasks.ts opens them), each with the states of the ticket it waits in.
 const STAGE_TASKS: Readonly<Record<string, readonly TicketState[]>> = {
@@ -83,22 +84,14 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		if (r.entity !== entity) throw new Refused(refuse("entity_mismatch", `business ${business} belongs to another entity`));
 	}
 
-	// A metric of PR-15b's registry (G-44), with its definition, in the `metric` table that key results name.
-	async function registerMetric(x: { name: string }): Promise<{ ok: true } | Refusal> {
-		if (!metricNamed(x.name)) return refuse("unregistered_metric", `no registered metric ${x.name}`);
-		return tx(async (c) => {
-			await syncRegistry(c, [x.name]);
-			return { ok: true as const };
-		});
-	}
-
-	// A registered metric's reading for a venture as of a time, which progress and the verdict at the deadline read. The
-	// registry computes the value from its records, so nobody types it (G-44, docs/spec/16-objectives-and-delivery.md).
-	async function recordReading(x: { entity: string; business: string; metric: string; as_of: string }): Promise<{ ok: true; value: number } | Refusal> {
+	// A registered metric's reading as of a time, for a venture or, with no business, the whole company, which progress
+	// and the verdict at the deadline read. The registry computes the value from its records, so nobody types it (G-44,
+	// docs/spec/16-objectives-and-delivery.md).
+	async function recordReading(x: { entity: string; business: string | null; metric: string; as_of: string }): Promise<{ ok: true; value: number } | Refusal> {
 		if (!metricNamed(x.metric)) return refuse("unregistered_metric", `no registered metric ${x.metric}`);
 		return tx(async (c) => {
-			await venture(c, x.entity, x.business);
-			if (!(await c.query("select from metric where name = $1", [x.metric])).rowCount) throw new Refused(refuse("unregistered_metric", `no registered metric ${x.metric}`));
+			if (x.business) await venture(c, x.entity, x.business);
+			await syncRegistry(c, [x.metric]);
 			const { value } = await readMetric(c, x.metric, { entity: x.entity, business: x.business }, "-infinity", x.as_of);
 			await c.query("insert into metric_reading (metric, entity, business, value, as_of) values ($1, $2, $3, $4, $5)", [x.metric, x.entity, x.business, value, x.as_of]);
 			return { ok: true as const, value };
@@ -115,10 +108,10 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			if (by.title !== setterOf(x.level, x.department) || (x.level === "venture" && by.business !== x.business)) throw new Refused(refuse("not_setter", `the ${setterOf(x.level, x.department)} sets a ${x.level} objective`));
 			const parent = x.parent ? (await c.query("select deadline from objective where id = $1 and entity = $2", [x.parent, x.entity])).rows[0] : null;
 			if (x.parent && !parent) throw new Refused(refuse("unknown_parent", `no objective ${x.parent}`));
-			const names = new Set((await c.query("select name from metric where name = any ($1)", [(x.key_results ?? []).map((k) => k?.metric)])).rows.map((r) => r.name as string));
 			// A key result names a metric of the registry: a row of the metric table alone has no query to read it by.
-			const bad = checkObjective(x, (m) => names.has(m) && metricNamed(m) !== undefined, x.at, parent ? iso(parent.deadline) : null);
+			const bad = checkObjective(x, (m) => metricNamed(m) !== undefined, x.at, parent ? iso(parent.deadline) : null);
 			if (bad) throw new Refused(refuse(bad.reason, bad.message));
+			await syncRegistry(c, [...new Set(x.key_results.map((k) => k.metric))]);
 			const id = newId("objective");
 			await c.query(
 				"insert into objective (id, entity, business, level, department, parent, statement, owner_role, deadline, proposed_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
@@ -193,6 +186,35 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			await event(c, "objective.transitioned", { entity: x.entity, business: o.business, role: null }, { objective: o.id, from: "active", to: v, key_results: krs });
 			return { ok: true as const, state: v };
 		});
+	}
+
+	// L129: control's daily pass. It stores a reading of every registered metric for the whole company and for each
+	// venture that is not closed, each scope in one transaction, so a key result never reads half of one. Then it decides
+	// each active objective past its deadline, with each key result read as of its own deadline.
+	async function review(x: { entity: string; at: string }): Promise<{ read: number; decided: { objective: string; state: string }[]; refused: { objective: string; reason: string }[] }> {
+		const ventures = (await pool.query("select id from business where entity = $1 and state <> all ($2) and not research order by id", [x.entity, CLOSED])).rows.map((r) => r.id as string);
+		for (const business of [null, ...ventures])
+			await tx(async (c) => {
+				const readings = [];
+				for (const view of VIEWS) readings.push(...(await readMetrics(c, { entity: x.entity, business }, x.at, view)));
+				await syncRegistry(c, readings.map((r) => r.metric));
+				await c.query("insert into metric_reading (metric, entity, business, value, as_of) select m, $1, $2, v, $3 from unnest($4::text[], $5::bigint[]) as r(m, v)", [x.entity, business, x.at, readings.map((r) => r.metric), readings.map((r) => r.value)]);
+			});
+		const due = (
+			await pool.query(
+				`select o.id, o.business, jsonb_agg(jsonb_build_object('metric', k.metric, 'as_of', k.deadline)) as krs from objective o join key_result k on k.objective = o.id
+				where o.entity = $1 and o.state = 'active' and o.deadline <= $2 group by o.id order by o.id`,
+				[x.entity, x.at],
+			)
+		).rows as { id: string; business: string | null; krs: { metric: string; as_of: string }[] }[];
+		const out = { read: 1 + ventures.length, decided: [] as { objective: string; state: string }[], refused: [] as { objective: string; reason: string }[] };
+		for (const o of due) {
+			for (const k of o.krs) await recordReading({ entity: x.entity, business: o.business, ...k });
+			const r = await decide({ entity: x.entity, objective: o.id, at: x.at });
+			if (r.ok) out.decided.push({ objective: o.id, state: r.state });
+			else out.refused.push({ objective: o.id, reason: r.reason });
+		}
+		return out;
 	}
 
 	// Tickets --------------------------------------------------------------------------------------------------------
@@ -316,8 +338,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 	}
 
 	return {
-		registerMetric,
 		recordReading,
+		review,
 		propose,
 		approve,
 		drop,

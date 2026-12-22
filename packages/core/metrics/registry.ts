@@ -22,13 +22,13 @@ export type MetricDef = {
 	freshness: string;
 	owner: string;
 	unit: "count" | "cents" | "bps";
-	// One row, (value bigint, as_of timestamptz), for $1 entity, $2 business, and the range [$3, $4). A loop metric takes a
-	// null business as the entity's whole company.
+	// One row, (value bigint, as_of timestamptz), for $1 entity, $2 business, and the range [$3, $4). A null business is the
+	// entity's whole company, as a company or department objective reads it: a venture metric then covers every business.
 	sql: string;
 };
 
 export type Queryable = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> };
-// A null business is the whole company, which only the loop's metrics read.
+// A null business is the whole company.
 export type Scope = { entity: string; business: string | null };
 export type Reading = { metric: string; value: number; as_of: string | null; source: Source };
 
@@ -39,11 +39,11 @@ const OWNER = "the independent reviewer controls the definition; dashboard autho
 const ledger = (accounts: string) => `
 	select coalesce(-sum(p.amount_cents), 0)::bigint as value, max(j.effective_on)::timestamp at time zone 'UTC' as as_of
 	from posting p join journal_entry j on j.id = p.entry
-	where j.entity = $1 and p.business = $2 and p.account in (${accounts})
+	where j.entity = $1 and p.business is not null and ($2::text is null or p.business = $2) and p.account in (${accounts})
 	and j.effective_on >= ($3::timestamptz at time zone 'UTC')::date and j.effective_on < ($4::timestamptz at time zone 'UTC')::date`;
-const sales = "select charge, occurred_at from processor_event where entity = $1 and business = $2 and type = 'charge.succeeded' and occurred_at >= $3 and occurred_at < $4";
+const sales = "select charge, occurred_at from processor_event where entity = $1 and ($2::text is null or business = $2) and type = 'charge.succeeded' and occurred_at >= $3 and occurred_at < $4";
 const refunds = `select distinct on (r.charge) r.charge, r.occurred_at from processor_event r join (${sales}) s on s.charge = r.charge
-	where r.entity = $1 and r.business = $2 and r.type = 'charge.refunded' and r.occurred_at < $4 order by r.charge, r.occurred_at`;
+	where r.entity = $1 and ($2::text is null or r.business = $2) and r.type = 'charge.refunded' and r.occurred_at < $4 order by r.charge, r.occurred_at`;
 // The loop's own records, for the entity's whole company when $2 is null. A task is the entity's through its business, or
 // through the task.created event that opened it, as control's briefings read it.
 const taskIn = `coalesce(b.entity, (select e.entity from event e where e.type = 'task.created' and e.correlation = t.id limit 1)) = $1 and ($2::text is null or t.business = $2)`;

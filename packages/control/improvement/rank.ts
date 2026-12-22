@@ -37,6 +37,8 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	subscriptions: { segments: 3, change: "Find why the executor stopped serving the mail connector with no revoke or hold, and restore it or record why." },
 	sandbox: { segments: 3, change: "Find why the venture's sandboxed work came before its GitLab project, and have its GM approve gitlab.create_project before such work opens." },
 	// tickets/<business>/<ticket>/<due>: one venture's tickets that pass their due times.
+	// brain/rebuild, and brain/scope/<scope>, whose names hold slashes: one item for the brain's size.
+	brain: { segments: 1, change: "Move the scope from its flat index to an IVF one, or shorten the rebuild, as ADR 0002 and spec 09's search rules say." },
 	tickets: { segments: 2, change: "Find why the venture's tickets pass their due times, and change triage, staffing or the fix path so they close in time." },
 };
 

@@ -17,7 +17,7 @@ export type Act =
 	| { act: "controller_task"; effect: { ref: string; connector: string; kind: string } }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions" | "tickets";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions" | "tickets" | "brain";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
@@ -68,6 +68,8 @@ export type Snapshot = {
 	skipped?: readonly { connector: string; business: string | null }[];
 	// Each open ticket of the entity's ventures with a due time, by when it is due (store.ts dueTickets, G-54).
 	tickets?: readonly { id: string; business: string; severity: string; due: number }[];
+	// The brain's latest nightly rebuild, one entry per scope (store.ts brainRebuild, G-47).
+	brain?: readonly { scope: string; chunks: number; seconds: number; p95_ms: number | null }[];
 };
 export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
@@ -335,6 +337,21 @@ function tickets(s: Snapshot): Alert[] {
 		}));
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions, tickets };
+// G-47: the brain is near the limits ADR 0002 set for it. Its nightly rebuild took over an hour, or a scope's index is
+// past the size or search time at which 09 moves it from a flat index to an IVF one.
+export const BRAIN_LIMITS = { rebuild_seconds: 3_600, scope_chunks: 100_000, scope_p95_ms: 200 };
+function brain(s: Snapshot): Alert[] {
+	const alert = (key: string, subject: string): Alert => ({ check: "brain", key: `brain/${key}`, to: [at("platform_lead")], subject: `${subject} (ADR 0002)`, acts: [] });
+	const scopes = s.brain ?? [];
+	const seconds = scopes.reduce((n, x) => n + x.seconds, 0);
+	return [
+		...(seconds > BRAIN_LIMITS.rebuild_seconds ? [alert("rebuild", `the brain's nightly rebuild took ${Math.round(seconds / 60)} minutes`)] : []),
+		...scopes
+			.filter((x) => x.chunks > BRAIN_LIMITS.scope_chunks || (x.p95_ms ?? 0) > BRAIN_LIMITS.scope_p95_ms)
+			.map((x) => alert(`scope/${x.scope}`, `the brain's scope ${x.scope} holds ${x.chunks} chunks and searches in ${x.p95_ms === null ? "no measured time" : `${x.p95_ms} ms`} at p95, past its flat index's limits`)),
+	];
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions, tickets, brain };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

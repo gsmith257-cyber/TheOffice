@@ -10,6 +10,7 @@ Incubate](#funding-and-incubation).
 |---|---|
 | `power.ts` | the power function of each metric design (G-41): `paid_acquisition` ports `spec/research/power.ts` |
 | `memo.ts` | the memo format: its required fields, the parser, and Screen's archive reason |
+| `memos.ts` | `importMemos`: files each memo of `research/` that is not on file yet, for control's main, at its start and before each weekly research review. It answers those imported, those waiting for room in a stage, and those refused with their reasons |
 | `research.ts` | on Postgres: `importMemo`, the stage table with `moveIdea`, and `registerExperiment` |
 | `team.ts` | on Postgres: the team's records, simulation runs, the Simulate rule, the CEO's override and the reviewer's grade |
 | `capital.ts` | the ranking, `draftCapitalMemo` and `fileCapitalMemo` (G-18), and `capitalOption`, which reads a venture's option in its latest filed memo from the forecast archive for G-18's limits |

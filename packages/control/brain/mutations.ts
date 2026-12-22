@@ -21,6 +21,8 @@ const PLANTS: readonly Plant[] = [
 	{ name: "sample the oldest claims, not the most retrieved", file: CYCLES, from: "group by claim order by sum(retrievals) desc, claim", to: "group by claim order by claim", test: CYCLES_TEST },
 	{ name: "bundle without the latest commit", file: CYCLES, from: "x.name.endsWith(`-${b.commit}.bundle`)", to: "x.name.startsWith(prefixOf(cfg.entity))", test: CYCLES_TEST },
 	{ name: "skip recording the rebuild stats", file: CYCLES, from: "\t\tawait cfg.pool.query(\n\t\t\t`insert into brain_rebuild", to: "\t\tif (scopes.length < 0) await cfg.pool.query(\n\t\t\t`insert into brain_rebuild", test: CYCLES_TEST },
+	{ name: "G-45: the nightly rebuild expires nothing", file: CYCLES, from: "\t\tconst { expired } = await expire(cfg)(at);\n\t\tconst r = await cfg.worker.rebuild();", to: "\t\tconst expired: string[] = [];\n\t\tconst r = await cfg.worker.rebuild();", test: CYCLES_TEST },
+	{ name: "G-47: a scope's p95 is not kept", file: CYCLES, from: "p95_ms: s.p95_ms ?? null", to: "p95_ms: null", test: CYCLES_TEST },
 	{ name: "read Date.now() instead of the clock", file: CYCLES, from: "[cfg.entity, dayOf(at), REVERIFY_DAYS]", to: "[cfg.entity, dayOf(new Date(Date.now()).toISOString() as Instant), REVERIFY_DAYS]", test: CYCLES_TEST },
 	{ name: "count a historical read as a retrieval", file: "packages/control/brain/brain.ts", from: 'if (c.mode !== "historical") await retrieved([claim.id], c.at);', to: "await retrieved([claim.id], c.at);", test: CYCLES_TEST },
 	// PR-17 C2: the claim rules, the repository's compare-and-swap, bundle and restore, and the worker's token.

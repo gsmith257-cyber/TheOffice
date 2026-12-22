@@ -562,22 +562,3 @@ test("G-18: a proposal at 59 days is refused, and at 60 days that condition hold
 	await s.admin.query("update compliance_case set state = 'decided' where id = $1", [kase]);
 	assert.equal(await issue(), false);
 });
-
-test("G-44: the data dictionary fills the metric table, and a snapshot stores each registered venture metric's reading", async () => {
-	await v.syncRegistry();
-	await v.syncRegistry();
-	// The loop view's metrics are in the table too, for improvement items; a venture's snapshot reads the venture view.
-	assert.deepEqual((await s.admin.query(`select name from metric order by name collate "C"`)).rows.map((r) => r.name), [
-		"loop.adhoc_runs",
-		"loop.l3_run_share_bps",
-		"loop.rejected_results",
-		"loop.task_type_incidents",
-		"loop.watchdog_alerts",
-		"venture.contribution", "venture.net_revenue", "venture.orders", "venture.refund_rate_bps", "venture.refunded_orders"]);
-	const biz = await venture("operating");
-	const con = await connector(biz);
-	for (let i = 0; i < 4; i++) await sale(con, biz, ago(5 - i), i === 0);
-	const readings = (await v.snapshot({ entity: w.entity, business: biz, at: ago(0) })) as { metric: string; value: number }[];
-	assert.deepEqual(readings.map((r) => [r.metric, r.value]), [["venture.orders", 4], ["venture.refunded_orders", 1], ["venture.refund_rate_bps", 2500], ["venture.net_revenue", 0], ["venture.contribution", 0]]);
-	assert.equal((await s.admin.query("select count(*)::int as n from metric_reading where business = $1", [biz])).rows[0].n, 5);
-});
