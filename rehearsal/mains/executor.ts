@@ -36,6 +36,8 @@ import { ciImage, FakeContainerApps, FakeRegistry } from "../../packages/executo
 import { registryOf } from "../../packages/executor/deploy/image.ts";
 import { withInboundWrites } from "../../packages/executor/entry.ts";
 import { FakeAzure } from "../../packages/executor/infra/fake.ts";
+import type { Get } from "../../packages/executor/web/get.ts";
+import { SEARCHES } from "../../packages/core/web/sites.ts";
 import { runnerJob } from "../../packages/executor/infra/runners.ts";
 import { CHECKOUT_PATH, type ExecutorEnv, executorPorts, INTERNAL_KEY, NOTIFY_PATH, SIGNUP_PATH, STRIPE_PATH, StartRefused, startExecutor } from "../../packages/executor/main.ts";
 import { type FileEntry, fileVault, PROCESS_SCOPE } from "../../packages/executor/vault.ts";
@@ -228,12 +230,23 @@ class NightStripe extends Stripe {
 	override readonly manifest: unknown = { ...STRIPE, environment: "development", account: { ...(STRIPE.account as object), owner_recoverable_verified_at: VERIFIED }, disputes: { ...(STRIPE.disputes as object), window_days: DISPUTE_DAYS } };
 }
 
+// Every public site the web reader asks (L143). Each offers an AI its text in robots.txt, answers a search with one
+// result and a page with one paragraph, so no read leaves the machine.
+const publicSite: Get = async (url) => {
+	const answer = (type: string, body: string) => ({ status: 200, type, charset: "utf-8", location: null, body: Buffer.from(body), cut: false });
+	if (url.pathname === "/robots.txt") return answer("text/plain", "User-agent: *\nContent-Signal: ai-input=yes");
+	const search = SEARCHES.find((s) => s.host === url.hostname && s.path === url.pathname);
+	if (search) return answer("application/json", JSON.stringify({ [search.items]: [Object.fromEntries(search.keep.map((k) => [k, `${k} of ${url.searchParams.get(search.words)}`]))] }));
+	return answer("text/html", `<title>${url.pathname}</title><main><h1>Fees</h1><p>A card payment costs 2.9% and 30 cents.</p></main>`);
+};
+
 try {
 	const x = await startExecutor(env, {
 		clock,
 		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": sendgridHost, [MERCURY_SANDBOX_HOST]: bank, [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		...(registry ? { blobs: registry.blobs } : {}),
+		webGet: publicSite,
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
 		runnerTokens: async (business, token) => void runnerTokens.set(runnerJob(business), token),

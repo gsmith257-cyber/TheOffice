@@ -8,7 +8,7 @@ A task type `<area>.<task>` is `<area>/<task>.json`, with its playbook and its e
 
 | File | Holds |
 |---|---|
-| `<area>/<task>.json` | the definition: `name`, `role`, `skill`, `opens_with`, `sandbox`, `reusable_kind`, `tier`, `priority` (optional, P2 when absent), `budget` (`calls`, `tokens`, `usage_bps`), `tools`, `input`, `output` (`kind` and `schema`), `acceptance`, `eval_set` and `playbook` |
+| `<area>/<task>.json` | the definition: `name`, `role`, `skill`, `opens_with`, `sandbox`, `reusable_kind`, `tier`, `priority` (optional, P2 when absent), `budget` (`calls`, `tokens`, `usage_bps`), `tools`, `web` (optional: the public `hosts` and `searches` of `packages/core/web/sites.ts` its runs may read, and the `reads` one task has), `input`, `output` (`kind` and `schema`), `acceptance`, `eval_set` and `playbook` |
 | `<area>/<task>.md` | the playbook, the versioned prompt a run gets ahead of its task |
 | `<area>/<task>.eval.json` | the evaluation set: `pass_bps` and held-out `cases`, each an `input`, an expected `output` and whether it is `accepted` |
 | `adhoc.json`, `adhoc.md` | the rules for work no task type fits: the usual budget, which an adhoc task gets half of, its tools, its result's schema, and the reviewer model that accepts every result |

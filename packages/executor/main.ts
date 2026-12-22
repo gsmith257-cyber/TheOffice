@@ -35,6 +35,9 @@ import { keepSubscriptions } from "../control/loop/mail.ts";
 import { type Isolation, isolation, mailApps } from "./mail/apps.ts";
 import { armTransport } from "./arm.ts";
 import { azureBlobs, BLOB_HOSTS, type Blobs } from "./blob.ts";
+import { type Get, publicGet } from "./web/get.ts";
+import { WEB, webReader } from "./web/reader.ts";
+import { webReads } from "./web/store.ts";
 import type { Adapter, Call, Clock, Transport } from "./connector.ts";
 import type { ActionOf } from "../core/authority/action.ts";
 import type { SignedCapability } from "../core/authority/capability.ts";
@@ -56,6 +59,7 @@ import { latestBackup, backupRecord, toolCalled, toolsStop, toolsStopped } from 
 import { type NoProject, projectMaker, type SandboxToken, sandboxTokenMinter } from "./infra/project.ts";
 import { type LibraryPublished, libraryPublisher } from "./library/publish.ts";
 import type { FilesPort, LibraryFiles } from "../control/library/library.ts";
+import { SITES, type WebAnswer, type WebCall, type WebPort } from "../core/web/sites.ts";
 import { librarySend, libraryTags } from "./library/tags.ts";
 import { dispatchPort, gitlabWorker, headReads, runners, venturesOf } from "./infra/runners.ts";
 import { COMPUTE, DEPLOYMENTS, type Direct, direct, OwnerStopped, RELEASES, SUBSCRIPTION } from "./infra/send.ts";
@@ -121,6 +125,8 @@ export type ExecutorDeps = {
 	transports?: Readonly<Record<string, Transport>>;
 	// Replaces the exchange of a build's source and log with Azure's storage, whose hosts Azure names per call.
 	blobs?: Blobs;
+	// Replaces the web reader's request to a public site.
+	webGet?: Get;
 	// Replaces the adapters by provider, such as the rehearsal's with development manifests.
 	// `mailboxOf` answers each served mail connector's own mailbox, for the mail adapter's effects feed.
 	adapters?: (base: { pool: pg.Pool; unsubscribe: { base: string; key: Buffer }; confirm: string; mailboxOf: (connector: ConnectorId) => string | null }) => ReadonlyMap<string, Adapter>;
@@ -247,6 +253,8 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const libraryPublish = (capability: SignedCapability) => post<LibraryPublished>("/library/publish", { capability });
 	// A design or code version's files at the commit its card pins, for the session that reviews or reuses it.
 	const libraryFiles: FilesPort = (x) => post<LibraryFiles>("/library/files", x);
+	// A research run's read of a public page, or its search of a public source (L143).
+	const web: WebPort = (x) => post<WebAnswer>("/web/read", x);
 	// The mail.subscriptions cycle: each folder's subscription renewed or made again as it falls due.
 	const mailSubscriptions = (at: Instant) => post<{ renewed: number; created: number; skipped?: { connector: string; business: string | null }[] }>("/mail/subscriptions", { at });
 	// The mail.isolation_test cycle: the isolation report of each business app the executor serves.
@@ -266,7 +274,7 @@ export function executorPorts(base: string, key: () => Promise<string>, fetchFn:
 	const vaultAbsent = (x: { connector: ConnectorId; names: string[] }) => post<{ absent: string[] }>("/vault/absent", x);
 	// The bank.feed cycle's read of the entity's checking account (05's bank feed).
 	const bankFeed = () => post<BankRead>("/bank/feed");
-	return { backfill, versions, dispatch, effects, rollback, preview, sandboxToken, execute, libraryPublish, libraryFiles, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
+	return { backfill, versions, dispatch, effects, rollback, preview, sandboxToken, execute, libraryPublish, libraryFiles, web, mailSubscriptions, mailIsolation, infraApply, checkout, verifyAccount, vaultAbsent, bankFeed };
 }
 
 // Control's port as the executor calls it. Every answer must carry the internal key's signature for its route, or the
@@ -426,8 +434,9 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// The bank feed's token, or null while the vault holds none. A token tagged for another environment, or a live one in
 		// development, is refused as every other credential is (G-26).
 		const bankToken = () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN).catch((e: unknown) => (e instanceof VaultMissing ? null : Promise.reject(e)));
-		// A build's source and log go through Azure's blob hosts, whose account Azure names per call.
-		const egress = async () => [...egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]), ...(env.GITLAB_VM && registry ? [BLOB_HOSTS] : [])];
+		// A build's source and log go through Azure's blob hosts, whose account Azure names per call. The web reader asks
+		// only the sites of core's list.
+		const egress = async () => [...egressList([...(await live()).flatMap((c) => manifestOf(c.provider) ?? []), ...infra, ...((await bankToken()) ? [bank] : [])]), ...(env.GITLAB_VM && registry ? [BLOB_HOSTS] : []), ...SITES.map((s) => s.host)];
 
 		// The scheduled effects read (G-71): each live connector whose adapter lists an effects feed, once every
 		// audit.reconcile_interval_hours, over the last two intervals. A reconcile run covers the two intervals before it
@@ -486,6 +495,15 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 		// The bank feed (05): the checking account's settled transactions and balance, read with a Read Only token of its own,
 		// never the bank token that may touch cards (O-12). Each call is a provider.called row of the entity.
 		const statement = mercuryFeed({ send: direct(bank, transport, { credential: () => vault(PROCESS_SCOPE, BANK_FEED_TOKEN), stopped, record: toolCalled({ pool, entity: env.ENTITY, tool: bank.provider }) }), now });
+		const webCalled = toolCalled({ pool, entity: env.ENTITY, tool: WEB });
+		const web = webReader({
+			get: deps.webGet ?? publicGet(),
+			reads: webReads(pool, env.ENTITY, now),
+			record: (operation, url) => webCalled({ method: "GET", host: url.hostname, path: url.pathname, query: Object.fromEntries(url.searchParams), body: null, key: null, credential: "" }, { operation, params: {}, query: {}, body: null, key: null }),
+			stopped,
+			now,
+			wait: (ms) => clock.sleep(ms),
+		});
 		const bankFeed = async (): Promise<BankRead> => ((await bankToken()) ? statement() : { ok: false, reason: "no_token" });
 		// The account verify behind control's provisioning (L82 D1 a): the company subscription under the managed identity,
 		// recorded as the executor's own call, and a business's account through the business's connector this executor
@@ -691,6 +709,8 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 				},
 				// A library version's files, read at the commit its card pins, on the same VM.
 				"/library/files": (b) => inUse("library_files", () => readLibrary({ slug: String(b.slug), commit: String(b.commit), ...(typeof b.path === "string" ? { path: b.path } : {}) })),
+				// One page or search for a research run, whose task type's access control sends with it (L143).
+				"/web/read": (b) => web(b as unknown as WebCall),
 				// One resource's change of a delegated plan, after control's stops and recheck, and the lookups of changes whose
 				// answer was lost (L45, L48).
 				// One hosted checkout session on a Stripe connector this executor serves, through its `call`, for control's

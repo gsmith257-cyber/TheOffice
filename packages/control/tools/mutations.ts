@@ -257,6 +257,14 @@ const all: Mutation[] = [
 	{ name: "i6: the review's finding is lost", file: "control/tasks/tasks.ts", from: "incident: e.ref, ...(finding ? { finding } : {}) });", to: "incident: e.ref });", tests: R },
 	{ name: "i7: a retired worker gets one-off work", file: RECORDS, from: 'if (who.name === "worker" && !who.skill) return refuse("retired");', to: "", tests: R },
 	{ name: "i8: one-off work runs under its planner's name", file: RECORDS, from: "creator: c.by.role, identity: skill, skill });", to: "creator: null, identity: skill, skill });", tests: R },
+	// L143: what a research run reads of the public web.
+	{ name: "L143: a run reads the web under the task type it reviews", file: VIEW, from: "const access = v.caller.id === v.as.id ? (v.cfg.registry.types.get(v.task.type)?.web ?? null) : null;", to: "const access = v.cfg.registry.types.get(v.task.type)?.web ?? null;", tests: Q },
+	{ name: "L143: a call the view refuses still leaves for the web", file: VIEW, from: "(source === undefined) !== (search === undefined) || Object.keys(other).length || ", to: "(source === undefined) !== (search === undefined) || ", tests: Q },
+	{ name: "L143: a run reads the web with no access of its task type", file: VIEW, from: "return access ? { ...none, web: await cfg.web({ ...asked.send, task: run.task, run: run.id, access }).catch(() => null) } : none;", to: "return { ...none, web: await cfg.web({ ...asked.send, task: run.task, run: run.id, access: access ?? { hosts: [], searches: [], reads: 1 } }).catch(() => null) };", tests: Q },
+	{ name: "L143: another company's read is shown", file: VIEW, from: "select * from web_read where id = $1 and entity = $2\", [id, v.cfg.entity]", to: "select * from web_read where id = $1\", [id]", tests: Q },
+	{ name: "L143: a page's words are not marked untrusted", file: VIEW, from: "page: untrusted({ title: r.title, text: r.body.slice(from, end), links: r.links })", to: "page: { value: { title: r.title, text: r.body.slice(from, end), links: r.links } }", tests: Q },
+	{ name: "L143: a failed read says nothing of why", file: VIEW, from: "if (r.refusal) return refuse(`web_${r.refusal}`, `${r.detail} (${r.id})`);", to: "", tests: Q },
+	{ name: "L143: the reads left never fall", file: VIEW, from: "reads_left: Math.max(0, access.reads - used)", to: "reads_left: access.reads", tests: Q },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

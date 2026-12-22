@@ -56,6 +56,7 @@ Every id is a ULID with a type prefix, stored as text and branded in TypeScript.
 | `srp_` | simulation report | A simulation analyst's report on an idea's runs, with the Simulate rule's result that `control` computes. |
 | `cust_` | customer | One customer of one business, minted by `control` when a customer first gives an address. The address stays in `customer_contact`, and every other record and event names the customer by this id. Not the processor's `cus_` id. |
 | `cst_` | consult | One question from a task to a role, which that role, or the level above it, answers once. See [escalating a question](04-authority.md#escalating-a-question). |
+| `web_` | web read | One public page or search the executor read for a research run, with its text as it was then. See [web fetch](08-connectors.md#web-fetch). |
 
 ## Ownership
 

@@ -56,7 +56,32 @@ const SUITES = {
 	imagedb: ["packages/executor/deploy/image.db.test.ts"],
 	blob: ["packages/executor/blob.unit.test.ts"],
 	tar: ["packages/core/tar.unit.test.ts"],
+	// L143: the web reader and the list of sites.
+	web: ["packages/executor/web/web.unit.test.ts"],
+	sites: ["packages/core/web/sites.test.ts"],
 };
+const WEB_SITES = "packages/core/web/sites.ts";
+const WEB_READER = "packages/executor/web/reader.ts";
+const WEB_HTTP = "packages/executor/web/get.ts";
+const WEB_ROBOTS_TS = "packages/executor/web/robots.ts";
+const WEB_PAGE = "packages/executor/web/page.ts";
+const WEB_STORE = "packages/executor/web/store.ts";
+const WEB_SQL = "packages/db/migrations/0078_web_read.sql";
+const WEB_READS = "a read asks the site's robots.txt once a day, then the page, each recorded before it leaves, a second apart";
+const WEB_RULES = "a site's robots.txt decides: its paths, its ai-input signal, its delay and its silence";
+const WEB_HOPS = "a redirect is followed only within the task's sites, each site's rules read for itself, three times at most";
+const WEB_ENDS = "what a site answers with ends the read with its reason, and a page keeps its text to a limit";
+const WEB_SEARCH = "a search keeps only its named fields, as text, and asks only its own host";
+const WEB_NONE = "nothing leaves, and no read is counted, for an ask outside the access, a list the company does not hold, a spent budget or an owner stop";
+const WEB_ROBOTS = "robots.txt: the longest matching rule decides, allow wins a tie, and a group of our own replaces the one for all";
+const WEB_PUBLIC = "only a public address is connected to, and the lookup hands on the one it checked";
+const WEB_GET = "the GET sends no cookie, credential or name of ours, asks for no compression, and stops at its size limit";
+const WEB_TEXT = "a page's text is what a reader sees: its <main>, with headings, list items and cells, and no script, menu or markup";
+const WEB_ADDRESS = "a page's address is https on an exact host of the list, with no port, login or fragment";
+const WEB_DATA = "an address or a search that carries a secret, a card number or personal data never leaves, however it is encoded";
+const WEB_WORDS = "a search is one the task may run, and its words go in the source's own field beside its fixed ones";
+const WEB_LIST = "a task type names only sites that serve pages and searches on the list, and every search's host is on it";
+const WEB_PORT = "L143: control's /web/read keeps a research run's read, each request recorded first as the executor's own, counts it when it starts, and never changes it after";
 const GITLAB_FAKE = "packages/connectors/gitlab/fake.ts";
 const GITLAB_SAVED = "L40: a fake GitLab loaded from another's save keeps its projects, tokens, runners and branches, and its ids go on";
 const THIRD_PARTY = "packages/runner/third-party.ts";
@@ -639,6 +664,48 @@ const all: Mutation[] = [
 	m("L142: the job pulls its image with a password", RUNNER_JOB, "JSON.stringify(Object.keys(c.registries[0]).sort()) !== '[\"identity\",\"server\"]' || c.registries[0].identity !== ids[0]", "false", "ci", RUNNER_JOB_TEST),
 	m("L142: the runner does not trust GitLab's certificate", RUNNER_JOB, "if (JSON.stringify(ca) !== JSON.stringify(mounted)) out.push(", "if (ca.length > 1) out.push(", "ci", RUNNER_JOB_TEST),
 	m("L142: the job may mount any file", RUNNER_JOB, "if (volumes.length !== 1 || volumes[0].storageType !== \"Secret\" ||", "if (volumes.length < 1 ||", "ci", RUNNER_JOB_TEST),
+	// L143: the web reader.
+	m("L143: a page leaves for a site the task may not read", WEB_SITES, "if (!hosts.includes(url.hostname)) return no(", "if (hosts.length === 0) return no(", "sites", WEB_ADDRESS),
+	m("L143: an address carries a port or a login", WEB_SITES, " || url.port !== \"\" || url.username !== \"\" || url.password !== \"\"", "", "sites", WEB_ADDRESS),
+	m("L143: an address carries personal data once it is encoded", WEB_SITES, "return redact(decoded(url.href), \"store\") === decoded(url.href)", "return redact(url.href, \"store\") === url.href", "sites", WEB_DATA),
+	m("L143: a search sends personal data", WEB_SITES, "if (redact(w, \"store\") !== w)", "if (redact(w, \"store\") === \"\")", "sites", WEB_DATA),
+	m("L143: a task runs a search its type does not name", WEB_SITES, "if (!s || !allowed.includes(name))", "if (!s)", "sites", WEB_WORDS),
+	m("L143: a task type may read a site kept for its search", WEB_SITES, "SITES.filter((s) => s.pages).map(", "SITES.map(", "sites", WEB_LIST),
+	m("L143: the reader takes control's word for the list of sites", WEB_READER, "if (problem) return no(\"bad_address\", problem);", "", "web", WEB_NONE),
+	m("L143: a read goes out under an owner stop", WEB_READER, "if (await cfg.stopped()) return no(\"stopped\"", "if ((await cfg.stopped()) && to.search) return no(\"stopped\"", "web", WEB_NONE),
+	m("L143: a site's robots.txt is asked before every read", WEB_READER, "if (held && cfg.now() - held.at < DAY_MS) return held.robots;", "", "web", WEB_READS),
+	m("L143: a site's robots.txt is held forever", WEB_READER, "if (held && cfg.now() - held.at < DAY_MS)", "if (held)", "web", WEB_READS),
+	m("L143: a path robots.txt keeps from programs is read", WEB_READER, "if (!r.allows(url.pathname + url.search)) throw", "if (hop < 0) throw", "web", WEB_RULES),
+	m("L143: a page is read with no ai-input=yes", WEB_READER, "if (r.ai_input === \"no\" || (!search && r.ai_input !== \"yes\")) throw", "if (r.ai_input === \"no\") throw", "web", WEB_RULES),
+	m("L143: a search goes to a source that says ai-input=no", WEB_READER, "if (r.ai_input === \"no\" || (!search && r.ai_input !== \"yes\")) throw", "if (!search && r.ai_input !== \"yes\") throw", "web", WEB_SEARCH),
+	m("L143: a site that cannot give its robots.txt allows every page", WEB_READER, "if (got.status !== 200 && !(got.status >= 400 && got.status < 500)) throw new Refused(\"robots\", `${host} did not", "if (got.status < 0) throw new Refused(\"robots\", `${host} did not", "web", WEB_SEARCH),
+	m("L143: a site's own delay is ignored", WEB_READER, "at + Math.max(PAUSE_MS, delay_s * 1000)", "at + PAUSE_MS", "web", WEB_RULES),
+	m("L143: two requests to a site stand at once", WEB_READER, "if (at > cfg.now()) await cfg.wait(at - cfg.now());", "", "web", WEB_READS),
+	m("L143: a request is recorded after it left", WEB_READER, "\t\tawait cfg.record(operation, url);\n\t\ttry {\n\t\t\treturn await cfg.get(url, signal);", "\t\ttry {\n\t\t\tconst got = await cfg.get(url, signal);\n\t\t\tawait cfg.record(operation, url);\n\t\t\treturn got;", "web", WEB_READS),
+	m("L143: a redirect leaves the task's sites", WEB_READER, "pageAddress(new URL(got.location, url.href).href, hosts) : null", "({ ok: true, url: new URL(got.location, url.href) } as ReturnType<typeof pageAddress>) : null", "web", WEB_HOPS),
+	m("L143: a redirect has no end", WEB_READER, "if (hop === HOPS || !to?.ok)", "if (hop === HOPS + 9 || !to?.ok)", "web", WEB_HOPS),
+	m("L143: an error page is kept as the page", WEB_READER, "if (got.status !== 200) throw new Refused(\"http_error\"", "if (got.status < 0) throw new Refused(\"http_error\"", "web", WEB_ENDS),
+	m("L143: a page that needs its scripts is kept empty", WEB_READER, "if (!t.text) throw", "if (t.text === null) throw", "web", WEB_ENDS),
+	m("L143: a page's text is kept unredacted", WEB_READER, "const text = redact(s.slice(0, limit).replaceAll(\"\\0\", \"\").replace(/\\S{1000}(?=\\S)/g, \"$& \"), \"store\").slice(0, limit);", "const text = s.slice(0, limit).replaceAll(\"\\0\", \"\").replace(/\\S{1000}(?=\\S)/g, \"$& \").slice(0, limit);", "web", WEB_READS),
+	m("L143: a page's links leave the task's sites", WEB_READER, "[pageAddress(new URL(h, at.href).href, hosts)]", "[{ ok: true as const, url: new URL(h, at.href) }]", "web", WEB_READS),
+	m("L143: a search keeps every field its source sent", WEB_READER, "search.keep.flatMap((k) => (typeof r === \"object\"", "Object.keys(r ?? {}).flatMap((k) => (typeof r === \"object\"", "web", WEB_SEARCH),
+	m("L143: a private address is connected to", WEB_HTTP, "all.find((a) => !isPublic(a.address))", "all.every((a) => !isPublic(a.address)) ? all[0] : undefined", "web", WEB_PUBLIC),
+	m("L143: Azure's own platform address is public", WEB_HTTP, ", [\"168.63.129.16\", 32]", "", "web", WEB_PUBLIC),
+	m("L143: an IPv6 address outside the public range passes", WEB_HTTP, "PUBLIC_V6.check(address, \"ipv6\") && !NOT_PUBLIC", "!NOT_PUBLIC", "web", WEB_PUBLIC),
+	m("L143: the request looks names up by itself", WEB_HTTP, "lookup: o.lookup ?? publicLookup(), ", "", "web", WEB_GET),
+	m("L143: a page of any size is read whole", WEB_HTTP, "if (size > BODY_LIMIT) {", "if (size < 0) {", "web", WEB_GET),
+	m("L143: a compressed answer is read as text", WEB_HTTP, "if (encoding !== \"identity\") {", "if (encoding === \"\") {", "web", WEB_GET),
+	m("L143: the shortest robots.txt rule decides", WEB_ROBOTS_TS, "b.path.length - a.path.length || ", "a.path.length - b.path.length || ", "web", WEB_ROBOTS),
+	m("L143: a disallow wins a tie", WEB_ROBOTS_TS, "Number(b.allow) - Number(a.allow)", "Number(a.allow) - Number(b.allow)", "web", WEB_ROBOTS),
+	m("L143: the group for all still holds beside our own", WEB_ROBOTS_TS, "const mine = own.length ? own : groups.filter((g) => g.agents.includes(\"*\"));", "const mine = groups.filter((g) => own.includes(g) || g.agents.includes(\"*\"));", "web", WEB_ROBOTS),
+	m("L143: a page's script is read as its text", WEB_PAGE, "new Set([\"script\", \"style\",", "new Set([\"style\",", "web", WEB_TEXT),
+	m("L143: a page's menu is read as its text", WEB_PAGE, "\t\tif (aside) return;\n", "", "web", WEB_TEXT),
+	m("L143: a page's text outside its <main> is kept", WEB_PAGE, "text: tidy(main.join(\"\")) || tidy(all.join(\"\"))", "text: tidy(all.join(\"\"))", "web", WEB_TEXT),
+	m("L143: a task reads without end", WEB_STORE, "n.task >= x.reads ? (\"budget\" as const) : ", "", "maindb", WEB_PORT),
+	m("L143: a site is read without end", WEB_STORE, "n.site >= x.per_day ? (\"site_limit\" as const) : null", "null", "maindb", WEB_PORT),
+	m("L143: a read that ended is written again", WEB_SQL, "if old.ended_at is not null then", "if false then", "maindb", WEB_PORT),
+	m("L143: a run reads for another task, or after it ended", WEB_SQL, "if not exists (select from agent_run r where r.id = new.run and r.task = new.task and r.entity = new.entity and r.finished_at is null) then", "if false then", "maindb", WEB_PORT),
+	m("L143: the executor serves no owner stop to the web reader", MAIN, "\t\t\tstopped,\n\t\t\tnow,\n\t\t\twait: (ms) => clock.sleep(ms),", "\t\t\tstopped: async () => false,\n\t\t\tnow,\n\t\t\twait: (ms) => clock.sleep(ms),", "maindb", WEB_PORT),
 ];
 
 // The repository without its git data, with each node_modules folder linked to the original's.

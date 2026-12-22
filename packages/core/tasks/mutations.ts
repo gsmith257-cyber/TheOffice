@@ -63,6 +63,9 @@ const mutations: Mutation[] = [
 	["Nit N1: a person acceptance may name an agent identity", "registry.ts", "need(!ctx.agents.includes(a.role as string),", "need(true,"],
 	["rv2 nit 1: a person acceptance may name a role no person holds", "registry.ts", "need(PERSON_ROLES.includes(a.role as string),", "need(true,"],
 	["Nit N3: a pattern that is not a regular expression throws past load", "schema.ts", "} catch {\n\t\tthrow new BadSchema(`${at}.pattern", "} catch (e) {\n\t\tthrow e;\n\t\tthrow new BadSchema(`${at}.pattern"],
+	["L143: a task type names any site as its web", "registry.ts", "\tconst why = badAccess(access);\n\tneed(why === null, String(why));\n", ""],
+	["L143: a task type reads the web with no query tool", "registry.ts", "\tneed(granted.includes(\"query\"), \"web is read with query, which tools does not grant\");\n", ""],
+	["L143: a task type's web is lost", "registry.ts", "web: f.web === undefined ? null : web(f.web, granted),", "web: f.web === undefined || web(f.web, granted) ? null : null,"],
 ];
 
 function copy(): string {

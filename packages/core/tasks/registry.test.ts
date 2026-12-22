@@ -193,6 +193,30 @@ test("a person acceptance names a person role exactly: owner or counsel (rv2 nit
 	}
 });
 
+test("L143: a task type's web names sites and searches of the company's list and a number of reads, is read with query, and is none when absent", () => {
+	const web = { hosts: ["docs.stripe.com"], searches: ["ecfr"], reads: 5 };
+	const made = (o: object) => {
+		const raw = taskType("gm.daily_review", o as Record<string, unknown>);
+		const r = loadRegistry([...files(raw), fileOf(ADHOC, "adhoc.json")], context([...files(raw), fileOf(ADHOC, "adhoc.json")]));
+		return r.ok ? r.registry : r.errors.join("\n");
+	};
+	const r = made({ web });
+	assert.ok(typeof r === "object", String(r));
+	assert.deepEqual([r.types.get("gm.daily_review")!.web, r.adhoc.type({ role: "gm", skill: "gm" }).web], [web, null]);
+	const plain = made({});
+	assert.ok(typeof plain === "object" && plain.types.get("gm.daily_review")!.web === null);
+	for (const [bad, why] of [
+		[{ web: "docs.stripe.com" }, /web is not an object/],
+		[{ web: { ...web, reads: 0 } }, /web\.reads is not a positive whole number/],
+		[{ web: { hosts: [], searches: [] } }, /web has hosts, searches and reads/],
+		[{ web: { ...web, hosts: "docs.stripe.com" } }, /web\.hosts is a list of names/],
+		[{ web: { ...web, hosts: ["example.com"] } }, /web\.hosts names example\.com/],
+		[{ web: { ...web, searches: ["everything"] } }, /web\.searches names everything/],
+		[{ web, tools: ["report"] }, /web is read with query/],
+	] as const)
+		assert.match(String(made(bad)), why);
+});
+
 // G-36: the evaluation key covers a task type's content, not only its name.
 const hashOf = (raw: Record<string, unknown>, extra: Record<string, string> = {}) => {
 	const r = loadRegistry(files(raw), context(files(raw), extra));

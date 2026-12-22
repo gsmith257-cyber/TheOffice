@@ -46,7 +46,8 @@ function redactCards(run: string): string {
 	let emitted = 0;
 	for (const [i, first] of groups.entries()) {
 		if (first.start < emitted) continue;
-		const last = cardEnd(groups.slice(i));
+		// A card number has at most 19 digits, so at most 19 groups.
+		const last = cardEnd(groups.slice(i, i + 19));
 		if (!last) continue;
 		out += run.slice(emitted, first.start) + "[redacted:card]";
 		emitted = last.end;

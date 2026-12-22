@@ -9,6 +9,7 @@
 	"priority": "P3",
 	"budget": { "calls": 40, "tokens": 200000, "usage_bps": 40 },
 	"tools": ["query", "report", "propose_claim", "submit", "consult"],
+	"web": { "hosts": ["docs.stripe.com", "www.twilio.com"], "searches": ["hacker-news", "hacker-news-comments", "federal-register", "ecfr"], "reads": 20 },
 	"input": {
 		"type": "object",
 		"properties": {

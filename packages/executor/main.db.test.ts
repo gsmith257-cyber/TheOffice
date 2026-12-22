@@ -29,6 +29,9 @@ import { runnerJob } from "./infra/runners.ts";
 import pg from "pg";
 import { type Request, requestDigest, type Transport } from "./connector.ts";
 import { BLOB_CALLS } from "./deploy/image.ts";
+import { SITES, type WebCall } from "../core/web/sites.ts";
+import type { Got } from "./web/get.ts";
+import { WEB, WEB_CALLS } from "./web/reader.ts";
 import { type ExecutorEnv, executorPorts, type MainClock, previewConnector, StartRefused, startExecutor } from "./main.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
@@ -138,10 +141,10 @@ test("L121: the bank feed's port reads the checking account with the vault's fee
 	try {
 		const ports = executorPorts(x.internal, async () => "internal-key-a");
 		assert.deepEqual(await ports.bankFeed(), { ok: false, reason: "no_token" });
-		assert.deepEqual([bank.received.length, await egress()], [0, []], "without a token nothing is sent and the bank's host is not on the egress list");
+		assert.deepEqual([bank.received.length, await egress()], [0, SITES.map((x) => x.host)], "without a token nothing is sent and the bank's host is not on the egress list");
 		put(TOKEN);
 		assert.deepEqual(await ports.bankFeed(), { ok: true, bank: "mercury", balance_cents: 500_00, transactions: [{ id: "txn-1", posted_at: "2026-12-01T15:00:00.000Z", amount_cents: 500_00, description: "Example Owner" }] });
-		assert.deepEqual(await egress(), [MERCURY_SANDBOX_HOST]);
+		assert.deepEqual(await egress(), [MERCURY_SANDBOX_HOST, ...SITES.map((x) => x.host)]);
 		const read = (operation: string) => ({ tool: "mercury", operation, business: null, connector: null });
 		assert.deepEqual(await called(), [read("accounts.list"), read("transactions.list"), read("accounts.list")], "each read is a provider.called row of the entity");
 		// A live token never leaves a development vault, and an owner stop sends nothing.
@@ -355,9 +358,63 @@ test("G-70: a company tool's call records its provider.called row only for a too
 	}
 	// Every listed operation is one its manifest names, and none is a write only a capability may make.
 	const manifests: Record<string, string> = { azure: "./infra/subscription.json", "azure-compute": "./infra/compute.json", "azure-deployments": "./infra/deployments.json", "gitlab-releases": "./infra/releases.json", gitlab: "../connectors/gitlab/manifest.json", mercury: "../connectors/mercury/manifest.json", "azure-container-registry": "./deploy/registry.json" };
+	// The web reader asks sites, not one provider, so its three calls are its own list (L143).
 	const ops = async (provider: string) => [...Object.keys(JSON.parse((await import("node:fs")).readFileSync(new URL(manifests[provider] ?? "./missing.json", import.meta.url), "utf8")).operations), ...(provider === "azure-container-registry" ? BLOB_CALLS : [])];
-	for (const { provider, operation } of (await s.admin.query("select provider, operation from tool_operation")).rows) assert.ok((await ops(provider)).includes(operation), `${provider} ${operation} is in its manifest`);
+	const listed = (await s.admin.query("select provider, operation from tool_operation")).rows as { provider: string; operation: string }[];
+	for (const { provider, operation } of listed) assert.ok((provider === WEB ? [...WEB_CALLS] : await ops(provider)).includes(operation as never), `${provider} ${operation} is in its manifest`);
+	assert.deepEqual(listed.filter((x) => x.provider === WEB).map((x) => x.operation).sort(), [...WEB_CALLS].sort());
 	assert.equal((await s.admin.query("select from tool_operation t join capability_operation c on c.provider = t.provider and lower(c.operation) = lower(t.operation)")).rowCount, 0);
+});
+
+test("L143: control's /web/read keeps a research run's read, each request recorded first as the executor's own, counts it when it starts, and never changes it after", async () => {
+	const [ent, role, task, run] = [await entity(), newId("role"), newId("task"), newId("agent_run")];
+	await s.admin.query("insert into role (id, name) values ($1, 'worker')", [role]);
+	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, 'research.web_fixture', 'per_business') on conflict (name) do nothing", [newId("task_type")]);
+	await s.admin.query("insert into task (id, task_type, owner_role, deadline) select $1, id, $2, now() + interval '1 day' from task_type where name = 'research.web_fixture'", [task, role]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query}')", [run, task, role, ent, "a".repeat(64)]);
+	const sent: string[] = [];
+	const got = (type: string, body: string, status = 200): Got => ({ status, type, charset: "utf-8", location: null, body: Buffer.from(body), cut: false });
+	const c = clock();
+	const x = await startExecutor(envOf(ent, vaultFile()), { clock: c, webGet: async (url) => (sent.push(url.href), url.pathname === "/robots.txt" ? got("text/plain", "User-agent: *\nContent-Signal: ai-input=yes") : url.pathname === "/none" ? got("text/html", "", 404) : got("text/html", "<title>Fees</title><main>It costs $5.<a href=/b></a></main>")) });
+	const called = async () => (await s.admin.query("select payload, business from event where entity = $1 and type = 'provider.called' order by seq", [ent])).rows.map((r) => [r.payload.tool, r.payload.operation, r.business]);
+	const held = async (id: string) => (await s.admin.query("select * from web_read where id = $1", [id])).rows[0];
+	try {
+		const port = executorPorts(x.internal, async () => "internal-key-a");
+		const ask = (over: Partial<WebCall> & object = {}) => port.web({ url: "https://docs.stripe.com/fees", task, run, access: { hosts: ["docs.stripe.com"], searches: [], reads: 2 }, ...over } as WebCall);
+		const a = await ask();
+		assert.ok(a.ok);
+		const row = await held(a.read);
+		assert.deepEqual([row.entity, row.task, row.run, row.host, row.url, row.source, row.final_url, row.title, row.body, row.links, row.truncated, row.refusal, row.at.getTime(), row.ended_at.getTime() >= T0], [ent, task, run, "docs.stripe.com", "https://docs.stripe.com/fees", null, "https://docs.stripe.com/fees", "Fees", "It costs $5.", ["https://docs.stripe.com/b"], false, null, T0, true]);
+		assert.deepEqual([await called(), sent.length], [[["web", "robots.get", null], ["web", "page.get", null]], 2]);
+		// The row stands before the site is asked and after it failed, and both count.
+		const failed = await ask({ url: "https://docs.stripe.com/none" });
+		assert.ok(failed.ok);
+		assert.deepEqual([(await held(failed.read)).refusal, (await held(failed.read)).body], ["http_error", null]);
+		const spent = await ask();
+		assert.deepEqual([!spent.ok && spent.reason, sent.length], ["budget", 3]);
+		await assert.rejects(s.admin.query("update web_read set body = 'other' where id = $1", [a.read]), /a read that ended never changes/);
+		// A read is of an open run of the task it names.
+		const other = newId("task");
+		await s.admin.query("insert into task (id, task_type, owner_role, deadline) select $1, id, $2, now() + interval '1 day' from task_type where name = 'research.web_fixture'", [other, role]);
+		await assert.rejects(ask({ task: other }), /is no open run of task/);
+		await s.admin.query("update agent_run set finished_at = now() where id = $1", [run]);
+		await assert.rejects(ask({ access: { hosts: ["docs.stripe.com"], searches: [], reads: 9 } }), /is no open run of task/);
+		assert.equal(sent.length, 3, "and nothing left for either");
+		// The site's own daily limit counts every task's reads of the last day.
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query}')", [newId("agent_run"), other, role, ent, "b".repeat(64)]);
+		const live = (await s.admin.query("select id from agent_run where task = $1", [other])).rows[0].id;
+		await s.admin.query("insert into web_read (id, entity, task, run, at, host, url) select 'web_' || lpad(n::text, 26, '0'), $1, $2, $3, $4, 'docs.stripe.com', 'https://docs.stripe.com/' from generate_series(1, 198) n", [ent, other, live, new Date(T0 - 3_600_000)]);
+		const over = await ask({ task: other, run: live, access: { hosts: ["docs.stripe.com"], searches: [], reads: 999 } });
+		assert.equal(!over.ok && over.reason, "site_limit");
+		await s.admin.query("delete from web_read where id like 'web_0000000%'");
+		const [hold, owner] = [newId("hold"), newId("role")];
+		await s.admin.query("insert into role (id, name) values ($1, 'owner')", [owner]);
+		await s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'entity', $2, 'stop', $3)", [hold, ent, owner]);
+		const stopped = await ask({ task: other, run: live });
+		assert.deepEqual([!stopped.ok && stopped.reason, sent.length], ["stopped", 3]);
+	} finally {
+		await x.stop();
+	}
 });
 
 test("L82 D1 a: control's /verify/account reads the company subscription under the executor's managed identity, each read recorded first as the executor's own call, and names the account only once one is enabled", async () => {

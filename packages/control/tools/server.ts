@@ -184,7 +184,7 @@ export function toolServer(cfg: {
 				const as = served ? await served.readerOf(cfg.pool, run) : run;
 				if (isReadView(view)) {
 					if (!served) return refuse("unavailable", "control serves no such view here");
-					const stored = await served.stored(cfg.pool, view, ask);
+					const stored = await served.stored(cfg.pool, run, view, ask);
 					return (db) => served.read(run, view, ask, at, db, stored);
 				}
 				if (Object.keys(ask).length) return refuse("bad_input", `the ${String(view)} view takes no other field`);

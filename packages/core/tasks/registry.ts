@@ -8,6 +8,7 @@ import type { DataClass } from "../authority/kinds.ts";
 import { CHECKS } from "./accept.ts";
 import { isFilePath } from "../library/library.ts";
 import { BadSchema, holds, isObj, parseSchema, type Schema, validate } from "./schema.ts";
+import { badAccess, type WebAccess } from "../web/sites.ts";
 
 export const TIERS = ["small", "fast", "strong", "frontier"] as const;
 export type Tier = (typeof TIERS)[number];
@@ -46,6 +47,8 @@ export type TaskType = {
 	budget: Budget;
 	// The agent tools its runs are granted.
 	tools: readonly string[];
+	// The public sites and searches its runs may read through `query`, and how many reads one task has, or null for none.
+	web: WebAccess | null;
 	input: Schema;
 	// The report kind its result is attached as, and that report body's schema.
 	// `text` is the schema as a session reads it in its briefing: as the file writes it, less the marks only code reads.
@@ -80,7 +83,7 @@ export type Context = {
 	read(path: string): string | null;
 };
 
-const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "priority", "budget", "tools", "input", "output", "acceptance", "eval_set", "playbook"];
+const FIELDS = ["name", "role", "skill", "opens_with", "sandbox", "reusable_kind", "tier", "priority", "budget", "tools", "web", "input", "output", "acceptance", "eval_set", "playbook"];
 const ADHOC_FIELDS = ["name", "usual_budget", "tools", "acceptance", "output", "playbook"];
 const CUSTOMER = new Set<DataClass>(["customer_personal", "payment_reference"]);
 // The agent tools that never move money. Every other tool can, so a task type granted one touches money whatever its
@@ -128,6 +131,17 @@ function tools(v: unknown, ctx: Context): string[] {
 	need(Array.isArray(v) && v.length, "tools is a non-empty list");
 	for (const t of v as unknown[]) need(ctx.tools.includes(t as string), `${String(t)} is not an agent tool`);
 	return v as string[];
+}
+function web(v: unknown, granted: readonly string[]): WebAccess {
+	need(isObj(v), "web is not an object");
+	const w = v as Record<string, unknown>;
+	const names = (k: string) => (need(Array.isArray(w[k]) && (w[k] as unknown[]).every((x) => typeof x === "string"), `web.${k} is a list of names`), w[k] as string[]);
+	need(Object.keys(w).sort().join() === "hosts,reads,searches", "web has hosts, searches and reads");
+	need(granted.includes("query"), "web is read with query, which tools does not grant");
+	const access = { hosts: names("hosts"), searches: names("searches"), reads: count(w.reads, "web.reads") };
+	const why = badAccess(access);
+	need(why === null, String(why));
+	return access;
 }
 const plain = (v: unknown): unknown => (Array.isArray(v) ? v.map(plain) : isObj(v) ? Object.fromEntries(Object.entries(v).flatMap(([k, x]) => (k.startsWith("x-") ? [] : [[k, plain(x)]]))) : v);
 function output(v: unknown) {
@@ -244,6 +258,7 @@ function taskType(path: string, text: string, raw: unknown, ctx: Context, checks
 		priority: "priority" in f ? oneOf(f.priority, PRIORITIES, "priority") : "P2",
 		budget: budget(f.budget, "budget"),
 		tools: granted,
+		web: f.web === undefined ? null : web(f.web, granted),
 		input,
 		output: out,
 		acceptance: acceptance(f.acceptance, checks, ctx),
@@ -273,7 +288,7 @@ function adhocRules(text: string, raw: unknown, ctx: Context): Omit<Adhoc, "type
 	const b = { calls: half(usual.calls), tokens: half(usual.tokens), usage_bps: half(usual.usage_bps) };
 	const book = playbook(f.playbook, ctx);
 	const sha256 = contentHash([["adhoc.json", text], [book.file, book.text]]);
-	return { budget: b, base: { reusable_kind: null, priority: "P2", budget: b, tools: granted, input, output: out, acceptance: accept, playbook: book, touches: touches(input, out.schema, granted), adhoc: true, sha256 } };
+	return { budget: b, base: { reusable_kind: null, priority: "P2", budget: b, tools: granted, web: null, input, output: out, acceptance: accept, playbook: book, touches: touches(input, out.schema, granted), adhoc: true, sha256 } };
 }
 
 export function loadRegistry(files: readonly TaskTypeFile[], ctx: Context, checks: readonly string[] = Object.keys(CHECKS)): { ok: true; registry: Registry } | { ok: false; errors: string[] } {

@@ -27,6 +27,7 @@ import { loadLibrary } from "../compliance/library.ts";
 import { IN_FORCE, ref } from "../compliance/playbook.ts";
 import { openSuspense } from "../ledger/ledger.ts";
 import { type FilesPort, filesOf, type Library, type LibraryFiles } from "../library/library.ts";
+import { SEARCHES, type WebAnswer, type WebAsk, type WebPort } from "../../core/web/sites.ts";
 import { questionsOf } from "../tasks/consult.ts";
 import { type InboxConfig, inboxOf } from "../tasks/inbox.ts";
 import { stateOn } from "../treasury/treasury.ts";
@@ -48,6 +49,8 @@ export type ViewsConfig = {
 	library: Pick<Library, "search">;
 	// The executor's read of a design or code version's files, or null where no executor serves them.
 	libraryFiles?: FilesPort | null;
+	// The executor's read of a public page or source, or null where no executor serves it.
+	web?: WebPort | null;
 	brain: Pick<Brain, "browse" | "read" | "search"> | null;
 	// A session's stored record, by run, or null where control has no transcript store.
 	transcript?: ((run: string) => Promise<string | null>) | null;
@@ -55,8 +58,8 @@ export type ViewsConfig = {
 // Who a view is read as: the run's own role and task, or a reviewed run's.
 export type Reader = { id: AgentRunId | string; role: RoleId; task: TaskId };
 // What a call asks for from outside the database, read before its transaction, which holds the audit chains: a session's
-// record, or a design or code version's files. Null where it asks for neither or it was not found.
-export type Stored = { transcript: string | null; files: LibraryFiles | null };
+// record, a design or code version's files, or a public page. Null where it asks for none or it was not found.
+export type Stored = { transcript: string | null; files: LibraryFiles | null; web: WebAnswer | null };
 type Refused = { refused: string; message: string };
 type V = {
 	db: pg.PoolClient;
@@ -489,6 +492,44 @@ async function transcriptView(v: V): Promise<unknown> {
 	return { run, characters: r.text.length, from, next: end < r.text.length ? end : null, text: untrusted(r.text.slice(from as number, end)) };
 }
 
+// What a call of the web view asks for: a page or a search to send, a read on file, or nothing, which lists its access.
+function webAsked(ask: Record<string, unknown>): Refused | { send: WebAsk } | { read: string } | "access" {
+	const { url, source, search, read, from = 0, ...other } = ask;
+	if (!Number.isSafeInteger(from) || (from as number) < 0) return refuse("bad_input", "from is a whole number, 0 or more");
+	const named = [url, source, read].filter((x) => x !== undefined).length;
+	if (named > 1 || (source === undefined) !== (search === undefined) || Object.keys(other).length || [url, source, search, read].some((x) => x !== undefined && typeof x !== "string")) return refuse("bad_input", "name a url, or a source with its search, or a read");
+	if (named === 0) return "access";
+	return typeof read === "string" ? { read } : { send: typeof url === "string" ? { url } : { source: source as string, search: search as string } };
+}
+
+// One read of the public web, as the executor kept it (L143). A run asks for pages and searches only under its own task
+// type's access; a read on file is any research role's to read again, so a reviewer sees what a claim's author saw.
+async function webView(v: V): Promise<unknown> {
+	const asked = webAsked(v.ask);
+	if (isRefused(asked)) return asked;
+	const from = (v.ask.from ?? 0) as number;
+	let id: string;
+	if (asked !== "access" && "read" in asked) id = asked.read;
+	else {
+		const access = v.caller.id === v.as.id ? (v.cfg.registry.types.get(v.task.type)?.web ?? null) : null;
+		if (!access) return refuse("not_yours", "your task type reads no public pages: name in read a web_ id a claim or a report cites");
+		if (asked === "access") {
+			const used = (await row(v, "select count(*)::int as n from web_read where task = $1", [v.caller.task])).n as number;
+			return { sites: access.hosts, searches: SEARCHES.filter((s) => access.searches.includes(s.name)).map((s) => ({ source: s.name, finds: s.does })), reads: access.reads, reads_left: Math.max(0, access.reads - used) };
+		}
+		const w = v.stored.web;
+		if (!w) return refuse("unavailable", "the executor did not answer");
+		if (!w.ok) return refuse({ budget: "web_budget", site_limit: "web_site_limit", stopped: "stopped", bad_address: "bad_input" }[w.reason], w.detail);
+		id = w.read;
+	}
+	const r = await row(v, "select * from web_read where id = $1 and entity = $2", [id, v.cfg.entity]);
+	if (!r) return refuse("unknown_read", "the company has no such read");
+	if (r.refusal) return refuse(`web_${r.refusal}`, `${r.detail} (${r.id})`);
+	if (r.body === null) return refuse("unavailable", `${r.id} has no answer on file`);
+	const end = from + PART;
+	return { read: r.id, at: r.at, url: r.final_url, ...(r.source ? { source: r.source } : {}), sha256: r.sha256, truncated: r.truncated, characters: r.body.length, from, next: end < r.body.length ? end : null, page: untrusted({ title: r.title, text: r.body.slice(from, end), links: r.links }) };
+}
+
 // What a venture sells and what the launch gate still needs: each offer as filed, its documents as they publish, the
 // gate's last run and what blocks checkout now. A venture with no offer on file sees the templates instead.
 async function launchGate(v: V): Promise<unknown> {
@@ -589,6 +630,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	change_plan: changePlan,
 	case: caseView,
 	transcript: transcriptView,
+	web: webView,
 	launch_gate: launchGate,
 	task_types: taskTypes,
 	reviewed,
@@ -607,11 +649,19 @@ export function views(cfg: ViewsConfig) {
 		entity: cfg.entity,
 		readerOf,
 		// It gives nothing by itself: `read` answers with it only what the caller may read.
-		stored: async (db: pg.Pool, view: ReadView, ask: Record<string, unknown>): Promise<Stored> => {
-			if (view === "transcript" && typeof ask.run === "string") return { transcript: (await cfg.transcript?.(ask.run)) ?? null, files: null };
-			if (view !== "library" || ask.version === undefined || !cfg.libraryFiles) return { transcript: null, files: null };
+		stored: async (db: pg.Pool, run: Reader, view: ReadView, ask: Record<string, unknown>): Promise<Stored> => {
+			const none: Stored = { transcript: null, files: null, web: null };
+			if (view === "transcript" && typeof ask.run === "string") return { ...none, transcript: (await cfg.transcript?.(ask.run)) ?? null };
+			// A read leaves for the web only when the view would show it: under the calling run's own task type.
+			const asked = view === "web" ? webAsked(ask) : null;
+			if (cfg.web && asked && asked !== "access" && "send" in asked) {
+				const type = (await db.query("select tt.name from task t join task_type tt on tt.id = t.task_type where t.id = $1", [run.task])).rows[0]?.name;
+				const access = cfg.registry.types.get(type)?.web;
+				return access ? { ...none, web: await cfg.web({ ...asked.send, task: run.task, run: run.id, access }).catch(() => null) } : none;
+			}
+			if (view !== "library" || ask.version === undefined || !cfg.libraryFiles) return none;
 			const v = (await db.query("select i.name as slug, v.commit_sha as commit from library_version v join library_item i on i.id = v.item where i.entity = $1 and v.item = $2 and v.version = $3 and v.commit_sha is not null", [cfg.entity, String(ask.item), String(ask.version)])).rows[0];
-			return { transcript: null, files: v ? await cfg.libraryFiles({ slug: v.slug, commit: v.commit, ...(typeof ask.file === "string" ? { path: ask.file } : {}) }).catch(() => null) : null };
+			return { ...none, files: v ? await cfg.libraryFiles({ slug: v.slug, commit: v.commit, ...(typeof ask.file === "string" ? { path: ask.file } : {}) }).catch(() => null) : null };
 		},
 		read: async (run: Reader, view: ReadView, ask: Record<string, unknown>, at: Instant, db: pg.PoolClient, stored: Stored): Promise<Answer> => {
 			const no = (r: Refused): Answer => ({ ok: false, ...r });

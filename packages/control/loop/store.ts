@@ -14,6 +14,7 @@ import { type GitLabWork, gitlabWork } from "../delivery/gitlab-work.ts";
 import { fileAlerts } from "../improvement/improvement.ts";
 import type { InfraPort } from "../infra/infra.ts";
 import type { FilesPort } from "../library/library.ts";
+import type { WebPort } from "../../core/web/sites.ts";
 import { retireIdle, watchStaffing } from "../staffing/staffing.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import type { Preview } from "../tools/server.ts";
@@ -105,6 +106,8 @@ export type ExecutorPorts = {
 	libraryPublish(capability: SignedCapability): Promise<unknown>;
 	// A design or code version's files at its commit, for the `library` view (packages/executor/library/tags.ts `read`).
 	libraryFiles?: FilesPort;
+	// A research run's read of a public page or source (L143).
+	web?: WebPort;
 	// A sandboxed task's project token, which the executor mints on the task's venture's project once control checked the
 	// task (L30, packages/control/delivery/sandbox.ts).
 	// A venture with no GitLab project yet answers `no_project` (L79).

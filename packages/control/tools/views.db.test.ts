@@ -17,6 +17,7 @@ import { fileOffer } from "../compliance/launch.ts";
 import { IN_FORCE } from "../compliance/playbook.ts";
 import { writeEntry } from "../ledger/ledger.ts";
 import { library, type LibraryFiles } from "../library/library.ts";
+import type { WebAnswer, WebCall, WebPort } from "../../core/web/sites.ts";
 import { type Ctx, moveIdea } from "../research/research.ts";
 import { ok, operating, type Team, team } from "../research/team-fixture.ts";
 import { fileIdeaCard } from "../research/team.ts";
@@ -85,7 +86,7 @@ before(async () => {
 		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, web: webPort, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -95,6 +96,14 @@ after(async () => {
 // The executor's read of a design or code version: what it answers, or the error it fails with, and what it was asked.
 let tagged: LibraryFiles | string = "no VM";
 const fetched: object[] = [];
+// The executor's web reader: what it was asked, and what it answers, or the error it fails with.
+const webAsked: WebCall[] = [];
+let webAnswer: WebAnswer | string = "no executor";
+const webPort: WebPort = async (call) => {
+	webAsked.push(call);
+	if (typeof webAnswer === "string") throw new Error(webAnswer);
+	return webAnswer;
+};
 type Reply = { ok: boolean; result?: any; refused?: string; message?: string };
 type Ran = { run: string; key: string; task: string };
 // A live run of a task type for a role, which may query.
@@ -115,7 +124,7 @@ const read = async (r: Ran, view: string, ask: object = {}): Promise<any> => {
 test("L125: each title reads the views that are its own and is refused every other, and the view `views` lists them", async () => {
 	const who: Partial<Record<RoleTitle, [string, string | null]>> = { ceo: [t.ceo.role, null], director: [role.director, biz.a], research_lead: [t.lead.role, null], gm: [role.gm, biz.a], worker: [role.dev, biz.a], controller: [role.controller, null], compliance: [t.compliance.role, null], independent_reviewer: [t.reviewer.role, null], qa: [role.qa, biz.a] };
 	const input = { idea, period: "2026-12", manager: role.gm, month: "2026-12", commit: COMMIT, business: biz.a };
-	const needsMore = ["effect", "reviewed", "library", "claims", "ticket", "transcript"];
+	const needsMore = ["effect", "reviewed", "library", "claims", "ticket", "transcript", "web"];
 	for (const [title, [by, business]] of Object.entries(who) as [RoleTitle, [string, string | null]][]) {
 		const r = await running(by, "views.smoke", input, business);
 		const mine = viewsOf(title).map((v) => v.view);
@@ -386,6 +395,64 @@ test("L137, G-73: Compliance reads in parts the session its case cites, each par
 	kept.clear();
 	assert.equal((await query(mine, "transcript", ask)).refused, "not_stored");
 	assert.equal((await viewed()).length, 2, "a refused read records nothing");
+});
+
+test("L143: a research run reads the web under its own task type's access, a read on file is any research role's to read again, and nothing leaves for a call the view refuses", async () => {
+	const kept = async (r: Ran, over: object = {}) => {
+		const id = newId("web_read");
+		await put("web_read", { id, entity: w.entity, task: r.task, run: r.run, at: now(), host: "docs.stripe.com", url: "https://docs.stripe.com/fees", ended_at: now(), final_url: "https://docs.stripe.com/pricing", title: "Fees", body: `${"a".repeat(20_000)}the end`, sha256: "e".repeat(64), truncated: false, links: ["https://docs.stripe.com/b"], ...over });
+		return id;
+	};
+	const none = { final_url: null, title: null, body: null, sha256: null, truncated: null, links: null };
+	const mine = await running(t.creative.role, "research.idea_card", { lens: "x" });
+	const access = await read(mine, "web");
+	const type = registry.types.get("research.idea_card")!.web!;
+	assert.deepEqual([access.sites, access.searches.map((x: { source: string }) => x.source), access.reads, access.reads_left], [type.hosts, type.searches, 20, 20]);
+	const id = await kept(mine);
+	webAnswer = { ok: true, read: id };
+	const first = await read(mine, "web", { url: "https://docs.stripe.com/fees" });
+	assert.deepEqual(webAsked, [{ url: "https://docs.stripe.com/fees", task: mine.task, run: mine.run, access: type }]);
+	assert.deepEqual([first.read, first.url, first.sha256, first.characters, first.from, first.next, first.page.label, first.page.value.title, first.page.value.text === "a".repeat(20_000), first.page.value.links], [id, "https://docs.stripe.com/pricing", "e".repeat(64), 20_007, 0, 20_000, "untrusted", "Fees", true, ["https://docs.stripe.com/b"]]);
+	assert.equal((await read(mine, "web")).reads_left, 19);
+	webAnswer = { ok: true, read: await kept(mine, { source: "ecfr", body: "[]" }) };
+	assert.equal((await read(mine, "web", { source: "ecfr", search: "opt out" })).source, "ecfr");
+	assert.deepEqual(webAsked[1], { source: "ecfr", search: "opt out", task: mine.task, run: mine.run, access: type });
+	// A read on file takes no new request, and its reviewer and the Research lead read the same words.
+	const later = await running(t.lead.role, "research.weekly_review", { week: "2026-12-21" });
+	const review = await running(t.reviewer.role, "reviewer.acceptance", { run: mine.run });
+	for (const r of [mine, later, review]) assert.equal((await read(r, "web", { read: id, from: 20_000 })).page.value.text, "the end");
+	assert.equal(webAsked.length, 2);
+	// Each of these is refused, and none reaches the executor.
+	const elsewhere = await kept(mine, { entity: newId("legal_entity") });
+	for (const [r, ask, why] of [
+		[later, { url: "https://docs.stripe.com/" }, "not_yours"],
+		[later, {}, "not_yours"],
+		[review, { url: "https://docs.stripe.com/" }, "not_yours"],
+		[mine, { url: "https://docs.stripe.com/", search: "x" }, "bad_input"],
+		[mine, { url: "https://docs.stripe.com/", read: id }, "bad_input"],
+		[mine, { source: "ecfr" }, "bad_input"],
+		[mine, { search: "x" }, "bad_input"],
+		[mine, { url: "https://docs.stripe.com/", from: -1 }, "bad_input"],
+		[mine, { url: "https://docs.stripe.com/", other: "x" }, "bad_input"],
+		[mine, { read: newId("web_read") }, "unknown_read"],
+		[mine, { read: elsewhere }, "unknown_read"],
+		[await running(role.gm, "gm.daily_review", {}, biz.a), { read: id }, "not_yours"],
+	] as [Ran, object, string][])
+		assert.equal((await query(r, "web", ask)).refused, why, JSON.stringify(ask));
+	assert.equal(webAsked.length, 2);
+	// What the executor could not read is the reason the run gets.
+	for (const [reason, refused] of [["budget", "web_budget"], ["site_limit", "web_site_limit"], ["stopped", "stopped"], ["bad_address", "bad_input"]] as const) {
+		webAnswer = { ok: false, reason, detail: `why ${reason}` };
+		const a = await query(mine, "web", { url: "https://docs.stripe.com/" });
+		assert.deepEqual([a.refused, a.message], [refused, `why ${reason}`]);
+	}
+	const failed = await kept(mine, { ...none, refusal: "robots", detail: "kept off" });
+	webAnswer = { ok: true, read: failed };
+	const off = await query(mine, "web", { url: "https://docs.stripe.com/" });
+	assert.deepEqual([off.refused, off.message], ["web_robots", `kept off (${failed})`]);
+	assert.equal((await query(mine, "web", { read: await kept(mine, { ...none, ended_at: null }) })).refused, "unavailable");
+	webAnswer = "no executor";
+	assert.equal((await query(mine, "web", { url: "https://docs.stripe.com/" })).refused, "unavailable");
 });
 
 test("L125: a role that plans tasks reads each type's input and who may own one, and the forecasts show what came of them", async () => {
