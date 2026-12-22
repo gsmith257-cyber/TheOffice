@@ -34,13 +34,13 @@ export async function feedView(pool: pg.Pool, entity: LegalEntityId, now: Instan
 		rows(`select key, to_char(posted_on, 'YYYY-MM-DD') as posted_on, amount_cents::text as amount, description from statement_line where entity = $1 order by posted_on desc, key limit ${LINES}`),
 		rows("select count(*)::int as n from statement_line where entity = $1"),
 	]);
-	// A line that opened a suspense item is there until the Controller cleared it. The clearing's entry, which names its
-	// event as the cause, follows it on the chain in the same transaction, and names the account.
+	// A line that opened a suspense item is there until the Controller cleared it. The clearing's journal.posted event, which
+	// names it as the cause, follows it on the chain in the same transaction, and its postings name the account.
 	const items = await rows(
 		`select e.payload ->> 'item' as item, max(c.account) as account from event e
 		left join lateral (
-			select p.account from (select payload ->> 'entry' as entry from event where chain = e.chain and seq > e.seq and causation = e.id and type = 'journal.posted' order by seq limit 1) j
-			join posting p on p.entry = j.entry and p.account <> '1900'
+			select p ->> 'account' as account from (select payload from event where chain = e.chain and seq > e.seq and causation = e.id and type = 'journal.posted' order by seq limit 1) j
+			cross join jsonb_array_elements(j.payload -> 'postings') p where p ->> 'account' <> '1900'
 		) c on e.type = 'suspense.cleared'
 		where e.entity = $1 and e.type in ('suspense.opened', 'suspense.cleared') and e.payload ->> 'item' = any($2::text[]) group by 1`,
 		[entity, lines.map((l) => l.key)],
