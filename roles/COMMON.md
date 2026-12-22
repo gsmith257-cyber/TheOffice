@@ -6,7 +6,7 @@ The runner loads this file into every session, before your role skill. Your skil
 
 You have these tools and no others. They are the runtime contract in [agents and models](../docs/spec/06-agents-and-models.md#runtime-contract).
 
-- `query`: read the views your role may see, the brain directories it may read, and your task's evidence.
+- `query`: read a [view](../docs/spec/06-agents-and-models.md#views). `task` holds your task, `records` what you may submit and decide, and `views` every view your role reads, with what each holds. The brain is the `claims` view, and the company library the `library` view.
 - `request_action`: ask for an external effect, such as a purchase, a sent message, a refund or a deploy. `control` routes it for approval, and the executor acts.
 - `submit`: create an internal record: a task, ticket, compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, library item, provisioning plan, change plan, staffing request or owner exception.
 - `decide`: sign a decision on an item routed to your role, or an allocation inside your own delegated authority.

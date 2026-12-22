@@ -26,7 +26,8 @@ import type { taskControl } from "../tasks/tasks.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
 import { isDecidable, isRecord, type Records, recordsOf } from "./records.ts";
 import { ticketView } from "./ticket.ts";
-import { type Answer, isSubmitKind, isTool, TICKET_MOVES, type TicketMove, type ToolName } from "./tools.ts";
+import { type Answer, isReadView, isSubmitKind, isTool, TICKET_MOVES, type TicketMove, type ToolName, VIEWS } from "./tools.ts";
+import type { Views } from "./views.ts";
 
 export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
 export type HookCall = { run: string; key: string; event: "PreToolUse" | "SubagentStart"; tool: string; input: unknown };
@@ -65,6 +66,7 @@ export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: 
 // The ticket view (ticket.ts) answers the one ticket a run's own task names.
 // records: the records and decisions of records.ts, each with its fields, its titles and the operation it calls (L126),
 // and what a report comes to: its schema's check and the records control files from it.
+// views: the reads of views.ts, by the run's own task and role.
 // suspense: whether the Controller reads the bank lines in suspense with the suspense view and clears each with `decide`
 // on its key (packages/control/ledger/suspense.ts, docs/spec/05-treasury.md#reconciliation-and-close).
 export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
@@ -93,6 +95,7 @@ export function toolServer(cfg: {
 	tickets?: Tickets | null;
 	suspense?: boolean;
 	records?: Records | null;
+	views?: Views | null;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
@@ -166,34 +169,44 @@ export function toolServer(cfg: {
 		const at = cfg.now();
 		const authority = cfg.authority;
 		switch (tool) {
-			case "query":
+			case "query": {
+				const { view, ...ask } = i;
+				const served = cfg.views?.entity === run.entity ? cfg.views : null;
+				// A review reads its views as the run it reviews (views.ts).
+				const as = served ? await served.readerOf(cfg.pool, run) : run;
+				if (isReadView(view)) {
+					if (!served) return refuse("unavailable", "control serves no such view here");
+					return (db) => served.read(run, view, ask, at, db);
+				}
+				if (Object.keys(ask).length) return refuse("bad_input", `the ${String(view)} view takes no other field`);
 				// The GM's launch tests of its own venture (G-43): what is on file and the events control accepts for the rest.
-				if (i.view === "launch_tests") {
-					const business = await gmBusiness(run.role);
+				if (view === "launch_tests") {
+					const business = await gmBusiness(as.role);
 					if (!business) return refuse("not_gm", "a venture's GM reads its launch tests");
 					return async (db) => ({ ok: true, result: await launchTestsView(db, { entity: run.entity, business }) });
 				}
-				if (i.view === "suspense") {
+				if (view === "suspense") {
 					if (!cfg.suspense) return refuse("unavailable", "control serves no suspense here");
-					if (!(await isController(run.role))) return refuse("not_controller", "the Controller reads suspense");
+					if (!(await isController(as.role))) return refuse("not_controller", "the Controller reads suspense");
 					return async (db) => ({ ok: true, result: await suspenseView(db, run.entity) });
 				}
-				if (i.view === "ticket")
+				if (view === "ticket")
 					return async (db) => {
-						const ticket = await ticketView(db, run);
+						const ticket = await ticketView(db, as);
 						return ticket ? { ok: true, result: ticket } : refuse("no_ticket", "your task names no ticket");
 					};
 				// What the run's title may submit and decide, with each field's shape (records.ts).
-				if (i.view === "records") {
+				if (view === "records") {
 					if (!cfg.records) return refuse("unavailable", "control serves no records here");
 					return async (db) => ({ ok: true, result: recordsOf((await db.query("select name from role where id = $1", [run.role])).rows[0].name) });
 				}
-				if (i.view !== "task") return refuse("unknown_view", "views: task, ticket, launch_tests, suspense, records");
+				if (view !== "task") return refuse("unknown_view", `views: ${Object.keys(VIEWS).join(", ")}`);
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
 					return { ok: true, result: { task: t, reports } };
 				};
+			}
 			case "report": {
 				if (typeof i.kind !== "string" || !/^[a-z_]+(\.[a-z_]+)*$/.test(i.kind)) return refuse("bad_input", "kind is a dotted lower-case name");
 				if (typeof i.body !== "object" || i.body === null || Array.isArray(i.body)) return refuse("bad_input", "body is an object");

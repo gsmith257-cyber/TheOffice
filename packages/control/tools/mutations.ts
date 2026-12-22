@@ -26,6 +26,8 @@ const RECORDS = "control/tools/records.ts";
 const JOINED = "control/tools/joined.ts";
 const R = ["records.db.test.ts"];
 const P = ["report.db.test.ts"];
+const VIEW = "control/tools/views.ts";
+const Q = ["views.db.test.ts"];
 const J = ["joined.db.test.ts"];
 const DELIVERY = "control/delivery/delivery.ts";
 const all: Mutation[] = [
@@ -126,7 +128,7 @@ const all: Mutation[] = [
 	{ name: "B4k3: a role's ship is recorded as control's", file: DELIVERY, from: 'move("ship", { by: null, ...x }', to: 'move("ship", { ...x, by: null }' },
 	{ name: "B4k4: a duplicate's original is left to the database, so a refused call loses its record", file: DELIVERY, from: 'if (!(await c.query("select from ticket where id = $1 and business = $2", [x.of, t.business])).rowCount) throw', to: "if (false) throw" },
 	// L121: the Controller alone reads and clears the bank lines in suspense, and a refused clearing leaves nothing of it.
-	{ name: "s1: a role other than the Controller reads the suspense view", file: SERVER, from: 'if (!(await isController(run.role))) return refuse("not_controller", "the Controller reads suspense");', to: "" },
+	{ name: "s1: a role other than the Controller reads the suspense view", file: SERVER, from: 'if (!(await isController(as.role))) return refuse("not_controller", "the Controller reads suspense");', to: "" },
 	{ name: "s2: a role other than the Controller reaches a clearing", file: SERVER, from: 'if (!(await isController(run.role))) return refuse("not_controller", "only the Controller clears a suspense item");', to: "" },
 	{ name: "s3: a refused clearing keeps what it wrote", file: "control/ledger/suspense.ts", from: 'await db.query("rollback to savepoint clear_suspense");', to: "" },
 	{ name: "s4: a clearing takes an account the chart does not have", file: "control/ledger/suspense.ts", from: 'if (!isAccountCode(x.account)) return { ok: false, reason: "unknown_account", message: `the account is one of ${Object.keys(CHART).join(", ")}` };', to: "" },
@@ -134,7 +136,7 @@ const all: Mutation[] = [
 	// L126: the table of records and decisions (records.ts), and the pool that joins an operation to the call (joined.ts).
 	{ name: "r1: a record is filed whatever the run's title", file: RECORDS, tests: R, from: "return r.by.includes(t) ? run(by, db, onRollback, at, r, kind, x, null) : no(", to: "return true ? run(by, db, onRollback, at, r, kind, x, null) : no(" },
 	{ name: "r2: a decision takes a row of another title", file: RECORDS, tests: R, from: "const mine = rows.filter((r) => r.by.includes(t));", to: "const mine = rows;" },
-	{ name: "r3: a field the record does not hold passes", file: RECORDS, tests: R, from: "return bad.length ? Promise.resolve(no(\"bad_input\", `${what}: ${bad.join(\"; \")}`)) : call(", to: "return bad.some((b) => !b.endsWith(\"is not a field\")) ? Promise.resolve(no(\"bad_input\", `${what}: ${bad.join(\"; \")}`);" },
+	{ name: "r3: a field the record does not hold passes", file: RECORDS, tests: R, from: "return bad.length ? Promise.resolve(no(\"bad_input\", `${what}: ${bad.join(\"; \")}`)) : call(", to: "return bad.some((b) => !b.endsWith(\"is not a field\")) ? Promise.resolve(no(\"bad_input\", `${what}: ${bad.join(\"; \")}`)) : call(" },
 	{ name: "r4: an operation writes outside the call's transaction", file: RECORDS, tests: R, from: "return cfg.joined.within(db, async () => {", to: "return (async () => {" , and: [["\t\t\treturn no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);\n\t\t});", "\t\t\treturn no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);\n\t\t})();"]] },
 	{ name: "r5: a GM files for a venture of another GM", file: RECORDS, tests: R, from: "return asked === undefined || asked === c.business ? { ok: true, business: c.business } : refuse(\"not_your_venture\");", to: "return { ok: true, business: asked ?? c.business };" },
 	{ name: "r6: a pitch is challenged with no evidence on file", file: RECORDS, tests: R, from: "where run = $1 and kind = 'challenge.evidence'\", [c.by.id]", to: "where $1::text is not null\", [c.by.id]" },
@@ -163,6 +165,29 @@ const all: Mutation[] = [
 	{ name: "j3: work left running past its call reaches the connection", file: JOINED, tests: J, from: "if (!call.open) return Promise.reject(new Error(\"the tool call this work belongs to has ended\"));", to: "" },
 	{ name: "j4: an operation commits what it did not begin", file: JOINED, tests: J, from: "if (verb === \"commit\") throw new Error(\"an operation committed a transaction it did not begin\");", to: "" },
 	{ name: "j5: a read inside a call goes to another connection", file: JOINED, tests: J, from: "return call ? query(call)(...a) : (pool.query", to: "return false ? query(call!)(...a) : (pool.query" },
+	// L125: each view answers from the run's own task and role, and a review reads as the author it judges (views.ts).
+	{ name: "q1: a role reads a view that is not its own", file: VIEW, tests: Q, from: "if (x.by !== \"any\" && !x.by.includes(view === \"reviewed\" ? own : role.name)) return", to: "if (x.by.length < 0) return" },
+	{ name: "q2: a role reads a business outside its scope", file: VIEW, tests: Q, from: "if (may && !may.includes(asked)) return", to: "if (may && !may.includes(asked) && may.length > 9) return" },
+	{ name: "q3: a director reads every venture", file: VIEW, tests: Q, from: "const WIDE: readonly RoleTitle[] = [\"owner\",", to: "const WIDE: readonly RoleTitle[] = [\"owner\", \"director\"," },
+	{ name: "q4: a role reads another entity's business", file: VIEW, tests: Q, from: "select from business where id = $1 and entity = $2\"", to: "select from business where id = $1 and $2::text is not null\"" },
+	{ name: "q5: a review reads as the reviewer", file: VIEW, tests: Q, from: "return of ?? run;", to: "return of && false ? of : run;" },
+	{ name: "q6: a check's findings carry no label", file: VIEW, tests: Q, from: "findings: untrusted(c.findings)", to: "findings: c.findings" },
+	{ name: "q7: a venture's worker reads the ideas", file: VIEW, tests: Q, from: "department = 'research'\", [v.as.role]", to: "department is not null or role = $1\", [v.as.role]" },
+	{ name: "q8: a role reads another venture's library item", file: VIEW, tests: Q, from: "and (business is null or $3::text[] is null or business = any ($3))", to: "and ($3::text[] is null or true)" },
+	{ name: "q9: a library search names no run", file: VIEW, tests: Q, from: "query: search, adapt, run: v.caller.id }", to: "query: search, adapt }" },
+	{ name: "q10: the brain is asked as the reviewed author", file: VIEW, tests: Q, from: "const role = v.caller.role;", to: "const role = v.as.role;" },
+	{ name: "q11: a GM reads another venture's waiting requests", file: VIEW, tests: Q, from: "and ($3::text[] is null or q.action ->> 'business' = any ($3)) order by q.action", to: "and ($3::text[] is null or true) order by q.action" },
+	{ name: "q12: a role reads a subscription it does not answer for", file: VIEW, tests: Q, from: "or $4::text[] is null or s.business = any ($4) or s.id = $5)", to: "or $4::text[] is null or true or s.id = $5)" },
+	{ name: "q13: a role reads another venture's change plan", file: VIEW, tests: Q, from: "($3::text[] is null or p.business = any ($3) or p.requester = $4)", to: "($3::text[] is null or true or p.requester = $4)" },
+	{ name: "q14: a role reads another venture's compliance case", file: VIEW, tests: Q, from: "($3::text[] is null or c.business = any ($3)) order by o.seq", to: "($3::text[] is null or true) order by o.seq" },
+	{ name: "q15: a close counts entries after its month", file: VIEW, tests: Q, from: "where j.entity = $1 and j.effective_on < $2::date + interval '1 month' group by", to: "where j.entity = $1 and $2::date is not null group by" },
+	{ name: "q16: a manager's turns of another month count", file: VIEW, tests: Q, from: "and t.ended_at >= $2 and t.ended_at < $3 order by", to: "and $2::timestamptz < $3::timestamptz order by" },
+	{ name: "q17: a call may name a field its view does not take", file: VIEW, tests: Q, from: "if (extra) return no(", to: "if (extra && false) return no(" },
+	{ name: "q18: an effect shows the calls of other connectors", file: VIEW, tests: Q, from: "type = 'provider.called' and payload ->> 'connector' = $1 and at", to: "type = 'provider.called' and $1::text is not null and at" },
+	{ name: "q19: a task's effect is any of the entity's", file: VIEW, tests: Q, from: "and payload ->> 'ref' = $2 and payload", to: "and $2::text is not null and payload" },
+	{ name: "q20: a release task reads another venture's request", file: VIEW, tests: Q, from: " and action ->> 'business' = $2\", [v.task.input.request, b]", to: " and $2::text is not null\", [v.task.input.request, b]" },
+	{ name: "q21: a hire's allowance shows none of it used", file: VIEW, tests: Q, from: "- coalesce((select sum(w.allowance_bps)", to: "- 0 * coalesce((select sum(w.allowance_bps)" },
+	{ name: "q22: a review reads its own ticket view", file: SERVER, tests: Q, from: "const ticket = await ticketView(db, as);", to: "const ticket = await ticketView(db, run);" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

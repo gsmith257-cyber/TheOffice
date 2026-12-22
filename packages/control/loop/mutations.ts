@@ -228,6 +228,9 @@ const all: Mutation[] = [
 	m("L121: the bank.feed cycle reads no bank", MAIN, "read: () => deps.ports.bankFeed() })", 'read: async () => ({ ok: false, reason: "no_token" }) })', "^L121: control pulls", "main"),
 	m("L121: a read that does not add up alerts nobody", WATCH, "if (difference) out.push(", "if (false) out.push(", "^L121: ", "unit"),
 	m("L121: a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^L121: ", "unit"),
+	m("L125: control's tool server serves no views", MAIN, "views: seen, pool,", "pool,", "^L125: control's port", "main"),
+	m("L125: control's views read no brain", MAIN, "brain: mind?.reads ?? null });", "brain: null });", "^L125: control's port", "main"),
+	m("L125: control's brain offers no reads", MAIN, "card: publisher.card, reads: publisher };", "card: publisher.card };", "^L125: control's port", "main"),
 	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true });", "suspense: true });", "^G-18: the CEO's weekly", "main"),
 ];
 

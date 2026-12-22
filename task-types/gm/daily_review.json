@@ -15,7 +15,9 @@
 	"tools": [
 		"query",
 		"report",
-		"propose_improvement"
+		"propose_improvement",
+		"submit",
+		"decide"
 	],
 	"input": {
 		"type": "object",

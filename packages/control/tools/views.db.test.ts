@@ -1,0 +1,338 @@
+// The views a run reads through `query` (views.ts, L125), against Postgres: each title reads its own views and no other,
+// each view answers from the run's own task and scope, and a review reads as the role whose result it judges. Each run
+// creates its own database and drops it.
+//   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/views.db.test.ts
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import pg from "pg";
+import type { RoleTitle } from "../../core/authority/kinds.ts";
+import { newId, type RoleId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { derive } from "../../core/treasury/treasury.ts";
+import { after, before, test } from "../../db/db-test.ts";
+import { openCase, tx } from "../compliance/cases.ts";
+import { IN_FORCE } from "../compliance/playbook.ts";
+import { writeEntry } from "../ledger/ledger.ts";
+import { library } from "../library/library.ts";
+import { type Ctx, moveIdea } from "../research/research.ts";
+import { ok, operating, type Team, team } from "../research/team-fixture.ts";
+import { fileIdeaCard } from "../research/team.ts";
+import { loadTaskTypes } from "../tasks/load.ts";
+import { stateOn } from "../treasury/treasury.ts";
+import { fund, poolAs, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
+import { joinable } from "./joined.ts";
+import { toolServer } from "./server.ts";
+import { VIEWS } from "./tools.ts";
+import { views, viewsOf } from "./views.ts";
+
+const now = () => new Date().toISOString() as Instant;
+const registry = loadTaskTypes();
+const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const COMMIT = "a".repeat(40);
+const LAST = "b".repeat(40);
+
+let s: Scratch;
+let w: World;
+let t: Team;
+let free: pg.Client;
+let server: ReturnType<typeof toolServer>;
+// Ventures a and b of the entity, and c of another entity.
+const biz = { a: "", b: "", c: "" };
+const role = {} as Record<"gm" | "gmB" | "qa" | "dev" | "director" | "controller", RoleId>;
+let idea = "";
+const asked: object[] = [];
+
+// A row as its owner operation would leave it. The triggers and foreign keys that hold those operations have tests of
+// their own, so this connection skips them.
+async function put(table: string, row: Record<string, unknown>): Promise<void> {
+	const k = Object.keys(row);
+	await free.query(`insert into ${table} (${k.join(", ")}) values (${k.map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(row).map((v) => (typeof v === "object" && v !== null && !Array.isArray(v) ? JSON.stringify(v) : v)));
+}
+// An event, as the process that writes its type.
+async function event(type: string, business: string | null, payload: object): Promise<void> {
+	const pool = poolAs(s, type === "effect.unexplained" ? "office_audit" : "office_executor", 1);
+	await pool.query("select append_event($1, $2, $3, $4, $5, $6)", [newId("event"), type, w.entity, business, w.policyId, { ...payload, at: now() }]).finally(() => pool.end());
+}
+
+before(async () => {
+	s = await scratch("viewtool");
+	w = await world(s);
+	free = new pg.Client({ connectionString: s.url });
+	await free.connect();
+	await free.query("set session_replication_role = replica");
+	t = await team(s, w);
+	for (const k of ["a", "b", "c"] as const) biz[k] = newId("business");
+	const elsewhere = newId("legal_entity");
+	await put("entity", { id: elsewhere, name: "Other LLC" });
+	for (const [k, name] of [["a", "Quiet Hours"], ["b", "Ledger Lane"], ["c", "Elsewhere"]] as const) await put("business", { id: biz[k], entity: k === "c" ? elsewhere : w.entity, name, state: "incubating" });
+	for (const [k, title, b] of [["gm", "gm", biz.a], ["gmB", "gm", biz.b], ["qa", "qa", biz.a], ["dev", "worker", biz.a], ["director", "director", null], ["controller", "controller", null]] as const) {
+		role[k] = newId("role") as RoleId;
+		await put("role", { id: role[k], business: b, name: title });
+	}
+	await put("worker", { role: role.dev, entity: w.entity, business: biz.a, skill: "developer", task_types: ["developer.release"], tier: "strong", route: "r1", allowance_bps: 1, state: "active", manager: role.gm, request: newId("staffing_request"), hired_at: now() });
+	await put("staffing_allowance", { entity: w.entity, route: "r1", holder: "venture", business: biz.a, pool: role.director, amount_bps: 100, set_by: t.ceo.role, set_at: now() });
+	await fund(w, 100_000, now());
+	idea = ok(await fileIdeaCard(s.control, t.creative, { buyer: "independent bookkeepers", problem: "chasing clients each month for missing receipts", offer: "a receipt-chasing service", why_now: "complaints doubled this year (observed)", evidence: ["ev_forum_2026_11"], lens: "manual services" }, now())).idea;
+	const joined = joinable(s.control);
+	const brain = {
+		browse: async (x: object) => (asked.push({ browse: x }), { ok: true as const, value: "# portfolio" }),
+		read: async (x: object) => (asked.push({ read: x }), { ok: false as const, reason: "forbidden_scope" }),
+		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
+	};
+	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, wip: { building: 1 }, board: OPERATING.review_board.members, library: lib, brain: brain as never }) });
+});
+after(async () => {
+	await free.end();
+	await s.drop();
+});
+
+type Reply = { ok: boolean; result?: any; refused?: string; message?: string };
+type Ran = { run: string; key: string; task: string };
+// A live run of a task type for a role, which may query.
+async function running(by: string, type: string, input: object = {}, business: string | null = null): Promise<Ran> {
+	const [task, run, key] = [newId("task"), newId("agent_run"), randomBytes(16).toString("hex")];
+	await s.admin.query("insert into task_type (id, name, automation_level) values ($1, $2, 'per_business') on conflict (name) do nothing", [newId("task_type"), type]);
+	await s.admin.query("insert into task (id, task_type, owner_role, deadline, input, business) select $1, id, $3, now() + interval '1 day', $4, $5 from task_type where name = $2", [task, type, by, input, business]);
+	await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{query}')", [run, task, by, w.entity, createHash("sha256").update(key).digest("hex")]);
+	return { run, key, task };
+}
+const query = async (r: Ran, view: string, ask: object = {}): Promise<Reply> => (await server.call({ run: r.run, key: r.key, tool: "query", input: { view, ...ask } })) as Reply;
+const read = async (r: Ran, view: string, ask: object = {}): Promise<any> => {
+	const a = await query(r, view, ask);
+	assert.equal(a.ok, true, `${view}: ${a.refused}: ${a.message}`);
+	return a.result;
+};
+
+test("L125: each title reads the views that are its own and is refused every other, and the view `views` lists them", async () => {
+	const who: Partial<Record<RoleTitle, [string, string | null]>> = { ceo: [t.ceo.role, null], director: [role.director, biz.a], research_lead: [t.lead.role, null], gm: [role.gm, biz.a], worker: [role.dev, biz.a], controller: [role.controller, null], compliance: [t.compliance.role, null], independent_reviewer: [t.reviewer.role, null], qa: [role.qa, biz.a] };
+	const input = { idea, period: "2026-12", manager: role.gm, month: "2026-12", commit: COMMIT, business: biz.a };
+	const needsMore = ["effect", "reviewed", "library", "claims", "ticket"];
+	for (const [title, [by, business]] of Object.entries(who) as [RoleTitle, [string, string | null]][]) {
+		const r = await running(by, "views.smoke", input, business);
+		const mine = viewsOf(title).map((v) => v.view);
+		assert.deepEqual(((await read(r, "views")).views as { view: string }[]).map((v) => v.view), mine);
+		for (const v of Object.keys(VIEWS)) {
+			const a = await query(r, v);
+			if (!mine.includes(v)) assert.match(String(a.refused), /^(not_yours|not_gm|not_controller)$/, `${title} ${v}: ${JSON.stringify(a).slice(0, 200)}`);
+			else if (v === "records") assert.equal(a.refused, "unavailable");
+			else if (title === "worker" && ["idea", "pipeline"].includes(v)) assert.equal(a.refused, "not_yours", "a venture's worker is not on the research team");
+			else if (title === "research_lead" && ["venture", "release"].includes(v)) assert.equal(a.refused, "not_in_scope", "the Research lead answers for no venture");
+			else if (!needsMore.includes(v)) assert.equal(a.ok, true, `${title} ${v}: ${a.refused}: ${a.message}`);
+		}
+	}
+	const r = await running(role.gm, "views.smoke", {}, biz.a);
+	assert.deepEqual([(await query(r, "board")).refused, (await query(r, "venture", { idea })).refused, (await query(r, "task", { idea })).refused], ["unknown_view", "bad_input", "bad_input"]);
+});
+
+test("L125: a venture's role reads its own venture, a director those its pool holds, and the CEO the entity's, and no one another entity's", async () => {
+	await put("offer", { business: biz.a, digest: "d".repeat(64), kind: "digital", name: "Setup guide", price_cents: 4900, refund_window_days: 14, delivery_days: 0, terms: {}, registered_at: now() });
+	await put("connector", { id: newId("connector"), business: biz.a, provider: "stripe", state: "live" });
+	const gm = await running(role.gm, "gm.launch_plan", { business: biz.a }, biz.a);
+	const v = await read(gm, "venture");
+	assert.deepEqual([v.business.id, v.business.state, v.roles.map((x: { title: string }) => x.title), v.workers.length, v.offers[0].price_cents, v.connectors[0].provider], [biz.a, "incubating", ["gm", "qa"], 1, 4900, "stripe"]);
+	assert.equal((await query(gm, "venture", { business: biz.b })).refused, "not_in_scope");
+	const director = await running(role.director, "director.review_manager", {});
+	assert.equal((await read(director, "venture", { business: biz.a })).business.id, biz.a);
+	assert.equal((await query(director, "venture", { business: biz.b })).refused, "not_in_scope", "the pool does not hold it");
+	const ceo = await running(t.ceo.role, "ceo.capital_review", {});
+	assert.equal((await read(ceo, "venture", { business: biz.b })).business.id, biz.b);
+	assert.deepEqual([(await query(ceo, "venture", { business: biz.c })).refused, (await query(ceo, "venture")).refused], ["unknown_business", "bad_input"]);
+	assert.equal((await query(await running(t.creative.role, "research.idea_card", {}), "venture", { business: biz.a })).refused, "not_in_scope", "a research worker reads no venture");
+});
+
+test("L125: a release task reads its commit's CI, preview, checks and serving revision, and only its own venture's", async () => {
+	for (const [business, green] of [[biz.a, true], [biz.b, false]] as const) await put("ci_result", { business, commit_sha: COMMIT, pipeline: 7, status: green ? "success" : "failed", green, jobs: { test: "success" }, read_at: now() });
+	await event("release.previewed", biz.a, { app: "site", commit: COMMIT, image: "registry.example/a/site:1", revision: `site--${COMMIT.slice(0, 12)}`, run: "x" });
+	await event("release.previewed", biz.b, { app: "theirs", commit: COMMIT, image: "registry.example/b/site:1", revision: `theirs--${COMMIT.slice(0, 12)}`, run: "x" });
+	await event("release.deployed", biz.a, { app: "site", commit: LAST, revision: `site--${LAST.slice(0, 12)}`, rollback: null });
+	await put("preview_check", { business: biz.a, commit_sha: COMMIT, revision: `site--${COMMIT.slice(0, 12)}`, qa_role: role.qa, passed: true, findings: "[]", checked_at: now() });
+	for (const [business, severity, state] of [[biz.a, "S1", "in_review"], [biz.a, "S3", "new"], [biz.b, "S1", "triaged"]] as const) await put("ticket", { id: newId("ticket"), business, owner_role: role.dev, severity, kind: "bug", state, breaks: [], summary: "x", filed_at: now(), due_at: now(), changed_at: now(), claimed_by: role.dev, pull_request: "!4", p0_task: newId("task") });
+	const r = await read(await running(role.dev, "developer.release", { business: biz.a, commit: COMMIT }, biz.a), "release");
+	assert.deepEqual([r.commit, r.ci.green, r.previews.map((p: { app: string }) => p.app), r.previews[0].image, r.serving.revision], [COMMIT, true, ["site"], "registry.example/a/site:1", `site--${LAST.slice(0, 12)}`]);
+	assert.deepEqual([r.checks.length, r.checks[0].passed, r.checks[0].findings, r.open_tickets.map((x: { severity: string }) => x.severity), r.in_review.length, r.apps.map((x: { app: string }) => x.app)], [1, true, { label: "untrusted", value: [] }, ["S1"], 1, ["site"]]);
+	// The GM's approval names a request, whose draft names the commit; another venture's request is not its own.
+	const request = async (business: string) => {
+		const id = newId("action_request");
+		await put("action_request", { id, task: newId("task"), requester: role.dev, digest: "e".repeat(64), action: { kind: "deploy.release", entity: w.entity, business, commit: COMMIT, app: "site", image: "i", rollback: null, fixes: [], expires_at: now() }, state: "pending_approval" });
+		await put("approval_hop", { action_request: id, hop: 1, approvers: ["gm"], reason: "routed" });
+		return id;
+	};
+	const [mine, theirs] = [await request(biz.a), await request(biz.b)];
+	const gm = await read(await running(role.gm, "gm.release_approval", { business: biz.a, request: mine }, biz.a), "release");
+	assert.deepEqual([gm.commit, gm.request.request, gm.request.state], [COMMIT, mine, "pending_approval"]);
+	assert.equal((await query(await running(role.gm, "gm.release_approval", { business: biz.a, request: theirs }, biz.a), "release")).refused, "bad_input");
+	// The requests view: what waits on the GM's title in its own venture, and what the developer asked for.
+	const waits = await read(await running(role.gm, "gm.daily_review", {}, biz.a), "requests");
+	assert.deepEqual(waits.waiting_on_you.map((q: { request: string }) => q.request), [mine]);
+	const dev = await read(await running(role.dev, "developer.release", {}, biz.a), "requests");
+	assert.deepEqual([dev.waiting_on_you, dev.yours.map((q: { request: string }) => q.request).sort()], [[], [mine, theirs].sort()]);
+});
+
+test("L125: the research team reads an idea with its records and every idea by stage", async () => {
+	const r = await running(t.market.role, "research.evidence_pack", { idea });
+	const v = await read(r, "idea");
+	assert.deepEqual([v.idea, v.stage, v.cards.length, v.cards[0].card.buyer, v.pitch], [idea, "source", 1, "independent bookkeepers", null]);
+	ok(await moveIdea(s.control, t.lead as Ctx, operating, { idea: idea as never, to: "archived", reason: "regulated_financial_services" }));
+	const p = await read(r, "pipeline");
+	assert.deepEqual([p.limits, p.ideas, p.archived.map((x: { idea: string; buyer: string }) => [x.idea, x.buyer])], [{ building: 1 }, [], [[idea, "independent bookkeepers"]]]);
+	assert.equal((await query(r, "idea", { idea: newId("idea") })).refused, "unknown_idea");
+	assert.equal((await query(await running(role.gm, "gm.daily_review", {}, biz.a), "idea", { idea })).refused, "not_yours");
+});
+
+test("L125: the treasury view is treasury's own derivation, and the close view's balances sum to zero", async () => {
+	const c = await s.control.connect();
+	try {
+		const { state, policy } = await stateOn(c, w.entity, now());
+		const d = derive(state, policy);
+		const v = await read(await running(t.ceo.role, "ceo.capital_review", {}), "treasury");
+		assert.deepEqual([v.cleared_cents, v.free_cash_cents, v.reserve_cents, v.last_review !== null], [d.cleared, d.freeCash, d.reserveTarget, true]);
+		assert.deepEqual(v.ventures.map((x: { business: string }) => x.business), [biz.a, biz.b].sort());
+		await c.query("begin");
+		await writeEntry(c, { entity: w.entity, policyVersion: w.policyId, actor: role.controller } as never, { memo: "hosting", effectiveOn: "2026-11-30", legs: [{ account: "5100", amount: 1200, business: biz.a }, { account: "1000", amount: -1200 }] } as never);
+		await writeEntry(c, { entity: w.entity, policyVersion: w.policyId, actor: role.controller } as never, { memo: "hosting", effectiveOn: "2026-12-01", legs: [{ account: "5100", amount: 700, business: biz.a }, { account: "1000", amount: -700 }] } as never);
+		await c.query("commit");
+	} finally {
+		c.release();
+	}
+	const r = await running(role.controller, "controller.monthly_close", { period: "2026-12" });
+	const v = await read(r, "close");
+	const line = (account: string) => v.trial_balance.find((x: { account: string }) => x.account === account);
+	assert.deepEqual([line("5100").month_cents, line("5100").balance_cents, v.closed], [700, 1900, false]);
+	for (const k of ["month_cents", "balance_cents"]) assert.equal(v.trial_balance.reduce((n: number, x: Record<string, number>) => n + x[k]!, 0), 0, k);
+	assert.equal((await read(r, "close", { period: "2026-11" })).trial_balance.find((x: { account: string }) => x.account === "5100").balance_cents, 1200);
+	assert.equal((await query(r, "close", { period: "December" })).refused, "bad_input");
+	const own = await read(await running(role.gm, "gm.daily_review", {}, biz.a), "venture");
+	assert.deepEqual([own.contribution_cents, own.ledger.map((x: { account: string; total_cents: number }) => [x.account, x.total_cents])], [-1900, [["5100", 1900]]]);
+});
+
+test("L125: the Controller reads the unexplained effect its task names with the calls near it, and a manager's reviewer its turns", async () => {
+	const connector = newId("connector");
+	await put("connector", { id: connector, business: biz.a, provider: "stripe", state: "live" });
+	const effect = { provider: "stripe", connector, ref: "ch_9", kind: "charge", amount_cents: 500 };
+	const request = async (business: string) => {
+		const id = newId("action_request");
+		await put("action_request", { id, task: (await running(role.gm, "gm.daily_review", {}, business)).task, requester: role.gm, digest: randomBytes(32).toString("hex"), action: { kind: "refund", entity: w.entity, business }, state: "approved" });
+		return id;
+	};
+	await event("effect.unexplained", biz.a, effect);
+	await event("provider.called", biz.a, { action_request: await request(biz.a), connector, operation: "refund", key: "k" });
+	await event("provider.called", biz.b, { action_request: await request(biz.b), connector: newId("connector"), operation: "refund", key: "k" });
+	const e = await read(await running(role.controller, "controller.unexplained_effect", { connector, ref: "ch_9", hold: "hold_x" }), "effect");
+	assert.deepEqual([e.effect.ref, e.connector.provider, e.calls.length, e.hold], ["ch_9", "stripe", 1, null]);
+	assert.equal((await query(await running(role.controller, "controller.unexplained_effect", { connector, ref: "ch_8" }), "effect")).refused, "no_effect");
+
+	const [followup, late] = [`fup_${"0".repeat(26)}`, newId("task")];
+	await put("followup", { id: followup, task: late, acting_role: role.gm, entity: w.entity, business: biz.a, kind: "stalled", source: "task", item: late, priority: "P1", level: 1, opened_at: now(), held_since: now(), due_at: now() });
+	for (const [level, ended_at, by] of [[1, "2026-12-05T00:00:00Z", role.gm], [2, "2026-11-30T23:00:00Z", role.gm], [3, "2026-12-06T00:00:00Z", role.gmB]] as const) await put("followup_turn", { followup, level, role: by, opened_at: "2026-11-29T00:00:00Z", due_at: "2026-12-04T00:00:00Z", ended_at, outcome: "lapsed" });
+	const m = await read(await running(role.director, "director.review_manager", { manager: role.gm, month: "2026-12", lapses: 1 }), "manager");
+	assert.deepEqual([m.manager.role, m.turns.map((x: { level: number; outcome: string }) => [x.level, x.outcome])], [role.gm, [[1, "lapsed"]]]);
+	assert.equal((await query(await running(t.ceo.role, "ceo.capital_review", {}), "manager")).refused, "no_manager");
+});
+
+test("L125: a role reads its own subscriptions and those of its venture, each with the vendor's quotes", async () => {
+	const sub = async (business: string | null, owner: string, vendor: string) => {
+		const id = newId("subscription");
+		await put("subscription", { id, business, owner_role: owner, renews_on: "2027-01-10", monthly_cents: 900, min_term_months: 1, entity: business ? null : w.entity, state: "active", vendor, plan_name: "basic", seats: 1, unit_cents: 900, billing_period: "month", cancellation: "self_serve", notice_days: 0, data_classes: ["public"], item_kind: "tool", on_no_decision: "cancel", registered_at: now() });
+		return id;
+	};
+	const [one, two, own] = [await sub(biz.a, role.gm, "Mailer"), await sub(biz.b, role.gmB, "Mailer"), await sub(null, t.lead.role, "Panel")];
+	await put("vendor_quote", { entity: w.entity, vendor: "Mailer", quoted_at: now(), period: "month", unit_cents: 700, min_term_months: 1, source: "price page" });
+	const gm = await running(role.gm, "gm.daily_review", {}, biz.a);
+	const v = await read(gm, "subscription");
+	assert.deepEqual([v.subscriptions.map((x: { subscription: string }) => x.subscription), v.quotes[0].unit_cents], [[one], 700]);
+	assert.equal((await query(gm, "subscription", { subscription: two })).refused, "unknown_subscription");
+	assert.deepEqual((await read(await running(t.lead.role, "research.ranking", {}), "subscription")).subscriptions.map((x: { subscription: string }) => x.subscription), [own]);
+	// A task that names one, for a role that answers for none, reads that one.
+	assert.equal((await read(await running(t.market.role, "procurement.subscription_review", { subscription: two }), "subscription")).subscriptions[0].subscription, two);
+});
+
+test("L125, G-81: a library search through the view is logged under the run that made it, and an item shows its versions", async () => {
+	const [item, hidden] = [newId("library_item"), newId("library_item")];
+	for (const [id, business] of [[item, null], [hidden, biz.b]] as const) {
+		await put("library_item", { id, name: "refund-policy", entity: w.entity, kind: "legal", business });
+		await put("library_version", { item: id, version: "1.0.0", status: "approved", title: "Refund policy", description: "Refund terms for a digital product", owner_role: t.compliance.role, author: t.compliance.role, reviewer: t.reviewer.role, license: "none", files: JSON.stringify([{ path: "refund.md", sha256: "a".repeat(64) }]), variables: [], fits: {}, provenance: {}, submitted_at: now(), approved_at: now(), states_policy: false, dependencies: "[]", nearest: [], search: "'refund':1" });
+	}
+	const r = await running(role.gm, "gm.launch_plan", {}, biz.a);
+	const found = await read(r, "library", { kind: "legal", search: "refund" });
+	assert.deepEqual(found.hits.map((h: { item: string }) => h.item), [item], "another venture's item is not a hit");
+	assert.deepEqual((await s.admin.query("select run, role from library_search where id = $1", [found.search])).rows, [{ run: r.run, role: role.gm }]);
+	assert.deepEqual((await read(r, "library", { item })).versions.map((x: { version: string }) => x.version), ["1.0.0"]);
+	assert.deepEqual([(await query(r, "library", { item: hidden })).refused, (await query(r, "library", { kind: "poems" })).refused, (await query(r, "library")).refused], ["unknown_item", "bad_input", "bad_input"]);
+});
+
+test("L125: the claims view asks the brain as the run's own role, and passes on its refusal", async () => {
+	const r = await running(role.gm, "gm.daily_review", {}, biz.a);
+	asked.length = 0;
+	assert.equal(await read(r, "claims", { dir: "portfolio" }), "# portfolio");
+	assert.equal((await query(r, "claims", { claim: "ventures/x/a.md" })).refused, "forbidden_scope");
+	await read(r, "claims", { search: "refunds" });
+	await read(r, "claims", { search: "refunds", scope: ["portfolio"], historical: true });
+	const [browse, one, search, wide] = asked as Record<string, any>[];
+	assert.deepEqual([browse!.browse.role, one!.read.role, one!.read.mode, search!.search.scopes, wide!.search.scopes, wide!.search.mode], [role.gm, role.gm, "current", [`ventures/${biz.a}`], ["portfolio"], "historical"]);
+	for (const ask of [{}, { claim: "a", dir: "b" }, { search: "" }, { search: 3 }]) assert.equal((await query(r, "claims", ask)).refused, "bad_input");
+});
+
+test("L125: a review reads the reviewed run's facts as the role that made them, and its playbook and report", async () => {
+	const made = await running(role.dev, "developer.release", { business: biz.a, commit: COMMIT }, biz.a);
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) values ($1, 1, $2, 'release.summary', '{\"a\": 1}', $3)", [made.run, made.task, "f".repeat(64)]);
+	const r = await running(t.reviewer.role, "reviewer.acceptance", { run: made.run });
+	const v = await read(r, "reviewed");
+	assert.deepEqual([v.run, v.author.role, v.author.title, v.reports[0].body, v.playbook === registry.types.get("developer.release")!.playbook.text], [made.run, role.dev, "worker", { a: 1 }, true]);
+	assert.deepEqual(v.views, viewsOf("worker"));
+	assert.equal((await read(r, "release")).commit, COMMIT, "the author's own commit, with no field to name it");
+	assert.equal((await query(r, "venture", { business: biz.b })).refused, "not_in_scope", "the author's scope, not the reviewer's");
+	assert.equal((await query(r, "pipeline")).refused, "not_yours", "and the author's views");
+	const ticket = newId("ticket");
+	await put("ticket", { id: ticket, business: biz.a, owner_role: role.dev, severity: "S3", kind: "bug", state: "triaged", breaks: [], summary: "the author's ticket", filed_at: now(), due_at: now(), changed_at: now() });
+	const fix = await running(role.dev, "developer.fix_ticket", { business: biz.a, ticket }, biz.a);
+	assert.equal((await read(await running(t.reviewer.role, "reviewer.acceptance", { run: fix.run }), "ticket")).ticket.id, ticket);
+	// The brain is asked as the reviewer, whose own grant decides what it reads there.
+	asked.length = 0;
+	await read(r, "claims", { dir: "portfolio" });
+	assert.equal((asked[0] as Record<string, any>).browse.role, t.reviewer.role);
+	assert.equal((await query(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "reviewed")).refused, "no_review");
+});
+
+test("L125: a role that plans tasks reads each type's input and who may own one, and the forecasts show what came of them", async () => {
+	const v = await read(await running(role.gm, "gm.daily_review", {}, biz.a), "task_types");
+	assert.equal(v.task_types.length, registry.types.size);
+	assert.match(v.task_types.find((x: { type: string }) => x.type === "developer.fix_ticket").input, /^\{ .*ticket: text matching/);
+	assert.deepEqual(v.owners.map((x: { role: string }) => x.role), [role.gm, role.dev]);
+	assert.ok(!v.roles.some((x: { role: string }) => x.role === role.gmB), "another venture's GM owns no task it plans");
+	for (const [n, subject] of [idea, idea, biz.a].entries()) await put("forecast", { id: `fct_0000000000000000000000000${n}`, entity: w.entity, subject, kind: "memo", prediction: { p: 0.5 }, made_by: t.quant.role, made_at: `2026-12-0${n + 1}T00:00:00Z` });
+	const f = (await read(await running(t.reviewer.role, "independent_reviewer.monthly_scoring", {}), "forecasts")).forecasts;
+	assert.deepEqual(f.map((x: { forecast: string; earliest: boolean; outcome: { stage?: string; state?: string } | null }) => [Number(x.forecast.at(-1)), x.earliest, x.outcome?.stage ?? x.outcome?.state ?? null]), [[2, true, "incubating"], [1, false, "archived"], [0, true, "archived"]]);
+});
+
+test("L125: a lead reads what it may hire with, the board every change plan, and Compliance every open case with the playbooks that match", async () => {
+	const v = await read(await running(t.lead.role, "research.weekly_review", {}), "staffing");
+	assert.equal(v.allowances.length, 1);
+	assert.deepEqual([v.allowances[0].department, v.allowances[0].unused_bps], ["research", 10_000 - v.workers.length], "each fixture worker draws one basis point");
+	assert.ok(v.workers.length > 5 && v.skills.includes("quant-analyst"));
+	const gm = await running(role.gm, "gm.daily_review", {}, biz.a);
+	const mine = await read(gm, "staffing");
+	assert.deepEqual([mine.allowances.map((x: { business: string; unused_bps: number }) => [x.business, x.unused_bps]), mine.workers.map((x: { role: string }) => x.role)], [[[biz.a, 99]], [role.dev]]);
+	assert.equal((await read(gm, "venture")).feed_as_of !== null, true);
+
+	const plan = async (business: string | null, state: string) => {
+		const id = newId("change_plan");
+		await put("change_plan", { id, business, requester: business === biz.a ? role.gm : role.gmB, entity: w.entity, digest: randomBytes(32).toString("hex"), body: { entity: w.entity, business, provider: "azure", region: "westus3" }, state, submitted_at: now() });
+		return id;
+	};
+	const [one, two, done] = [await plan(biz.a, "submitted"), await plan(biz.b, "submitted"), await plan(biz.b, "applied")];
+	const ids = async (by: string, business: string | null = null, ask: object = {}) => (await read(await running(by, "views.smoke", {}, business), "change_plan", ask)).change_plans.map((p: { change_plan: string }) => p.change_plan).sort();
+	assert.deepEqual([await ids(role.gm, biz.a), await ids(role.controller), await ids(role.controller, null, { change_plan: done })], [[one], [one, two].sort(), [done]]);
+	assert.equal((await query(gm, "change_plan", { change_plan: two })).refused, "unknown_change_plan");
+
+	const ctx = { entity: w.entity, policyVersion: w.policyId, role: t.compliance.role, tz: "UTC" } as never;
+	const [trigger] = IN_FORCE.cases;
+	const open = (business: string) => tx(s.control, (c) => openCase(c, ctx, business as never, { reason: trigger!.trigger, activity: "a customer's request", authorities: [], affected: "refund", review_on: "2027-01-01" }, now()));
+	const [ours, theirs] = [await open(biz.a), await open(biz.b)];
+	const all = (await read(await running(t.compliance.role, "views.smoke", {}), "case")).cases;
+	assert.deepEqual(all.map((c: { case: string }) => c.case), [ours.case, theirs.case]);
+	assert.deepEqual([all[0].facts.reason, all[0].holds, all[0].playbooks.some((p: { playbook: string }) => p.playbook === `${trigger!.id}@${trigger!.version}`), all[0].history], [trigger!.trigger, [ours.hold], true, []]);
+	assert.deepEqual((await read(gm, "case")).cases.map((c: { case: string }) => c.case), [ours.case]);
+	assert.equal((await query(gm, "case", { case: theirs.case })).refused, "unknown_case");
+});

@@ -33,7 +33,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { MAC_HEADER, macOf } from "../../core/mac.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
-import { accepting, brainWorker, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
+import { accepting, brainCycles, brainWorker, bundleDir, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
 import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
@@ -680,6 +680,32 @@ test("G-18: the CEO's weekly capital review changes an owner-capital limit throu
 		assert.equal(r.ok, true, JSON.stringify(r));
 		const set = (await s.admin.query("select payload from event where entity = $1 and type = 'owner_capital.limit_set'", [entity])).rows;
 		assert.deepEqual(set.map((e) => [e.payload.field, e.payload.value]), [["downside_limit_cents", 200_00]]);
+	} finally {
+		await x.c.stop();
+	}
+});
+
+test("L125: control's port answers the views its policy, treasury, library and brain hold, and refuses one the run's role does not read", async () => {
+	const entity = await world();
+	const dir = mkdtempSync(join(tmpdir(), "control-reads-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.parse("2026-12-09T15:00:00.000Z")) });
+	const x = await stepped(entity, Date.parse("2026-12-09T15:00:00.000Z"), { brain });
+	try {
+		const r = await officeRun(entity, "ceo", "ceo.capital_review");
+		const ceo = toolOf(x.c.url, r);
+		const read = async (view: string, ask: object = {}) => {
+			const answer = await ceo("query", { view, ...ask });
+			assert.equal(answer.ok, true, `${view}: ${JSON.stringify(answer)}`);
+			return answer.result as Record<string, unknown>;
+		};
+		assert.deepEqual((await read("pipeline")).limits, OPERATING.loop.wip);
+		assert.equal(typeof (await read("treasury")).free_cash_cents, "number");
+		await read("library", { kind: "legal", search: "refund terms" });
+		assert.equal((await s.admin.query("select count(*)::integer as n from library_search where run = $1", [r.run])).rows[0].n, 1, "the search is logged under the run");
+		assert.match(String(await read("claims", { dir: "portfolio" })), /^# portfolio\n[^]*None current\.\n$/);
+		assert.deepEqual((await read("change_plan")).change_plans, []);
+		assert.equal((await ceo("query", { view: "close" })).refused, "not_yours");
 	} finally {
 		await x.c.stop();
 	}

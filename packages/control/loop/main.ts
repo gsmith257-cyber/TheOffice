@@ -57,6 +57,7 @@ import { contactChange } from "../tools/contact.ts";
 import { joinable } from "../tools/joined.ts";
 import { records } from "../tools/records.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
+import { views } from "../tools/views.ts";
 import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
@@ -130,8 +131,9 @@ async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string
 // all answer 404.
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer; console?: string };
 // `propose`, `transition` and `card`, when present, are the process's publisher's: the agent tools propose_claim and
-// decide call the first two, and library.updates writes the library's cards with the third.
-export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"]; transition?: Publisher["transition"]; card?: Publisher["card"] };
+// decide call the first two, and library.updates writes the library's cards with the third. `reads` is what the claims
+// view reads.
+export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"]; transition?: Publisher["transition"]; card?: Publisher["card"]; reads?: Pick<Publisher, "browse" | "read" | "search"> };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
 // which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
 export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
@@ -139,7 +141,7 @@ export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Wor
 		const publisher = brain({ pool, entity: o.entity, dir: o.dir, worker: o.worker });
 		await publisher.open(o.at());
 		const cfg = { brain: publisher, pool, entity: o.entity, dir: o.dir, worker: o.worker, bundles: o.bundles };
-		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose, transition: publisher.transition, card: publisher.card };
+		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose, transition: publisher.transition, card: publisher.card, reads: publisher };
 	};
 }
 
@@ -411,7 +413,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			brain: mind?.transition ? { transition: mind.transition } : null,
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
-		const agentTools = toolServer({ records: filed, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
+		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, board: OPERATING.review_board.members, library: lib, brain: mind?.reads ?? null });
+		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {

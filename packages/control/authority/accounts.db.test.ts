@@ -18,7 +18,7 @@ after(async () => {
 
 const T0 = "2026-12-20T10:00:00.000Z" as Instant;
 const T1 = "2026-12-21T10:00:00.000Z" as Instant;
-const SESSION = { id: "s1", oid: "o1", signed_in_at: T0 };
+const SESSION = { id: "s1", oid: "owner-oid", signed_in_at: T0 };
 
 async function world() {
 	const entity = newId("legal_entity") as LegalEntityId;

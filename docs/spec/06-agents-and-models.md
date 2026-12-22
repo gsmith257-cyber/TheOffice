@@ -22,7 +22,7 @@ Runtime agents have these tools and no others:
 
 | Tool | Does |
 |---|---|
-| `query` | Read-only views: the ledger, the venture's metrics, launch-gate passes, live hosting resources with their change plans, the brain directories the role may read, by browsing or by search, the [ticket](16-objectives-and-delivery.md#qa-and-tickets) its task names, and the task's evidence. A research task can also search and fetch public pages through the web fetch connector in [connectors](08-connectors.md#launch-connectors). Fetched pages come back labeled `untrusted`. |
+| `query` | Read one of `control`'s [views](#views), such as the ticket its task names, the venture, the commit it releases, the idea it works on, the treasury or the brain. A research task can also search and fetch public pages through the web fetch connector in [connectors](08-connectors.md#launch-connectors). Fetched pages come back labeled `untrusted`. |
 | `submit` | Create a typed internal record in `control`: a task, a ticket or [a move of one](16-objectives-and-delivery.md#qa-and-tickets), a compliance case, hold, objective, stage move, experiment registration, simulation run, legal hold on a transcript, library item, provisioning plan, change plan, staffing request, standing-authorization proposal, connector proposal, ledger correction, archived forecast or owner exception. `control` checks its schema and the role's delegation. |
 | `decide` | Sign a decision of one of two kinds. A decision on an item `control` routed to this role: an approval of an action request's digest, a staffing request, an objective, a case's decision, referral or reopening, a hold release, a claim verification, a suspense item's owner, deadline or clearing, a release check's pass or fail, a readiness-plan review, a follow-up action, a pipeline stage or venture lifecycle transition, a library item's review, a subscription's renewal, or a change-plan vote. Or an allocation inside the role's own delegated authority, which has no separate requester: a hire within the role's staffing allowance, a tranche ceiling, a director pool, a staffing allowance, `envelope.moved`, or an `infra` grant of an approved change plan. `control` refuses a routed decision by the item's requester, and any decision outside the role's delegation. |
 | `request_action` | Submit a typed `ActionRequest` to `control`, for an external effect |
@@ -33,6 +33,15 @@ Runtime agents have these tools and no others:
 | `read_message` | Read the inbound customer message the task answers, and no other: its text redacted and labeled `untrusted`, and its sender as a customer id, never an address |
 
 No tool executes an external effect. See [authority](04-authority.md) and [security](07-security.md).
+
+### Views
+
+A run reads records only through `query`, which answers one view of `control`'s: `task`, `records`, `ticket`, `launch_tests`, `suspense`, `views`, `venture`, `release`, `idea`, `pipeline`, `treasury`, `close`, `effect`, `manager`, `forecasts`, `objectives`, `subscription`, `library`, `claims`, `requests`, `staffing`, `change_plan`, `case`, `task_types` and `reviewed`. The view `views` lists the ones the run's role reads, with what each holds and the fields a call may name. Each playbook names the views its steps read.
+
+- A view answers from the run's own task and its role's scope. A venture's role reads its own venture, a director the ventures its staffing pool holds, a department's worker its task's venture, and the CEO, the Controller, Compliance, the Platform lead and the independent reviewer every venture of the entity. No view crosses an entity.
+- A run of `reviewer.acceptance` reads each view as the role whose result it judges, so it checks the result against the records its author read. Its `reviewed` view adds the author's playbook, reports and requests. It asks the brain as itself.
+- No view answers a customer's contact or a secret, and text an outsider wrote comes labeled `untrusted`.
+- A search in the `library` view is logged under the run, and the record of what the search found cites the log's id (gate G-81).
 
 ## Scheduling
 

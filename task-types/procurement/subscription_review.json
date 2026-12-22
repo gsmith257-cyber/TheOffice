@@ -14,7 +14,8 @@
 	},
 	"tools": [
 		"query",
-		"report"
+		"report",
+		"decide"
 	],
 	"input": {
 		"type": "object",
