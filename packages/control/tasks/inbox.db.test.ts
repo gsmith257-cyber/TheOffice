@@ -390,12 +390,27 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	const steps = [{ id: "repo", needs: [], creates: { kind: "repository" } }, { id: "checks", needs: [], creates: { kind: "setting" } }, { id: "db", needs: ["repo"] }, { id: "app", needs: ["repo", "db"] }, { id: "stripe", needs: [] }];
 	await put("provisioning_plan", { id: plan, entity: w.entity, business: w.biz, body: { steps }, state: "running" });
 	const step = (id: string, kind: string, owner: RoleId, o: object = {}) => put("provisioning_step", { plan, step: id, kind, owner_role: owner, state: "pending", teardown: "none", ...o });
-	await step("repo", "configure", w.role.platform_lead, { state: "done" });
+	await step("repo", "configure", w.role.gm);
 	await step("checks", "configure", w.role.platform_lead, { state: "done" });
 	await step("db", "change_plan", w.role.platform_lead);
 	await step("app", "change_plan", w.role.gm);
 	await step("stripe", "owner_exception", w.role.gm);
 	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
+	// L158: the GM approves the venture's project, so the Platform lead asks for it whoever the plan names, once at a time.
+	const asks = ["platform_lead", "provisioning.project", `${plan}/repo`, "platform.inbox", "biz"];
+	same(await waits(w), [asks, sells], "nothing asked for the project yet");
+	await w.request({ kind: "gitlab.create_project", business: w.idle }, { state: "executing" });
+	const asked = await w.request({ kind: "gitlab.create_project", business: w.biz }, { state: "executing" });
+	same(await waits(w), [sells], "a request for it is under way");
+	for (const state of ["rejected", "returned", "expired", "failed"]) {
+		await free.query("update action_request set state = $2 where id = $1", [asked, state]);
+		same(await waits(w), [asks, sells], `asked again once the request ended ${state}`);
+	}
+	const again = await w.request({ kind: "gitlab.create_project", business: w.biz }, { state: "executing" });
+	same(await waits(w), [sells], "the second request is under way beside the one that failed");
+	await free.query("update action_request set state = 'succeeded' where id = $1", [again]);
+	same(await waits(w), [sells], "control finishes the step itself");
+	await free.query("update provisioning_step set state = 'done' where plan = $1 and step = 'repo'", [plan]);
 	same(await waits(w), [["platform_lead", "provisioning.step", `${plan}/db`, "platform.inbox", "biz"], sells], "the owner's own step is in the owner's batch");
 	await free.query("update provisioning_step set state = case step when 'db' then 'failed' else 'blocked' end where plan = $1 and step in ('db', 'app')", [plan]);
 	same(await waits(w), [["gm", "provisioning.failed", `${plan}/db`, "gm.inbox", "biz"], sells], "L156: the GM plans again what a failed step stopped, once for the step that failed");

@@ -118,6 +118,8 @@ export function provisioning(cfg: Config) {
 	}
 	const stepOf = (p: Loaded, id: string): ProvisioningStep | undefined => p.body.steps.find((s) => s.id === id);
 	const states = (p: Loaded) => new Map([...p.steps].map(([k, v]) => [k, v.state]));
+	// The step that makes the venture's project on the internal GitLab, which only the executor can make and archive.
+	const isRepository = (s: { kind: string }, def: ProvisioningStep): boolean => s.kind === "configure" && def.creates?.kind === "repository";
 
 	// Whether `by` answers for a plan: its business's GM, or the Platform lead for a company plan. Company roles name no
 	// entity, so the caller's own title decides, never a role looked up by title.
@@ -247,6 +249,11 @@ export function provisioning(cfg: Config) {
 		await approveFromStep(c, { entity, role: null, at }, p.business, provider, done);
 	}
 
+	// The venture's project, which only a gitlab.create_project makes (L158): the request of the first one that executed
+	// with its effect confirmed.
+	const PROJECT = `select r.id from event x join action_request r on r.id = x.payload ->> 'action_request'
+		where x.type = 'action.executed' and x.payload ->> 'trigger' = 'effect_confirmed' and r.action ->> 'kind' = 'gitlab.create_project' and x.business =`;
+
 	// The loop's minute pass (18's connectors). First it advances each running plan with a started change plan step, so
 	// a step whose plan control's apply driver applied is done and writes its connector approved (L52). Then it moves
 	// each approved or tested connector a provisioning step made on from its first call that landed: approved to tested,
@@ -256,10 +263,12 @@ export function provisioning(cfg: Config) {
 	async function connectors(r: { at: Instant }): Promise<{ connector: string; provider: string; to: ConnectorState }[]> {
 		// It advances each running plan with a started change plan or purchase, whose end its request or plan records. It
 		// also advances each one with a started owner exception step whose exception the owner cleared, so the
-		// account is verified at its provider and the step is done (L82 D1 a).
+		// account is verified at its provider and the step is done (L82 D1 a), and each with a repository step whose
+		// project the executor made (L158).
 		const changing = await pool.query(
 			`select distinct p.id from provisioning_plan p join provisioning_step s on s.plan = p.id left join owner_exception o on o.id = s.owner_exception where p.entity = $1
-				and ((p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started') or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)) order by p.id`,
+				and ((p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started') or (p.state = 'running' and s.kind = 'owner_exception' and s.state = 'started' and o.cleared_at is not null)
+				or (p.state = 'running' and s.kind = 'configure' and s.state = 'pending' and exists (select from jsonb_array_elements(p.body -> 'steps') d where d ->> 'id' = s.step and d -> 'creates' ->> 'kind' = 'repository') and exists (${PROJECT} p.business))) order by p.id`,
 			[entity],
 		);
 		for (const { id } of changing.rows) await advance({ plan: id, at: r.at });
@@ -284,6 +293,11 @@ export function provisioning(cfg: Config) {
 			}
 		return tx(async (c) => {
 			const p = (await load(c, r.plan, true))!;
+			for (const id of p.state === "running" ? nextSteps(p.body, states(p)).ready : []) {
+				if (!p.business || !isRepository(p.steps.get(id)!, stepOf(p, id)!)) continue;
+				const made = (await c.query(`${PROJECT} $1 order by x.seq limit 1`, [p.business])).rows[0]?.id;
+				if (made) await finish(c, p, p.steps.get(id)!, "done", null, { action_request: made });
+			}
 			for (const s of p.steps.values()) {
 				if (s.state !== "started") continue;
 				if (s.kind === "change_plan") {
@@ -414,6 +428,8 @@ export function provisioning(cfg: Config) {
 		const got = await readyStep(r.plan, r.step, "configure", r.by);
 		if (!got.ok) return got;
 		const { p, s, def } = got.value;
+		// Control finishes a venture's repository step itself, once the executor made the project.
+		if (p.business && isRepository(s, def)) return refuse("control_records_it");
 		if (def.connector !== NEW_MESSAGE_PROVIDER || !p.business) {
 			if (r.sender !== undefined) return refuse("step_mismatch");
 			await tx(async (c) => finish(c, p, s, "done", null));
@@ -820,9 +836,6 @@ export function provisioning(cfg: Config) {
 		await c.query("update provisioning_step set teardown = 'done' where plan = $1 and step = $2", [p.id, s.step]);
 		await append(c, "provisioning.step_torn_down", p.business, { plan: p.id, step: s.step, how });
 	}
-
-	// The step that made the venture's project on the internal GitLab, which only the executor can archive.
-	const isRepository = (s: StepRow, def: ProvisioningStep): boolean => s.kind === "configure" && def.creates?.kind === "repository";
 
 	// The accountable role reports a teardown that is its own act, such as removing the venture's synthetic checks.
 	async function tornDown(r: { plan: ProvisioningPlanId; step: string; by: RoleId; at: Instant }): Promise<Outcome<null>> {

@@ -79,6 +79,7 @@ export const KINDS = {
 	"claim.cited": { once: true, how: "a decision you made cites a memory claim that is now contested (the decision, then the claim): read both, and undo or change what no longer stands with its own record" },
 	question: { how: 'read it below, then decide { request, decision: { answer } }, or { outcome: "escalated" } to pass it up' },
 	"provisioning.step": { how: "every step it needs is done: start or finish it with provisioning.change, provisioning.purchase or provisioning.configured, by its kind" },
+	"provisioning.project": { how: 'your venture needs its project: request_action with the draft { kind: "gitlab.create_project", expires_at } in this task, and its GM approves it. control records the step once the executor made the project. Ask again if the request was turned down or failed' },
 	"provisioning.failed": { once: true, how: "the step after the slash failed, so each step that needs it is blocked: read the reason in the venture view, then submit provisioning.plan with another label and only the steps still to do, or let it go" },
 	"connector.proposed": { how: "a GM proposed it: read it in the connectors view. Compare its provider with at least one other way, open a case with the reason vendor_terms when no review covers it, and decide it approved { comparison, terms_case, request }, or revoked { reason } to turn it down. Then file propose_improvement for its adapter: a builder adds the manifest, the adapter and its plan step" },
 	"connector.adapted": { how: "the company has its adapter now: submit provisioning.plan with a step that names the connector" },
@@ -390,7 +391,9 @@ const provisioning: Source = async (x) => {
 		`select p.id as plan, p.state as plan_state, p.business, b.state as business_state, s.step, s.kind, s.owner_role, s.state, s.teardown,
 			exists (select from jsonb_array_elements(p.body -> 'steps') d where d ->> 'id' = s.step and (d ? 'connector' or d -> 'creates' ->> 'kind' = 'repository')) as controls,
 			(select coalesce(array_agg(n), '{}') from jsonb_array_elements(p.body -> 'steps') d, jsonb_array_elements_text(d -> 'needs') n where d ->> 'id' = s.step) as needs,
-			exists (select from change_plan r where r.id = s.removal_plan and r.state in ('rejected', 'returned', 'failed', 'expired')) as unremoved
+			exists (select from change_plan r where r.id = s.removal_plan and r.state in ('rejected', 'returned', 'failed', 'expired')) as unremoved,
+			(select max(case when q.state in ('rejected', 'returned', 'expired', 'failed') then 'ended' else 'out' end) from action_request q where q.action ->> 'kind' = 'gitlab.create_project' and q.action ->> 'business' = p.business) as project,
+			s.kind = 'configure' and p.business is not null and exists (select from jsonb_array_elements(p.body -> 'steps') d where d ->> 'id' = s.step and d -> 'creates' ->> 'kind' = 'repository') as makes_project
 		from provisioning_plan p join provisioning_step s on s.plan = p.id left join business b on b.id = p.business where p.entity = $1 and p.state in ('running', 'tearing_down') order by p.id, s.step`,
 	);
 	const done = new Set(steps.filter((s) => s.state === "done").map((s) => `${s.plan}/${s.step}`));
@@ -398,7 +401,11 @@ const provisioning: Source = async (x) => {
 	return [
 		...steps.flatMap((s): Found[] => {
 			const item = `${s.plan}/${s.step}`;
-			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
+			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) {
+				if (!s.makes_project) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
+				// The venture's project is the Platform lead's to ask for, whoever the plan names, since the GM approves it (L158).
+				return s.project === "out" ? [] : [{ kind: "provisioning.project", item, title: "platform_lead", business: null, about: s.business }];
+			}
 			// A failed step ends, so whoever files its plan plans what is left again (L156).
 			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "failed") return [{ kind: "provisioning.failed", item, title: s.business ? "gm" : "platform_lead", business: s.business }];
 			return s.teardown === "started" && !s.controls && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];

@@ -243,6 +243,23 @@ const dataDraft = (w: Pick<W, "entity" | "business">, provisioning?: { plan: Pro
 	...(provisioning ? { provisioning } : {}),
 });
 
+// The executor made the venture's project under an approved gitlab.create_project, so control's minute finishes the plan's
+// repository step (L158).
+async function projectMade(w: { entity: LegalEntityId; business: BusinessId; task: TaskId; worker: RoleId; p: Awaited<ReturnType<typeof world>>["p"] }, plan: ProvisioningPlanId, trigger = "effect_confirmed", advance = true): Promise<string> {
+	const request = newId("action_request");
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, $6)", [
+		request,
+		w.task,
+		w.worker,
+		createHash("sha256").update(request).digest("hex"),
+		{ kind: "gitlab.create_project", business: w.business },
+		trigger === "effect_confirmed" ? "succeeded" : "failed",
+	]);
+	await executorEvent(w, "action.executed", { action_request: request, trigger });
+	if (advance) ok(await w.p.advance({ plan, at: T1 }));
+	return request;
+}
+
 // The example plan run in dev up to its register: the GM accepts it, the owner's two accounts open in one batch, the
 // configure steps report, the change plans go to the board (the DNS zone all the way to applied, so the domain can start), and
 // the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
@@ -251,7 +268,7 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	const w = await world(minTerm);
 	mut(w.plan);
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	await projectMade(w, plan);
 	ok(await w.p.configured({ plan, step: "checkout", by: w.role.gm, at: T1 }));
 	const changes: Record<string, ChangePlanId> = {};
 	for (const step of ["runner", "app", "db", "dns"]) {
@@ -396,7 +413,7 @@ test("Unit: a step starts only on its own path once its needs are done, and a fa
 	assert.equal(reason(await w.p.startChange({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), body: w.body("db"), task: w.task, category: "pilot", at: T1 })), "wrong_kind");
 	assert.equal(reason(await w.p.startChange({ plan, step: "db", by: await by("db"), body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "step_mismatch");
 	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: w.role.qa, at: T1 })), "not_accountable");
-	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	await projectMade(w, plan);
 	const app = ok(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 }));
 	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.gm, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "wrong_state");
 	ok(await w.x.vote({ plan: app.change_plan, by: w.role.controller, ballot: { vote: "reject", checks: ["cost"] }, at: T1 }));
@@ -925,7 +942,7 @@ test("G-70: the GM's plan through the tool server's submit lands in the call's t
 test("Unit: a step starts only by its accountable role, and only a subscription's accountable role reports its use or cancels it", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	await projectMade(w, plan);
 	// The app is the GM's and the runner the Platform lead's: nobody else starts either.
 	assert.equal(reason(await w.p.startChange({ plan, step: "app", by: w.role.qa, body: w.body("app"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
 	assert.equal(reason(await w.p.startChange({ plan, step: "runner", by: w.role.gm, body: w.body("runner"), task: w.task, category: "pilot", at: T1 })), "not_accountable");
@@ -1136,11 +1153,11 @@ test("R4a gap 4: a recurring purchase whose request ends failed after its reserv
 
 test("Teardown: owner exceptions that were not ready when the venture wound down never open", async () => {
 	const w = await world();
-	for (const id of ["mailbox", "data_account"]) step(w.plan, id).needs = ["repo"];
+	for (const id of ["mailbox", "data_account"]) step(w.plan, id).needs = ["checkout"];
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
 	assert.equal(await countOf(EXCEPTIONS, w.entity), 0);
-	// The repository is configured, which readies both, but the venture winds down before the plan advances.
-	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	// The checkout is configured, which readies both, but the venture winds down before the plan advances.
+	ok(await w.p.configured({ plan, step: "checkout", by: w.role.gm, at: T1 }));
 	await windDown(w);
 	ok(await w.p.teardown({ plan, by: w.role.gm, task: w.task, category: "pilot", disputeWindowEnds: T1, removal: (st) => w.body(st, "remove"), at: hoursAfter(T1, 1) }));
 	ok(await w.p.advance({ plan, at: hoursAfter(T1, 2) }));
@@ -1614,7 +1631,7 @@ const movesOf = async (business: BusinessId, provider: string) =>
 	(await s.admin.query("select payload from event where business = $1 and type = 'connector.transitioned' and payload ->> 'provider' = $2 order by at, chain, seq", [business, provider])).rows.map((r) => [r.payload.from, r.payload.to, r.payload.evidence]);
 const doneOf = async (l: L, step: string) => (await s.admin.query("select id from event where type = 'provisioning.step_done' and payload ->> 'plan' = $1 and payload ->> 'step' = $2", [l.id, step])).rows[0].id as string;
 // An event the executor writes, written as office_executor.
-async function executorEvent(l: L, type: string, payload: object): Promise<string> {
+async function executorEvent(l: { entity: LegalEntityId; business: BusinessId }, type: string, payload: object): Promise<string> {
 	const id = newId("event");
 	const policy = (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id;
 	const u = new URL(s.url);
@@ -1947,6 +1964,33 @@ test("L146: a closing venture's connectors come down with its plan, after its di
 	assert.equal((await s.admin.query("select count(*)::int as n from connector where business = $1 and state <> 'revoked'", [l.business])).rows[0].n, 0, "nothing of the close waits on a connector");
 });
 
+test("L158: control finishes a venture's repository step once the executor made its project, on its minute, and on nobody's word", async () => {
+	const w = await world();
+	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
+	const lead = await w.ownerOf(plan, "repo");
+	assert.equal(reason(await w.p.configured({ plan, step: "repo", by: lead, at: T1 })), "control_records_it");
+	const repo = async () => (await w.stateOf(plan)).repo;
+	const minute = async () => void (await w.p.connectors({ at: T1 }));
+	await minute();
+	assert.equal(await repo(), "pending", "no project yet");
+	// A run that confirmed no effect made none, and another venture's project is not this one's.
+	await projectMade(w, plan, "no_effect_confirmed");
+	const other = await world();
+	await projectMade(other, ok(await other.p.accept({ by: other.role.gm, plan: other.plan, at: T1 })).plan);
+	await minute();
+	assert.equal(await repo(), "pending");
+	const request = await projectMade(w, plan, "effect_confirmed", false);
+	assert.equal(await repo(), "pending");
+	await minute();
+	assert.equal(await repo(), "done");
+	const done = (await s.admin.query("select payload from event where type = 'provisioning.step_done' and payload ->> 'plan' = $1", [plan])).rows;
+	assert.deepEqual(done.map((r) => r.payload), [{ plan, step: "repo", action_request: request }], "the step names the request that made it");
+	// The next plan of the same venture finds its project there.
+	const again = ok(await w.p.accept({ by: w.role.gm, plan: { ...w.plan, id: "again" }, at: T1 })).plan;
+	assert.equal((await w.stateOf(again)).repo, "done");
+	assert.equal(reason(await w.p.configured({ plan: again, step: "repo", by: lead, at: T1 })), "wrong_state");
+});
+
 test("L147: a repository whose step failed after its project was made is archived all the same, and a venture with no project has nothing to archive", async () => {
 	for (const result of [{ trigger: "no_effect_confirmed", left: { project: 7, runner: null } }, { trigger: "no_effect_confirmed", left: { project: null, runner: null } }]) {
 		const l = await launched();
@@ -2002,7 +2046,7 @@ test("L146: a connector two steps stand on is revoked with the last of them", as
 test("G-12: a change plan step's request names the ceilings its spend draws on, so a funded venture's step that names its tranche reserves, and one that names none is refused missing_ceiling", async () => {
 	const w = await world();
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
-	ok(await w.p.configured({ plan, step: "repo", by: await w.ownerOf(plan, "repo"), at: T1 }));
+	await projectMade(w, plan);
 	// The venture's funding set its tranche, as the move into Incubate does.
 	const tranche = newId("ceiling") as CeilingId;
 	const set = await treasury(s.control, w.entity).post({ type: "ceiling.set", id: `${tranche}/set`, ceiling: tranche, limit: 50_000, at: T1, links: { business: w.business, kind: "tranche" } } as never);

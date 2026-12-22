@@ -203,6 +203,10 @@ const all: Mutation[] = [
 	{ name: "mail identity: the sending step takes no sender", file: CONTROL, from: 'if (!r.sender) return refuse("sender_required");', to: 'if (!r.sender) return refuse("invalid_sender");' },
 	{ name: "mail identity: the disclosure names no business", file: CONTROL, from: "vars: { business_name: business }", to: 'vars: { business_name: "this business" }' },
 	// L52 (b): the minute's connectors pass advances running plans with a started change plan step first.
+	{ name: "L158: a role reports a venture's repository step itself", file: CONTROL, from: 'if (p.business && isRepository(s, def)) return refuse("control_records_it");', to: "" },
+	{ name: "L158: control's minute never looks at a repository step", file: CONTROL, from: "or (p.state = 'running' and s.kind = 'configure' and s.state = 'pending'", to: "or (false and s.kind = 'configure' and s.state = 'pending'" },
+	{ name: "L158: a run that made no project finishes the step", file: CONTROL, from: "and x.payload ->> 'trigger' = 'effect_confirmed' and r.action", to: "and r.action" },
+	{ name: "L158: another venture's project finishes the step", file: CONTROL, from: "(await c.query(`${PROJECT} $1 order", to: "(await c.query(`${PROJECT} x.business and $1::text is not null order" },
 	{ name: "L52: the connectors pass advances no plan", file: CONTROL, from: "for (const { id } of changing.rows) await advance({ plan: id, at: r.at });", to: "" },
 	{ name: "L52: the connectors pass advances only plans that are not running", file: CONTROL, from: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "p.state <> 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'" },
 	{ name: "L52: the connectors pass looks for pending change steps", file: CONTROL, from: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'started'", to: "p.state = 'running' and s.kind in ('change_plan', 'purchase') and s.state = 'pending'" },

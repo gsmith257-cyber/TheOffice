@@ -632,15 +632,15 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const evidence = done[0]!.split(" ").pop()!;
 		return [...applied, ...done, ...(await log("connector.transitioned", [`"provider": "${provider}"`, `"evidence": "${evidence}"`], since, `the ${step} step's completion wrote no ${provider} connector`))];
 	};
-	// The Platform lead reports the repository step once the project exists, and then the runner, the app and the domain's
-	// DNS zone can start. The domain waits for its zone.
+	// control finishes the repository step once the executor made the project (L158), and then the runner, the app and the
+	// domain's DNS zone can start. The domain waits for its zone.
 	const WINDS_DOWN = "the venture winds down";
-	step(PROJECT_DAY, "pilot: the Platform lead reports the venture's project, and the runner, app and DNS zone steps start with a change plan each on the shipped templates, two board seats approve each, its spend is approved and reserved, and the GM delegates it", async () => {
+	step(PROJECT_DAY, "pilot: control records the venture's project on its launch plan, and the runner, app and DNS zone steps start with a change plan each on the shipped templates, two board seats approve each, its spend is approved and reserved, and the GM delegates it", async () => {
 		const b = need(pilot, "pilot venture");
-		const repo = (await w.q("select s.plan, s.owner_role from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'repo' order by s.plan limit 1", [b]))[0];
+		const repo = (await w.q("select s.plan from provisioning_step s join provisioning_plan p on p.id = s.plan where p.business = $1 and s.step = 'repo' order by s.plan limit 1", [b]))[0];
 		if (!repo) throw new Error(`no repository step in a launch plan of ${b}`);
-		await one(plans.configured({ plan: repo.plan as ProvisioningPlanId, step: "repo", by: repo.owner_role as RoleId, at: w.now() }), "the Platform lead's report of the repository step");
 		return [
+			...(await log("provisioning.step_done", [`"plan": "${String(repo.plan)}"`, '"step": "repo"'], 1.5 * DAY, "control's minute made the repository step done for no project")),
 			...(await startHosting({ step: "runner", template: "runner-job", name: "", region: HOSTING.GITLAB_LOCATION, size: "consumption", removal: WINDS_DOWN, rollback: "remove the job through a removal plan", test: "the job has a manual trigger and no execution" })),
 			...(await startHosting({ step: "app", template: "venture-app", name: P.app, region: HOSTING.VENTURE_LOCATION, size: "consumption", public: true, removal: WINDS_DOWN, rollback: "remove the app through a removal plan", test: "the app serves its base revision" })),
 			...(await startHosting({ step: "dns", template: "venture-dns-zone", name: PILOT_DOMAIN, region: "global", size: "public zone", public: true, removal: `${WINDS_DOWN} and its dispute window ends`, rollback: "remove the zone through a removal plan", test: "the zone lists its name servers" })),

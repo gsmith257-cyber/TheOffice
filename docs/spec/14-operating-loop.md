@@ -165,6 +165,7 @@ Routing a decision to a role only writes a record. The inbox gives that role a s
 | a decision that cites a memory claim now contested | the role that made it |
 | a [question](04-authority.md#escalating-a-question) | the role it was asked |
 | a provisioning step whose needs are done, or one to take down | its accountable role, and the GM for the teardown itself. `control` takes down a step that made a connector or the repository |
+| a venture's repository step whose needs are done, while no request for its project is under way | the Platform lead, as `provisioning.project`, who requests `gitlab.create_project`. `control` finishes the step once the executor made the project (L158) |
 | a failed step of a provisioning plan, once | the venture's GM. The Platform lead for a company plan |
 | a proposed connector, one that only its sandbox tests can test, or one a closing venture has outside its plan | the Platform lead |
 | an approved connector whose provider the company now has an adapter for, with no plan step for it | the venture's GM |
