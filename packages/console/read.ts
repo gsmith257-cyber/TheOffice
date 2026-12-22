@@ -9,6 +9,7 @@ import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import { deciders } from "../control/authority/delegations.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
+import { VENDOR_TERMS } from "../control/research/terms.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
 import { staffingView } from "./staffing.ts";
 import { feedView } from "./statement.ts";
@@ -37,6 +38,9 @@ export type BatchItem = {
 	question: { text: string; asked_by: string } | null;
 	// Whether it asks for the card's monthly limit, which the owner enters as they clear it (G-17).
 	card: boolean;
+	// The referred compliance case the exception asks to have decided: its facts, whom it went to, and whether its decision
+	// says what a vendor's terms allow.
+	compliance: { id: string; activity: string; authorities: string[]; referee: string; terms: boolean } | null;
 };
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
@@ -118,7 +122,11 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		const r = await rows(
 			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
 				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type,
-				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card
+				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card,
+				(select jsonb_build_object('id', cc.id, 'activity', o.payload ->> 'activity', 'authorities', coalesce(o.payload -> 'authorities', '[]'), 'terms', o.payload ->> 'reason' = $3,
+					'referee', (select f.payload ->> 'to' from event f where f.type = 'case.referred' and f.payload ->> 'case' = cc.id order by f.seq desc limit 1))
+					from event e join compliance_case cc on cc.id = e.payload ->> 'case' and cc.state = 'referred' join event o on o.type = 'case.opened' and o.payload ->> 'case' = cc.id
+					where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id) as compliance
 			from owner_exception x
 			left join business b on b.id = x.business
 			left join action_request r on r.id = x.action_request
@@ -131,7 +139,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			left join task_type kt on kt.id = ktk.task_type
 			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', k.entity, $1) = $1
 			order by overdue desc, blocked desc, x.opened_at, x.id collate "C"`,
-			[entity, now],
+			[entity, now, VENDOR_TERMS],
 		);
 		return r.map((x) => ({
 			exception: x.id,
@@ -146,6 +154,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : null,
 			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
 			card: x.card,
+			compliance: x.compliance,
 		}));
 	}
 

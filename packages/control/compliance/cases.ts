@@ -14,6 +14,7 @@ import type { ActionKind } from "../../core/authority/kinds.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { addDays, dayOf } from "../loop/cycles.ts";
+import { type TermsFacts, VENDOR_TERMS } from "../research/terms.ts";
 import { decides, IN_FORCE, LAUNCH } from "./playbook.ts";
 
 export type Db = pg.PoolClient;
@@ -40,7 +41,7 @@ export const dayAfter = (at: Instant, days: number, tz: string): string => addDa
 export type OfferRefusal = "venture_closing" | "service_terms_mismatch" | "offer_replaced" | "no_offer_filed" | "unknown_preview_check" | "preview_not_passed" | "preview_replaced" | "terms_outdated";
 
 export class CaseRefused extends Error {
-	readonly reason: "unknown_case" | "unknown_business" | "wrong_state" | "launch_case" | "wrong_referral" | "no_matching_playbook" | "no_human_decision" | OfferRefusal;
+	readonly reason: "unknown_case" | "unknown_business" | "wrong_state" | "launch_case" | "wrong_referral" | "no_matching_playbook" | "no_human_decision" | "terms_facts_missing" | OfferRefusal;
 	constructor(reason: CaseRefused["reason"], id: string) {
 		super(`${reason}: ${id}`);
 		this.reason = reason;
@@ -166,9 +167,51 @@ export async function referCase(c: Db, ctx: Ctx, id: string, r: { to: Referee; r
 	await c.query("update compliance_case set state = 'referred' where id = $1", [id]);
 	await append(c, ctx, "case.referred", k.business, { case: id, to: r.to, reason: r.reason, at });
 	const ox = newId("owner_exception");
-	const act = `decide compliance case ${id} with ${r.to}: ${r.reason}`;
+	const act = `${r.to === "owner" ? "Decide" : `Get ${r.to === "counsel" ? "counsel's" : "the accountant's"} decision on`} compliance case ${id}: ${r.reason}`;
 	await c.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, $4)", [ox, k.business, new Date(Date.parse(at) + 7 * 86_400_000).toISOString(), act]);
 	await append(c, ctx, "owner.exception_opened", k.business, { owner_exception: ox, act, case: id });
+}
+
+// A role's own decision, whose `terms` say what a vendor's terms allow. One that lets the terms stand must say it, since
+// no onboarding packet can cite a review without it.
+export async function decideTerms(c: Db, ctx: Ctx, id: string, d: Decision & { terms?: TermsFacts }, at: Instant): Promise<void> {
+	const { terms, ...rest } = d;
+	if ((await load(c, ctx.entity, id, true)).facts.reason === VENDOR_TERMS && d.outcome !== "block" && !terms) throw new CaseRefused("terms_facts_missing", id);
+	await decideCase(c, ctx, id, { ...rest, ...terms } as Decision, at);
+}
+
+// The owner's record of the human decision on a referred case, made as they clear the exception the referral opened. The
+// case's latest referral says who had to decide it. Null when the exception asks for no case and none is given.
+export type OwnerCase = { outcome: Outcome; conditions: readonly string[]; review_on: string; name: string; decided_on: string; terms?: TermsFacts };
+export type OwnerCaseRefusal = "no_case" | "case_undecided" | "invalid_case_decision" | CaseRefused["reason"];
+const isText = (s: unknown, max: number): s is string => typeof s === "string" && /\S/.test(s) && s.length <= max;
+const isDay = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s)) && new Date(s).toISOString().startsWith(s);
+const validOwnerCase = (x: OwnerCase, at: Instant): boolean =>
+	["allow", "allow_with_conditions", "block"].includes(x.outcome) &&
+	Array.isArray(x.conditions) && x.conditions.length <= 50 && x.conditions.every((s) => isText(s, 500)) && (x.outcome === "allow_with_conditions") === x.conditions.length > 0 &&
+	isDay(x.review_on) && x.review_on > at.slice(0, 10) &&
+	isText(x.name, 200) && isDay(x.decided_on) &&
+	(x.terms === undefined || (Array.isArray(x.terms.data_classes) && x.terms.data_classes.every((s) => isText(s, 100)) && [x.terms.automated_access, x.terms.agent_use, x.terms.commercial_use].every((b) => typeof b === "boolean")));
+export async function ownerDecidesCase(c: Db, ctx: Ctx, x: { exception: string; decision: OwnerCase | undefined; at: Instant }): Promise<OwnerCaseRefusal | null> {
+	const k = (
+		await c.query(
+			`select k.id, (select r.payload ->> 'to' from event r where r.type = 'case.referred' and r.payload ->> 'case' = k.id order by r.seq desc limit 1) as referee
+			from event e join compliance_case k on k.id = e.payload ->> 'case' and k.state = 'referred'
+			where e.entity = $1 and e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = $2`,
+			[ctx.entity, x.exception],
+		)
+	).rows[0] as { id: string; referee: Referee } | undefined;
+	if (!k) return x.decision === undefined ? null : "no_case";
+	if (x.decision === undefined) return "case_undecided";
+	if (!validOwnerCase(x.decision, x.at)) return "invalid_case_decision";
+	const { name, decided_on, ...decision } = x.decision;
+	try {
+		await decideTerms(c, ctx, k.id, { ...decision, human: { by: k.referee, name, decided_on }, owner_exception: x.exception }, x.at);
+	} catch (e) {
+		if (e instanceof CaseRefused) return e.reason;
+		throw e;
+	}
+	return null;
 }
 
 export async function reopenCase(c: Db, ctx: Ctx, id: string, reason: string, at: Instant): Promise<void> {

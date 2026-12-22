@@ -32,6 +32,7 @@ import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts
 import type { DepositPort } from "../control/ledger/deposit.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
 import type { AccountDirectory } from "../control/authority/accounts.ts";
+import type { Outcome } from "../control/compliance/cases.ts";
 import { nextOf } from "../control/authority/delegations.ts";
 import { zoned } from "../control/loop/cycles.ts";
 import type { ImprovementPort } from "../control/improvement/improvement.ts";
@@ -386,8 +387,21 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const answer = f.get("answer")?.trim();
 				// The card's monthly limit, on the exception that asks for it (G-17). An amount that is no dollar figure is refused.
 				const limit = f.has("card_limit") ? dollars(f.get("card_limit")) : undefined;
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
+				// The human decision on a referred compliance case. An unticked box is a no, and control says what is missing.
+				const on = (name: string) => f.get(name) === "on";
+				const listed = (name: string, by: string) => (f.get(name) ?? "").split(by).map((s) => s.trim()).filter(Boolean);
+				const case_decision = f.has("case_outcome")
+					? {
+							outcome: f.get("case_outcome") as Outcome,
+							conditions: listed("conditions", "\n"),
+							review_on: f.get("review_on") ?? "",
+							name: (f.get("decided_by") ?? "").trim(),
+							decided_on: f.get("decided_on") ?? "",
+							...(f.has("data_classes") ? { terms: { data_classes: listed("data_classes", ","), automated_access: on("automated_access"), agent_use: on("agent_use"), commercial_use: on("commercial_use") } } : {}),
+						}
+					: undefined;
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
 			}
 			case "/batch/objective": {
 				if (!cfg.objectives) break;

@@ -225,7 +225,7 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 | none | opened by any role or by a policy trigger | `open` |
 | `open` | an approved playbook matches | `decided` with allow, allow with conditions, or block, plus a review date. Allow and allow with conditions release the case's hold, and the conditions are recorded on the release. |
 | `open` | no playbook matches, or the playbook calls for professional judgment | `referred` to counsel or the owner. The affected action is blocked meanwhile. |
-| `referred` | the human decision is recorded | `decided` |
+| `referred` | the owner records the human decision, as they clear the exception the referral opened | `decided` |
 | `decided` | the review date passes, or the law, provider terms or product scope change | `open` |
 
 ## Connector lifecycle

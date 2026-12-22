@@ -14,6 +14,7 @@ import { type FeedSource, reconcile } from "../../audit/reconcile.ts";
 import { fileStore } from "../../audit/store.ts";
 import { transcriptName } from "../../audit/transcripts.ts";
 import { verifyAll, writeSegments } from "../../audit/trail.ts";
+import { openCase, referCase, tx as caseTx } from "../../control/compliance/cases.ts";
 import { delivery } from "../../control/delivery/delivery.ts";
 import { improvementControl } from "../../control/improvement/improvement.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
@@ -101,6 +102,19 @@ async function rich(): Promise<void> {
 			assert.ok(r.ok, JSON.stringify(r));
 			if (approved) assert.ok((await objectives.approve({ entity: w.entity, objective: r.objective, by: w.role.owner, at })).ok);
 		}
+		// Two cases Compliance referred: a claim counsel decides, and a vendor's terms, which the owner does.
+		const compliance = (await w.s.admin.query("select id from role where name = 'compliance'")).rows[0]?.id ?? (await w.s.admin.query("insert into role values ($1, null, 'compliance') returning id", [newId("role")])).rows[0].id;
+		const cx = { entity: w.entity, policyVersion: (await w.s.admin.query("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity])).rows[0].id, role: compliance, tz: "UTC" };
+		for (const [reason, activity, to, asks] of [
+			["advertising_claim", "A landing page that says the product cuts bookkeeping time in half", "counsel", "whether the study behind the claim is enough for an advertising claim to consumers in the United States"],
+			["vendor_terms", "An account at Example Data, whose rows the first venture's report is built from", "owner", "the terms allow resale of derived work, and say nothing of automated access"],
+		] as const) {
+			const at = new Date().toISOString() as never;
+			await caseTx(w.s.control, async (db) => {
+				const k = await openCase(db, cx, biz as never, { reason, activity, authorities: ["16 C.F.R. Part 255"], affected: null, review_on: new Date(Date.now() + 90 * DAY).toISOString().slice(0, 10) }, at);
+				await referCase(db, cx, k.case, { to, reason: asks }, at);
+			});
+		}
 		const card = newId("owner_exception");
 		await w.s.admin.query("insert into owner_exception (id, deadline, act, opened_at) values ($1, now() + interval '7 days', 'Raise the company card''s monthly limit', now())", [card]);
 		await w.s.control.query("select append_event($1, 'owner.exception_opened', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, null, null)", [newId("event"), w.entity, { owner_exception: card, card_backstop_cents: 500_000 }]);
@@ -180,6 +194,9 @@ async function rich(): Promise<void> {
 			await page.locator("#company-objective .reject[open] textarea").first().fill("No venture sells yet, so aim at settled tests before revenue.");
 		});
 		await see("batch-open", "/batch", () => run(page, "for (const d of document.querySelectorAll('.batch details')) d.open = true"));
+		// One item opens at a time, so each kind of form is a state of its own.
+		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(fieldset.case):not(:has(.checks))"], ["terms", ":has(.checks)"]] as const)
+			await see(`batch-${name}`, "/batch", () => run(page, `document.querySelector(${JSON.stringify(`.batch details${has}`)}).open = true`));
 		await see("batch-limit-sign", "/batch", async () => {
 			await page.getByLabel("New value").fill("2500");
 			await page.getByLabel("Reason").fill("Room for the spring launch");

@@ -58,7 +58,7 @@ export const KINDS = {
 	"library.review": { how: 'read it in the library view, then decide { request, decision: { version, outcome: "approved" } }, or { version, outcome: "withdrawn", reason } to turn it down' },
 	"library.policy": { how: 'the item states a policy: check it, then decide { request, decision: { version, outcome: "approved" } }, or { version, outcome: "withdrawn", reason } to turn it down' },
 	"library.returned": { once: true, how: "your library item, or your worker's, was turned down, with the reason: its author submits a new version with library.submit, or lets it go" },
-	case: { how: "read it in the case view, then decide it under a reviewed playbook, or refer it" },
+	case: { how: "read it in the case view, then decide it under a reviewed playbook, or refer it. The reason you refer it with is what the owner and the person who decides read. The decision on a vendor_terms case comes with terms" },
 	"case.launch": { how: "read the launch_gate view with the site QA passed, then submit case.launch_check { case, preview_check, differs }" },
 	"offer.file": { how: "your venture has no offer to sell, or the gate blocked it or its documents changed: read the launch_gate view, then submit offer.file with the terms" },
 	"case.country": { how: "submit case.refund_sales { expires_at }: control asks for a refund of what each charge has left and decides its case under the playbook" },

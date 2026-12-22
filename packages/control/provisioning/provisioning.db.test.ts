@@ -102,7 +102,7 @@ async function termsReview(x: Reviewers, found: object | null): Promise<string> 
 	if (!found) return id;
 	const human = { by: "counsel" as const, name: "counsel of record", decided_on: T0.slice(0, 10) };
 	await caseTx(s.control, (c) => decideCase(c, { ...cx, role: x.owner }, id, { outcome: "allow", conditions: [], review_on: "2027-06-01", human, ...found }, T0));
-	await s.admin.query("update owner_exception set cleared_at = $2 where act like $1", [`decide compliance case ${id} %`, T0]);
+	await s.admin.query("update owner_exception set cleared_at = $2 where act like $1", [`%compliance case ${id}%`, T0]);
 	return id;
 }
 

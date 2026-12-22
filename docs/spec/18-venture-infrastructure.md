@@ -29,7 +29,7 @@ An onboarding packet holds:
 - why no vendor the company already uses can do the job
 - the monthly cost, and the commitment at the forecast horizon
 - the cancellation path and any notice period
-- Compliance's terms review as a decided case: the data classes, whether automated access is allowed, whether agents may use the license, and commercial use
+- Compliance's terms review as a decided case with the reason `vendor_terms`: the data classes, whether automated access is allowed, whether agents may use the license, and commercial use
 - a draft connector manifest
 - the sign-up steps in order, with deep links, ending in what `control` will verify
 

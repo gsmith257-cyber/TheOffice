@@ -26,7 +26,10 @@ const MAIN = "packages/console/main.ts";
 const READ = "packages/control/tasks/waiting.ts";
 const SERVER = "packages/console/server.ts";
 const TASKS = "packages/control/tasks/tasks.ts";
-type Mutation = { name: string; file: string; from: string; to: string };
+// `tests`, when set, is what fails on the plant instead of TESTS: one test by its name, since its file takes half a minute.
+type Mutation = { name: string; file: string; from: string; to: string; tests?: string[] };
+const CASE_TEST = ["--test-name-pattern=^L145", "packages/console/owner.db.test.ts"];
+const CASES = "packages/control/compliance/cases.ts";
 
 const MUTATIONS: Mutation[] = [
 	{ name: "read: another entity's results show", file: READ, from: "where ${TASK_ENTITY} = $1 and t.state", to: "where $1::text is not null and t.state" },
@@ -60,7 +63,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "accounts: the confirmation reaches control without the owner's session", file: CLIENT, from: 'fields("accounts.confirm", x)', to: 'fields("accounts.confirm", { ...x, session: undefined })' },
 	// L130: a question no role answered, on the weekly batch.
 	{ name: "batch: a question's answer never reaches control", file: SERVER, from: "...(answer === undefined ? {} : { answer }), ...(limit", to: "...(limit" },
-	{ name: "batch: a question asks for no answer", file: "packages/console/page.ts", from: '${x.question ? h`<label class="answer">', to: '${false as boolean ? h`<label class="answer">' },
+	{ name: "batch: a question asks for no answer", file: "packages/console/page.ts", from: 'if (x.question) return h`<label class="answer">', to: 'if (false as boolean) return h`<label class="answer">' },
 	{ name: "batch: a question's words are not shown", file: "packages/console/read.ts", from: "question: x.question ? { text: x.question, asked_by: x.asked_by } : null,", to: "question: null," },
 	// D11 b (L88): control's /console routes, the console's client and the console's main.
 	{ name: "routes: the console key opens an internal control route", file: CONTROL_MAIN, from: 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', to: 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`) && !(keys.console && same(req.headers.authorization ?? "", `Bearer ${keys.console}`))) return void res.writeHead(401).end();' },
@@ -89,6 +92,19 @@ const MUTATIONS: Mutation[] = [
 	{ name: "objective: one in force offers its approval again", file: "packages/console/objectives.ts", from: "${o.state === \"draft\" ? h`${approve(o)}", to: "${o.state ? h`${approve(o)}" },
 	{ name: "objective: the reason never reaches control", file: SERVER, from: "outcome, reason: (f.get(\"reason\") ?? \"\").trim(), at, session: by });", to: "outcome, reason: \"\", at, session: by });" },
 	{ name: "objective: the owner's session stays in the console", file: SERVER, from: "outcome, reason: (f.get(\"reason\") ?? \"\").trim(), at, session: by });", to: "outcome, reason: (f.get(\"reason\") ?? \"\").trim(), at });" },
+	// L145: the owner's record of the human decision on a referred compliance case.
+	{ name: "case: a refused decision clears the exception", file: "packages/control/authority/authority.ts", from: "if (undecided) return refuse(undecided);", to: "", tests: CASE_TEST },
+	{ name: "case: Done alone clears a referred case", file: CASES, from: "if (x.decision === undefined) return \"case_undecided\";", to: "if (x.decision === undefined) return null;", tests: CASE_TEST },
+	{ name: "case: an exception with no case takes a decision", file: CASES, from: "return x.decision === undefined ? null : \"no_case\";", to: "return null;", tests: CASE_TEST },
+	{ name: "case: conditions go with any outcome", file: CASES, from: "(x.outcome === \"allow_with_conditions\") === x.conditions.length > 0 &&", to: "true &&", tests: CASE_TEST },
+	{ name: "case: a case may be reviewed again today", file: CASES, from: "isDay(x.review_on) && x.review_on > at.slice(0, 10) &&", to: "isDay(x.review_on) &&", tests: CASE_TEST },
+	{ name: "case: nobody decided it", file: CASES, from: "isText(x.name, 200) && isDay(x.decided_on)", to: "isDay(x.decided_on)", tests: CASE_TEST },
+	{ name: "case: a vendor's terms stand without their facts", file: CASES, from: ".facts.reason === VENDOR_TERMS && d.outcome", to: ".facts.reason === \"\" && d.outcome", tests: CASE_TEST },
+	{ name: "case: the facts sit where no packet reads them", file: CASES, from: "{ ...rest, ...terms } as Decision", to: "{ ...rest, terms } as Decision", tests: CASE_TEST },
+	{ name: "case: the first referee decides for the last", file: CASES, from: "order by r.seq desc limit 1) as referee", to: "order by r.seq limit 1) as referee", tests: CASE_TEST },
+	{ name: "case: the decision names no exception", file: CASES, from: "owner_exception: x.exception }, x.at", to: "}, x.at", tests: CASE_TEST },
+	{ name: "case: a terms review shows no terms fields", file: "packages/console/read.ts", from: "'terms', o.payload ->> 'reason' = $3", to: "'terms', o.payload ->> 'reason' <> $3", tests: CASE_TEST },
+	{ name: "case: a ticked box is lost", file: SERVER, from: "const on = (name: string) => f.get(name) === \"on\";", to: "const on = (name: string) => f.get(name) === \"yes\";", tests: CASE_TEST },
 ];
 
 function copy(): string {
@@ -99,9 +115,9 @@ function copy(): string {
 	return dir;
 }
 
-async function suite(dir: string): Promise<Failure | null> {
+async function suite(dir: string, tests = TESTS): Promise<Failure | null> {
 	try {
-		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...TESTS], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
+		await run(process.execPath, ["--test", "--test-concurrency=1", "--test-force-exit", ...tests], { cwd: dir, env: process.env, maxBuffer: 1 << 26 });
 		return null;
 	} catch (err) {
 		return failure(err);
@@ -120,17 +136,19 @@ const names = process.argv.slice(2);
 const chosen = MUTATIONS.filter((m) => !names.length || names.some((n) => m.name.includes(n)));
 const dir = copy();
 try {
-	const broken = await suite(dir);
-	if (broken) {
-		console.log(unmutatedFails(broken));
-		process.exit(1);
+	for (const tests of new Set(chosen.map((m) => m.tests ?? TESTS))) {
+		const broken = await suite(dir, tests);
+		if (broken) {
+			console.log(unmutatedFails(broken));
+			process.exit(1);
+		}
 	}
 	const lines: string[] = [];
 	for (const m of chosen) {
 		const original = readFileSync(join(dir, m.file), "utf8");
 		try {
 			writeFileSync(join(dir, m.file), planted(m));
-			const failed = await judged(() => suite(dir));
+			const failed = await judged(() => suite(dir, m.tests));
 			lines.push(failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`);
 		} catch (e) {
 			lines.push(`FAIL ${m.name}: ${(e as Error).message}`);

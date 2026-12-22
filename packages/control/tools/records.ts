@@ -19,7 +19,7 @@ import { CITING, citable, recordCitation } from "../../audit/transcripts.ts";
 import type { Authority } from "../authority/authority.ts";
 import type { Brain } from "../brain/brain.ts";
 import { ACTS } from "../brain/claim.ts";
-import { CaseRefused, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
+import { CaseRefused, decideTerms, openCase, referCase, reopenCase } from "../compliance/cases.ts";
 import { refundCountryCases } from "../compliance/country.ts";
 import { checkOffer, fileOffer } from "../compliance/launch.ts";
 import { LAUNCH } from "../compliance/playbook.ts";
@@ -629,7 +629,7 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	// Compliance (docs/spec/11-legal-compliance.md)
 	"case.open": {
 		by: ANYONE,
-		does: "open a compliance case for a business, which holds the affected action kind until Compliance decides",
+		does: "open a compliance case for a business, which holds the affected action kind until Compliance decides. The review of a new vendor's terms has the reason vendor_terms",
 		fields: { business: id("business"), reason: text(), activity: text(100), authorities: list(text(200)), review_on: day },
 		optional: { affected: oneOf(Object.keys(ACTION_KINDS)) },
 		run: async (c) => {
@@ -716,9 +716,10 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 	case: [
 		{
 			by: ["compliance"],
-			does: "decide an open case under the reviewed playbooks you applied, each as id@version",
+			does: "decide an open case under the reviewed playbooks you applied, each as id@version. A vendor_terms case you allow says what the terms allow",
 			fields: { outcome: oneOf(["allow", "allow_with_conditions", "block"]), conditions: list(text(500)), review_on: day, playbooks: list(text(100)) },
-			run: (c) => onCase(c, (db, ctx) => decideCase(db, ctx, c.item, c.x as never, c.at)),
+			optional: { terms: shape({ data_classes: list(text(100)), automated_access: flag, agent_use: flag, commercial_use: flag }) },
+			run: (c) => onCase(c, (db, ctx) => decideTerms(db, ctx, c.item, c.x as never, c.at)),
 		},
 		{ by: ["compliance"], does: "refer an open case no playbook decides to counsel, the accountant or the owner", fields: { refer_to: oneOf(["counsel", "accountant", "owner"]), reason: text() }, run: (c) => onCase(c, (db, ctx) => referCase(db, ctx, c.item, { to: c.x.refer_to, reason: c.x.reason }, c.at)) },
 		{ by: ["compliance"], does: "reopen a decided case, with the reason", fields: { outcome: oneOf(["reopened"]), reason: text() }, run: (c) => onCase(c, (db, ctx) => reopenCase(db, ctx, c.item, c.x.reason, c.at)) },

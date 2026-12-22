@@ -295,6 +295,15 @@ test("L126: a GM opens a compliance case only for its own venture, its hold land
 	assert.equal((await s.admin.query("select state from compliance_case where id = $1", [opened.case])).rows[0].state, "referred");
 	assert.equal((await decide("compliance", opened.case, { refer_to: "counsel", reason: "again" })).refused, "wrong_state");
 	assert.equal((await events("case.opened")).at(-1)?.actor, `${role.gm}@office_control`);
+	// A review of a vendor's terms that lets them stand says what they allow. Today no playbook decides one, so Compliance
+	// refers it, and the owner records what the person it went to decided.
+	const review = done(await submit("compliance", "case.open", { business, reason: "vendor_terms", activity: "an account at a data vendor", authorities: [], review_on: "2027-06-01" })) as { case: string };
+	const allow = { outcome: "allow", conditions: [], review_on: "2027-06-01", playbooks: ["case.vendor_terms@1"] };
+	const terms = { data_classes: ["business_internal"], automated_access: true, agent_use: true, commercial_use: true };
+	assert.equal((await decide("compliance", review.case, allow)).refused, "terms_facts_missing");
+	assert.equal((await decide("compliance", review.case, { ...allow, terms: { ...terms, agent_use: "yes" } })).refused, "bad_input");
+	assert.equal((await decide("compliance", review.case, { ...allow, terms })).refused, "no_matching_playbook");
+	assert.equal((await decide("compliance", review.case, { ...allow, outcome: "block" })).refused, "no_matching_playbook", "a blocked review says nothing of what is allowed");
 });
 
 test("L133: a venture's GM files its offer and Compliance runs the launch gate on the site QA passed, each through the tools", async () => {

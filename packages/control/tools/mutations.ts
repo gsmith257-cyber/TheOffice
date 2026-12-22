@@ -271,6 +271,8 @@ const all: Mutation[] = [
 	{ name: "L144: a lead reads what each route has left", file: VIEW, from: "...(wide ? { routes:", to: "...(v.title ? { routes:", tests: Q },
 	{ name: "L144: a director's venture draws on the CEO's share twice", file: VIEW, from: "where s.entity = $1 and s.route = p.id and s.pool is null)", to: "where s.entity = $1 and s.route = p.id)", tests: Q },
 	{ name: "L144: a removed account is offered as a route", file: VIEW, from: "from plan_account p where p.removed is null order by", to: "from plan_account p order by", tests: Q },
+	{ name: "L145: Compliance allows a vendor's terms unread", file: "control/compliance/cases.ts", tests: R, from: ".facts.reason === VENDOR_TERMS && d.outcome", to: ".facts.reason === \"\" && d.outcome" },
+	{ name: "L145: a blocked review owes the facts too", file: "control/compliance/cases.ts", tests: R, from: "=== VENDOR_TERMS && d.outcome !== \"block\" && !terms", to: "=== VENDOR_TERMS && !terms" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.

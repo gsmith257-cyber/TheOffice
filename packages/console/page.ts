@@ -131,13 +131,33 @@ ${rows.length ? h`<table class="inbox"><thead><tr><th scope="col">Request</th><t
 }
 
 // `limits` is G-18's panel, below the items, when the console serves the owner-capital limits.
+// What an item asks the owner to enter as they clear it, besides their minutes. Each day field starts empty: the owner
+// says when, and control refuses a day that cannot be.
+const REFEREE: Record<string, string> = { counsel: "Counsel", accountant: "The accountant", owner: "You" };
+function asks(x: BatchItem): Html {
+	if (x.question) return h`<label class="answer">Your answer, for the ${role(x.question.asked_by)}'s task<textarea name="answer" required maxlength="8000" rows="4"></textarea></label>`;
+	if (x.card) return h`<label>The card's monthly limit now, dollars <input name="card_limit" inputmode="decimal" autocomplete="off" required></label>`;
+	if (x.compliance) {
+		const c = x.compliance;
+		return h`<fieldset class="case"><legend>The decision on case ${c.id}</legend>
+<label>Decision<select name="case_outcome" required><option value="">Choose one</option><option value="allow">Allow</option><option value="allow_with_conditions">Allow with conditions</option><option value="block">Block</option></select></label>
+<label>${c.referee === "owner" ? "Your name" : `Name of the ${c.referee} who decided`}<input name="decided_by" maxlength="200" autocomplete="off" required></label>
+<label>Decided on<input name="decided_on" type="date" required></label>
+<label>Review again on<input name="review_on" type="date" required></label>
+<label class="wide">Conditions, one on each line, when it is allowed with conditions<textarea name="conditions" rows="3" maxlength="8000"></textarea></label>
+${c.terms ? h`<label class="wide">Data classes the vendor receives, separated by commas. Leave it empty if it receives none<input name="data_classes" maxlength="1000" autocomplete="off"></label>
+<div class="wide checks"><span>The vendor's terms allow</span><label><input type="checkbox" name="automated_access"> automated access</label><label><input type="checkbox" name="agent_use"> use by agents</label><label><input type="checkbox" name="commercial_use"> commercial use</label></div>` : null}</fieldset>`;
+	}
+	return h`<label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label>`;
+}
+
 export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
 	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
 <p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
-<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}<div><dt>Where</dt><dd>${x.question ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${x.question ? h`<label class="answer">Your answer, for the ${role(x.question.asked_by)}'s task<textarea name="answer" required maxlength="8000" rows="4"></textarea></label>` : x.card ? h`<label>The card's monthly limit now, dollars <input name="card_limit" inputmode="decimal" autocomplete="off" required></label>` : h`<label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label>`}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}<div><dt>Where</dt><dd>${x.question || x.compliance ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${asks(x)}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
 }
 
 // G-18's owner-capital limits on the weekly batch: each limit in force and who set it, the owner's form to set or clear

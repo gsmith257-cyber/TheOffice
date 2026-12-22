@@ -18,7 +18,7 @@ Incubate](#funding-and-incubation).
 | `team-fixture.ts` | the team and its hires for database tests, and a helper that takes an idea through Simulate |
 | `mutations.ts` | plants one defect at a time and checks that the tests catch it |
 | `incubate.ts` | on Postgres: the pitch, its challenge, the funding decision, the readiness reviews and `incubate` (G-40) |
-| `terms.ts` | `termsAllow`: whether an onboarding packet's terms review allows it, for `incubate` and provisioning's `accept` |
+| `terms.ts` | `termsAllow`: whether an onboarding packet's terms review allows it, for `incubate` and provisioning's `accept`. `VENDOR_TERMS`, the reason such a review's case has, and `TermsFacts`, what its decision says |
 
 ```sh
 pnpm --filter @theoffice/control-research test       # tsc, the power port against the script, the memo format, R-01's memos, the ranking

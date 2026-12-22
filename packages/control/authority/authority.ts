@@ -32,6 +32,7 @@ import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
 import { licenseExceptions } from "../delivery/gitlab-work.ts";
 import { vendorRows } from "./vendors.ts";
+import { type OwnerCase, type OwnerCaseRefusal, ownerDecidesCase } from "../compliance/cases.ts";
 import { ownerAnswers } from "../tasks/consult.ts";
 import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
@@ -96,6 +97,7 @@ export type Refusal =
 	| "invalid_minutes"
 	| "invalid_postal_address"
 	| "invalid_answer"
+	| OwnerCaseRefusal
 	| "answer_missing"
 	| "no_question"
 	| "vault_missing"
@@ -1370,8 +1372,10 @@ export function authority(cfg: Config) {
 	// The owner clears an owner exception with the minutes the console's timer measured
 	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost). Clearing the virtual mailbox's exception records the
 	// entity's postal address, one line, in the same transaction (docs/spec/08-connectors.md#microsoft-365-mail). Clearing
-	// a question no role could answer records the owner's answer in it (docs/spec/04-authority.md#escalating-a-question).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number }): Promise<Result<null>> {
+	// a question no role could answer records the owner's answer in it (docs/spec/04-authority.md#escalating-a-question),
+	// and clearing a referred compliance case records the human decision on it
+	// (docs/spec/11-legal-compliance.md#one-role-several-playbooks).
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string; card_limit_cents?: number; case_decision?: OwnerCase }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
@@ -1392,6 +1396,9 @@ export function authority(cfg: Config) {
 			if (!x) return refuse("wrong_state");
 			const unanswered = await ownerAnswers(c, { exception: r.exception, owner: r.owner, answer: r.answer, at: r.at });
 			if (unanswered) return refuse(unanswered);
+			// The case's review date is a day the loop reads in its own time zone, which this decision does not need.
+			const undecided = await ownerDecidesCase(c as pg.PoolClient, { entity, policyVersion: await policyVersion(c), role: r.owner, tz: "UTC" }, { exception: r.exception, decision: r.case_decision, at: r.at });
+			if (undecided) return refuse(undecided);
 			// G-17: the exception that asks for the card's monthly limit clears only with it.
 			const card = Boolean(await one(c, "select from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'card_backstop_cents'", [entity, r.exception]));
 			if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");

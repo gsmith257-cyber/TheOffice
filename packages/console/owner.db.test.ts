@@ -10,6 +10,8 @@ import { OWNER_DECISION_IDS } from "../core/authority/owner-decisions.ts";
 import { signDocument } from "../core/authority/signed.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { type ActionRequestId, newId } from "../core/ids.ts";
+import { type Ctx, openCase, referCase, reopenCase, tx as caseTx } from "../control/compliance/cases.ts";
+import { termsAllow } from "../control/research/terms.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { client, type Harness, harness, OWNER, PLAN } from "./harness.ts";
 import { reads } from "./read.ts";
@@ -525,4 +527,79 @@ test("A malformed form is refused, not answered with a server error", async () =
 	}
 	c.forgetCsrf("é".repeat(32));
 	assert.equal((await c.post("/stop", { scope: "portfolio" })).status, 403, "a same-length multibyte CSRF value");
+});
+
+// Nothing else decides a referred case, so until this page took the decision every case no playbook covers held its
+// action for good, and no vendor's terms could be cited (L145).
+test("L145: the owner records the decision on a referred case, which frees the action it held and says what a vendor's terms allow", async () => {
+	const c = await signedIn();
+	const [biz] = w.businesses as unknown as [string];
+	const compliance = (await rows("select id from role where name = 'compliance'"))[0]?.id ?? (await rows("insert into role values ($1, null, 'compliance') returning id", [newId("role")]))[0].id;
+	const policyVersion = (await rows("select id from policy_version where entity = $1 order by version desc limit 1", [w.entity]))[0].id;
+	const cx: Ctx = { entity: w.entity, policyVersion, role: compliance, tz: "UTC" };
+	const at = new Date().toISOString() as Instant;
+	const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+	const referred = async (reason: string, activity: string, affected: "purchase" | null, to: "counsel" | "owner") => {
+		const id = await caseTx(w.s.control, async (db) => (await openCase(db, cx, biz as never, { reason, activity, authorities: ["ftc.reviews"], affected, review_on: day(30) }, at)).case);
+		await caseTx(w.s.control, (db) => referCase(db, cx, id, { to, reason: "no playbook covers it" }, at));
+		return { id, ox: (await rows("select payload ->> 'owner_exception' as ox from event where type = 'owner.exception_opened' and payload ->> 'case' = $1", [id]))[0].ox as string };
+	};
+	const claim = await referred("advertising_claim", "a page that says it cuts bookkeeping time in half", "purchase", "counsel");
+	const holds = () => rows("select h.id from hold h where h.scope_ref = $1 and h.class = 'compliance' and h.released_at is null", [biz]);
+	assert.equal((await holds()).length, 1);
+	const page = (await c.get("/batch")).html;
+	assert.match(page, new RegExp(`The decision on case ${claim.id}`));
+	assert.match(page, /a page that says it cuts bookkeeping time in half/);
+	assert.match(page, /Name of the counsel who decided/);
+	assert.match(page, /ftc\.reviews/);
+	const word = { exception: claim.ox, case_outcome: "allow_with_conditions", conditions: "Say how it was measured\r\n\r\nKeep the study on file", decided_by: "R. Alvarez", decided_on: day(0), review_on: day(90) };
+	const says = async (over: Record<string, string>, reason: RegExp) => assert.match((await c.post("/batch/clear", { ...word, ...over })).html, reason, JSON.stringify(over));
+	// Done alone clears no referred case, and neither does a decision that names nobody, no day it could have been made on,
+	// or conditions its outcome does not take.
+	assert.match((await c.post("/batch/clear", { exception: claim.ox })).html, /Control refused: case undecided\./);
+	await says({ decided_by: " " }, /invalid case decision/);
+	await says({ case_outcome: "" }, /invalid case decision/);
+	await says({ conditions: "" }, /invalid case decision/);
+	await says({ case_outcome: "allow" }, /invalid case decision/);
+	await says({ review_on: day(0) }, /invalid case decision/);
+	await says({ decided_on: day(-9) }, /no human decision/);
+	assert.equal((await rows("select state from compliance_case where id = $1", [claim.id]))[0].state, "referred");
+	assert.equal((await rows("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [claim.ox]))[0].n, 1, "a refused decision clears nothing");
+	await says({}, /with the decision on the case\./);
+	const decided = (await rows("select payload, actor from event where type = 'case.decided' and payload ->> 'case' = $1", [claim.id]))[0];
+	assert.deepEqual(
+		{ ...decided.payload, case: null },
+		{ outcome: "allow_with_conditions", conditions: ["Say how it was measured", "Keep the study on file"], review_on: day(90), human: { by: "counsel", name: "R. Alvarez", decided_on: day(0) }, owner_exception: claim.ox, case: null },
+	);
+	assert.equal(decided.actor, `${w.role.owner}@office_control`);
+	assert.equal((await holds()).length, 0, "the action it held is free again");
+	// Reopened and sent to another person, the case takes that person's decision.
+	await caseTx(w.s.control, async (db) => {
+		await reopenCase(db, cx, claim.id, "the tax treatment of the refund it promises", at);
+		await referCase(db, cx, claim.id, { to: "accountant", reason: "whether the refund it promises is taxed" }, at);
+	});
+	const again = (await rows("select payload ->> 'owner_exception' as ox from event where type = 'owner.exception_opened' and payload ->> 'case' = $1 order by seq desc limit 1", [claim.id]))[0].ox;
+	assert.match((await c.get("/batch")).html, /Name of the accountant who decided/);
+	await says({ exception: again, decided_by: "L. Chen" }, /with the decision on the case\./);
+	assert.equal((await rows("select payload -> 'human' ->> 'by' as by from event where type = 'case.decided' and payload ->> 'case' = $1 order by seq desc limit 1", [claim.id]))[0].by, "accountant");
+	// An exception that asks for no case takes no decision on one.
+	const plain = (await rows("insert into owner_exception (id, business, deadline, act) values ($1, $2, now() + interval '7 days', 'Sign the packet') returning id", [newId("owner_exception"), biz]))[0].id;
+	await says({ exception: plain }, /Control refused: no case\./);
+	assert.match((await c.post("/batch/clear", { exception: plain })).html, /Done\./);
+
+	// A vendor's terms: the decision says what they allow, and only then can an onboarding packet cite the case.
+	const vendor = await referred("vendor_terms", "an account at Example Data", null, "owner");
+	const form = (await c.get("/batch")).html;
+	assert.match(form, /Your name/);
+	assert.match(form, /name="automated_access"/);
+	const allow = { exception: vendor.ox, case_outcome: "allow", decided_by: "Pat Owner", decided_on: day(0), review_on: day(90) };
+	assert.match((await c.post("/batch/clear", allow)).html, /Control refused: terms facts missing\./);
+	assert.equal(await termsAllow(w.s.control, w.entity, vendor.id), false);
+	assert.match((await c.post("/batch/clear", { ...allow, data_classes: "business_internal, customer_contact", automated_access: "on", agent_use: "on", commercial_use: "on" })).html, /with the decision on the case\./);
+	assert.equal(await termsAllow(w.s.control, w.entity, vendor.id), true);
+	const facts = (await rows("select payload from event where type = 'case.decided' and payload ->> 'case' = $1", [vendor.id]))[0].payload;
+	assert.deepEqual([facts.data_classes, facts.agent_use], [["business_internal", "customer_contact"], true]);
+	const barred = await referred("vendor_terms", "an account at Example Scraper", null, "owner");
+	assert.match((await c.post("/batch/clear", { ...allow, exception: barred.ox, data_classes: "", automated_access: "on", commercial_use: "on" })).html, /with the decision on the case\./);
+	assert.equal(await termsAllow(w.s.control, w.entity, barred.id), false, "an unticked box is a no");
 });
