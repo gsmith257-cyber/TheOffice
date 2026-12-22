@@ -417,8 +417,9 @@ try {
 			const p = [...gl.projects.values()].find((x) => projectPath(String(a.business) as BusinessId).endsWith(`/${x.path}`));
 			const mr = p && gl.mergeRequests.find((x) => x.project === p.id && x.iid === Number(a.iid));
 			if (!p || !mr) return null;
-			const [main, branch] = [p.branches.get("main") ?? {}, p.branches.get(mr.source_branch) ?? {}];
-			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== main[f]), main: ((await gl.api("gitlab-token-rehearsal", "GET", `/api/v4/projects/${p.id}/repository/branches/main`)) as { commit: { id: string } }).commit.id };
+			// Against the commit it was opened on, since main holds its files once it is merged.
+			const [from, branch] = [p.commits?.get(mr.base) ?? {}, p.branches.get(mr.source_branch) ?? {}];
+			return { title: mr.title, state: mr.state, changed: Object.keys(branch).filter((f) => branch[f] !== from[f]), main: ((await gl.api("gitlab-token-rehearsal", "GET", `/api/v4/projects/${p.id}/repository/branches/main`)) as { commit: { id: string } }).commit.id };
 		},
 		live: async (a) => apps.live(String(a.app)),
 		// A transaction that settles in the entity's checking account now, as the owner's transfer does.

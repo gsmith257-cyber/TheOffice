@@ -27,7 +27,7 @@ export const shaOf = (files: Readonly<Record<string, string>>): string => create
 const RESERVED = new Set(["stages", "variables", "default", "workflow", "include", "image", "services", "before_script", "after_script", "cache"]);
 // The top-level job names of a .gitlab-ci.yml; a file with none is one job.
 const jobNames = (ci: string): string[] => [...ci.matchAll(/^([A-Za-z][\w:.-]*):\s*$/gm)].map((m) => m[1]!).filter((n) => !RESERVED.has(n));
-type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; sha?: string; merged_at?: string; conflict?: boolean };
+type MergeRequest = { iid: number; project: number; source_branch: string; target_branch: string; title: string; state: string; pipeline: number | null; base: string; sha?: string; merged_at?: string; conflict?: boolean };
 // A Map in the saved text, under a key no project file or branch is named.
 const MAP = "$fake-gitlab-map";
 const saveMaps = (_k: string, v: unknown): unknown => (v instanceof Map ? { [MAP]: [...v] } : v);
@@ -219,7 +219,7 @@ export class FakeGitLab implements Transport {
 			const p = this.visible(t, ref, "api", 30);
 			const files = p.branches.get(String(b.source_branch));
 			if (!files || !p.branches.has(String(b.target_branch))) throw new GitLabError(400, "branch not found");
-			const mr: MergeRequest = { iid: this.mergeRequests.filter((x) => x.project === p.id).length + 1, project: p.id, source_branch: String(b.source_branch), target_branch: String(b.target_branch), title: String(b.title), state: "opened", pipeline: null };
+			const mr: MergeRequest = { iid: this.mergeRequests.filter((x) => x.project === p.id).length + 1, project: p.id, source_branch: String(b.source_branch), target_branch: String(b.target_branch), title: String(b.title), state: "opened", pipeline: null, base: this.idOf(p, p.branches.get(String(b.target_branch))!) };
 			// A merge request pipeline runs the source branch's .gitlab-ci.yml, one job per file here.
 			const ci = files[".gitlab-ci.yml"];
 			if (ci !== undefined) mr.pipeline = this.pipeline(p.id, mr.source_branch, ci, this.idOf(p, files));
