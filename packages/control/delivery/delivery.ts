@@ -46,6 +46,20 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			c.release();
 		}
 	}
+	// tx's body on a caller's open transaction, in a savepoint: the change commits with the caller's own rows, and a
+	// refusal leaves none of it (the agent tools' ticket moves, packages/control/tools, G-70).
+	async function txIn<T>(c: pg.PoolClient, body: (c: pg.PoolClient) => Promise<T>): Promise<T | Refusal> {
+		await c.query("savepoint delivery_move");
+		try {
+			const v = await body(c);
+			await c.query("release savepoint delivery_move");
+			return v;
+		} catch (e) {
+			await c.query("rollback to savepoint delivery_move");
+			if (e instanceof Refused) return e.refusal;
+			throw e;
+		}
+	}
 	// An objective's or a ticket's event names it in its payload: an event correlates only tasks and cases.
 	const event = (c: pg.ClientBase, type: string, x: { entity: string; business: string | null; role: string | null; task?: string }, payload: Record<string, unknown>) =>
 		c.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5, $6, $7)", [newId("event"), type, x.entity, x.business, payload, x.role, x.task ?? null]);
@@ -255,15 +269,17 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		return { ok: true as const, ticket: id, p0_task: task, checkout_held: held };
 	}
 
-	// One move along the ticket lifecycle: the core rule for the actor, then the row's change and its event.
+	// One move along the ticket lifecycle: the core rule for the actor, then the row's change and its event. `within`
+	// makes the move on the caller's open transaction (txIn).
 	async function move(
 		e: TicketEvent,
 		x: { entity: string; ticket: string; by: string | null; at: string },
 		change: (t: Ticket, c: pg.ClientBase) => Promise<Record<string, unknown>>,
 		check?: { passed: boolean; on: string },
 		detail: Record<string, unknown> = {},
+		within?: pg.PoolClient,
 	): Promise<{ ok: true; state: TicketState; checkout_held: boolean } | Refusal> {
-		return tx(async (c) => {
+		const body = async (c: pg.PoolClient) => {
 			const t = await ticket(c, x.entity, x.ticket);
 			const by = x.by === null ? null : await actor(c, x.entity, x.by);
 			const no = may(e, t, by, check);
@@ -280,7 +296,8 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 				if (ended.rowCount) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: now.p0_task }, { task: now.p0_task, task_type: P0_TASK_TYPE, ticket: t.id });
 			}
 			return { ok: true as const, state: now.state as TicketState, checkout_held: held };
-		});
+		};
+		return within ? txIn(within, body) : tx(body);
 	}
 
 	return {
@@ -292,8 +309,10 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 		decide,
 		file,
 		fileIn,
+		// The moves below take `within`, the caller's open transaction, as move does: an agent's ticket move commits with
+		// its tool call (packages/control/tools).
 		// QA or the GM sets severity and owner. The due time counts from filing; an S1 gets its P0 task.
-		triage: (x: { entity: string; ticket: string; by: string; severity: Severity; breaks: Breaks[]; owner: string; at: string }) =>
+		triage: (x: { entity: string; ticket: string; by: string; severity: Severity; breaks: Breaks[]; owner: string; at: string }, within?: pg.PoolClient) =>
 			move("triage", x, async (t, c) => {
 				const bad = checkSeverity(x.severity, x.breaks);
 				if (bad) throw new Refused(refuse(bad.reason, bad.message));
@@ -302,31 +321,33 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 				const due = dueAt(x.severity, iso(t.filed_at)!, cfg.policy.tickets);
 				const task = await p0(c, x.entity, { ...t, severity: x.severity, state: "triaged", owner_role: x.owner, due_at: due });
 				return { state: "triaged", severity: x.severity, breaks: x.breaks, owner_role: x.owner, due_at: due, p0_task: task };
-			}),
-		duplicate: (x: { entity: string; ticket: string; by: string; of: string; at: string }) =>
-			move("mark_duplicate", x, async (t) => {
+			}, undefined, {}, within),
+		duplicate: (x: { entity: string; ticket: string; by: string; of: string; at: string }, within?: pg.PoolClient) =>
+			move("mark_duplicate", x, async (t, c) => {
 				if (x.of === t.id) throw new Refused(refuse("bad_duplicate", "a ticket is not its own duplicate"));
+				if (!(await c.query("select from ticket where id = $1 and business = $2", [x.of, t.business])).rowCount) throw new Refused(refuse("bad_duplicate", "a duplicate names a ticket of the same venture"));
 				return { state: "duplicate", duplicate_of: x.of };
-			}),
-		claim: (x: { entity: string; ticket: string; by: string; at: string }) => move("claim", x, async () => ({ state: "in_progress", claimed_by: x.by })),
-		openReview: (x: { entity: string; ticket: string; by: string; pull_request: string; at: string }) =>
+			}, undefined, {}, within),
+		claim: (x: { entity: string; ticket: string; by: string; at: string }, within?: pg.PoolClient) => move("claim", x, async () => ({ state: "in_progress", claimed_by: x.by }), undefined, {}, within),
+		openReview: (x: { entity: string; ticket: string; by: string; pull_request: string; at: string }, within?: pg.PoolClient) =>
 			move("open_review", x, async () => {
 				if (typeof x.pull_request !== "string" || !x.pull_request.trim() || x.pull_request.length > 200) throw new Refused(refuse("no_pull_request", "the fix's pull request is named"));
 				return { state: "in_review", pull_request: x.pull_request };
-			}),
-		// The fix is merged and released: control records the release, which ends an S1's checkout hold.
-		ship: (x: { entity: string; ticket: string; release: string; at: string }) =>
-			move("ship", { ...x, by: null }, async () => {
+			}, undefined, {}, within),
+		// The fix is merged and released: control records the release, which ends an S1's checkout hold. A role that
+		// names itself as `by` is refused not_control by may(): only control ships.
+		ship: (x: { entity: string; ticket: string; release: string; at: string; by?: string }, within?: pg.PoolClient) =>
+			move("ship", { by: null, ...x }, async () => {
 				if (typeof x.release !== "string" || !x.release.trim() || x.release.length > 200) throw new Refused(refuse("no_release", "the release is named"));
 				return { state: "verifying", released_in: x.release };
-			}),
+			}, undefined, {}, within),
 		// G-54 and SOD-11: QA, who wrote no part of the fix, closes the ticket when the check that found it passes on the
 		// released code.
-		verify: (x: { entity: string; ticket: string; by: string; check: { passed: boolean; on: string }; at: string }) =>
-			move("verify", x, async () => ({ state: "closed", verified_by: x.by, verified_on: x.check.on }), x.check),
+		verify: (x: { entity: string; ticket: string; by: string; check: { passed: boolean; on: string }; at: string }, within?: pg.PoolClient) =>
+			move("verify", x, async () => ({ state: "closed", verified_by: x.by, verified_on: x.check.on }), x.check, {}, within),
 		// The check fails again: back to triaged, with the claim and the fix cleared and the due time counted afresh. An
 		// S1 holds checkout again and gets a P0 task if its last one ended.
-		reopen: (x: { entity: string; ticket: string; by: string | null; evidence: Record<string, unknown>; at: string }) =>
+		reopen: (x: { entity: string; ticket: string; by: string | null; evidence: Record<string, unknown>; at: string }, within?: pg.PoolClient) =>
 			move(
 				"reopen",
 				x,
@@ -337,12 +358,13 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 				},
 				undefined,
 				{ evidence: x.evidence },
+				within,
 			),
-		wontFix: (x: { entity: string; ticket: string; by: string; reason: string; at: string }) =>
+		wontFix: (x: { entity: string; ticket: string; by: string; reason: string; at: string }, within?: pg.PoolClient) =>
 			move("wont_fix", x, async () => {
 				if (typeof x.reason !== "string" || !x.reason.trim() || x.reason.length > 2000) throw new Refused(refuse("no_reason", "the GM states why the ticket will not be fixed"));
 				return { state: "wont_fix", reason: x.reason };
-			}),
+			}, undefined, {}, within),
 		checkoutHeld: async (business: string): Promise<boolean> => (await pool.query("select checkout_held($1) as held", [business])).rows[0].held,
 	};
 }

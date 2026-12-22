@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -175,11 +175,9 @@ const all: Mutation[] = [
 // The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
 function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "control-staffing-mutant-"));
-	// audit: the console's harness reads transcripts through packages/audit since PR-09c. connectors, executor and
-	// rehearsal: the harness imports control/loop/main.ts for `accepting` (L65), which loads the m365-mail store, the
-	// executor's connector, and rehearsal/checks and rehearsal/clock.
-	cpSync(join(repo, "rehearsal"), join(dir, "rehearsal"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	if (existsSync(join(repo, "rehearsal", "node_modules"))) symlinkSync(join(repo, "rehearsal", "node_modules"), join(dir, "rehearsal", "node_modules"));
+	// audit: the console's harness reads transcripts through packages/audit since PR-09c. connectors and executor: the
+	// harness imports control/loop/main.ts for `accepting` (L65), which loads the m365-mail store and the executor's
+	// connector. Nothing the tests load imports rehearsal/ (F8).
 	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
 	for (const p of ["core", "db", "control", "runner", "console", "audit", "connectors", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
 	// Every package the copy holds, so a package added above gets its node_modules too.
@@ -227,6 +225,7 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(join(repo, "packages"), all);
 const names = process.argv.slice(2);
 const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
 if (!mutations.length) {

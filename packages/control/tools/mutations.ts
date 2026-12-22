@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -21,6 +21,7 @@ const CONTACT = "control/tools/contact.ts";
 const SERVER = "control/tools/server.ts";
 const TOOLS = "control/tools/tools.ts";
 const LAUNCH = "control/tools/launch.ts";
+const DELIVERY = "control/delivery/delivery.ts";
 const all: Mutation[] = [
 	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
 	// sender from an inbound message of the business, which the action binds as a reply binds its lead.
@@ -77,7 +78,7 @@ const all: Mutation[] = [
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
 	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Built so far: kind provisioning.configured" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
-	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: '"release.preview", "launch.tests"] as const;', to: '"release.preview", "launch.tests", "task"] as const;' },
+	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
 	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = ${business} and c.business = ${business}`,", to: "and p.business = ${business}`," },
 	{ name: "l2: refund takes a refund of any charge", file: LAUNCH, from: "return row?.action?.charge === sale.charge ? null", to: "return row ? null" },
@@ -110,6 +111,20 @@ const all: Mutation[] = [
 	{ name: "L65c2: the confirmation task opens outside the decision's transaction", file: CONTACT, from: "+ DAY_MS).toISOString() }, c);", to: "+ DAY_MS).toISOString() });" },
 	{ name: "L65c3: the confirmation task goes to the CEO", file: CONTACT, from: `name = 'compliance'")).rows[0]?.id;`, to: `name = 'ceo'")).rows[0]?.id;` },
 	{ name: "L65c4: a refused confirmation task lands the approval", file: CONTACT, from: 'if (!opened.ok) return { ok: false, reason: "confirmation_refused" };', to: 'if (!opened.ok && false) return { ok: false, reason: "confirmation_refused" };' },
+	// B2 (L117 F2): a role's task.plan opens a planned task, created by the role, with the key result it cites (G-53).
+	{ name: "B2t1: task.plan skips the key result", file: SERVER, from: ", ...(key_result === undefined ? {} : { key_result })", to: "" },
+	{ name: "B2t2: task.plan opens its task as control's own work, which cites no key result", file: SERVER, from: "creator: run.role, input,", to: "creator: null, input," },
+	// B4a (L117 F2): a role's ticket.<event> is delivery's move with the role as its actor, and may() decides who (G-54).
+	{ name: "B4k1: a ticket event skips may()", file: DELIVERY, from: "const no = may(e, t, by, check);", to: "const no = null;" },
+	{ name: "B4k2: a ticket move is made as control, not as the calling role", file: SERVER, from: "const move = { ...rec, entity: run.entity, by: run.role, at };", to: "const move = { ...rec, entity: run.entity, by: null, at };" },
+	{ name: "B4k3: a role's ship is recorded as control's", file: DELIVERY, from: 'move("ship", { by: null, ...x }', to: 'move("ship", { ...x, by: null }' },
+	{ name: "B4k4: a duplicate's original is left to the database, so a refused call loses its record", file: DELIVERY, from: 'if (!(await c.query("select from ticket where id = $1 and business = $2", [x.of, t.business])).rowCount) throw', to: "if (false) throw" },
+	// L121: the Controller alone reads and clears the bank lines in suspense, and a refused clearing leaves nothing of it.
+	{ name: "s1: a role other than the Controller reads the suspense view", file: SERVER, from: 'if (!(await isController(run.role))) return refuse("not_controller", "the Controller reads suspense");', to: "" },
+	{ name: "s2: a role other than the Controller reaches a clearing", file: SERVER, from: 'if (!(await isController(run.role))) return refuse("not_controller", "only the Controller clears a suspense item");', to: "" },
+	{ name: "s3: a refused clearing keeps what it wrote", file: "control/ledger/suspense.ts", from: 'await db.query("rollback to savepoint clear_suspense");', to: "" },
+	{ name: "s4: a clearing takes an account the chart does not have", file: "control/ledger/suspense.ts", from: 'if (!isAccountCode(x.account)) return { ok: false, reason: "unknown_account", message: `the account is one of ${Object.keys(CHART).join(", ")}` };', to: "" },
+	{ name: "s5: the suspense view leaves out the owner's answer on the deposit", file: "control/ledger/suspense.ts", from: '?.["O-1"]?.answer', to: '?.["O-2"]?.answer' },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
@@ -149,6 +164,7 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(join(repo, "packages"), all);
 if (!process.env.DATABASE_URL) {
 	console.error("DATABASE_URL is not set");
 	process.exit(2);

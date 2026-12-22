@@ -11,6 +11,7 @@
 | Read | Shape | Source |
 |---|---|---|
 | `cash(now)` | `Cash`: policy id and version, `derive()` of the treasury state, bank-feed time, open suspense count, each business with its active stop. The research business keeps its stop and shows the stage `research`, since it is no venture ([domain model](../../docs/spec/03-domain-model.md#venture-lifecycle)) | `treasury(pool, entity).snapshot()`, `business`, `hold` |
+| `feed(now)` | `FeedView`, which the Statement page shows: what the automatic [bank feed](../../docs/spec/05-treasury.md#bank-feed) last read and when, a missing token, a difference from the bank's balance, and the latest 100 bank lines, each matched, in suspense or cleared, with the account it posted to. The page shows an upload form only for the banks in `uploadBanks`, and production passes none | `cycle_run`, `event`, `statement_line`, `journal_entry`, `posting`, treasury's loader |
 | `inbox()` | `InboxRow[]`: requests in `pending_approval` whose latest hop names the owner, soonest `expires_at` first | `action_request`, `approval_hop`, `role`, `business` |
 | `batch(now)` | `BatchItem[]`: open owner exceptions, those older than 7 days first, then by the `amount_cents` each blocks, each with its deep link into Approvals and the task that resumes once it is done | `owner_exception`, `action_request`, `role`, `task`, `task_type`, `business` |
 | `stops()` | `StopRow[]`: unreleased holds of class `stop` | `hold` |

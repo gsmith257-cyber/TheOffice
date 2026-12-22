@@ -9,7 +9,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import ts from "typescript";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -20,7 +20,11 @@ const MIGRATION = "packages/db/migrations/0005_ledger.sql";
 const POSTINGS = `${LEDGER}/processor.ts`;
 const LEDGER_TESTS = ["statement.test.ts", "match.test.ts", "ledger.test.ts"].map((f) => `${LEDGER}/${f}`);
 const POSTINGS_TESTS = ["packages/connectors/processor/processor.db.test.ts"];
-const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : LEDGER_TESTS);
+// The automatic bank feed and the suspense task (L121), with the fake Mercury.
+const FEED = `${LEDGER}/feed.ts`;
+const OPENER = `${LEDGER}/suspense.ts`;
+const FEED_TESTS = [`${LEDGER}/feed.db.test.ts`];
+const testsFor = (file: string) => (file === POSTINGS ? POSTINGS_TESTS : file === FEED || file === OPENER ? FEED_TESTS : LEDGER_TESTS);
 
 // name, file, then [from, to] pairs applied in order. Each from must occur exactly once.
 type Mutation = [name: string, file: string, ...edits: [from: string, to: string][]];
@@ -40,10 +44,10 @@ const mutations: Mutation[] = [
 	["a pending line is imported", `${LEDGER}/statement.ts`, ["if (mapping.cleared && !mapping.cleared", "if (false && mapping.cleared && !mapping.cleared"]],
 	// I24 (L99): the owner's upload imports as the Controller, and a line uploaded again records nothing.
 	["an upload imports as a role other than the Controller", `${LEDGER}/upload.ts`, ["role: cfg.controller };", "role: cfg.owner };"]],
-	["a second upload of a line records again", `${LEDGER}/statement.ts`, ['sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', 'sha256(reference ? [bank, "ref", reference] : [...content, ordinal, Math.random()])']],
+	["a second upload of a line records again", `${LEDGER}/statement.ts`, ["sha256([...content, ordinal])", "sha256([...content, ordinal, Math.random()])"]],
 	["an amount may have three decimals", `${LEDGER}/statement.ts`, ["(?:\\.(\\d{1,2}))?$/", "(?:\\.(\\d{1,3}))?$/"]],
 	["a doubled quote closes a quoted field", `${LEDGER}/statement.ts`, ["else if (src.charAt(i + 1) !== '\"') state = \"closed\";", 'else if (true) state = "closed";']],
-	["a bank reference does not key its line", `${LEDGER}/statement.ts`, ['key: sha256(reference ? [bank, "ref", reference] : [...content, ordinal])', "key: sha256([...content, ordinal])"]],
+	["a bank reference does not key its line", `${LEDGER}/statement.ts`, ["key: reference ? referenceKey(bank, reference) : sha256([...content, ordinal])", "key: sha256([...content, ordinal])"]],
 	["a matched record can match the next line too", `${LEDGER}/ledger.ts`, ["(exists (select from statement_line s where s.reservation = r.id)\n\tor exists", "(false\n\tor exists"]],
 	["a line matches another entity's reservation", `${LEDGER}/ledger.ts`, ["where b.entity = $1 and not ${TAKEN}", "where $1::text is not null and not ${TAKEN}"]],
 	[
@@ -160,6 +164,16 @@ const mutations: Mutation[] = [
 	["a payout matches an amount its items do not explain", POSTINGS, ["&& net === amount;", ";"]],
 	["a payout with an unexplained item matches", POSTINGS, ['items.every((i) => i.type !== "other") && ', ""]],
 	["a payout a bank line took offers its chain again", POSTINGS, ["\n\t\tand not exists (select from statement_line l where l.entity = $1 and l.payout = e.payout)", ""]],
+	["production takes an upload of the made-up test bank", `${LEDGER}/upload.ts`, ['BANKS.filter((b) => b !== "synthetic")', "BANKS"]],
+	// L121: the automatic bank feed posts only lines that add up to the bank's balance, and suspense opens one task.
+	["the feed posts lines that do not add up to the bank's balance", FEED, ["if (total !== got.balance_cents) return", "if (false) return"]],
+	["the feed compares only its new lines with the bank's balance", FEED, ["[...known.values(), ...lines.map((l) => l.amount)]", "[...lines.map((l) => l.amount)]"]],
+	["the feed counts a line on file twice", FEED, ["\n\t\t\t\t.filter((l) => !known.has(l.key));", ";"]],
+	["the feed's event does not name the bank's balance", FEED, ["as_of: asOf, balance_cents: got.balance_cents, lines:", "as_of: asOf, lines:"]],
+	["a read that fails counts as a read", FEED, ["if (!got.ok) return { read: false,", "if (!got.ok) return { read: true,"]],
+	["a second suspense task opens while one is unfinished", OPENER, ["(t.state in ('open', 'claimed', 'waiting') or (", "(false or ("]],
+	["a suspense task that ended opens again at once", OPENER, ["t.input ->> 'newest' = $3 and t.input ->> 'day' = $4", "$3::text is null and $4::text is null"]],
+	["a line still open the next day opens no task", OPENER, ["and t.input ->> 'day' = $4", "and $4::text is not null"]],
 ];
 
 // Every file the tests reach: their imports, resolved as Node resolves them, and each file they read through
@@ -198,7 +212,7 @@ function packageOf(file: string): string | null {
 // The processor suite checks capability_operation against every connector's manifest.json, which it lists with
 // readdirSync, so reached() cannot see them: the copy holds each connector package that has one.
 const MANIFESTS = readdirSync(join(repo, "packages/connectors")).map((d) => join(repo, "packages/connectors", d, "manifest.json")).filter((f) => existsSync(f));
-const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS]), ...MANIFESTS].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
+const COPIED = [...new Set([...reached([...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS]), ...MANIFESTS].map((f) => packageOf(f) ?? f))].map((p) => relative(repo, p)).sort();
 
 function copy(): string {
 	const tmp = mkdtempSync(join(tmpdir(), "ledger-mutant-"));
@@ -236,9 +250,10 @@ async function mutant([name, file, ...edits]: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(repo, mutations.map(([name, file, ...edits]) => ({ name, file, edits })));
 const started = performance.now();
 const baseline = copy();
-const broken = await suite(baseline, [...LEDGER_TESTS, ...POSTINGS_TESTS]);
+const broken = await suite(baseline, [...LEDGER_TESTS, ...POSTINGS_TESTS, ...FEED_TESTS]);
 rmSync(baseline, { recursive: true, force: true });
 if (broken) {
 	console.log(unmutatedFails(broken));

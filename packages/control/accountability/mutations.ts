@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -133,10 +133,7 @@ function copy(): string {
 		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
 	}
 	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
-	// rehearsal: the console's harness imports control/loop/main.ts for `accepting` (L65), which loads rehearsal/checks
-	// and rehearsal/clock.
-	cpSync(join(repo, "rehearsal"), join(dir, "rehearsal"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	if (existsSync(join(repo, "rehearsal", "node_modules"))) symlinkSync(join(repo, "rehearsal", "node_modules"), join(dir, "rehearsal", "node_modules"));
+	// The console's harness imports control/loop/main.ts for `accepting` (L65), which imports nothing under rehearsal/ (F8).
 	// playbooks: the provisioning suite reads playbooks/fixtures.json.
 	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
 	return dir;
@@ -177,6 +174,7 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(join(repo, "packages"), all);
 const names = process.argv.slice(2);
 const mutations = names.length ? all.filter((m) => names.some((n) => m.name.includes(n))) : all;
 if (!mutations.length) {

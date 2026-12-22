@@ -27,6 +27,8 @@ import { contactChange } from "../packages/control/tools/contact.ts";
 import { closeSources } from "../packages/control/ventures/sources.ts";
 import { ventures } from "../packages/control/ventures/ventures.ts";
 import { treasury } from "../packages/control/treasury/treasury.ts";
+import { referenceKey } from "../packages/control/ledger/statement.ts";
+import { MERCURY } from "../packages/connectors/mercury/feed.ts";
 import { officeFeed } from "../packages/console/office/read.ts";
 import type { Office } from "../packages/console/office/project.ts";
 import type { executorPorts } from "../packages/executor/main.ts";
@@ -35,7 +37,6 @@ import { revisionOf } from "../packages/core/authority/release.ts";
 import { parseBoardPolicy } from "../packages/core/infra/board.ts";
 import { parsePlan, templateSha } from "../packages/core/infra/plan.ts";
 import { infra } from "../packages/control/infra/infra.ts";
-import { importStatement } from "../packages/control/ledger/ledger.ts";
 import { library } from "../packages/control/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
 import { accountReaders } from "../packages/core/connector/account.ts";
@@ -59,6 +60,8 @@ const MANIFESTS: Record<string, unknown> = { stripe: recoverable(manifest("proce
 const manifestOf: ManifestOf = (p) => MANIFESTS[p];
 // $300 of owner cash: a $200 limit basis, so the $80 tranche is material and the pitch needs its challenge (G-28).
 const FUNDING_CENTS = 30_000;
+// The bank's id of the owner's deposit.
+const DEPOSIT = "rehearsal-owner-deposit";
 const TRANCHE_CENTS = 8_000;
 // The owner minutes the operator records for the vault step: making a connector's restricted key and webhook endpoint at
 // the provider and putting both secrets in the vault (L67).
@@ -373,22 +376,34 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	const LAUNCH = "pilot: the GM launches the venture";
 	const WIND_DOWN = "wind-down: the GM's venture.wind_down, decided by the CEO after its challenge";
 
-	// Research memo: the owner funds the entity, then the Research lead imports the research team's R-01 memo, which
-	// parseMemo reads and files as an idea in Screen with its forecast.
+	// Research memo: the owner's deposit settles in the entity's checking account, and the Research lead imports the research
+	// team's R-01 memo, which parseMemo reads and files as an idea in Screen with its forecast.
 	step(0.25, "research memo: the Research lead imports the team's memo", async () => {
 		const t = await hire();
 		const at = w.now();
-		const funds = treasury(w.control, w.entity);
-		for (const e of [
-			{ type: "feed.synced", id: `${w.entity}/venture-feed`, at },
-			{ type: "deposit.cleared", id: `${w.entity}/venture-deposit`, amount: FUNDING_CENTS, at },
-			{ type: "treasury.reviewed", id: `${w.entity}/venture-review`, at },
-		]) {
-			const o = await funds.post(e as never);
-			if (o.kind !== "applied") throw new Error(`the owner's funding ${e.type} was ${JSON.stringify(o)}`);
-		}
+		await w.executor("bankLine", { id: DEPOSIT, cents: FUNDING_CENTS, counterparty: "Rehearsal Owner" });
 		idea = (await one(importMemo(w.control, await ctx(t.lead), operating, { source: SOURCE, markdown: MEMO, at }), "importMemo")).idea;
 		return log("idea.filed", SOURCE, 0, "importMemo filed no idea");
+	});
+
+	// Bank feed (spec 05, L121): the next bank.feed cycle, at 08:00, reads the deposit. No record names it, as the owner
+	// recorded none, so its line goes to suspense, control's tick opens the Controller's controller.suspense task, and the
+	// Controller's session clears it to 3000. The entity's cash comes from nowhere else in the night. The week's treasury
+	// review, which sets the limits, needs an empty suspense, and the night runs it here and not on Monday.
+	step(0.45, "bank feed: control reads the owner's deposit from the bank, and the Controller clears it to owner financing", async () => {
+		const key = referenceKey(MERCURY, DEPOSIT);
+		const since = 0.25 * DAY;
+		const out = [
+			...(await log("statement.imported", '"source": "feed"', since, "the bank.feed cycle imported no line")),
+			...(await log("suspense.opened", key, since, "the deposit's line never went to suspense")),
+			...(await log("suspense.cleared", key, since, "the Controller's controller.suspense session cleared no line")),
+			...(await log("deposit.cleared", key, since, "the clearing recorded no cash")),
+		];
+		const [financed] = await w.q("select sum(p.amount_cents)::int as cents from posting p join journal_entry j on j.id = p.entry where j.entity = $1 and p.account = '3000'", [w.entity]);
+		if (financed?.cents !== -FUNDING_CENTS) throw new Error(`owner financing holds ${String(financed?.cents)} cents, not the deposit's ${-FUNDING_CENTS}`);
+		const o = await treasury(w.control, w.entity).post({ type: "treasury.reviewed", id: `${w.entity}/venture-review`, at: w.now() } as never);
+		if (o.kind !== "applied") throw new Error(`the treasury review was ${JSON.stringify(o)}`);
+		return out;
 	});
 
 	// Competing recommendation: spec 10's independent challenge of the pitch (G-28), which the planner mapped to
@@ -597,17 +612,6 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 			expires_at,
 		});
 		if (!body.ok) throw new Error(`the app step's change plan does not parse: ${body.errors.join("; ")}`);
-		// Treasury reserves only on a bank feed synced within its policy's hours. At launch the owner uploads the bank's CSV
-		// export, which the ledger imports (spec 05's bank feed); no night process uploads one after the day 0.25 funding,
-		// so the owner uploads the day's export here, which holds no line the funding did not already post. The ledger imports
-		// it as the Controller, as spec 05 gives the import and the console's Statement page does (I24).
-		const exported = (await w.q("select now() as now", []))[0]!.now as Date;
-		const bank = await w.control.connect();
-		try {
-			await importStatement(bank, await ctx(w.roles.controller!), [], exported.toISOString() as Instant, { owner: w.roles.controller!, deadline: new Date(exported.getTime() + 7 * DAY).toISOString() as Instant });
-		} finally {
-			bank.release();
-		}
 		// The spend draws on the tranche the CEO's funding set (G-12), which the GM names, as any spend request does.
 		const tranche = (await w.q("select id from ceiling where business = $1 and kind = 'tranche'", [b])).map((r) => String(r.id) as CeilingId);
 		const started = await one(plans.startChange({ plan, step: "app", by: (await stepOf("app")).owner_role as RoleId, body: body.value, task: need(deploy.plan ?? null, "gm.launch_plan task"), category: "pilot", ceilings: tranche, at }), "the GM's app step");

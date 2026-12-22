@@ -79,6 +79,7 @@
 /packages/runner/sandbox/ @gsmith257-cyber
 /packages/executor/deploy/ @gsmith257-cyber
 /packages/control/delivery/ @gsmith257-cyber
+/packages/control/checks/ @gsmith257-cyber
 /rehearsal/checks/ @gsmith257-cyber
 /packages/control/brain/ @gsmith257-cyber
 /packages/brain/ @gsmith257-cyber
@@ -96,6 +97,9 @@
 /rehearsal/ @gsmith257-cyber
 /.github/workflows/ @gsmith257-cyber
 /docs/runbooks/ @gsmith257-cyber
+/packages/connectors/mercury/ @gsmith257-cyber
+/packages/control/tools/ @gsmith257-cyber
+/task-types/controller/ @gsmith257-cyber
 /.github/workflows/deploy.yml @gsmith257-cyber
 /.github/workflows/images.yml @gsmith257-cyber
 /images/ @gsmith257-cyber

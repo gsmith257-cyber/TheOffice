@@ -14,7 +14,7 @@ import { DEFAULT_URL, migrate } from "../../db/migrate.ts";
 import { close } from "../treasury/fixture.ts";
 import { openTreasury, treasury, within } from "../treasury/treasury.ts";
 import { type AccountCode, CHART } from "./chart.ts";
-import { statementImport } from "./upload.ts";
+import { BANKS, LIVE_BANKS, statementImport } from "./upload.ts";
 import { closePeriod, closePeriodIn, correctEntry, type Ctx, clearSuspense, type Draft, importStatement, openSuspense, postEntry, recordFinancing, Refused } from "./ledger.ts";
 import { type IsoDate, parseStatement, type StatementLine } from "./statement.ts";
 
@@ -113,7 +113,7 @@ test("I24 (L99): the owner's statement upload imports as the Controller, records
 	const b = await books();
 	const owner = newId("role") as RoleId;
 	await su.query("insert into role values ($1, null, 'owner')", [owner]);
-	const port = statementImport({ pool: control, entity: b.entity, controller: b.controller as RoleId, owner, policyVersion: async () => b.policy });
+	const port = statementImport({ pool: control, entity: b.entity, banks: BANKS, controller: b.controller as RoleId, owner, policyVersion: async () => b.policy });
 	const session = { id: "sess-statement-a", oid: "owner-oid-a", signed_in_at: "2026-11-10T00:00:00Z" as Instant };
 	const csv = "Date,Description,Amount,Status\n2026-11-03,PAPER SUPPLY CO,-4.50,Posted\n2026-11-04,PENDING HOLD,-1.00,Pending\n2026-11-05,UNKNOWN CREDIT,2.00,Posted\n";
 	const first = await port.import(session, { bank: "synthetic", csv });
@@ -139,6 +139,9 @@ test("I24 (L99): the owner's statement upload imports as the Controller, records
 	assert.deepEqual((await record()).map((r) => [r.payload.suspense, r.payload.duplicates]), [[2, 0], [0, 2]]);
 	// A file the import cannot take is refused whole, with each reason, and records nothing.
 	assert.deepEqual(await port.import(session, { bank: "other-bank", csv }), { ok: false, reason: "unknown_bank", errors: [{ row: null, reason: 'no bank is mapped as "other-bank"; the mapped banks are synthetic' }] });
+	// Production takes no upload of the made-up test bank.
+	const live = statementImport({ pool: control, entity: b.entity, banks: LIVE_BANKS, controller: b.controller as RoleId, owner, policyVersion: async () => b.policy });
+	assert.deepEqual(await live.import(session, { bank: "synthetic", csv }), { ok: false, reason: "unknown_bank", errors: [{ row: null, reason: 'no bank is mapped as "synthetic"; the mapped banks are none' }] });
 	const big = `Date,Description,Amount,Status\n${"2026-11-03,PAPER SUPPLY CO,-1.00,Posted\n".repeat(7_000)}`;
 	assert.ok(Buffer.byteLength(big) > 256 * 1024);
 	assert.deepEqual(await port.import(session, { bank: "synthetic", csv: big }), { ok: false, reason: "too_large", errors: [{ row: null, reason: "the file is larger than 256 KB" }] });

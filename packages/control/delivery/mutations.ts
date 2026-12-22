@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -147,8 +147,14 @@ const all: Mutation[] = [
 	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
 	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')", "q.action ->> 'kind' = 'deploy.release'", "authority"),
 	// I17 (L67, L82): the clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
-	m("i17a the clear skips the vault check", "packages/control/authority/authority.ts", "if (cfg.vaultAbsent) {", "if (false) {", "authority"),
+	m("i17a the clear skips the vault check", "packages/control/authority/authority.ts", "const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });", "const absent: string[] = [];", "authority"),
+	m("i17c an unset vault port clears unchecked", "packages/control/authority/authority.ts", 'if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };', "if (!cfg.vaultAbsent) cfg.vaultAbsent = async () => ({ absent: [] });", "authority"),
 	m("i17b the clear passes when one named secret is absent", "packages/control/authority/authority.ts", 'if (absent.length) return { ok: false, reason: "vault_missing", missing: absent };', 'if (absent.length > 1) return { ok: false, reason: "vault_missing", missing: absent };', "authority"),
+	// 16's ship row: control ships only the fix a live release carries.
+	m("sf1 a release ships a ticket it names with no merge read", REL, "and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = q.action ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request)", "", "release"),
+	m("sf2 a release ships a ticket reviewed after it deployed", REL, "and d.seq > (select max(e.seq) from event e where e.type = 'ticket.transitioned' and e.business = t.business and e.payload ->> 'ticket' = t.id and e.payload ->> 'to' = 'in_review')", "", "release"),
+	m("sf3 a rolled-back release ships what it fixed", REL, "and not exists (select from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = q.id)", "", "release"),
+	m("sf4 a release ships a ticket its fixes do not name", REL, "and t.state = 'in_review' and q.action -> 'fixes' ? t.id", "and t.state = 'in_review'", "release"),
 	// L30 and L76: control asks the executor for a sandbox token only for an open sandboxed task of its entity that is
 	// due its next run, and once per run.
 	m("sb1 a sandbox token for a task type outside a sandbox", SBX, "if (!SANDBOXED.has(t.name)) return refuse(", "if (false) return refuse(", "release"),
@@ -206,25 +212,12 @@ async function mutant(x: Mutation): Promise<string> {
 	}
 }
 
-const args = process.argv.slice(2);
-const check = args.includes("--check");
-const names = args.filter((a) => a !== "--check");
+answerCheck(repo, all);
+const names = process.argv.slice(2);
 const mutations = names.length ? all.filter((x) => names.some((n) => x.name.includes(n))) : all;
 if (!mutations.length) {
 	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
 	process.exit(1);
-}
-if (check) {
-	const bad = mutations.flatMap((x) => {
-		try {
-			planted(x);
-			return [];
-		} catch (e) {
-			return [`FAIL ${x.name}: ${(e as Error).message}`];
-		}
-	});
-	console.log(bad.length ? bad.join("\n") : `all ${mutations.length} targets appear once`);
-	process.exit(bad.length ? 1 : 0);
 }
 const baseline = copy();
 const broken = await suites(baseline, ["core", "delivery", "release", "board", "unit"]).finally(() => rmSync(baseline, { recursive: true, force: true }));

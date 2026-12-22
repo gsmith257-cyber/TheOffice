@@ -1,0 +1,28 @@
+{
+	"provider": "mercury",
+	"rail": "bank_transfer",
+	"owner": "controller",
+	"vendor": "Mercury Technologies, Inc., the entity's one business checking account (owner decision O-2)",
+	"endpoints": ["api.mercury.com"],
+	"sdk_version": "none: plain HTTPS against the REST API v1",
+	"environment": "production",
+	"operations": {
+		"accounts.list": { "effect": "read", "method": "GET", "host": "api.mercury.com", "path": "/api/v1/accounts", "query": { "limit": "1000" } },
+		"transactions.list": { "effect": "read", "method": "GET", "host": "api.mercury.com", "path": "/api/v1/account/{account}/transactions", "query": { "limit": "1000", "order": "asc", "start": null, "end": null, "offset": null } }
+	},
+	"data_classes": ["business_internal"],
+	"auth": { "method": "a read-only API token the owner creates in Mercury, sent as a bearer token", "secrets": ["treasury/bank-feed-token"], "scopes": ["read only"] },
+	"automated_access": { "allowed": true, "clause": "Mercury's public REST API, with the account's own read-only token", "checked_on": "2026-12-21" },
+	"price": "free",
+	"rate_limits": "not published for this endpoint; the feed reads three pages every four hours",
+	"retry": { "idempotency": false, "lookup": null, "max_landing_seconds": 60, "key_lifetime_seconds": 60 },
+	"approvals": [],
+	"audit_fields": [],
+	"usage_feed": { "none": "the account bills no usage" },
+	"effects_feed": { "none": "a read only" },
+	"account": { "owner_login": "the owner's Mercury login", "recovery_email": "the owner's", "owner_recoverable_verified_at": null },
+	"bootstrap_steps": ["the owner creates a Read Only token in Mercury's settings and writes it to the executor's vault scope as treasury/bank-feed-token"],
+	"expiry": "Mercury deletes a token no call uses for 45 days; the feed uses it every four hours",
+	"revocation": "the owner deletes the token in Mercury's settings",
+	"recovery": "the owner creates another Read Only token and writes it to the vault under the same name"
+}

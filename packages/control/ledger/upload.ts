@@ -9,13 +9,14 @@ import type { OwnerSession } from "../authority/authority.ts";
 import { type LegalEntityId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { importStatement, Refused } from "./ledger.ts";
+import { SUSPENSE_MS } from "./feed.ts";
 import { isBank, MAPPINGS, parseStatement, type Skipped } from "./statement.ts";
 
 // The console's form limit, which the page states. control refuses a larger file too.
 export const STATEMENT_MAX_BYTES = 256 * 1024;
-export const BANKS = Object.keys(MAPPINGS);
-// A suspense item's deadline for the Controller, a week from the upload, as the night's and the live import's.
-const SUSPENSE_MS = 7 * 86_400_000;
+export const BANKS: readonly string[] = Object.keys(MAPPINGS);
+// The banks control takes an upload of. `synthetic` is made up for tests, so its lines would be no bank's.
+export const LIVE_BANKS = BANKS.filter((b) => b !== "synthetic");
 
 export type LineOutcome = "matched" | "suspense" | "duplicate";
 export type ImportedLine = { row: number; posted_on: string; amount_cents: number; description: string; outcome: LineOutcome };
@@ -35,10 +36,10 @@ function rowsOf(n: number, skipped: readonly Skipped[]): number[] {
 	return rows;
 }
 
-export function statementImport(cfg: { pool: pg.Pool; entity: LegalEntityId; controller: RoleId; owner: RoleId; policyVersion: () => Promise<string> }): StatementPort {
+export function statementImport(cfg: { pool: pg.Pool; entity: LegalEntityId; banks: readonly string[]; controller: RoleId; owner: RoleId; policyVersion: () => Promise<string> }): StatementPort {
 	return {
 		async import(by, { bank, csv }) {
-			if (!isBank(bank)) return { ok: false, reason: "unknown_bank", errors: [{ row: null, reason: `no bank is mapped as ${JSON.stringify(bank)}; the mapped banks are ${BANKS.join(", ")}` }] };
+			if (!isBank(bank) || !cfg.banks.includes(bank)) return { ok: false, reason: "unknown_bank", errors: [{ row: null, reason: `no bank is mapped as ${JSON.stringify(bank)}; the mapped banks are ${cfg.banks.join(", ") || "none"}` }] };
 			if (Buffer.byteLength(csv) > STATEMENT_MAX_BYTES) return { ok: false, reason: "too_large", errors: [{ row: null, reason: `the file is larger than ${STATEMENT_MAX_BYTES / 1024} KB` }] };
 			const parsed = parseStatement(csv, bank);
 			if (!parsed.ok) return { ok: false, reason: "unreadable", errors: parsed.errors.map(rowOf) };

@@ -5,7 +5,7 @@
 	"type": "module",
 	"scripts": {
 		"test": "tsc -p . && node --test statement.test.ts match.test.ts",
-		"test:db": "node --test --test-force-exit ledger.test.ts"
+		"test:db": "node --test --test-force-exit --test-concurrency=1 ledger.test.ts feed.db.test.ts"
 	},
 	"dependencies": {
 		"@theoffice/connector-processor": "workspace:*",

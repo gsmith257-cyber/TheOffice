@@ -160,6 +160,17 @@ input:hover, select:hover, textarea:hover { border-color: oklch(68% 0.02 160); }
 textarea { font-family: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, monospace; font-size: 0.85rem; line-height: 1.45; }
 .editor { display: grid; gap: 0.6rem; max-width: 60rem; }
 .editor button { justify-self: start; }
+/* The Statement page: the feed's state, the bank's lines, and an upload form that stacks its fields. An import's result sits
+   above them, apart. */
+.statement { display: grid; gap: 0.9rem; max-width: 26rem; }
+.statement button { justify-self: start; }
+.statement-result { margin-bottom: 2.5rem; border-bottom: 1px solid var(--line); padding-bottom: 1.5rem; }
+.statement-result h3 { margin-top: 2rem; }
+.steps { margin: 0.5rem 0 1rem; padding-left: 1.4rem; max-width: 72ch; }
+.steps li { margin: 0.35rem 0; }
+.steps code { overflow-wrap: anywhere; }
+table.bank-lines td.posted, table.bank-lines .pill { white-space: nowrap; }
+table.bank-lines td.what { overflow-wrap: anywhere; }
 pre.doc { background: oklch(95.5% 0.01 165); border: 1px solid var(--line); border-radius: var(--radius); padding: 0.75rem; white-space: pre-wrap; word-break: break-all; font-size: 0.8rem; max-height: 14rem; overflow: auto; }
 .signer-status { font-size: 0.9rem; color: var(--ink-2); margin-left: 0.5rem; }
 
@@ -210,6 +221,13 @@ table.requests td.when { white-space: nowrap; }
 	.who { margin: 0; }
 	main { padding: 1.25rem 1rem 3rem; }
 	table.inbox thead, table.loop thead { display: none; }
+	table.bank-lines thead { display: none; }
+	table.bank-lines tr { display: grid; grid-template-columns: 1fr auto; gap: 0.2rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.6rem 0; }
+	table.bank-lines td { border: 0; padding: 0; }
+	table.bank-lines td.what { grid-area: 1 / 1; }
+	table.bank-lines td.n { grid-area: 1 / 2; }
+	table.bank-lines td.posted { grid-area: 2 / 1; color: var(--ink-2); font-size: 0.85rem; }
+	table.bank-lines td.outcome { grid-area: 2 / 2; text-align: right; font-size: 0.85rem; }
 	table.inbox tr, table.loop tr { display: grid; grid-template-columns: 1fr auto; border-bottom: 1px solid var(--line); padding: 0.5rem 0; }
 	table.inbox td, table.loop td { border: 0; padding: 0.15rem 0.4rem; }
 	table.loop td.wide { grid-column: 1 / -1; }

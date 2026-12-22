@@ -13,7 +13,8 @@ import { after, before, test } from "../../db/db-test.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { close, type Scratch, scratch } from "../treasury/fixture.ts";
-import { openReleaseTasks } from "./release-tasks.ts";
+import { delivery } from "./delivery.ts";
+import { openReleaseTasks, shipFixes } from "./release-tasks.ts";
 import { noProjects } from "../loop/store.ts";
 import { sandboxTokens } from "./sandbox.ts";
 
@@ -116,6 +117,60 @@ test("A15: a green commit previewed outside any task opens no developer.release"
 		[],
 		"the commit already has its preview",
 	);
+});
+
+// 16's ship row (G-54): control ships what a release fixed once the executor deployed it, and an S1 stops holding checkout.
+test("G-54: a deployed release ships the tickets in review it names in its fixes and carries the merge of, ending an S1's checkout hold; one it does not name, does not carry, or was rolled back or deployed before their review ships none", async () => {
+	const d = delivery({ pool: s.control, tasks: tc, policy: operating });
+	const b = newId("business") as BusinessId;
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Shipping Lane', 'operating')", [b, entity]);
+	const [gm, dev] = [newId("role"), newId("role")];
+	for (const [id, name] of [[gm, "gm"], [dev, "worker"]]) await s.admin.query("insert into role values ($1, $2, $3)", [id, b, name]);
+	const task = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, $2, id, $3, now() + interval '1 day' from task_type where name = 'developer.release'", [task, b, dev]);
+	const say = (type: string, payload: Record<string, unknown>) => executor.query("select append_event($1, $2, $3, $4, (select id from policy_version where entity = $3 order by version desc limit 1), $5)", [newId("event"), type, entity, b, payload]);
+	const review = async (pr: number, severity: "S1" | "S3") => {
+		const f = await d.file({ entity, business: b, by: gm, kind: "bug", severity, breaks: severity === "S1" ? ["checkout"] : [], summary: "Checkout answers an error", source: "support_case", found_by: "a case", evidence: { case: pr }, key_result: null, at: at() });
+		const ticket = (f as { ticket: string }).ticket;
+		await d.triage({ entity, ticket, by: gm, severity, breaks: severity === "S1" ? ["checkout"] : [], owner: dev, at: at() });
+		await toReview(ticket, pr);
+		return ticket;
+	};
+	const toReview = async (ticket: string, pr: number) => {
+		await d.claim({ entity, ticket, by: dev, at: at() });
+		assert.equal((await d.openReview({ entity, ticket, by: dev, pull_request: `!${pr}`, at: at() })).ok, true);
+	};
+	// A release of `commit` that names `fixes`, with the executor's read that it carries each merge in `carries`.
+	const release = async (commit: string, fixes: string[], carries: [string, number][]) => {
+		const id = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'succeeded')", [id, task, dev, "0".repeat(64), { kind: "deploy.release", entity, business: b, commit, app: "shipping", image: "img", rollback: null, fixes, expires_at: at() }]);
+		for (const [ticket, mr] of carries) await s.admin.query("insert into fix_merge (business, ticket, merge_request, release_commit, merge_commit, merged_at, fixed, read_at) values ($1, $2, $3, $4, $4, now(), true, now())", [b, ticket, mr, commit]);
+		return id;
+	};
+	const deploy = (id: string, commit: string) => say("release.deployed", { action_request: id, business: b, app: "shipping", commit, revision: `shipping--${commit.slice(0, 12)}`, at: at() });
+	const states = async (...ids: string[]) => Promise.all(ids.map(async (id) => (await s.admin.query("select state, released_in from ticket where id = $1", [id])).rows[0]));
+	const ship = async () => (await shipFixes(s.control, d, entity, at())).shipped;
+
+	const [s1, unnamed, uncarried] = [await review(1, "S1"), await review(2, "S3"), await review(3, "S3")];
+	const first = await release("a".repeat(40), [s1, uncarried], [[s1, 1], [unnamed, 2]]);
+	assert.deepEqual(await ship(), [], "an approved release that is not deployed ships nothing");
+	assert.equal(await d.checkoutHeld(b), true);
+	await deploy(first, "a".repeat(40));
+	assert.deepEqual(await ship(), [s1]);
+	assert.equal(await d.checkoutHeld(b), false, "the S1's fix is live, so checkout opens again");
+	assert.deepEqual(await states(s1, unnamed, uncarried), [{ state: "verifying", released_in: first }, { state: "in_review", released_in: null }, { state: "in_review", released_in: null }]);
+	assert.deepEqual(await ship(), [], "a second pass ships nothing");
+	// Its check fails again: the reopened ticket's next review waits for the next release, not the one that shipped before.
+	assert.equal((await d.reopen({ entity, ticket: s1, by: gm, evidence: { seen: "the error again" }, at: at() })).ok, true);
+	await toReview(s1, 1);
+	assert.deepEqual(await ship(), []);
+	assert.equal(await d.checkoutHeld(b), true);
+	// A release rolled back carries no fix to anyone.
+	const second = await release("b".repeat(40), [s1], [[s1, 1]]);
+	await deploy(second, "b".repeat(40));
+	await say("release.rolled_back", { action_request: second, check: "checkout", from: "shipping--bbbbbbbbbbbb", to: "shipping--aaaaaaaaaaaa", at: at() });
+	assert.deepEqual(await ship(), []);
+	assert.equal(await d.checkoutHeld(b), true);
 });
 
 // A sale of business b at its connector, posted by control with journal.posted, as the ledger's postOne posts it.

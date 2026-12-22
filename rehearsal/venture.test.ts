@@ -276,6 +276,18 @@ test("agents: the Controller's unexplained-effect session reports the cause, the
 	assert.deepEqual(steps.at(-1)?.input, { request: hold, decision: { outcome: "released" } });
 });
 
+test("agents: the Controller's suspense session reads the lines, clears the one its task names to owner financing, and reports it in the task type's output", () => {
+	const newest = "3f".repeat(32);
+	const prompt = `playbook\n\n## Task tsk_s\n\n${JSON.stringify({ newest, day: "2026-12-26", lines: 1 })}`;
+	const r = scripted({ task: "tsk_s", task_type: "controller.suspense", prompt }, Date.parse("2026-12-26T09:00:00Z"));
+	const steps = (JSON.parse(r.prompt.slice(r.prompt.indexOf("FAKE:") + 5)) as { tool?: string; input?: Record<string, unknown> }[]).filter((s) => s.tool);
+	assert.deepEqual(steps.map((s) => s.tool), ["query", "decide", "report"]);
+	assert.deepEqual([steps[0]!.input, steps[1]!.input], [{ view: "suspense" }, { request: newest, decision: { outcome: "cleared", account: "3000" } }]);
+	const { output } = loadTaskTypes().types.get("controller.suspense")!;
+	const report = steps[2]!.input as { kind: string; body: unknown };
+	assert.deepEqual([report.kind, validate(output.schema as Schema, report.body)], [output.kind, []]);
+});
+
 test("agents: each scripted session reports its account's seven-day week as a real session does, so the Monday research review (P3) is placed off-peak by its deadline", () => {
 	const seen: Seen = { signals: [], result: null };
 	const p3 = (JSON.parse(readFileSync(join(ROOT, "spec/policy/operating.launch.json"), "utf8")) as { plan_usage: { p3_after_week_bps: number } }).plan_usage;
@@ -330,8 +342,6 @@ test("venture: the S1 that moves the venture to watch is filed after the night's
 
 test("venture: the GM's launch plan answers to the pitch's stack budget, carries each partner once and each pitched packet unchanged but for its id, and passes spec 18's checks at the night's limits", () => {
 	const limits = { forecast_horizon_months: JSON.parse(readFileSync(new URL("./policy.json", import.meta.url), "utf8")).forecast_horizon_months, ...JSON.parse(readFileSync(new URL("../spec/policy/operating.launch.json", import.meta.url), "utf8")).provisioning, account_readers: accountReaders() };
-	// The example plan's data_account packet names `data-api`, whose account read the example assumes (spec/provisioning/check.ts).
-	limits.account_readers.push("data-api");
 	const example = JSON.parse(readFileSync(new URL("../spec/provisioning/example.json", import.meta.url), "utf8")) as { steps: ProvisioningStep[] };
 	const { id: _, ...packet } = example.steps.find((s) => s.id === "data_account")!;
 	for (const pitch of [{ ...PILOT_PITCH, packets: {} }, { ...PILOT_PITCH, partners: [...PILOT_PITCH.partners, "dataco"], packets: { dataco: packet } }]) {

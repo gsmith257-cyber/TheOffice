@@ -445,6 +445,7 @@
 				"packages/runner/sandbox/",
 				"packages/executor/deploy/",
 				"packages/control/delivery/",
+				"packages/control/checks/",
 				"rehearsal/checks/"
 			],
 			"review_gated": true
@@ -605,6 +606,28 @@
 				".github/workflows/",
 				"docs/runbooks/",
 				"packages/executor/"
+			],
+			"review_gated": true
+		},
+		{
+			"id": "PR-06a",
+			"change": "Automatic bank feed: the read-only Mercury connector, the `bank.feed` cycle, and the Controller's suspense task",
+			"depends_on": [
+				"PR-17"
+			],
+			"may_touch": [
+				"packages/connectors/mercury/",
+				"packages/core/connector/",
+				"packages/executor/",
+				"packages/control/ledger/",
+				"packages/control/loop/",
+				"packages/control/tools/",
+				"packages/console/",
+				"packages/db/",
+				"task-types/controller/",
+				"rehearsal/",
+				"docs/runbooks/",
+				"pnpm-lock.yaml"
 			],
 			"review_gated": true
 		},

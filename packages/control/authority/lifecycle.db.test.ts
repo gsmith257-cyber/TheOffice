@@ -74,6 +74,7 @@ async function world() {
 		backfill: async () => [],
 		versions: async () => [],
 		dispatch: async () => ({ started: [], running: false }),
+		bankFeed: async () => ({ ok: false, reason: "no_token" }),
 		effects: async () => [],
 		rollback: async () => ({ revision: "rev-a" }),
 		preview: async () => ({ ok: false, reason: "ci_not_green" }),

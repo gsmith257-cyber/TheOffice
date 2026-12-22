@@ -43,7 +43,7 @@ DATABASE_URL=... node packages/control/tasks/mutations.ts                     # 
 
 - No code moves a task to `claimed` or `waiting`: a run's claim is the runner's advisory lock and its `agent_run` row.
 - The `submit` agent tool takes only the record kinds that `SUBMIT_KINDS` lists in `packages/control/tools/tools.ts`, and answers `not_built` for any other. None of them opens a task, so an agent cannot open a task itself yet.
-- G-36's CI check, that a change to `task-types/` carries its replay result, is not built.
+- G-36's CI check, that a change to `task-types/` carries its replay result, is built: `ci.yml`'s `g36` job runs `node tools/check-replay.ts --self-test`, then `--pr`, which fails a pull request only while the repository variable `REPLAY_GATE` is `on` (L88 D13). No command writes a real replay result yet: `writeReplayResult` in `replay.ts` has no caller outside the check's self-test (batch 9 plan, F-e).
 - The database accepts a `via 'person'` row for any task type: only `acceptByPerson` checks that the type's file names a person.
 - A role over no business, such as the CEO, has no entity of record, so `open` cannot refuse one of another entity as a task's owner or creator. A `role.entity` column would close this. It changes the domain model in 03, so it is an owner question, and it is needed before a second entity exists.
 - The L3 replay is the caller's claim: no table stores a replay record yet.

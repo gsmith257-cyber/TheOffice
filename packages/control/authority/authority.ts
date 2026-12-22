@@ -85,6 +85,7 @@ export type Refusal =
 	| "invalid_minutes"
 	| "invalid_postal_address"
 	| "vault_missing"
+	| "vault_unchecked"
 	| "not_owner"
 	| "unknown_target"
 	| "not_stoppable"
@@ -151,7 +152,7 @@ export type Config = {
 	launch?: (business: BusinessId) => Promise<readonly string[]>;
 	// The executor's `/vault/absent` (ExecutorPorts.vaultAbsent): of the secret names asked for a connector's scope, those
 	// the vault does not hold for the executor's environment, names only. The clear of a vault exception asks it (L67,
-	// L82). Without it the clear checks nothing, as before.
+	// L82). Without it that clear refuses `vault_unchecked` (L104); an exception that names no secrets never asks.
 	vaultAbsent?: (x: { connector: ConnectorId; names: string[] }) => Promise<{ absent: string[] }>;
 };
 
@@ -1332,13 +1333,12 @@ export function authority(cfg: Config) {
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
 		// A connector's vault exception (L61 C) names the secrets the operator puts in the vault. The executor's vault names
 		// those it does not hold, and the clear refuses while any is absent, naming them (L67, L82). The ask is an HTTP call,
-		// so it runs before the clear's transaction.
-		if (cfg.vaultAbsent) {
-			const v = await one(pool, "select payload ->> 'connector' as connector, payload -> 'secrets' as secrets from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'secrets'", [entity, r.exception]);
-			if (v) {
-				const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });
-				if (absent.length) return { ok: false, reason: "vault_missing", missing: absent };
-			}
+		// so it runs before the clear's transaction. An authority with no port to ask cannot check, so it clears nothing (L104).
+		const v = await one(pool, "select payload ->> 'connector' as connector, payload -> 'secrets' as secrets from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'owner_exception' = $2 and payload ? 'secrets'", [entity, r.exception]);
+		if (v) {
+			if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };
+			const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });
+			if (absent.length) return { ok: false, reason: "vault_missing", missing: absent };
 		}
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");

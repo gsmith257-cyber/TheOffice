@@ -13,17 +13,23 @@ import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { OwnerSession } from "../control/authority/authority.ts";
 import { CONSOLE_ROUTES, type ConsoleMethod } from "../control/loop/console.ts";
-import { STATEMENT_MAX_BYTES } from "../control/ledger/upload.ts";
+import { bankFeed } from "../control/ledger/feed.ts";
+import { clearSuspense } from "../control/ledger/ledger.ts";
+import { referenceKey } from "../control/ledger/statement.ts";
+import { LIVE_BANKS, STATEMENT_MAX_BYTES } from "../control/ledger/upload.ts";
 import { type ControlDeps, StartRefused, startControl } from "../control/loop/main.ts";
 import { loadTaskTypes } from "../control/tasks/load.ts";
 import { waitingResults } from "../control/tasks/waiting.ts";
-import { type BusinessId, newId } from "../core/ids.ts";
+import { type BusinessId, newId, type RoleId } from "../core/ids.ts";
 import { MAC_HEADER, macOf } from "../core/mac.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { after, before, test } from "../db/db-test.ts";
 import { controlClient } from "./control.ts";
+import { fakeEntra } from "./fake-entra.ts";
 import { client, type Harness, harness, OWNER } from "./harness.ts";
 import { CONSOLE_ENV, ConsoleRefused, consoleEnv, startConsole } from "./main.ts";
+import { reads } from "./read.ts";
+import { statementPage } from "./statement.ts";
 
 let w: Harness;
 before(async () => {
@@ -143,6 +149,43 @@ test("I24 (L99): a file of exactly 256 KB reaches control's statement.import, th
 	assert.ok(!up.html.includes("larger than 256 KB") && up.html.includes("not cleared: Pending"), up.html.slice(0, 2000));
 });
 
+test("L121: the Statement page shows what the bank feed last read and what each line became, says what a failed read needs, and offers no upload in production", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const { entity, s } = w;
+	const run = async (minutes: number, output: object | null, reason: string | null = null) =>
+		s.admin.query("insert into cycle_run (id, loop, entity, planned_at, state, output, reason, deadline, recorded_at) values ($1, 'bank.feed', $2, now() + $3 * interval '1 minute', $4, $5, $6, now(), now())", [newId("cycle_run"), entity, minutes, output ? "completed" : "missed", output, reason]);
+	assert.match((await c.get("/statement")).html, /The feed has not run yet/);
+	await run(1, { read: false, lines: 0, matched: 0, suspense: 0, reason: "no_token" });
+	assert.match((await c.get("/statement")).html, /has no bank token[\s\S]*Read Only[\s\S]*executor--treasury-bank-feed-token/);
+	await run(2, { read: false, lines: 0, matched: 0, suspense: 0, refused: ["stop"] });
+	assert.match((await c.get("/statement")).html, /An owner stop held the read/);
+	await run(3, null, "output_invalid");
+	assert.match((await c.get("/statement")).html, /did not finish: output invalid\./);
+	await run(4, { read: true, lines: 1, matched: 0, suspense: 0, balance_cents: 90_00, difference_cents: -10_00 });
+	assert.match((await c.get("/statement")).html, /balance, \$90\.00, was \$10\.00 below what its lines add up to, so nothing was posted/);
+	// Two lines, one of which the Controller clears.
+	const controller = (await s.admin.query("select min(id) as id from role where name = 'controller' and business is null")).rows[0].id as RoleId;
+	const policy = async () => String((await s.admin.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
+	const on = new Date().toISOString() as Instant;
+	const known = Number((await s.admin.query("select coalesce(sum(amount_cents), 0) as n from statement_line where entity = $1", [entity])).rows[0].n);
+	const feed = bankFeed({ pool: s.control, entity, controller, policyVersion: policy, read: async () => ({ ok: true, bank: "mercury", balance_cents: known + 75_00, transactions: [{ id: "txn-1", posted_at: on, amount_cents: 80_00, description: "Owner deposit <b>" }, { id: "txn-2", posted_at: on, amount_cents: -5_00, description: "Wire fee" }] }) });
+	const read = await feed();
+	assert.deepEqual([read.lines, read.suspense, read.difference_cents], [2, 2, undefined]);
+	await run(5, read);
+	const db = await s.control.connect();
+	try {
+		await clearSuspense(db, { entity, policyVersion: (await policy()) as never, role: controller }, referenceKey("mercury", "txn-1") as never, "3000", on.slice(0, 10) as never);
+	} finally {
+		db.release();
+	}
+	const page = await c.get("/statement");
+	assert.ok(page.html.includes("The lines on file add up to the bank's balance") && page.html.includes("Owner deposit &lt;b&gt;"), page.html);
+	assert.match(page.html, /Owner deposit[\s\S]*?\$80\.00[\s\S]*?Cleared to 3000 Owner financing/);
+	assert.match(page.html, /Wire fee[\s\S]*?−\$5\.00[\s\S]*?In suspense/);
+	assert.ok(!statementPage(await reads(s.admin, entity).feed(on), LIVE_BANKS, "csrf-a", null).html.includes("multipart/form-data"), "production maps no bank, so it takes no upload");
+});
+
 test("D11 b (L88): the console's client refuses an answer whose MAC is missing or made with another key", async () => {
 	let mac: string | null = null;
 	const fake = createServer((_req, res) => res.writeHead(200, { "content-type": "application/json", ...(mac ? { [MAC_HEADER]: mac } : {}) }).end("[]"));
@@ -164,6 +207,7 @@ const FAKE_PORTS: ControlDeps["ports"] = {
 	backfill: async () => [],
 	versions: async () => [],
 	dispatch: async () => ({ started: [], running: false }),
+	bankFeed: async () => ({ ok: false, reason: "no_token" }),
 	effects: async () => [],
 	rollback: async () => ({ revision: "rev-a" }),
 	preview: async () => ({ ok: false, reason: "ci_not_green" }),
@@ -248,6 +292,25 @@ test("D11 b (L88): the console's main reads only its own env, never INTERNAL_KEY
 			assert.match(r.headers.get("content-type") ?? "", /text\/html/);
 		} finally {
 			await c.stop();
+		}
+		// B5 (L105): a console given a clock runs its sign-ins on it, as the night's does. Three days ahead of the wall, it
+		// takes a token dated on its own clock and refuses one dated on the wall's, which its clock says has expired.
+		const ahead = () => Date.now() + 3 * 86_400_000;
+		const theirs = await fakeEntra({ oid: env.OWNER_OBJECT_ID, name: "Owner" }, ahead);
+		try {
+			for (const [idp, status] of [[theirs, 303], [w.idp, 401]] as const) {
+				const c = await startConsole({ ...env, ENTRA_TENANT_ID: idp.tenantId, ENTRA_CLIENT_ID: idp.clientId, ENTRA_CLIENT_SECRET: idp.clientSecret, DATABASE_URL: as("office_console") }, { entraAuthority: idp.authority, secureCookies: false, now: () => new Date(ahead()).toISOString() as Instant });
+				try {
+					const start = await fetch(`${c.url}/signin`, { redirect: "manual" });
+					const back = new URL((await fetch(start.headers.get("location")!, { redirect: "manual" })).headers.get("location")!);
+					const done = await fetch(`${c.url}${back.pathname}${back.search}`, { redirect: "manual", headers: { cookie: start.headers.getSetCookie()[0]!.split(";")[0]! } });
+					assert.equal(done.status, status, await done.text());
+				} finally {
+					await c.stop();
+				}
+			}
+		} finally {
+			await theirs.close();
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

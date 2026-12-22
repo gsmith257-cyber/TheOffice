@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -76,6 +76,7 @@ async function mutant(m: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(join(repo, "packages"), all);
 const only = process.argv.slice(2);
 const chosen = only.length ? all.filter((m) => only.some((o) => m.name.includes(o))) : all;
 let failed = 0;

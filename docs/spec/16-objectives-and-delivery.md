@@ -17,6 +17,7 @@ A key result names a metric from the [metric registry](12-metrics-and-office.md#
 - A key result that names no registered metric, or has no numeric target or no deadline, is refused.
 - An objective's deadline is no later than its parent's.
 - Each planned task cites the key result it serves. P0 work and maintenance are the only exceptions. A planned task is one a role creates. Maintenance is the work `control` opens itself, which no role creates, such as the GM's daily review, a release's tasks and an S1's P0 task (lead decision L94 D16 a). `control` refuses to open a task a role creates, other than P0 work, with no key result. It refuses any task whose key result is not one of an active objective of the task's own entity and business (lead decision L98 D19): a venture's task cites its venture's objectives, and a task outside every business cites the company's or a department's. The task keeps the key result it cites, and the database refuses one that does not exist (migration 0061).
+- A role plans a task with `submit`, record kind `task.plan`: the task type, the business (null for a task outside every business), the owner, the key result, the input, the deadline, and a priority if it asks a lower class than the type's. `control` opens it with the calling role as its creator, in the call's transaction, so the rules above hold it to a key result of its own scope (lead decision L117).
 
 | From | Trigger | To |
 |---|---|---|
@@ -125,6 +126,19 @@ An S1's P0 task is a task of the registered type `developer.fix_s1_ticket`, with
 | `verifying` | QA confirms the fix and the check that found it passes | `closed` |
 | `verifying`, `closed` | the check fails again | `triaged`, reopened |
 | `new`, `triaged` | the GM decides not to fix it, with a reason | `wont_fix` |
+
+A role moves a ticket with `submit`, record kind `ticket.<event>`, naming the ticket and the move's own fields. `control` makes the move with the calling role as its actor, in the call's transaction, and refuses it from any role the table below does not name (lead decision L117).
+
+| Record kind | Fields besides the ticket | Who makes it |
+|---|---|---|
+| `ticket.triage` | `severity`, `breaks` (what an S1 breaks) and `owner` | QA or the venture's GM |
+| `ticket.mark_duplicate` | `of`, the ticket it duplicates | QA or the venture's GM |
+| `ticket.claim` | none | the ticket's owner, the developer triage named |
+| `ticket.open_review` | `pull_request`, the merge request `!<iid>` | the developer who claimed it |
+| `ticket.ship` | `release` | `control` alone, when the fix is released; every role is refused `not_control` |
+| `ticket.verify` | `check`, with `passed` and `on`, the release it ran on | QA, never one of the fixers |
+| `ticket.reopen` | `evidence` of the failing check | QA or the venture's GM; a check reopens through `control` |
+| `ticket.wont_fix` | `reason` | the venture's GM |
 
 The ticket rules are gate G-54:
 

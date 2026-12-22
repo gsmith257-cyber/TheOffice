@@ -348,6 +348,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				entry("executor", "executor/internal-key", internal),
 				entry("executor", "executor/capability-public-key", signing.publicKey.export({ type: "spki", format: "pem" }).toString()),
 				entry("executor", "executor/unsubscribe-key", unsubscribe),
+				entry("executor", "treasury/bank-feed-token", secret()),
 				entry(connector.stripe, "stripe-restricted-key", secret()),
 				entry(connector.stripe, "stripe-webhook-secret", secret()),
 				// The operating venture's own Entra app and shared mailbox, in its mail connector's scope (L61 D).
@@ -480,7 +481,9 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 						.filter(Boolean)
 						.map((l, i) => ({ line: i + 1, ...(JSON.parse(l) as Omit<LoggedRequest, "line">) }))
 				: [];
-		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+		// The night's executor main answers the clear's vault ask, as control's main passes the executor's port (L104).
+		const internalPorts = executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal);
+		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map(), vaultAbsent: internalPorts.vaultAbsent });
 
 		const schedule: StepDef[] = [
 			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(auditStore, `night-${commit.slice(0, 12)}`))),
@@ -510,7 +513,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			...ventureSteps({
 				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, linkKey: Buffer.from(unsubscribe, "utf8"), now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
-				ports: executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal),
+				ports: internalPorts,
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),
 				// The owner at the console's own process, whose address is read at each acceptance, since the restore drill
 				// restarts the console on a new port.

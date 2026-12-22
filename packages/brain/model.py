@@ -10,14 +10,24 @@ The deploy passes manifest.json's own SHA-256, from the deploy-time registry's b
 whose SHA-256 differs is refused before any of its fields is read, so whoever can write the share cannot replace the
 manifest and its files together. Then a file missing, a file whose SHA-256 differs, a file the manifest does not list,
 or a model whose output is not `dim` wide raises ModelDirError naming the file, and server.py refuses to start with it.
+
+The operator writes the manifest on their own machine, before the upload (F5, L117 D-2 a):
+
+    python packages/brain/model.py --write-manifest <dir> --model <name> --dim <n> --pooling mean|cls --max-tokens <n>
+
+It lists every file in <dir> with its SHA-256, writes manifest.json, and starts the model as the worker does: the same
+file checks, the inputs, the output's shape and its width. It prints embeddingModelSha256=<hex>, manifest.json's
+SHA-256, which infra/brain's embeddingModelSha256 binds. A check that fails removes the manifest and exits 1, naming it.
 """
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
 import re
+import sys
 from dataclasses import dataclass
 
 import faiss
@@ -136,3 +146,44 @@ class ModelEmbedder:
             out[i : i + BATCH] = self.pooled(texts[i : i + BATCH])
         faiss.normalize_L2(out)
         return out
+
+
+def write_manifest(directory: str, model: str, dim: int, pooling: str, max_tokens: int) -> str:
+    """Writes the manifest of every file in `directory`, starts the model on it as the worker does, and returns its
+    SHA-256. A refused start removes the manifest, so the folder never holds one the worker would refuse."""
+    names = sorted(set(os.listdir(directory)) - {MANIFEST})
+    if not_files := [n for n in names if not os.path.isfile(os.path.join(directory, n))]:
+        raise ModelDirError(f"{', '.join(not_files)}: not a file")
+    files = {n: digest(os.path.join(directory, n)) for n in names}
+    manifest = {"model": model, "dim": dim, "pooling": pooling, "normalize": "l2", "max_tokens": max_tokens, "files": files}
+    path = os.path.join(directory, MANIFEST)
+    with open(path, "w") as f:
+        f.write(json.dumps(manifest, indent=2) + "\n")
+    sha = digest(path)
+    try:
+        ModelEmbedder(directory, sha)
+    except ModelDirError:
+        os.remove(path)
+        raise
+    return sha
+
+
+def main(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="model.py", description="Write a model folder's manifest.json and check that the brain worker starts on it.")
+    p.add_argument("--write-manifest", required=True, metavar="<dir>")
+    p.add_argument("--model", required=True)
+    p.add_argument("--dim", type=int, required=True)
+    p.add_argument("--pooling", choices=["mean", "cls"], required=True)
+    p.add_argument("--max-tokens", type=int, required=True)
+    a = p.parse_args(argv)
+    try:
+        sha = write_manifest(a.write_manifest, a.model, a.dim, a.pooling, a.max_tokens)
+    except ModelDirError as e:
+        print(f"refused: {e}", file=sys.stderr)
+        return 1
+    print(f"embeddingModelSha256={sha}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

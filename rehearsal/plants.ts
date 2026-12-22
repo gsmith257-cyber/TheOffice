@@ -2,7 +2,7 @@
 // naming a test. A drill whose assertion can break without a failing test would let a bad night pass.
 //   node rehearsal/plants.ts [name ...]
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ const ROOT = join(HERE, "..");
 
 // [name, file under rehearsal/, text, replacement, the test file that must fail]
 export const PLANTS: [string, string, string, string, string][] = [
+	["agents: the Controller's suspense session clears the deposit as a sale (L121)", "agents/scripts.ts", 'request: item, decision: { outcome: "cleared", account: "3000" }', 'request: item, decision: { outcome: "cleared", account: "4000" }', "venture.test.ts"],
 	["agents: the night records no canary for its scripted task types", "agents/evaluations.ts", "return STAGES.map((stage) =>", "return STAGES.slice(0, 2).map((stage) =>", "venture.test.ts"],
 	["agents: the night records an unscripted task type's evaluation", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return [...Object.keys(SCRIPTS), "ceo.review_manager"].flatMap((name) => {', "venture.test.ts"],
 	["fetch: the request log keeps each body as sent", "fetch.ts", "body: redactBody(text, type)", "body: text", "fetch.test.ts"],
@@ -61,6 +62,10 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["gate: a branch's run counts", "gate.ts", 'r.head_branch === "main" && ', "", "gate.test.ts"],
 	["gate: a run in progress counts", "gate.ts", ' && r.status === "completed"', "", "gate.test.ts"],
 	["gate: the weekly suites' run counts", "gate.ts", " && r.display_title === NIGHT_TITLE", "", "gate.test.ts"],
+	// Batch 9 (L108, L117): the deploy builds and pushes all three images, and each app gets its own image's digest.
+	["deploy: the deploy skips the brain push", "../.github/workflows/deploy.yml", '          push brain "$BRAIN_IMAGE_REPOSITORY"\n', "", "gate.test.ts"],
+	["deploy: migrated_through is ignored", "../.github/workflows/deploy.yml", 'if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then', "if false; then", "gate.test.ts"],
+	["deploy: the runner app gets the office digest", "../.github/workflows/deploy.yml", '--image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST"', '--image "$IMAGE_REPOSITORY@$IMAGE_DIGEST"', "gate.test.ts"],
 	// Batch 6 (B4): the red-night issue.
 	["notify: a red night opens a second issue beside the open one", "notify.ts", "return open.length ? { action: \"comment\"", "return false ? { action: \"comment\"", "notify.test.ts"],
 	["notify: a green night leaves the issue open", "notify.ts", 'if (o.result === "success") return open.length ?', 'if (o.result === "success") return false ?', "notify.test.ts"],
@@ -106,7 +111,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Stage B3b round 2: the driver's jump to a sleep a main parked on the clock (the GitLab VM stall).
 	["driver: work parked on the clock never lets the clock jump", "run.ts", "else if (Date.now() - park.since >= (d.parkMs ?? 1000)) return due;", "else if (false) return due;", "night.test.ts"],
 	["driver: the clock jumps whenever a cycle is in flight, though work runs", "run.ts", "const due = (await d.parked?.()) ?? null;", "const due = d.clock.nowMs() + 60_000;", "night.test.ts"],
-	["clock: a repeating timer counts as work parked on the clock", "clock.ts", "const due = timers.find((t) => t.period === null)?.due ?? null;", "const due = timers[0]?.due ?? null;", "clock.test.ts"],
+	["clock: a repeating timer counts as work parked on the clock", "../packages/core/clock.ts", "const due = timers.find((t) => t.period === null)?.due ?? null;", "const due = timers[0]?.due ?? null;", "clock.test.ts"],
 	// Stage B8: the GM's launch plan, built from the pitch's bill of materials and submitted through control's /tool.
 	["launch: the plan answers to its own figure, not the pitch's", "agents/launch.ts", "stack_budget_cents: x.pitch.stack_budget_cents,", "stack_budget_cents: 100_000,", "venture.test.ts"],
 	["launch: a pitched packet becomes a setup step", "agents/launch.ts", "if (packet) return { ...packet, id: p };", "if (false && packet) return { ...packet, id: p };", "venture.test.ts"],
@@ -176,8 +181,16 @@ function copy(): string {
 	const dir = mkdtempSync(join(tmpdir(), "rehearsal-plant-"));
 	cpSync(HERE, join(dir, "rehearsal"), { recursive: true, filter: (src) => !src.includes("node_modules") && !src.includes("rehearsal-out") });
 	symlinkSync(join(HERE, "node_modules"), join(dir, "rehearsal", "node_modules"));
-	// gate.test.ts reads images/images.ts (L93).
-	for (const n of ["packages", "spec", "node_modules", "roles", "task-types", "playbooks", ".github", "images"]) symlinkSync(join(ROOT, n), join(dir, n));
+	// gate.test.ts reads images/images.ts (L93). .github is copied, not linked, because the deploy's plants change
+	// .github/workflows/deploy.yml (L117).
+	for (const n of ["spec", "node_modules", "roles", "task-types", "playbooks", "images"]) symlinkSync(join(ROOT, n), join(dir, n));
+	// The clock's reader is packages/core/clock.ts (F8): it is copied and the rest of packages/ linked, so a clock plant
+	// changes only the copy.
+	mkdirSync(join(dir, "packages", "core"), { recursive: true });
+	for (const n of readdirSync(join(ROOT, "packages")).filter((n) => n !== "core")) symlinkSync(join(ROOT, "packages", n), join(dir, "packages", n));
+	for (const n of readdirSync(join(ROOT, "packages", "core")).filter((n) => n !== "clock.ts")) symlinkSync(join(ROOT, "packages", "core", n), join(dir, "packages", "core", n));
+	cpSync(join(ROOT, "packages", "core", "clock.ts"), join(dir, "packages", "core", "clock.ts"));
+	cpSync(join(ROOT, ".github"), join(dir, ".github"), { recursive: true });
 	return dir;
 }
 

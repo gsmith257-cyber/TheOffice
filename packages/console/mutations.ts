@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -63,8 +63,14 @@ const MUTATIONS: Mutation[] = [
 	{ name: "routes: a method outside the 19 names reaches control", file: ROUTES, from: "Object.hasOwn(CONSOLE_ROUTES, method)", to: "method in CONSOLE_ROUTES" },
 	{ name: "client: an answer whose MAC does not verify is taken", file: CLIENT, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw', to: 'if (!r.headers.get(MAC_HEADER) && Date.now() < 0) throw' },
 	{ name: "main: the console opens a pool of another role", file: MAIN, from: 'if (me?.who !== "office_console") throw', to: 'if (me?.who === "office_runner") throw' },
+	{ name: "main: the console ignores the clock it is given", file: MAIN, from: "...(o.now ? { now: o.now } : {}),", to: "" },
 	// L99: the Statement page's body has room for a file at control's limit and the form around it.
 	{ name: "statement: the console refuses a file at control's 256 KB limit", file: SERVER, from: "const UPLOAD_LIMIT = STATEMENT_MAX_BYTES + 16 * 1024;", to: "const UPLOAD_LIMIT = STATEMENT_MAX_BYTES;" },
+	// L121: the Statement page shows what the automatic bank feed last read.
+	{ name: "statement: a line the Controller cleared still shows in suspense", file: "packages/console/statement.ts", from: "on e.type = 'suspense.cleared'", to: "on false" },
+	{ name: "statement: a read that does not add up shows as good", file: "packages/console/statement.ts", from: "if (r.difference_cents)", to: "if (false as boolean)" },
+	{ name: "statement: a read an owner stop held shows as a missing token", file: "packages/console/statement.ts", from: "if (r.refused) return", to: "if (false as boolean) return" },
+	{ name: "statement: the upload form shows with no bank to upload", file: "packages/console/statement.ts", from: '${banks.length ? upload(banks, csrf) : ""}', to: "${upload(banks, csrf)}" },
 ];
 
 function copy(): string {
@@ -91,21 +97,9 @@ function planted(x: Mutation): string {
 	return source.replace(x.from, () => x.to);
 }
 
-const args = process.argv.slice(2);
-const names = args.filter((a) => a !== "--check");
+answerCheck(repo, MUTATIONS);
+const names = process.argv.slice(2);
 const chosen = MUTATIONS.filter((m) => !names.length || names.some((n) => m.name.includes(n)));
-if (args.includes("--check")) {
-	const bad = chosen.flatMap((m) => {
-		try {
-			planted(m);
-			return [];
-		} catch (e) {
-			return [`FAIL ${m.name}: ${(e as Error).message}`];
-		}
-	});
-	console.log(bad.length ? bad.join("\n") : `all ${chosen.length} targets appear once`);
-	process.exit(bad.length ? 1 : 0);
-}
 const dir = copy();
 try {
 	const broken = await suite(dir);

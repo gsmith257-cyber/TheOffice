@@ -35,6 +35,7 @@ const read = (p: string) => JSON.parse(readFileSync(new URL(`../../../${p}`, imp
 const operating = read("spec/policy/operating.launch.json");
 const horizon = read("spec/treasury/policy.launch.json").forecast_horizon_months;
 // The registry's account readers, and the example's data provider, whose connector the example plan assumes (L82 D1 a).
+// It stays listed: the G-40 option (a) tests give its packet a draft manifest that declares no account read (L117 B14).
 const limits = { forecast_horizon_months: horizon, ...operating.provisioning, account_readers: [...accountReaders(), "data-api"] };
 const example = read("spec/provisioning/example.json");
 const gitlab = read("spec/provisioning/company-gitlab.json");
@@ -127,7 +128,8 @@ async function world(minTerm = 1) {
 	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '30 days')", [task, business, tty, role.gm]);
 	await openTreasury(s.control, entity);
 	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, T0);
-	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
+	// The operator has put every secret a vault exception names in the vault, as the executor's port would answer (L104).
+	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map(), vaultAbsent: async () => ({ absent: [] }) });
 	for (const t of ["ceo", "director", "gm"] as const) for (const k of ["spend", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind: k, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	for (const t of ["controller", "independent_reviewer", "platform_lead"] as const) ok(await a.delegate(signDocument({ role: role[t], kind: "infra", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	ok(await a.registerVendor({ vendor: "azure" as VendorKey, merchant: "Microsoft Azure", checkout_domain: "portal.azure.com", payment_ref: "card-on-file-1", at: T0 }));

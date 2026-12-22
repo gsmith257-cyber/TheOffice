@@ -1,7 +1,7 @@
 // The night's executor (lead decision L23). It reads packages/executor/main.ts's environment, plus OFFICE_CLOCK_FILE
 // and REHEARSAL_REQUESTS (the file the fakes' request log is appended to), builds every provider as an in-process fake
 // and starts the executor on the offset clock:
-//   - Stripe, Graph with its token host, and SendGrid answer through fakeFetch, so the real HTTPS transports build
+//   - Stripe, Mercury, Graph with its token host, and SendGrid answer through fakeFetch, so the real HTTPS transports build
 //     each request as in production;
 //   - the internal GitLab and Azure (compute and Container Apps) go in through startExecutor's `transports`, since the
 //     GitLab transport is not fetch.
@@ -22,6 +22,8 @@ import { GRAPH_APP_ID } from "../../packages/connectors/m365-mail/isolation.ts";
 import { m365Mail } from "../../packages/connectors/m365-mail/mail.ts";
 import { approvedBody, mailIdentity } from "../../packages/connectors/m365-mail/store.ts";
 import pg from "pg";
+import { FakeMercury } from "../../packages/connectors/mercury/fake.ts";
+import { BANK_FEED_TOKEN, MERCURY_SANDBOX_HOST } from "../../packages/connectors/mercury/feed.ts";
 import { FakeStripe } from "../../packages/connectors/processor/fake.ts";
 import { MANIFEST as STRIPE, Stripe } from "../../packages/connectors/processor/stripe.ts";
 import { FakeSendGrid } from "../../packages/connectors/sendgrid/fake.ts";
@@ -149,6 +151,11 @@ azure.onDeployed = (body) => {
 const GITLAB_SAVED = join(dirname(need("OFFICE_CLOCK_FILE")), "work", "gitlab.json");
 const gl = new FakeGitLab({ automationToken: "gitlab-token-rehearsal" });
 if (existsSync(GITLAB_SAVED)) gl.load(readFileSync(GITLAB_SAVED, "utf8"));
+// The entity's checking account, which the bank.feed cycle reads with the read-only token the vault holds (L121). The
+// bank keeps its transactions through a restart, as GitLab keeps its data.
+const BANK_SAVED = join(dirname(GITLAB_SAVED), "bank.json");
+const bank = new FakeMercury(VAULTED.find((x) => x.connector === PROCESS_SCOPE && x.ref === BANK_FEED_TOKEN)?.secret ?? "");
+if (existsSync(BANK_SAVED)) bank.load(readFileSync(BANK_SAVED, "utf8"));
 // Each venture's runner job runs its CI jobs on ciImage with its runner's token.
 const runnerTokens = new Map<string, string>();
 const runCi = ciImage(gl, runnerTokens);
@@ -211,7 +218,7 @@ class NightStripe extends Stripe {
 try {
 	const x = await startExecutor(env, {
 		clock,
-		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": sendgridHost, [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
+		fetchFn: withControl(e.OFFICE_CONTROL_URL, fakeFetch({ "api.stripe.com": stripeHost, "graph.microsoft.com": graphHost, "login.microsoftonline.com": entra, "api.sendgrid.com": sendgridHost, [MERCURY_SANDBOX_HOST]: bank, [IDENTITY]: identity, "gitlab.com": releases }, (l) => appendFileSync(requests, `${JSON.stringify(l)}\n`), c.nowMs)),
 		transports: { "gitlab.office.internal": gl, "management.azure.com": arm },
 		// A new venture runner's token goes into the night's keeper, as the executor's vault scope for the business holds
 		// it in production (L17), and the venture's CI jobs run with it.
@@ -389,8 +396,10 @@ try {
 			return { commit: p.sha, status: p.status };
 		},
 		live: async (a) => apps.live(String(a.app)),
+		// A transaction that settles in the entity's checking account now, as the owner's transfer does.
+		bankLine: async (a) => bank.add(String(a.id), Number(a.cents), new Date(c.nowMs()).toISOString(), String(a.counterparty)).id,
 	});
-	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), process.exit(0)));
+	const quit = () => void x.stop().then(() => (writeFileSync(GITLAB_SAVED, gl.save()), writeFileSync(BANK_SAVED, bank.save()), process.exit(0)));
 	process.once("SIGTERM", quit);
 	process.once("SIGINT", quit);
 } catch (err) {

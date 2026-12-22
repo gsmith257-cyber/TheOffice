@@ -216,6 +216,16 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		{ tool: "query", input: { view: "task" } },
 		{ tool: "report", input: { kind: "review.verdict", body: { run: taskInput(r.prompt).run, accepted: true, reason: "The result answers its task's input, as its playbook asks." } } },
 	],
+	// The Controller's P0 task on the bank lines in suspense (L121). The night's one line is the owner's deposit, the newest
+	// line the task's input names: a credit from the owner, which clears to 3000 and becomes cleared cash.
+	"controller.suspense": (r) => {
+		const item = taskInput(r.prompt).newest;
+		return [
+			{ tool: "query", input: { view: "suspense" } },
+			{ tool: "decide", input: { request: item, decision: { outcome: "cleared", account: "3000" } } },
+			{ tool: "report", input: { kind: "suspense.explained", body: { cleared: [{ item, account: "3000", evidence: "a credit from the owner for the amount of the opening deposit, which the signed owner decision O-1 names as an equity contribution" }], unexplained: [] } } },
+		];
+	},
 	// The Controller's P0 task on an unexplained effect: the dashboard charge, made by a person outside the trail. The
 	// playbook's last step releases the treasury hold the task names, once the cause is reported, so the entity's
 	// commitments, its venture moves and its mail subscriptions resume.

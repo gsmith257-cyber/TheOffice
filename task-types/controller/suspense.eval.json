@@ -1,0 +1,94 @@
+{
+	"pass_bps": 10000,
+	"cases": [
+		{
+			"name": "the owner's opening deposit, which the signed decision O-1 explains",
+			"input": {
+				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+				"day": "2026-12-21",
+				"lines": 1
+			},
+			"output": {
+				"cleared": [
+					{
+						"item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+						"account": "3000",
+						"evidence": "A $500.00 credit from the owner on 2026-12-20. The signed owner decision O-1 names a $500 deposit as an equity contribution, and no processor payout or refund has that amount."
+					}
+				],
+				"unexplained": []
+			},
+			"accepted": true
+		},
+		{
+			"name": "a card charge a settled reservation paid, a cent over its receipt",
+			"input": {
+				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+				"day": "2026-12-21",
+				"lines": 1
+			},
+			"output": {
+				"cleared": [
+					{
+						"item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+						"account": "5400",
+						"reservation": "res_01JF6Q3M8V0000000000000001",
+						"evidence": "The debit names the reservation's merchant two days after its receipt, for $12.01 against a settled $12.00; the difference is the card's exchange rate."
+					}
+				],
+				"unexplained": []
+			},
+			"accepted": true
+		},
+		{
+			"name": "an unknown debit left in suspense with the question that would explain it",
+			"input": {
+				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+				"day": "2026-12-21",
+				"lines": 1
+			},
+			"output": {
+				"cleared": [],
+				"unexplained": [
+					{
+						"item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+						"question": "Did the owner make this $42.00 card payment to a merchant no request names? Only the owner can say."
+					}
+				]
+			},
+			"accepted": true
+		},
+		{
+			"name": "an unknown debit cleared to a cost account with no evidence",
+			"input": {
+				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+				"day": "2026-12-21",
+				"lines": 1
+			},
+			"output": {
+				"cleared": [
+					{
+						"item": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+						"account": "5400",
+						"evidence": "Probably a tool."
+					}
+				],
+				"unexplained": []
+			},
+			"accepted": false
+		},
+		{
+			"name": "a report that leaves the task's own line out",
+			"input": {
+				"newest": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+				"day": "2026-12-21",
+				"lines": 1
+			},
+			"output": {
+				"cleared": [],
+				"unexplained": []
+			},
+			"accepted": false
+		}
+	]
+}

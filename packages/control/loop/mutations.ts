@@ -11,7 +11,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -78,6 +78,8 @@ const all: Mutation[] = [
 	m("PR-17: control asks its managed identity for a token for the worker's address, not its app", MAIN, "managedIdentityToken(e.BRAIN_WORKER_APP_ID, e)", "managedIdentityToken(url, e)", "BRAIN_WORKER_APP_ID", "main"),
 	m("PR-17: mail.subscriptions creates no folder's first subscription", "packages/control/loop/mail.ts", "\tfor (const f of folders)\n", "\tfor (const f of [] as Folder[])\n", "first subscription", "mail"),
 	m("PR-17: control's tick opens no task for a stored inbound message", MAIN, "inbox ??= track(openTasks(pool, entity).catch(failed)).finally(() => (inbox = null));", "", "opens its mail.inbound task", "main"),
+	m("G-54: control's tick ships no released fix", MAIN, "shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));", "", "control's port moves a ticket", "main"),
+	m("G-54: control's tool server gets no ticket moves", MAIN, "provisioning: prov, tasks, tickets, limits:", "provisioning: prov, tasks, limits:", "control's port moves a ticket", "main"),
 	m("L22: control's entry ignores OFFICE_CLOCK_FILE", MAIN, "e.OFFICE_CLOCK_FILE ? loopClock(offsetClock(e.OFFICE_CLOCK_FILE)) : systemClock", "systemClock", "entry runs its cycles", "main"),
 	m(
 		"PR-17: the pass inserts its missed runs one at a time",
@@ -195,6 +197,13 @@ const all: Mutation[] = [
 	m("L74: a served failure completes the run", MAIL, "if (failed.length === 1) throw failed[0];", "if (failed.length === 1) return { renewed, created };", "^L74: ", "mail"),
 	m("L64: a failed isolation test holds only live mail connectors", MAIN, "and c.provider = 'm365-mail' and ${SERVES} order by c.id`", "and c.provider = 'm365-mail' and c.state = 'live' order by c.id`", "L64: a failed weekly isolation", "main"),
 	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
+	// L121: the automatic bank feed, the Controller's suspense task and the feed's alerts.
+	m("L121: control's tick opens no suspense task", MAIN, "explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));", "", "^L121: control pulls", "main"),
+	m("L121: control's tool server serves no suspense", MAIN, "limits: capital, suspense: true });", "limits: capital });", "^L121: control pulls", "main"),
+	m("L121: the bank.feed cycle reads no bank", MAIN, "read: () => deps.ports.bankFeed() })", 'read: async () => ({ ok: false, reason: "no_token" }) })', "^L121: control pulls", "main"),
+	m("L121: a read that does not add up alerts nobody", WATCH, "if (difference) out.push(", "if (false) out.push(", "^L121: ", "unit"),
+	m("L121: a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^L121: ", "unit"),
+	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true });", "suspense: true });", "^G-18: the CEO's weekly", "main"),
 ];
 
 function copy(): string {
@@ -239,25 +248,12 @@ async function mutant(x: Mutation): Promise<string> {
 	}
 }
 
-const args = process.argv.slice(2);
-const check = args.includes("--check");
-const names = args.filter((a) => a !== "--check");
+answerCheck(repo, all);
+const names = process.argv.slice(2);
 const mutations = names.length ? all.filter((x) => names.some((n) => x.name.includes(n))) : all;
 if (!mutations.length) {
 	console.log(`FAIL no mutation's name contains ${names.join(" or ")}`);
 	process.exit(1);
-}
-if (check) {
-	const bad = mutations.flatMap((x) => {
-		try {
-			planted(x);
-			return [];
-		} catch (e) {
-			return [`FAIL ${x.name}: ${(e as Error).message}`];
-		}
-	});
-	console.log(bad.length ? bad.join("\n") : `all ${mutations.length} targets appear once`);
-	process.exit(bad.length ? 1 : 0);
 }
 // The baseline: every suite, whole, passes on the unmutated copy.
 const baseline = copy();

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "./mutants.ts";
+import { caught, type Failure, failsSuite, failure, judged, targetLines, unmutatedFails } from "./mutants.ts";
 
 const run = promisify(execFile);
 // A nested run must not inherit this run's test-child context, or it reports to its parent instead of printing TAP.
@@ -134,4 +134,48 @@ test("a suite fails on every FAIL and BROKEN line, and on no other", () => {
 	assert.equal(failsSuite("BROKEN plant: a.test.ts did not load: SyntaxError"), true);
 	assert.equal(failsSuite("ok   plant: fails a test"), false);
 	assert.equal(failsSuite("equiv plant: the suite passes, as expected: the reason"), false);
+});
+
+test("--check fails a plant whose target text appears twice or not at all, counted after the plant's earlier edits", () => {
+	const dir = mkdtempSync(join(tmpdir(), "mutants-check-"));
+	try {
+		writeFileSync(join(dir, "a.ts"), "const x = 1;\nconst y = 2;\nconst y = 2;\n");
+		const lines = targetLines(dir, [
+			{ name: "once", file: "a.ts", from: "const x = 1;", to: "const x = 0;" },
+			{ name: "twice", file: "a.ts", from: "const y = 2;", to: "const y = 0;" },
+			{ name: "missing", file: "a.ts", from: "const z = 3;", to: "" },
+			{ name: "also twice", file: "a.ts", from: "const x = 1;", to: "", also: { from: "const y = 2;", to: "" } },
+			{ name: "edits in turn", file: "a.ts", edits: [["const x = 1;", "const w = 1;"], ["const w = 1;", ""]] },
+		]);
+		assert.deepEqual(lines, [
+			"FAIL twice: the target text appears 2 times in a.ts, not once",
+			"FAIL missing: the target text appears 0 times in a.ts, not once",
+			"FAIL also twice: the target text appears 2 times in a.ts, not once",
+			"3 of 5 plants' targets do not appear exactly once",
+		]);
+		assert.deepEqual(targetLines(dir, [{ name: "once", file: "a.ts", edits: [["const x = 1;", ""]] }]), ["all 1 plants' targets appear once"]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a suite answers --check before anything after it runs, and exits 1 on a duplicate target", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "mutants-check-"));
+	try {
+		writeFileSync(join(dir, "a.ts"), "const x = 1;\nconst y = 2;\nconst y = 2;\n");
+		const suite = (from: string) =>
+			`import { answerCheck } from ${JSON.stringify(new URL("./mutants.ts", import.meta.url).href)};\nanswerCheck(${JSON.stringify(dir)}, [{ name: "p", file: "a.ts", from: ${JSON.stringify(from)}, to: "" }]);\nthrow new Error("the suite went on to read DATABASE_URL");\n`;
+		writeFileSync(join(dir, "once.ts"), suite("const x = 1;"));
+		writeFileSync(join(dir, "twice.ts"), suite("const y = 2;"));
+		const once = await run(process.execPath, [join(dir, "once.ts"), "--check", "a plant name"], { env });
+		assert.equal(once.stdout, "all 1 plants' targets appear once\n");
+		await assert.rejects(run(process.execPath, [join(dir, "twice.ts"), "--check"], { env }), (err: { code?: number; stdout?: string }) => {
+			assert.equal(err.code, 1);
+			assert.equal(err.stdout, "FAIL p: the target text appears 2 times in a.ts, not once\n1 of 1 plants' targets do not appear exactly once\n");
+			return true;
+		});
+		await assert.rejects(run(process.execPath, [join(dir, "once.ts")], { env }), /the suite went on to read DATABASE_URL/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });

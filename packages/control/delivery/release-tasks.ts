@@ -12,6 +12,7 @@
 import type pg from "pg";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { taskControl } from "../tasks/tasks.ts";
+import type { Delivery } from "./delivery.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../tools/launch.ts";
 
 const DEVELOPER = "(select w.role from worker w where w.business = b.id and w.skill = 'developer' and w.state = 'active' order by w.hired_at, w.role limit 1)";
@@ -100,4 +101,33 @@ export async function openReleaseTasks(pool: pg.Pool, tasks: Pick<ReturnType<typ
 		c.release();
 	}
 	return { opened: n };
+}
+
+// control ships each ticket whose fix a release carried (16's `in_review` row, G-54), which ends an S1's checkout hold: a
+// ticket in review that a deployed release names in its `fixes`, whose merge request the executor read merged into the
+// release's commit. The release was deployed after the ticket entered review, so a release of an earlier fix ships no
+// reopened ticket, and it was not rolled back. The ticket's `released_in` is the release's action request, as a synthetic
+// run names its release. delivery's ship moves a ticket once, so a second call ships nothing.
+export async function shipFixes(pool: pg.Pool, tickets: Pick<Delivery, "ship">, entity: string, at: Instant): Promise<{ shipped: string[] }> {
+	const due = (
+		await pool.query(
+			`select distinct on (t.id) t.id as ticket, q.id as release from event d
+			join action_request q on q.id = d.payload ->> 'action_request' and q.action ->> 'entity' = $1
+			join ticket t on t.business = d.business and t.state = 'in_review' and q.action -> 'fixes' ? t.id
+			where d.type = 'release.deployed'
+			and exists (select from fix_merge f where f.ticket = t.id and f.business = t.business and f.release_commit = q.action ->> 'commit' and f.fixed and t.pull_request = '!' || f.merge_request)
+			and d.seq > (select max(e.seq) from event e where e.type = 'ticket.transitioned' and e.business = t.business and e.payload ->> 'ticket' = t.id and e.payload ->> 'to' = 'in_review')
+			and not exists (select from event b where b.type = 'release.rolled_back' and b.payload ->> 'action_request' = q.id)
+			order by t.id, d.seq desc`,
+			[entity],
+		)
+	).rows as { ticket: string; release: string }[];
+	const shipped: string[] = [];
+	for (const { ticket, release } of due) {
+		const r = await tickets.ship({ entity, ticket, release, at });
+		// A move beside this one, such as a second control's ship, leaves the ticket out of review.
+		if (!r.ok && r.reason !== "wrong_state") throw new Error(`the release ${release} did not ship ${ticket}: ${r.reason}: ${r.message}`);
+		if (r.ok) shipped.push(ticket);
+	}
+	return { shipped };
 }

@@ -5,23 +5,35 @@ name: deploy
 # main succeeded and tested exactly the commit being deployed. The job waits on the production environment's required
 # reviewers, which the owner sets. It holds no secret: it reads the runs with the workflow's own token, and it signs in
 # to Azure only through OpenID Connect, with the federated credential the owner creates and repository variables. Until
-# the variable AZURE_CLIENT_ID exists it stops as not configured and deploys nothing.
+# the variable AZURE_CLIENT_ID exists it stops as not configured and deploys nothing. Its one input, migrated_through,
+# must name the deployed commit's highest migration, or it stops before it signs in.
 #
 # Repository variables, set by the owner (docs/runbooks/first-pilot.md):
 #   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID   the deploy app's federated sign-in
 #   AZURE_RESOURCE_GROUP                                       the resource group that holds the apps
 #   IMAGE_REPOSITORY                                           the office image's repository, <registry>.azurecr.io/<name>
+#   BRAIN_IMAGE_REPOSITORY, RUNNER_IMAGE_REPOSITORY            the brain worker's and the runner's image repositories, the same form
 #   CONTAINER_APPS                                             the Container Apps apps that run the office image, separated
 #                                                              by spaces: control, the executor and the console
-# After the gate and the sign-in, the job builds the office image (images/office.Dockerfile) from the checked-out commit,
-# the one the gate passed, with that commit in its revision label, and pushes it to IMAGE_REPOSITORY tagged with the
-# commit. The digest comes from that push's own output, so the image every app gets is the one built here from this
-# commit. Each app gets it by digest, and COMMIT and IMAGE_DIGEST, which a production control refuses to start without
-# and records in platform.deployed (L27). No variable holds a digest. The audit job and the brain worker take their
-# images through their infra templates' jobImage and workerImage, which this job does not change.
+#   BRAIN_APP, RUNNER_APP                                      the brain worker's app and the runner's app
+#   AUDIT_JOB                                                  the resource ids of the Container Apps jobs that run the office
+#                                                              image's audit job, separated by spaces: infra/audit's five
+#                                                              audit-<task> jobs, which live in the audit resource group
+# After the gate and the sign-in, the job builds the office, brain and runner images (images/*.Dockerfile) from the
+# checked-out commit, the one the gate passed, with that commit in each revision label, and pushes each to its repository
+# tagged with the commit. Each digest comes from that push's own output, so every app and job gets an image built here
+# from this commit, by digest: the office apps and the audit jobs the office image's, BRAIN_APP the brain image's and
+# RUNNER_APP the runner image's (L108). The office apps also get COMMIT and IMAGE_DIGEST, which a production control
+# refuses to start without and records in platform.deployed (L27). No variable holds a digest. Every step that reads a
+# variable refuses before its first az or docker call when that variable is empty.
 
 on:
   workflow_dispatch:
+    inputs:
+      migrated_through:
+        description: "The highest migration applied to the production database, four digits such as 0061. The deploy refuses unless it is the deployed commit's highest (D14 a)."
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -72,21 +84,47 @@ jobs:
           AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          BRAIN_IMAGE_REPOSITORY: ${{ vars.BRAIN_IMAGE_REPOSITORY }}
+          RUNNER_IMAGE_REPOSITORY: ${{ vars.RUNNER_IMAGE_REPOSITORY }}
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
+          BRAIN_APP: ${{ vars.BRAIN_APP }}
+          RUNNER_APP: ${{ vars.RUNNER_APP }}
+          AUDIT_JOB: ${{ vars.AUDIT_JOB }}
         run: |
           missing=""
-          for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP IMAGE_REPOSITORY CONTAINER_APPS; do
+          for name in AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP IMAGE_REPOSITORY BRAIN_IMAGE_REPOSITORY RUNNER_IMAGE_REPOSITORY CONTAINER_APPS BRAIN_APP RUNNER_APP AUDIT_JOB; do
             if [ -z "${!name}" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
             echo "not configured: these repository variables are empty:$missing. Nothing was deployed."
             exit 1
           fi
-          if ! [[ "$IMAGE_REPOSITORY" =~ ^[a-z0-9]+\.azurecr\.io/[a-z0-9._/-]+$ ]]; then
-            echo "refused: the repository variable IMAGE_REPOSITORY must be <registry>.azurecr.io/<name>, in lower case. Nothing was deployed."
+          for name in IMAGE_REPOSITORY BRAIN_IMAGE_REPOSITORY RUNNER_IMAGE_REPOSITORY; do
+            if ! [[ "${!name}" =~ ^[a-z0-9]+\.azurecr\.io/[a-z0-9._/-]+$ ]]; then
+              echo "refused: the repository variable $name must be <registry>.azurecr.io/<name>, in lower case. Nothing was deployed."
+              exit 1
+            fi
+          done
+          for job in $AUDIT_JOB; do
+            if ! [[ "$job" =~ ^/subscriptions/[^/]+/resourceGroups/[^/]+/providers/Microsoft\.App/jobs/[a-z][a-z0-9-]*$ ]]; then
+              echo "refused: the repository variable AUDIT_JOB must hold the audit jobs' resource ids, /subscriptions/<id>/resourceGroups/<group>/providers/Microsoft.App/jobs/<name>, separated by spaces. Nothing was deployed."
+              exit 1
+            fi
+          done
+          echo "configured: deploying $GITHUB_SHA: $IMAGE_REPOSITORY to$(printf ' %s' $CONTAINER_APPS $AUDIT_JOB), $BRAIN_IMAGE_REPOSITORY to $BRAIN_APP, and $RUNNER_IMAGE_REPOSITORY to $RUNNER_APP"
+      # Migrations stay the owner's step, run from a checkout of the deployed commit before the deploy (lead decision D14,
+      # option a; L117 D-1 a). The input says how far the owner migrated, and the deploy goes on only when that is this
+      # commit's highest migration, so a commit whose code needs an unapplied migration never reaches an app.
+      - name: Stop unless the database is migrated through this commit's highest migration
+        env:
+          MIGRATED_THROUGH: ${{ inputs.migrated_through }}
+        run: |
+          highest="$(ls packages/db/migrations | sed -n 's/^\([0-9]\{4\}\)_.*\.sql$/\1/p' | sort | tail -n 1)"
+          if [ -z "$highest" ] || [ "$MIGRATED_THROUGH" != "$highest" ]; then
+            echo "refused: migrated_through is \"$MIGRATED_THROUGH\", and $GITHUB_SHA's highest migration is ${highest:-none}. Run node packages/db/migrate.ts from a checkout of this commit as the server admin (docs/runbooks/first-pilot.md, step 2), then deploy with -f migrated_through=$highest. Nothing was deployed."
             exit 1
           fi
-          echo "configured: deploying $IMAGE_REPOSITORY at $GITHUB_SHA to:$(printf ' %s' $CONTAINER_APPS)"
+          echo "migrated: the database is migrated through $highest, this commit's highest migration"
       - name: Sign in to Azure with OpenID Connect
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -98,36 +136,69 @@ jobs:
       # OpenID Connect one above, and sets a Microsoft Entra token in Docker's config, valid for three hours. Pushing needs
       # the AcrPush role on the registry. docker push prints "<tag>: digest: sha256:<64 hex> size: <bytes>" for the
       # manifest it pushed, and that digest is the one each app gets.
-      - name: Build and push this commit's image
+      # Each image is built and pushed as images.yml builds it, from the repository's root. push <image> <repository>
+      # hands the digest its push printed to the update step as steps.image.outputs.<image>.
+      - name: Build and push this commit's images
         id: image
         env:
           IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          BRAIN_IMAGE_REPOSITORY: ${{ vars.BRAIN_IMAGE_REPOSITORY }}
+          RUNNER_IMAGE_REPOSITORY: ${{ vars.RUNNER_IMAGE_REPOSITORY }}
         run: |
-          registry="${IMAGE_REPOSITORY:?is empty}"
-          az acr login --name "${registry%%.azurecr.io/*}"
-          docker build -f images/office.Dockerfile --build-arg REVISION="$GITHUB_SHA" -t "$IMAGE_REPOSITORY:$GITHUB_SHA" .
-          docker push "$IMAGE_REPOSITORY:$GITHUB_SHA" | tee "$RUNNER_TEMP/push.log"
-          digest="$(sed -n "s/^$GITHUB_SHA: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9]*$/\1/p" "$RUNNER_TEMP/push.log")"
-          if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "refused: the push of $IMAGE_REPOSITORY:$GITHUB_SHA printed no digest. Nothing was deployed."
-            exit 1
-          fi
-          echo "pushed $IMAGE_REPOSITORY:$GITHUB_SHA as $digest"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          : "${IMAGE_REPOSITORY:?is empty}" "${BRAIN_IMAGE_REPOSITORY:?is empty}" "${RUNNER_IMAGE_REPOSITORY:?is empty}"
+          push() {
+            az acr login --name "${2%%.azurecr.io/*}"
+            docker build -f "images/$1.Dockerfile" --build-arg REVISION="$GITHUB_SHA" -t "$2:$GITHUB_SHA" .
+            docker push "$2:$GITHUB_SHA" | tee "$RUNNER_TEMP/push-$1.log"
+            digest="$(sed -n "s/^$GITHUB_SHA: digest: \(sha256:[0-9a-f]\{64\}\) size: [0-9]*$/\1/p" "$RUNNER_TEMP/push-$1.log")"
+            if ! [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "refused: the push of $2:$GITHUB_SHA printed no digest. Nothing was deployed."
+              exit 1
+            fi
+            echo "pushed $2:$GITHUB_SHA as $digest"
+            echo "$1=$digest" >> "$GITHUB_OUTPUT"
+          }
+          push office "$IMAGE_REPOSITORY"
+          push brain "$BRAIN_IMAGE_REPOSITORY"
+          push runner "$RUNNER_IMAGE_REPOSITORY"
       # az containerapp update (Azure CLI reference, https://learn.microsoft.com/cli/azure/containerapp, read 20 December
       # 2026): --image sets the container image, and --set-env-vars adds or updates the named variables and leaves the
       # others as they are. The command waits for the update unless --no-wait is given. Each update makes a new revision.
-      - name: Update each app to this commit's image
+      # az containerapp job update (https://learn.microsoft.com/cli/azure/containerapp/job, read 21 December 2026):
+      # --image sets a Container Apps job's image, which its next execution runs, and --ids names the job by its resource
+      # id, so the audit jobs stay in their own resource group.
+      - name: Update each app and the audit jobs to this commit's images
         env:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
           IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          BRAIN_IMAGE_REPOSITORY: ${{ vars.BRAIN_IMAGE_REPOSITORY }}
+          RUNNER_IMAGE_REPOSITORY: ${{ vars.RUNNER_IMAGE_REPOSITORY }}
           CONTAINER_APPS: ${{ vars.CONTAINER_APPS }}
-          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+          BRAIN_APP: ${{ vars.BRAIN_APP }}
+          RUNNER_APP: ${{ vars.RUNNER_APP }}
+          AUDIT_JOB: ${{ vars.AUDIT_JOB }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.office }}
+          BRAIN_DIGEST: ${{ steps.image.outputs.brain }}
+          RUNNER_DIGEST: ${{ steps.image.outputs.runner }}
         run: |
-          for app in ${CONTAINER_APPS:?is empty}; do
+          : "${AZURE_RESOURCE_GROUP:?is empty}" "${IMAGE_REPOSITORY:?is empty}" "${BRAIN_IMAGE_REPOSITORY:?is empty}" "${RUNNER_IMAGE_REPOSITORY:?is empty}"
+          : "${CONTAINER_APPS:?is empty}" "${BRAIN_APP:?is empty}" "${RUNNER_APP:?is empty}" "${AUDIT_JOB:?is empty}"
+          : "${IMAGE_DIGEST:?is empty}" "${BRAIN_DIGEST:?is empty}" "${RUNNER_DIGEST:?is empty}"
+          query="{name:name, revision:properties.latestRevisionName}"
+          for app in $CONTAINER_APPS; do
             echo "updating $app"
-            az containerapp update --name "$app" --resource-group "${AZURE_RESOURCE_GROUP:?is empty}" \
-              --image "${IMAGE_REPOSITORY:?is empty}@${IMAGE_DIGEST:?is empty}" \
+            az containerapp update --name "$app" --resource-group "$AZURE_RESOURCE_GROUP" \
+              --image "$IMAGE_REPOSITORY@$IMAGE_DIGEST" \
               --set-env-vars "COMMIT=$GITHUB_SHA" "IMAGE_DIGEST=$IMAGE_DIGEST" \
-              --query "{name:name, revision:properties.latestRevisionName}" --output tsv
+              --query "$query" --output tsv
+          done
+          echo "updating $BRAIN_APP"
+          az containerapp update --name "$BRAIN_APP" --resource-group "$AZURE_RESOURCE_GROUP" \
+            --image "$BRAIN_IMAGE_REPOSITORY@$BRAIN_DIGEST" --query "$query" --output tsv
+          echo "updating $RUNNER_APP"
+          az containerapp update --name "$RUNNER_APP" --resource-group "$AZURE_RESOURCE_GROUP" \
+            --image "$RUNNER_IMAGE_REPOSITORY@$RUNNER_DIGEST" --query "$query" --output tsv
+          for job in $AUDIT_JOB; do
+            echo "updating $job"
+            az containerapp job update --ids "$job" --image "$IMAGE_REPOSITORY@$IMAGE_DIGEST" --query name --output tsv
           done

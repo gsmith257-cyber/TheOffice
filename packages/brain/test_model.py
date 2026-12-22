@@ -38,9 +38,10 @@ WEIGHT = np.float32(3.0).tobytes()
 AXES = {"refund": 0, "refunds": 0, "chargeback": 0, "candle": 1, "candles": 1, "wholesale": 1, "annual": 2, "discount": 2, "shipping": 3}
 
 
-def model_dir(where: str, dim: int = DIM) -> str:
+def model_dir(where: str, dim: int = DIM, input_name: str = "input_ids") -> str:
     """A model directory: a WordLevel tokenizer, an ONNX graph that maps each token id to its row of a fixed table, and
-    the manifest with both files' SHA-256. `dim` is what the manifest claims; the model's output is DIM wide."""
+    the manifest with both files' SHA-256. `dim` is what the manifest claims; the model's output is DIM wide.
+    `input_name` names the graph's input, as an export names it."""
     os.makedirs(where)
     vocab = {"[PAD]": 0, "[UNK]": 1, **{w: i + 2 for i, w in enumerate(AXES)}}
     tokenizer = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
@@ -51,9 +52,9 @@ def model_dir(where: str, dim: int = DIM) -> str:
     for word, axis in AXES.items():
         table[vocab[word], axis] = 3.0
     graph = helper.make_graph(
-        [helper.make_node("Gather", ["table", "input_ids"], ["token_vectors"])],
+        [helper.make_node("Gather", ["table", input_name], ["token_vectors"])],
         "fixture",
-        [helper.make_tensor_value_info("input_ids", TensorProto.INT64, ["batch", "tokens"])],
+        [helper.make_tensor_value_info(input_name, TensorProto.INT64, ["batch", "tokens"])],
         [helper.make_tensor_value_info("token_vectors", TensorProto.FLOAT, ["batch", "tokens", DIM])],
         [numpy_helper.from_array(table, "table")],
     )
@@ -122,6 +123,56 @@ class Refusal(Temp):
         path.write_text(path.read_text().replace('"max_tokens": 64', '"max_tokens": 63'))
         self.assertNotEqual(manifest_sha256(self.dir), self.sha)
         self.assertRegex(self.refusal(), r"^manifest\.json: its SHA-256")
+
+
+class WriteManifest(unittest.TestCase):
+    """model.py --write-manifest as the operator runs it on the model's folder before the upload (F5, L117 D-2 a)."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="brain-manifest-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def folder(self, **kw: object) -> str:
+        """A model's folder as the operator has it: the model and tokenizer files, and no manifest yet."""
+        where = model_dir(os.path.join(self.tmp, "model"), **kw)
+        os.remove(os.path.join(where, "manifest.json"))
+        return where
+
+    def write(self, where: str, *flags: str) -> subprocess.CompletedProcess:
+        args = [sys.executable, str(HERE / "model.py"), "--write-manifest", where, "--model", "fixture", *flags]
+        return subprocess.run(args, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, timeout=120)
+
+    def test_it_writes_the_manifest_the_worker_starts_on_and_prints_its_sha256(self) -> None:
+        where = self.folder()
+        r = self.write(where, "--dim", str(DIM), "--pooling", "mean", "--max-tokens", "64")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        sha = manifest_sha256(where)
+        self.assertEqual(r.stdout, f"embeddingModelSha256={sha}\n")
+        files = {n: hashlib.sha256(Path(where, n).read_bytes()).hexdigest() for n in ("model.onnx", "tokenizer.json")}
+        self.assertEqual(json.loads(Path(where, "manifest.json").read_text()), {"model": "fixture", "dim": DIM, "pooling": "mean", "normalize": "l2", "max_tokens": 64, "files": files})
+        np.testing.assert_allclose(ModelEmbedder(where, sha).embed(["shipping"])[0], [0, 0, 0, 1], atol=1e-6)
+
+    def test_a_width_other_than_the_model_s_is_refused_and_leaves_no_manifest(self) -> None:
+        where = self.folder()
+        r = self.write(where, "--dim", "8", "--pooling", "mean", "--max-tokens", "64")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+        self.assertIn(f"model.onnx: its output is {DIM} wide, and manifest.json says dim 8", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(where, "manifest.json")))
+
+    def test_an_input_the_worker_cannot_feed_is_refused(self) -> None:
+        where = self.folder(input_name="ids")
+        r = self.write(where, "--dim", str(DIM), "--pooling", "mean", "--max-tokens", "64")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("model.onnx: inputs ['ids'] are not among", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(where, "manifest.json")))
+
+    def test_a_pooling_the_worker_does_not_know_is_refused(self) -> None:
+        where = self.folder()
+        r = self.write(where, "--dim", str(DIM), "--pooling", "max", "--max-tokens", "64")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--pooling", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(where, "manifest.json")))
 
 
 class Server(Temp):

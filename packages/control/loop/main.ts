@@ -32,7 +32,7 @@ import { confirmEndpoint, signupEndpoint } from "../../connectors/sendgrid/conta
 import { type CheckResult, type Dispatched, releaseDispatch, releases, type Rollback, type Sites } from "../delivery/release.ts";
 import { sandboxTokens } from "../delivery/sandbox.ts";
 import { delivery } from "../delivery/delivery.ts";
-import { openReleaseTasks } from "../delivery/release-tasks.ts";
+import { openReleaseTasks, shipFixes } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
 import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
@@ -57,8 +57,8 @@ import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
 import { executorPorts } from "../../executor/main.ts";
 import { SERVES } from "../../executor/executor.ts";
-import { CHECKS, type Get, runChecks } from "../../../rehearsal/checks/run.ts";
-import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
+import { CHECKS, type Get, runChecks } from "../checks/run.ts";
+import { loopClock, offsetClock } from "../../core/clock.ts";
 import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
 import { type AgentCycle, agentOutput, auditOutput, monthBefore, openAgentTask, reconciled } from "./elsewhere.ts";
 import { type Heartbeat, heartbeats } from "./heartbeat.ts";
@@ -70,7 +70,9 @@ import { readTranscript } from "../../audit/transcripts.ts";
 import { showResult, waitingResults } from "../tasks/waiting.ts";
 import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
-import { statementImport } from "../ledger/upload.ts";
+import { bankFeed } from "../ledger/feed.ts";
+import { openSuspenseTask } from "../ledger/suspense.ts";
+import { LIVE_BANKS, statementImport } from "../ledger/upload.ts";
 
 const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
 
@@ -336,7 +338,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
 		// The executor's deployer rolls a release back (its /rollback route), unless a test gives its own.
 		const rollback: Rollback = deps.rollback ?? ((x) => deps.ports.rollback(x));
-		const rel = releases({ pool, delivery: delivery({ pool, tasks, policy: OPERATING }), checks: CHECKS, rollback });
+		const tickets = delivery({ pool, tasks, policy: OPERATING });
+		const rel = releases({ pool, delivery: tickets, checks: CHECKS, rollback });
 		// G-42 and G-43: ventures() reads each close record through closeSources(pool) (lane G); deps.ventureSources
 		// replaces a source, and the four the spec names no record for answer null until the owner decides.
 		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now(), onWindingDown: windDownNotice(tasks.open) });
@@ -373,7 +376,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// A developer's preview of a green commit goes to the executor's deployer. An executor that does not answer is a
 		// refusal the developer's call records, not a call that fails unrecorded.
 		const preview: Preview = (x) => deps.ports.preview(x).catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }));
-		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov });
+		// The G-18 owner-capital limits, which the CEO changes through the tools and the owner in the console.
+		const capital = ownerCapitalLimits({ pool, entity, ownerKey: keys.owner });
+		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
@@ -473,6 +478,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			"compliance.case_review": (p, at) => l.reviewCases(p, at, async (t, day) => reopenDue(pool, { entity, policyVersion: await policyVersion(), role: r.compliance, tz }, t, day, [])),
 			"infra.plan_expiry": (p, at) => l.expirePlans(p, at, (x) => inf.expire(x)),
 			"subscription.daily_review": (p, at) => l.reviewSubscriptions(p, at, (x) => prov.review(x)),
+			// L121: the entity's bank account, read by the executor and imported as the Controller.
+			"bank.feed": (p) => l.run("bank.feed", null, p, bankFeed({ pool, entity, controller: r.controller, policyVersion, read: () => deps.ports.bankFeed() }), now),
 			"processor.backfill": (p, at) => l.backfillProcessors(p, at, deps.ports.backfill),
 			"self_hosted.version_check": (p, at) => l.checkVersions(p, at, deps.ports.versions, { tasks, lead: r.platform_lead }),
 			"runners.dispatch": (p, at) => l.dispatchRunners(p, at, deps.ports.dispatch),
@@ -605,6 +612,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			const opened = (fulfilling ??= track(openFulfillment(pool, tasks, entity, clock.now()).catch(failed)).finally(() => (fulfilling = null)));
 			void track(opened.then(() => write(t)).catch(failed));
 			opening ??= track(openReleaseTasks(pool, tasks, clock.now()).catch(failed)).finally(() => (opening = null));
+			// A release the executor deployed ships the tickets it fixes, which ends an S1's checkout hold (16's tickets).
+			shipping ??= track(shipFixes(pool, tickets, entity, clock.now()).catch(failed)).finally(() => (shipping = null));
+			// Bank lines in suspense, which stop every commitment, open the Controller's P0 task (05's reconciliation).
+			explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));
 			collecting ??= track(collect().catch(failed)).finally(() => (collecting = null));
 			// Each inbound message the executor recorded opens its mail.inbound task, a P0 customer obligation (14's task
 			// types), within the minute; the executor only stores mail.
@@ -620,6 +631,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			judging ??= track(tasks.judgeFinished(entity).then(logRefused).catch(failed)).finally(() => (judging = null));
 		}
 		let judging: Promise<unknown> | null = null;
+		let shipping: Promise<unknown> | null = null;
+		let explaining: Promise<unknown> | null = null;
 		const logRefused = (j: { refused: readonly { run: string; reason: string }[] }) => j.refused.forEach((r) => log(`control: judging ${r.run} was refused ${r.reason}`));
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;
@@ -646,9 +659,9 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		if (keys.console && !deps.transcripts) findings.push("console: no transcript store is given, so the owner's transcript reads answer not_stored");
 		const serveConsole = consoleListener(keys.console, {
 			authority: a,
-			statement: statementImport({ pool, entity, controller: r.controller, owner: r.owner, policyVersion }),
+			statement: statementImport({ pool, entity, banks: LIVE_BANKS, controller: r.controller, owner: r.owner, policyVersion }),
 			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },
-			capital: ownerCapitalLimits({ pool, entity, ownerKey: keys.owner }),
+			capital,
 			results: { waiting: () => waitingResults(pool, entity, registry), accept: (x) => tasks.acceptByPerson(x) },
 			withheld: { read: (by, task, run) => showResult(pool, registry, entity, { task, run, by: r.owner, session: by }) },
 		});

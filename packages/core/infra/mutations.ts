@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { caught, type Failure, failsSuite, failure, judged } from "../mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../mutants.ts";
 
 const run = promisify(execFile);
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -68,6 +68,7 @@ async function mutant([name, file, from, to]: Mutation): Promise<string> {
 	}
 }
 
+answerCheck(here, mutations.map(([name, file, from, to]) => ({ name, file, from, to })));
 const results: string[] = [];
 for (const m of mutations) results.push(await mutant(m));
 for (const r of results) console.log(r);
