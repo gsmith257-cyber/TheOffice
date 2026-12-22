@@ -18,7 +18,7 @@ const parsed = (raw: unknown): Manifest => {
 	const p = parseManifest(raw);
 	return p.ok ? p.value : assert.fail(p.errors.join("\n"));
 };
-const m = parsed(MANIFEST);
+const m = parsed({ ...MANIFEST, environment: "development" });
 const launch = JSON.parse(readFileSync(new URL("../../../spec/treasury/policy.launch.json", import.meta.url), "utf8"));
 const policyOf = (raw: unknown): Policy => {
 	const p = parsePolicy(raw);

@@ -64,7 +64,7 @@ export async function processorWorld(o: Options) {
 	const connector = newId("connector") as ConnectorId;
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
 	// The owner has run the recovery check on this test account.
-	const raw = { ...MANIFEST, account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
+	const raw = { ...MANIFEST, environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
 	const ex = executor({
 		pool: o.execPool,
 		entity,

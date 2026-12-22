@@ -11,7 +11,7 @@ The operator's steps for the company's internal GitLab, deployed from [`infra/gi
 5. Create the `ventures` group. Create a group access token on it with the Owner role and the scopes `api` and `create_runner`, and store it in the executor's platform vault scope as `platform/gitlab-automation-token`. Do not paste it anywhere else.
 6. Run `office-gitlab-backup` once by hand, and check that the container holds `data/` and `config/` and the vault holds the three secrets.
 7. Redeploy with `upgradeEgress` false, then remove the NAT gateway and its public address.
-8. Sign out. The owner confirms the break-glass key in the console, which sets `owner_recoverable_verified_at`.
+8. Sign out. On the console's Accounts page, the owner confirms GitLab, which says that the break-glass key works ([account directory](../spec/07-security.md#provider-accounts-belong-to-the-owner)).
 
 ## Live checks for PR-12h
 

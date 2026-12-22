@@ -40,7 +40,7 @@ export const TITLE: Record<string, string> = {
 };
 // A role title, a cycle owner or an alert's recipient as the owner reads it: research_lead is "Research lead".
 export const role = (t: string) => TITLE[t] ?? `${t.charAt(0).toUpperCase()}${t.slice(1).replaceAll("_", " ")}`;
-const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
+export const csrfField = (csrf: string) => h`<input type="hidden" name="csrf" value="${csrf}">`;
 
 export type Notice = { kind: "done" | "refused"; text: string };
 export type Shell = { title: string; path: string; owner: string; csrf: string; notice: Notice | null; stops: number };
@@ -61,6 +61,7 @@ const NAV = [
 	["/decisions", "Owner decisions"],
 	["/passkey", "Passkey"],
 	["/ventures", "Ventures"],
+	["/accounts", "Accounts"],
 	["/audit", "Audit"],
 ] as const;
 

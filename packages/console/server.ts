@@ -14,7 +14,7 @@ import { isCoverable, parseStanding } from "../core/authority/standing.ts";
 import type { ActionRequestId, HoldId, LegalEntityId, OwnerExceptionId, ReservationId, RoleId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Entra, Owner, Pending } from "./entra.ts";
-import { batchPage, cashPage, decisionsPage, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
+import { batchPage, cashPage, decisionsPage, h, type Html, inboxPage, layout, limitSentence, limitsPanel, loopPage, type Notice, passkeyPage, policyPage, previewPage, signinPage, signPanel, standingPage } from "./page.ts";
 import { effectiveLimits, isLimitField, LIMIT_REASON_MAX, type LimitField, validLimit, validReason } from "../core/ventures/capital.ts";
 import type { OwnerCapitalLimits } from "../control/ventures/limits.ts";
 import { unapproved } from "../control/treasury/treasury.ts";
@@ -30,6 +30,8 @@ import { type WithheldPort, withShown } from "./results.ts";
 import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
+import type { AccountDirectory } from "../control/authority/accounts.ts";
+import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
 import { statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
 
@@ -70,6 +72,8 @@ export type ConsoleConfig = {
 	// (L99), and the banks whose export it takes. Without either the Statement page has no upload form.
 	statement?: StatementPort;
 	uploadBanks?: readonly string[];
+	// The account directory, through control: the owner's confirmation that each provider account can be recovered (L127).
+	accounts?: Pick<AccountDirectory, "list" | "confirm">;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -223,8 +227,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Cash", cashPage(await cfg.reads.cash(at), await cfg.reads.stops(), STOPPABLE, session.csrf));
 				case "/approvals": {
 					const t0 = performance.now();
-					const rows = await cfg.reads.inbox();
-					return show("Approvals", inboxPage(rows, session.csrf, Math.round(performance.now() - t0)));
+					const [rows, accounts] = await Promise.all([cfg.reads.inbox(), cfg.accounts?.list() ?? []]);
+					return show("Approvals", h`${waitingAccounts(accounts)}${inboxPage(rows, session.csrf, Math.round(performance.now() - t0))}`);
 				}
 				case "/batch": {
 					const changes = cfg.capital ? await cfg.capital.changes() : null;
@@ -254,6 +258,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Audit", auditPage(await cfg.reads.audit(), session.csrf));
 				case "/results":
 					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
+				case "/accounts":
+					return show("Accounts", accountsPage((await cfg.accounts?.list()) ?? null, session.csrf));
 				case "/statement":
 					return show("Statement", statementPage(await cfg.reads.feed(at), cfg.uploadBanks ?? [], session.csrf, null));
 				case "/office": {
@@ -359,6 +365,14 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const postal = (f.get("postal_address") ?? "").trim();
 				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}) });
 				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : ""}.`);
+			}
+			case "/accounts/confirm": {
+				if (!cfg.accounts) break;
+				const outcome = f.get("outcome");
+				if (outcome !== "recoverable" && outcome !== "lost") return send(400, "text/plain", "outcome must be recoverable or lost");
+				const [provider, business] = [String(f.get("provider") ?? ""), f.get("business") || null];
+				const r = await cfg.accounts.confirm({ provider, business, recoverable: outcome === "recoverable", renews_on: f.get("renews_on") || null, owner: cfg.owner, at, session: by });
+				return back("/accounts", r, recorded(provider, business !== null, outcome === "recoverable"));
 			}
 			case "/stop": {
 				const business = (f.get("business") ?? "") as never;

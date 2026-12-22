@@ -65,7 +65,7 @@ test("L42: control's dispatch takes an approved refund through reserve, which ho
 		const entry = (connector: string, ref: string, secret: string): FileEntry => ({ connector, ref, environment: "development", secret });
 		const pem = w.controlKey.export({ type: "spki", format: "pem" }).toString();
 		writeFileSync(vault, JSON.stringify([entry(PROCESS_SCOPE, INTERNAL_KEY, "internal-key-a"), entry(PROCESS_SCOPE, CONTROL_KEY, pem), entry(PROCESS_SCOPE, UNSUBSCRIBE_KEY, "unsubscribe-key-a"), entry(w.connector, "stripe-restricted-key", TEST_KEY), entry(w.connector, "stripe-webhook-secret", SECRET)]));
-		const verified = { ...MANIFEST, account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
+		const verified = { ...MANIFEST, environment: "development", account: { ...(MANIFEST.account as object), owner_recoverable_verified_at: "2026-11-30T00:00:00.000Z" } };
 		const clock: MainClock = { now: () => Date.parse(T1) + 1000, sleep: async () => {}, every: () => () => {} };
 		const x = await startExecutor(
 			{ OFFICE_ENV: "development", DATABASE_URL: execUrl, ENTITY: w.entity, VAULT: vault, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" },

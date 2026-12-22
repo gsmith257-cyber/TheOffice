@@ -114,6 +114,7 @@ const REQUEST_QUERY = "Unit: requestFor sends every fixed key, lets a call set o
 const LINK = "Unit: callFromLink turns a provider's next-page link into a Call, and requestFor checks it like any other";
 const MANIFEST = "packages/core/connector/manifest.ts";
 const RETRY = "G-16: a connector that writes needs a lookup by idempotency key, and a key that outlives the landing bound";
+const DIRECTORY = "G-24: the owner's confirmation of the login lets the connector load";
 const LIVE = "G-24: a connector with a null recovery date cannot go live";
 const RESTORE = "packages/audit/restore.ts";
 const RESTORE_FROZEN = "a restore whose database disagrees with an anchored segment leaves writes frozen";
@@ -291,6 +292,10 @@ const all: Mutation[] = [
 	m("manifest: a connector that writes needs no lookup", MANIFEST, 'if (writes && !(m.retry.idempotency && lookup?.effect === "read")) errors.push(', "if (false) errors.push(", "executor", RETRY),
 	m("manifest: the idempotency key may expire before a request lands", MANIFEST, "if (m.retry.key_lifetime_seconds < m.retry.max_landing_seconds) errors.push(", "if (false) errors.push(", "executor", RETRY),
 	m("manifest: a processor needs no dispute window", MANIFEST, 'if (m.rail === "processor_refund" && m.disputes === null) errors.push(', "if (false) errors.push(", "executor", "G-14: a processor manifest without its dispute window is refused"),
+	m("L127: the executor loads a connector by its committed manifest alone", EXECUTOR, "parseManifest(recorded(adapter.manifest, said, r.business))", "parseManifest((recorded(adapter.manifest, said, r.business), adapter.manifest))", "executor", DIRECTORY),
+	m("L127: a loaded connector serves after its account is lost", EXECUTOR, "select ${SERVES} and not ${LOST} as serves", "select ${SERVES} as serves", "executor", DIRECTORY),
+	m("L127: another business's lost account stops the call", EXECUTOR, "(d.business is null or d.business = c.business)", "true", "executor", DIRECTORY),
+	m("L127: a loss the owner took back still stops the call", EXECUTOR, "order by d.business, d.seq desc) said", "order by d.business, d.seq) said", "executor", DIRECTORY),
 	m("manifest: an account the owner cannot recover goes live", MANIFEST, "if (m.account.owner_recoverable_verified_at === null) out.push(", "if (false) out.push(", "executor", LIVE),
 	m("manifest: a manifest of another environment goes live", MANIFEST, "if (m.environment !== environment) out.push(", "if (false) out.push(", "executor", LIVE),
 	m("manifest: a provider whose terms bar automated access goes live", MANIFEST, "if (!m.automated_access.allowed) out.push(", "if (false) out.push(", "executor", "G-24: a connector whose provider's terms do not allow automated access cannot go live"),

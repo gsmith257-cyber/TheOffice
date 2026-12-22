@@ -5,7 +5,7 @@
 	"vendor": "Stripe",
 	"endpoints": ["api.stripe.com"],
 	"sdk_version": "none: plain HTTPS with form-encoded bodies, and the Stripe-Version header the transport sets",
-	"environment": "development",
+	"environment": "production",
 	"operations": {
 		"account.read": { "effect": "read", "method": "GET", "host": "api.stripe.com", "path": "/v1/account" },
 		"refund": { "effect": "write", "method": "POST", "host": "api.stripe.com", "path": "/v1/refunds" },

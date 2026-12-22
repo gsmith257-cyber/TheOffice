@@ -35,6 +35,9 @@ grant execute on function is_id, canonical_json, event_json, event_hash to publi
 grant select on table account to office_audit;
 grant select on table account to office_console;
 grant select on table account to office_control;
+grant select on table account_directory to office_console;
+grant select, insert on table account_directory to office_control;
+grant select on table account_directory to office_executor;
 grant select on table action_kind to office_audit;
 grant select on table action_kind to office_console;
 grant select on table action_kind to office_control;
@@ -395,6 +398,7 @@ grant execute on function ticket_task_problem to office_control;
 grant execute on function release_refusal to office_control, office_executor;
 grant execute on function app_in_flight to office_control, office_executor;
 insert into event_type (type, inserter, accounting, needs_action_request) values
+	('account.confirmed', 'office_control', false, false),
 	('action.ambiguous', 'office_executor', false, true),
 	('action.executed', 'office_executor', false, true),
 	('action.requested', 'office_control', false, true),

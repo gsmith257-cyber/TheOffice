@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { fileStore, retentionOf } from "../audit/store.ts";
 import { readTranscript } from "../audit/transcripts.ts";
 import pg from "pg";
+import { accountDirectory } from "../control/authority/accounts.ts";
 import { authority } from "../control/authority/authority.ts";
 import { close, fund, hoursAfter, scratch, vectors, type World } from "../control/treasury/fixture.ts";
 import { openTreasury, treasury } from "../control/treasury/treasury.ts";
@@ -131,6 +132,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	// as the console's production main does (D11 b, L88).
 	const consoleKey = randomBytes(32).toString("base64url");
 	const serveConsole = consoleListener(consoleKey, {
+		accounts: accountDirectory({ pool: s.control, entity }),
 		authority: a,
 		statement: statementImport({ pool: s.control, entity, banks: BANKS, controller: role.controller, owner: role.owner, policyVersion: async () => String((await s.control.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.id) }),
 		transcripts: { read: (by, run, reason) => readTranscript(s.control, transcriptStore, entity, { role: role.owner, session: by }, run, reason) },

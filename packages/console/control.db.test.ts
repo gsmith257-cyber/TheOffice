@@ -1,6 +1,6 @@
 // The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
 // waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 19 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// 21 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
 // its env and opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
@@ -42,7 +42,7 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "accounts.list", "accounts.confirm"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
 const OUTSIDE = ["delegate", "submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
@@ -73,7 +73,34 @@ test("I3 (L73): office_console cannot read task_report.body, and control serves 
 	assert.ok(!page.html.includes(ADDRESS), "and withholds its customer personal field");
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 19 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("G-24: the owner confirms a provider login on the Accounts page, Approvals names the ones that wait, and a lost one says what stops", async () => {
+	const c = client(w.base);
+	assert.equal((await c.post("/accounts/confirm", { provider: "stripe", outcome: "recoverable" })).status, 401);
+	await c.signIn();
+	const waiting = (html: string) => Number(/Confirm that you can recover (\d+) provider logins/.exec(html)?.[1]);
+	const before = waiting((await c.get("/approvals")).html);
+	const page = await c.get("/accounts");
+	assert.ok(before > 1 && page.html.includes(`${before} of ${before} logins wait on you.`), "no login is confirmed yet");
+	const section = (html: string) => /<section class="panel" id="stripe"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+	assert.match(section(page.html), /Not confirmed/);
+
+	const done = await c.post("/accounts/confirm", { provider: "stripe", business: "", renews_on: "2027-03-01", outcome: "recoverable" });
+	assert.match(done.html, /Recorded: you can recover the Stripe login\./);
+	assert.match(section(done.html), /Recoverable<\/span>[\s\S]*renews 2027-03-01/);
+	assert.equal(waiting((await c.get("/approvals")).html), before - 1);
+	const event = (await w.s.admin.query("select payload from event where entity = $1 and type = 'account.confirmed'", [w.entity])).rows;
+	assert.equal(event.length, 1);
+	assert.equal(event[0].payload.session.oid, OWNER.oid, "with the owner's session");
+
+	assert.match((await c.post("/accounts/confirm", { provider: "stripe", business: "", renews_on: "2027-02-31", outcome: "recoverable" })).html, /Control refused: bad date\./);
+	assert.equal((await c.post("/accounts/confirm", { provider: "stripe", business: "", outcome: "maybe" })).status, 400);
+	const lost = await c.post("/accounts/confirm", { provider: "stripe", business: "", outcome: "lost" });
+	assert.match(lost.html, /Recorded: the Stripe login is lost to you\. The executor holds every call through it\./);
+	assert.match(section(lost.html), /Lost<\/span>/);
+	assert.equal(waiting((await c.get("/approvals")).html), before);
+});
+
+test("D11 b (L88, L99): the route table holds exactly the 21 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -100,15 +127,19 @@ test("D11 b (L88, L99): the route table holds exactly the 19 allowlisted names, 
 		"results.accept": () => p.results.accept({ task: "task_00000000000000000000000000", run, by: w.role.owner, accepted: true, reason: null, session: by }),
 		"withheld.read": () => p.withheld.read(by, task, "run_00000000000000000000000000"),
 		"statement.import": () => p.statement.import(by, { bank: "other-bank", csv: "" }),
+		"accounts.list": () => p.accounts.list(),
+		"accounts.confirm": () => p.accounts.confirm({ provider: "no-such-provider", business: null, recoverable: true, renews_on: null, owner: w.role.owner, at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 19);
+	assert.equal(Object.keys(answers).length, 21);
 	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
 	assert.ok(Array.isArray((answers.startCheck as { refusals: unknown }).refusals));
 	assert.ok(Array.isArray(answers["capital.changes"]));
 	assert.deepEqual(answers["transcripts.read"], { ok: false, reason: "not_stored" });
+	assert.deepEqual(answers["accounts.confirm"], { ok: false, reason: "unknown_provider" });
+	assert.ok((answers["accounts.list"] as { provider: string }[]).some((x) => x.provider === "stripe"));
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });
 	assert.ok((answers["results.waiting"] as { task: string }[]).some((r) => r.task === task), "the waiting result");
 });

@@ -81,7 +81,7 @@ const all: Mutation[] = [
 	{ name: "t2: propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
 	{ name: "t3: propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
-	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Kind provisioning.configured" },
+	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "own rules: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "own rules: kind provisioning.configured" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("unknown_kind", "no record has that kind: the query view records lists the kinds your role may submit");', to: "" },
 	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
@@ -172,7 +172,8 @@ function copy(): string {
 async function suite(dir: string, tests?: string[]): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/tools");
 	try {
-		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...(tests ?? readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")))], { cwd, env: process.env, maxBuffer: 1 << 26, timeout: 600_000 });
+		// A plant can make a test wait on its own locks for good, so a test that runs two minutes fails by its name.
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-timeout=120000", "--test-concurrency=1", ...(tests ?? readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")))], { cwd, env: process.env, maxBuffer: 1 << 26, timeout: 600_000 });
 		return null;
 	} catch (err) {
 		return failure(err);

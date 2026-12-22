@@ -5,8 +5,10 @@
 | File | Holds |
 |---|---|
 | `authority.ts` | `authority(config)`: `submit`, `decide`, `escalate`, `onDecision`, `recordChallenge`, `reserve`, `issue`, `claimed`, `finish`, `advance`, `placeHold`, `releaseHold`, `stop`, `clearException`, `releaseReservation`, `delegate`, `signStanding`, `publishPolicy`, `signOwnerDecisions`, `enrollPasskey`, `removePasskey`, `startRefusals`, `startCheck`, `passkeys`, `registerVendor`, `recordQuote`, `applyPaymentDetails`, `resolve` |
+| `accounts.ts` | `accountDirectory(config)`: `confirm`, the owner's word on a provider login or one business's account there, `list` for the console, and `manifests`, which dates a pitch partner's manifest by it (L127) |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
+| `accounts.db.test.ts` | G-24's owner command. Its plants are in `packages/control/loop/mutations.ts`, suite `accounts` |
 | `authority.db.test.ts` | the build plan's Result and Unit tests, and the gate tests of G-13, G-19, G-20, G-23, G-28, G-29, G-31 and G-57 |
 | `lifecycle.db.test.ts` | L46's tests: `control`'s tick moves each request past `ready` from the executor's claim and outcome events, and releases a failed purchase's reservation once. Its plants are in `packages/control/loop/mutations.ts`, suite `lifecycle` |
 | `standing.db.test.ts` | [PR-07a](../../../docs/spec/13-build-plan.md#pr-07a-standing-authorizations)'s Result and Unit tests, and G-09 |

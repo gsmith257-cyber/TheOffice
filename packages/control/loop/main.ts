@@ -17,7 +17,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
-import { accountReaders, manifestFor } from "../../core/connector/account.ts";
+import { accountReaders } from "../../core/connector/account.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
 import { type ConnectorId, type LegalEntityId, type MemoryClaimId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
@@ -34,6 +34,7 @@ import { sandboxTokens } from "../delivery/sandbox.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { openReleaseTasks, shipFixes } from "../delivery/release-tasks.ts";
 import { accountability, type CompanyRoles } from "../accountability/accountability.ts";
+import { accountDirectory } from "../authority/accounts.ts";
 import { authority } from "../authority/authority.ts";
 import { fileStore } from "../../audit/store.ts";
 import { type Brain as Publisher, brain } from "../brain/brain.ts";
@@ -286,6 +287,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 	const { pool } = joined;
 	try {
 		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
+		const accounts = accountDirectory({ pool, entity });
 		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
 		// G-31: before control serves anything.
 		const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);
@@ -406,7 +408,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			infra: inf,
 			provisioning: prov,
 			brain: mind?.transition ? { transition: mind.transition } : null,
-			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: async () => manifestFor },
+			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
 		const agentTools = toolServer({ records: filed, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
@@ -690,6 +692,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// records one.
 		if (keys.console && !deps.transcripts) findings.push("console: no transcript store is given, so the owner's transcript reads answer not_stored");
 		const serveConsole = consoleListener(keys.console, {
+			accounts,
 			authority: a,
 			statement: statementImport({ pool, entity, banks: LIVE_BANKS, controller: r.controller, owner: r.owner, policyVersion }),
 			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },

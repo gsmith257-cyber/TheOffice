@@ -737,6 +737,32 @@ test("G-24: a connector with a null recovery date cannot go live, and the execut
 	assert.deepEqual((await w.start({ clock })).loaded, { loaded: [], refused: [] }, "the executor loads only live connectors");
 });
 
+test("G-24: the owner's confirmation of the login lets the connector load, and a lost login or account stops the next call through it until they confirm it again", async () => {
+	const w = await world();
+	const { cap } = await w.ready();
+	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());
+	const committed = new FakeVendor(clock, reliable, vendorManifest({ account: { owner_login: "owner", recovery_email: "owner recovery address", owner_recoverable_verified_at: null } }));
+	const said = (business: string | null, recoverable: boolean) =>
+		s.control.query(
+			"insert into account_directory (entity, provider, business, recoverable, owner_login, recovery_email, machine_identity, vault_refs, confirmed_by, confirmed_at) values ($1, 'example-hosting', $2, $3, 'owner', 'owner', 'a key', '{}', $4, $5)",
+			[w.entity, business, recoverable, w.role.owner, T1],
+		);
+	await said(null, true);
+	const other = newId("business");
+	await s.admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Beta', 'operating')", [other, w.entity]);
+	await said(other, false);
+	const { ex, loaded } = await w.start({ clock, fake: committed });
+	assert.deepEqual(loaded, { loaded: [w.connector], refused: [] });
+	for (const business of [w.business, null]) {
+		await said(business, false);
+		assert.equal(reason(await ex.execute(cap)), "no_connector", `lost: ${business ? "the business's account" : "the login"}`);
+		assert.deepEqual((await ex.load()).refused, [{ connector: w.connector, problems: ["the owner has not verified that the account is owner-recoverable"] }]);
+		await said(business, true);
+	}
+	assert.equal(committed.received.length, 0);
+	assert.equal((await ex.execute(cap)).ok, true, "the connector loads again for the next call");
+});
+
 test("PR-17: a venture's live runner connector is not the executor's to load, while a live connector of a provider with no adapter is still refused", async () => {
 	const w = await world();
 	const clock = virtualClock(new Date(Date.parse(T1) + SECOND).toISOString());

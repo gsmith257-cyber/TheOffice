@@ -113,6 +113,7 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
 ## 6. Connect the providers
 
 - [ ] **Do.** Each connector follows the [connector lifecycle](../spec/03-domain-model.md#connector-lifecycle). A connector's configure step opens an owner exception that names its vault secrets, never their values (lead decision L61 C). Write those secrets into the connector's vault scope, then clear the exception in the console.
+  - **Confirm each login.** On the console's Accounts page (`/accounts`), confirm Azure, Stripe, SendGrid, Microsoft 365, Mercury and GitLab, each once you can sign in to it with multi-factor sign-in and its recovery address is one no agent can read ([account directory](../spec/07-security.md#provider-accounts-belong-to-the-owner)). Until you do, no connector at that provider goes live, and `control` refuses to incubate a venture that needs it as `partner_unrecoverable`. If you lose a login, say so on the same page.
   - **Stripe.** One Stripe account per venture, under the company's Stripe login, which you activate (L61 A), in live mode (O-3).
   - **SendGrid.** The domain, its authentication, and one sender per business (O-17).
   - **Microsoft 365.** One Entra app and one shared mailbox per business, by the [mail bootstrap runbook](m365-bootstrap.md), with its isolation tests (L64). Write the app's id and secret and the mailbox address, `m365-mail/mailbox`, into that business's `m365-mail` vault scope in one step.

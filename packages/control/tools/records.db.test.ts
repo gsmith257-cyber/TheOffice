@@ -226,6 +226,7 @@ test("L126: another title's record, an unknown or missing field and a value of t
 	const item = newId("compliance_case");
 	assert.deepEqual(await no(decide("controller", item, { outcome: "reopened", reason: "x" })), ["not_yours", `no decision on ${item} is a controller's`]);
 	assert.deepEqual(await no(submit("research_lead", "idea.move", { idea: "idea_1", to: "pitch", by: role.ceo })), ["bad_input", "idea.move: idea does not match its pattern; by is not a field"]);
+	assert.deepEqual(await no(submit("research_lead", "idea.move", { idea: newId("idea"), to: "pitch", by: role.ceo })), ["bad_input", "idea.move: by is not a field"], "alone it is refused too");
 	assert.deepEqual(await no(submit("research_lead", "idea.move", { to: "test" })), ["bad_input", "idea.move: idea is missing; to is not one of screen, model, simulate, pitch, archived"]);
 	// A decision's problems are those of the row it comes nearest to.
 	assert.deepEqual(await no(decide("compliance", item, { refer_to: "the president", reason: "x" })), ["bad_input", `the decision on ${item}: refer_to is not one of counsel, accountant, owner`]);

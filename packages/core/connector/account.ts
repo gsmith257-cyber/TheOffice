@@ -23,8 +23,10 @@ const files = (): URL[] =>
 		}),
 	);
 
-// The manifest of a provider's connector as its file holds it, or undefined when no connector exists for it.
-export const manifestFor = (provider: string): unknown => files().map((f) => JSON.parse(readFileSync(f, "utf8"))).find((m) => m.provider === provider);
+// Every manifest as its file holds it.
+export const manifests = (): { provider: string }[] => files().map((f) => JSON.parse(readFileSync(f, "utf8")));
+// The manifest of a provider's connector, or undefined when no connector exists for it.
+export const manifestFor = (provider: string): unknown => manifests().find((m) => m.provider === provider);
 
 // The providers whose manifest names an account read, sorted. A manifest that does not parse throws, naming its file.
 export function accountReaders(): string[] {

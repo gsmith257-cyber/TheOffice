@@ -31,6 +31,7 @@ const SUITES = {
 	store: ["packages/control/loop/store.db.test.ts"],
 	// L126: what an approved internal request does.
 	effects: ["packages/control/loop/effects.db.test.ts"],
+	accounts: ["packages/control/authority/accounts.db.test.ts", "packages/core/connector/directory.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -45,9 +46,21 @@ const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
 const AUTH = "packages/control/authority/authority.ts";
 const MAIL = "packages/control/loop/mail.ts";
 const EFFECTS = "packages/control/loop/effects.ts";
+const ACCOUNTS = "packages/control/authority/accounts.ts";
+const DIRECTORY_RULE = "packages/core/connector/directory.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L127: a role other than the owner confirms an account", ACCOUNTS, "const refused: ConfirmRefusal | null = !(await c.query(\"select from role where id = $1 and name = 'owner'\", [x.owner])).rowCount", "const refused: ConfirmRefusal | null = !x.owner", "only the owner confirms", "accounts"),
+	m("L127: a business with no connector there has its account confirmed", ACCOUNTS, "x.business !== null && !(await c.query(", "x.business === \"\" && !(await c.query(", "only the owner confirms", "accounts"),
+	m("L127: a day no calendar holds is a renewal date", ACCOUNTS, " && new Date(s).toISOString().startsWith(s)", "", "only the owner confirms", "accounts"),
+	m("L127: the confirmation's event drops the owner's session", ACCOUNTS, "...withSession(x.session) }", "...withSession(undefined) }", "confirms a provider login once", "accounts"),
+	m("L127: incubation reads the manifest as committed", ACCOUNTS, "recorded((cfg.manifestFor ?? manifestFor)(provider), rows, null)", "(recorded(undefined, rows, null), (cfg.manifestFor ?? manifestFor)(provider))", "confirms a provider login once", "accounts"),
+	m("L127: one account of the subscription is confirmed apart from it", ACCOUNTS, "!m.provider.startsWith(\"azure-\") && ", "", "only the owner confirms", "accounts"),
+	m("L127: a lost login leaves a business's own account standing", DIRECTORY_RULE, "login?.recoverable === false || business === null ? login", "business === null ? login", "speaks for every business", "accounts"),
+	m("L127: one business's lost account loses another's", DIRECTORY_RULE, "(at(business) ?? login)", "(rows.find((r) => r.provider === provider && r.business !== null) ?? login)", "speaks for every business", "accounts"),
+	m("L127: a lost account keeps its date", DIRECTORY_RULE, "row.recoverable ? new Date(row.confirmed_at).toISOString() : null", "new Date(row.confirmed_at).toISOString()", "speaks for every business", "accounts"),
+	m("L127: the table takes a row no owner confirmed", "packages/db/migrations/0070_account_directory.sql", "if not exists (select from role where id = new.confirmed_by and name = 'owner') then", "if false then", "only the owner confirms", "accounts"),
 	m("L126: a rejected payment change is recorded", EFFECTS, 'const approved = (d: Pick<DecisionMade, "state">) => d.state === "approved";', 'const approved = (d: Pick<DecisionMade, "state">) => d.state !== "pending_approval";', "G-23", "effects"),
 	m("L126: a correction posts as its reviewer's", EFFECTS, "role: q.requester };", "role: d.approver };", "ledger correction", "effects"),
 	m("L126: a correction the ledger refuses throws out of the decision", EFFECTS, "if (e instanceof Refused || /^(23|55)/.test(String((e as { code?: unknown }).code)))", "if (e instanceof Refused)", "ledger correction", "effects"),
