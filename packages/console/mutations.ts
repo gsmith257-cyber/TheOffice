@@ -58,6 +58,10 @@ const MUTATIONS: Mutation[] = [
 	{ name: "accounts: Approvals names no login that waits", file: SERVER, from: "h`${waitingAccounts(accounts)}${inboxPage(", to: "h`${inboxPage(" },
 	{ name: "accounts: an outcome the form does not offer is recorded as a loss", file: SERVER, from: 'if (outcome !== "recoverable" && outcome !== "lost") return', to: "if (!outcome) return" },
 	{ name: "accounts: the confirmation reaches control without the owner's session", file: CLIENT, from: 'fields("accounts.confirm", x)', to: 'fields("accounts.confirm", { ...x, session: undefined })' },
+	// L130: a question no role answered, on the weekly batch.
+	{ name: "batch: a question's answer never reaches control", file: SERVER, from: "...(answer === undefined ? {} : { answer }) });", to: "});" },
+	{ name: "batch: a question asks for no answer", file: "packages/console/page.ts", from: '${x.question ? h`<label class="answer">', to: '${false as boolean ? h`<label class="answer">' },
+	{ name: "batch: a question's words are not shown", file: "packages/console/read.ts", from: "question: x.question ? { text: x.question, asked_by: x.asked_by } : null,", to: "question: null," },
 	// D11 b (L88): control's /console routes, the console's client and the console's main.
 	{ name: "routes: the console key opens an internal control route", file: CONTROL_MAIN, from: 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`)) return void res.writeHead(401).end();', to: 'if (!same(req.headers.authorization ?? "", `Bearer ${keys.internal}`) && !(keys.console && same(req.headers.authorization ?? "", `Bearer ${keys.console}`))) return void res.writeHead(401).end();' },
 	{ name: "routes: the internal key opens the /console routes", file: CONTROL_MAIN, from: "const serveConsole = consoleListener(keys.console, {", to: "const serveConsole = consoleListener(keys.console && keys.internal, {" },

@@ -32,6 +32,8 @@ export type BatchItem = {
 	overdue: boolean;
 	link: string | null;
 	resumes: string | null;
+	// The question the exception asks the owner, whole, and the title of the role that asked it.
+	question: { text: string; asked_by: string } | null;
 };
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
@@ -112,14 +114,18 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 	async function batch(now: Instant): Promise<BatchItem[]> {
 		const r = await rows(
 			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, 0)::bigint as blocked,
-				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type
+				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type
 			from owner_exception x
 			left join business b on b.id = x.business
 			left join action_request r on r.id = x.action_request
 			left join role ro on ro.id = r.requester
 			left join task t on t.id = r.task
 			left join task_type tt on tt.id = t.task_type
-			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', $1) = $1
+			left join consult k on k.owner_exception = x.id
+			left join role kr on kr.id = k.asked_by
+			left join task ktk on ktk.id = k.task
+			left join task_type kt on kt.id = ktk.task_type
+			where x.cleared_at is null and coalesce(b.entity, r.action ->> 'entity', k.entity, $1) = $1
 			order by overdue desc, blocked desc, x.opened_at, x.id collate "C"`,
 			[entity, now],
 		);
@@ -133,7 +139,8 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			deadline: at(x.deadline),
 			overdue: x.overdue,
 			link: x.action_request && x.state === "pending_approval" ? `/approvals#${x.action_request}` : null,
-			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : null,
+			resumes: x.action_request ? `the ${x.requester}'s task ${x.task} (${x.task_type}), whose ${x.kind} request from ${x.counterparty ?? "its requester"} waits on this` : x.question ? `the ${x.asked_by}'s task ${x.question_task} (${x.question_type}), whose question this is` : null,
+			question: x.question ? { text: x.question, asked_by: x.asked_by } : null,
 		}));
 	}
 

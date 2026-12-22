@@ -7,6 +7,8 @@
 | `load.ts` | `loadTaskTypes`: reads `task-types/` with the role skills of `roles/` and the agent tools, and throws `BadRegistry` with every error |
 | `due.ts` | spec 14's redo rule as SQL over a task `t`: `DUE_SQL`, `RUNS_SQL` and `SPENT_SQL`, read by `tasks.ts` and the runner's queue |
 | `tasks.ts` | `taskControl`: opens tasks and adhoc tasks, builds the runner's request from a task's type, judges each finished run, and moves task types on the ladder; and `supervisorOf`, the role a role answers to, which accountability's chain reads too |
+| `consult.ts` | a question from one role's task to another role: asking it, answering it once, passing it up a level by hand or past its due time, and the owner's answer to one no role could answer ([escalating a question](../../../docs/spec/04-authority.md#escalating-a-question)) |
+| `wait.ts` | a task that waits: a run's `task.blocked` report names the records it waits on, and `reopen` opens the task again once they are settled or the wait is `loop.inbox.wait_days` old ([what a task waits on](../../../docs/spec/14-operating-loop.md#what-a-task-waits-on)) |
 
 ## The rules
 
@@ -41,8 +43,7 @@ DATABASE_URL=... node packages/control/tasks/mutations.ts                     # 
 
 ## Not yet
 
-- No code moves a task to `claimed` or `waiting`: a run's claim is the runner's advisory lock and its `agent_run` row.
-- The `submit` agent tool takes only the record kinds that `SUBMIT_KINDS` lists in `packages/control/tools/tools.ts`, and answers `not_built` for any other. None of them opens a task, so an agent cannot open a task itself yet.
+- No code moves a task to `claimed`: a run's claim is the runner's advisory lock and its `agent_run` row.
 - G-36's CI check, that a change to `task-types/` carries its replay result, is built: `ci.yml`'s `g36` job runs `node tools/check-replay.ts --self-test`, then `--pr`, which fails a pull request only while the repository variable `REPLAY_GATE` is `on` (L88 D13). No command writes a real replay result yet: `writeReplayResult` in `replay.ts` has no caller outside the check's self-test (batch 9 plan, F-e).
 - The database accepts a `via 'person'` row for any task type: only `acceptByPerson` checks that the type's file names a person.
 - A role over no business, such as the CEO, has no entity of record, so `open` cannot refuse one of another entity as a task's owner or creator. A `role.entity` column would close this. It changes the domain model in 03, so it is an owner question, and it is needed before a second entity exists.

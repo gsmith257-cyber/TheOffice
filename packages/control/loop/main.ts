@@ -75,6 +75,8 @@ import { type Clock, type ExecutorPorts, loop, systemClock, watchEvery } from ".
 import { limitsOf } from "./watchdog.ts";
 import { azureStore, type BlobStore } from "../../audit/store.ts";
 import { readTranscript } from "../../audit/transcripts.ts";
+import { passOverdue } from "../tasks/consult.ts";
+import { reopen } from "../tasks/wait.ts";
 import { showResult, waitingResults } from "../tasks/waiting.ts";
 import { ownerCapitalLimits } from "../ventures/limits.ts";
 import { CONSOLE_PREFIX, consoleListener } from "./console.ts";
@@ -423,7 +425,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: accounts.manifests },
 		});
 		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, board: OPERATING.review_board.members, library: lib, brain: mind?.reads ?? null });
-		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
+		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
@@ -686,7 +688,11 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
 			judging ??= track(tasks.judgeFinished(entity).then(logRefused).then(canaries).catch(failed)).finally(() => (judging = null));
+			// A question nobody answered in time goes up a level (04's escalation), and a task whose records are settled goes on
+			// (14's waiting tasks).
+			asking ??= track(passOverdue(pool, { entity, tz, at: clock.now() }).then(() => reopen(pool, { entity, at: clock.now(), days: OPERATING.loop.inbox.wait_days })).catch(failed)).finally(() => (asking = null));
 		}
+		let asking: Promise<unknown> | null = null;
 		let judging: Promise<unknown> | null = null;
 		let shipping: Promise<unknown> | null = null;
 		let explaining: Promise<unknown> | null = null;

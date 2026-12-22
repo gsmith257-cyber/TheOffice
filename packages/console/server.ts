@@ -363,8 +363,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const minutes = Math.min(minutesOf(counted), minutesOf(Math.floor((Date.parse(at) - Date.parse(by.signed_in_at)) / 1000)));
 				// The postal address the owner typed when clearing the virtual mailbox's exception; a blank field records none.
 				const postal = (f.get("postal_address") ?? "").trim();
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : ""}.`);
+				// The owner's answer to a question no role could answer. A blank one is refused as control refuses it.
+				const answer = f.get("answer")?.trim();
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : ""}.`);
 			}
 			case "/accounts/confirm": {
 				if (!cfg.accounts) break;

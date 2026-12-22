@@ -27,10 +27,11 @@ import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy
 import { type Ctx, moveIdea, registerExperiment } from "../research/research.ts";
 import { ASSUMPTIONS, fileEvidencePack, fileIdeaCard, fileModelRecord, filePatternCard, fileSimulationReport, gradeExperiment, type Holdbacks, overrideBudget, overrideOwnerMinutes, submitSimulation } from "../research/team.ts";
 import type { Staffing } from "../staffing/staffing.ts";
+import { answer, escalate } from "../tasks/consult.ts";
 import { within } from "../treasury/treasury.ts";
 import type { ventures } from "../ventures/ventures.ts";
 import type { Joinable } from "./joined.ts";
-import type { Answer } from "./tools.ts";
+import { type Answer, ASKED } from "./tools.ts";
 
 export type Caller = { id: AgentRunId | string; role: RoleId; task: TaskId; entity: LegalEntityId };
 type OnRollback = (undo: (inDoubt: boolean) => Promise<unknown>) => void;
@@ -584,6 +585,10 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 	lib: [
 		{ by: ANYONE, does: "approve a submitted version as its kind's reviewer. You never approve your own", fields: { version: text(40), outcome: oneOf(["approved"]) }, run: (c) => c.cfg.library.approve({ role: c.by.role, item: c.item, version: c.x.version, at: c.at }) },
 		{ by: ANYONE, does: "withdraw an approved version, with the reason", fields: { version: text(40), outcome: oneOf(["withdrawn"]), reason: text() }, run: (c) => c.cfg.library.withdraw({ role: c.by.role, item: c.item, version: c.x.version, reason: c.x.reason, at: c.at }) },
+	],
+	cst: [
+		{ by: ASKED, does: "answer a question another role asked you. An answer is guidance: it approves nothing", fields: { answer: text(8_000) }, run: (c) => inTx(c, (db) => answer(db, { entity: c.by.entity, consult: c.item, by: c.by.role, answer: c.x.answer, at: c.at })) },
+		{ by: ASKED, does: "pass a question you cannot answer up one level", fields: { outcome: oneOf(["escalated"]) }, run: (c) => inTx(c, (db) => escalate(db, { entity: c.by.entity, consult: c.item, by: c.by.role, at: c.at, tz: c.cfg.tz })) },
 	],
 	biz: [
 		{

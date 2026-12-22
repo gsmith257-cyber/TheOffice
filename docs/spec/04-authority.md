@@ -110,15 +110,22 @@ Each rule is a database constraint or a check in `control`, and each has a test 
 
 ## Escalating a question
 
-A question is a request for evidence or guidance, not for authority. Questions move one level at a time: worker, GM, CEO, owner.
+A question is a request for evidence or guidance, not for authority. A task asks one with `consult`, as a `cst_` record: of the CEO, a director, a GM, the Controller, Compliance, the Independent reviewer, the Research lead or the Platform lead, or of one of Compliance's specialties, or on an open compliance case. A task has at most `loop.inbox.questions_per_task` open questions, 5 at launch.
+
+- The answer is due in one business day. The asked role answers with `decide`, once, or passes the question up. [The inbox](14-operating-loop.md#the-inbox) brings the question to it.
+- Questions move one level at a time: worker, GM, director where the venture has one, CEO, owner. `control` passes up a question nobody answered in time, each time for one more business day.
+- A question that would go back to the role that asked it lapses. That role then decides on what it has, and says so.
+- A question that reaches the owner becomes an owner exception in [the weekly batch](14-operating-loop.md#the-weekly-batch), due in 7 days. The owner clears it only with an answer, which `control` records on the question in the same transaction.
+- The asking task reads each question with its answer in its `task` view. A question on a case also shows in the `case` view. A task that cannot go on without the answer [waits for it](14-operating-loop.md#what-a-task-waits-on).
+
+A request for an approval moves up in the same steps, with these rules of its own:
 
 - Each request carries the business, the task and its parent decision, the requester, the action, the amount and term, the facts, the evidence links, the attempted resolution, the options, a recommendation, the reason for escalating and a response deadline.
 - A role can return a request for missing information only by naming fields of the request schema. A free-text bounce is rejected.
 - A role cannot return the same request twice for the same field. The second time, it must answer or escalate.
 - A kind with fixed approvers never escalates: a card action, a wind-down, or an act that is the owner's alone. Only its approvers may decide it, so nobody above them could. A second return of such a request for the same field rejects it back to its requester with the reason `returned_twice`. The requester can file a new request, except for a `billing.resume`: once the owner rejects one, by a second return or otherwise, a submitted resume of its pause is refused as `resume_rejected`, whoever asks, and only the owner's next `owner.resume` that covers the pause opens a fresh one. See [the owner stop](07-security.md#the-owner-stop).
 - Each request has a hop cap of 4. At the cap it goes to the owner exceptions inbox.
-- Above the CEO, the next accountable role is the owner. A question that reaches the owner becomes an owner exception.
-- A passed deadline reassigns the question to the next accountable role and notifies the task owner. Unrelated work continues.
+- A requester sends a returned request again as a new one that names it in `resubmits`, once, with the missing fields filled in.
 - A consultant's answer is guidance. An approval or a hold release is a separate, explicitly authorized event.
 - Work that is not getting done escalates by follow-up, not by question. See [accountability](14-operating-loop.md#accountability).
 

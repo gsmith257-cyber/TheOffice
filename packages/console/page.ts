@@ -135,8 +135,8 @@ export function batchPage(items: BatchItem[], csrf: string, limits: Html | null 
 	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. Sorted by the value each blocks; items older than 7 days come first.</p>
 <p class="meta">Owner minutes: open an item to start its clock. It counts only while the item is open, this tab is in view, and you have clicked, typed, scrolled or moved the pointer in the last minute. Done records the minutes counted, rounded up, at least one.</p>
 ${items.length ? h`<ol class="batch">${items.map((x) => h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
-<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div><div><dt>Where</dt><dd>${x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
-<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0"><label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label><span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}<div><dt>Where</dt><dd>${x.question ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${x.question ? h`<label class="answer">Your answer, for the ${role(x.question.asked_by)}'s task<textarea name="answer" required maxlength="8000" rows="4"></textarea></label>` : h`<label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label>`}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`)}</ol>` : h`<p class="empty">The batch is empty. Owner exceptions the CEO gathers appear here, sorted by what they block.</p>`}${limits}`;
 }
 
 // G-18's owner-capital limits on the weekly batch: each limit in force and who set it, the owner's form to set or clear
@@ -198,6 +198,7 @@ const CHECK: Record<CheckName, string> = {
 	sandbox: "No GitLab project",
 	subscriptions: "Skipped mail subscription",
 	tickets: "Ticket past its due time",
+	brain: "Brain limits",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,

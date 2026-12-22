@@ -24,6 +24,13 @@ test("L125: a playbook names only views that exist and that its role reads, and 
 	}
 });
 
+test("L130: a type whose role skill tells it to ask with consult grants it", () => {
+	for (const t of loadTaskTypes().types.values()) {
+		const skill = readFileSync(new URL(`../../../roles/${t.skill}/SKILL.md`, import.meta.url), "utf8");
+		if (skill.includes("`consult`")) assert.ok((t.tools as string[]).includes("consult"), `${t.name} runs ${t.skill}, which asks with consult, and does not grant it`);
+	}
+});
+
 test("L125: the runtime contract lists every view", () => {
 	const spec = readFileSync(new URL("../../../docs/spec/06-agents-and-models.md", import.meta.url), "utf8");
 	const list = /answers one view of `control`'s: (.*?)\. The view `views`/.exec(spec)![1]!;

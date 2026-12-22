@@ -100,6 +100,29 @@ test("G-24: the owner confirms a provider login on the Accounts page, Approvals 
 	assert.equal(waiting((await c.get("/approvals")).html), before);
 });
 
+test("04: a question no role answered shows whole in the batch, asks for an answer, and Done hands the answer to its asker's task", async () => {
+	const c = client(w.base);
+	await c.signIn();
+	const [business, asker] = [w.businesses[0], w.role.worker];
+	const [ox, q, task, type] = [newId("owner_exception"), newId("consult"), newId("task"), newId("task_type")];
+	await w.s.admin.query("insert into task_type values ($1, 'fixture.asks', 'manual')", [type]);
+	await w.s.admin.query("insert into task (id, business, task_type, owner_role, deadline) values ($1, $2, $3, $4, now() + interval '3 days')", [task, business, type, asker]);
+	await w.s.admin.query("insert into owner_exception (id, business, deadline, act, opened_at) values ($1, $2, now() + interval '7 days', 'answer the worker', now())", [ox, business]);
+	await w.s.admin.query("insert into consult (id, entity, business, task, asked_by, question, asked_at, asked_to, hop, due_at, owner_exception) values ($1, $2, $3, $4, $5, 'May we <b>sell</b> to schools?', now(), $6, 4, now() + interval '7 days', $7)", [q, w.entity, business, task, asker, w.role.owner, ox]);
+	const item = (html: string) => new RegExp(`<li class="" data-exception="${ox}">[\\s\\S]*?</li>`).exec(html)?.[0] ?? "";
+	const page = item((await c.get("/batch")).html);
+	assert.match(page, /<dd class="question">May we &lt;b&gt;sell&lt;\/b&gt; to schools\?<\/dd>/);
+	assert.match(page, /<textarea name="answer" required/);
+	assert.doesNotMatch(page, /postal_address/, "a question asks for no postal address");
+	assert.match(page, new RegExp(`Resumes: the worker&#39;s task ${task} \\(fixture\\.asks\\), whose question`));
+	assert.match((await c.post("/batch/clear", { exception: ox, answer: " " })).html, /Control refused: /);
+	assert.equal((await w.s.admin.query("select answer from consult where id = $1", [q])).rows[0].answer, null);
+	assert.match((await c.post("/batch/clear", { exception: ox, answer: "Yes, with a purchase order." })).html, /Done\. 1 owner minute recorded, with your answer\./);
+	const done = (await w.s.admin.query("select answer, answered_by from consult where id = $1", [q])).rows[0];
+	assert.deepEqual([done.answer, done.answered_by], ["Yes, with a purchase order.", w.role.owner]);
+	assert.equal(item((await c.get("/batch")).html), "");
+});
+
 test("D11 b (L88, L99): the route table holds exactly the 21 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;

@@ -201,6 +201,8 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"case 1": "unknown_case",
 		"case 2": "unknown_case",
 		"clm 0": "unknown_claim",
+		"cst 0": "unknown_question",
+		"cst 1": "unknown_question",
 		"lib 0": "unknown_item",
 		"lib 1": "unknown_item",
 		"biz 0": "not_proposed",

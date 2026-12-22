@@ -22,7 +22,9 @@ import type { Releases } from "../delivery/release.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
 import { clearItem, isSuspenseItem, suspenseView } from "../ledger/suspense.ts";
 import type { Priority } from "../../core/tasks/registry.ts";
+import { ask, questionsOf } from "../tasks/consult.ts";
 import type { taskControl } from "../tasks/tasks.ts";
+import { block, BLOCKED, waitsOf } from "../tasks/wait.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
 import { isDecidable, isRecord, type Records, recordsOf } from "./records.ts";
 import { ticketView } from "./ticket.ts";
@@ -82,6 +84,9 @@ const TICKET_OPS: Record<TicketMove, keyof Tickets> = {
 	"ticket.reopen": "reopen",
 	"ticket.wont_fix": "wontFix",
 };
+// asks: the time zone a question's due day is counted in, and the operating policy's loop.inbox caps on one task's open
+// questions (packages/control/tasks/consult.ts) and on its waits (packages/control/tasks/wait.ts).
+export type Asks = { tz: string; questions_per_task: number; waits_per_task: number };
 export function toolServer(cfg: {
 	pool: pg.Pool;
 	authority: Authority | null;
@@ -96,6 +101,7 @@ export function toolServer(cfg: {
 	suspense?: boolean;
 	records?: Records | null;
 	views?: Views | null;
+	asks?: Asks | null;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
@@ -204,7 +210,8 @@ export function toolServer(cfg: {
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
-					return { ok: true, result: { task: t, reports } };
+					const [questions, waited] = [await questionsOf(db, "task", run.task), await waitsOf(db, run.task)];
+					return { ok: true, result: { task: t, reports, ...(questions.length ? { questions } : {}), ...(waited.length ? { waited_on: waited } : {}) } };
 				};
 			}
 			case "report": {
@@ -215,7 +222,15 @@ export function toolServer(cfg: {
 				const records = cfg.records;
 				if (records && records.entity !== run.entity) return refuse("unavailable", "control takes no report of this entity here");
 				const [kind, fields] = [i.kind, i.body as Record<string, unknown>];
+				const asks = cfg.asks;
+				if (kind === BLOCKED && !asks) return refuse("unavailable", "control lets no task wait here");
 				return async (db, onRollback) => {
+					// A run that said its task waits has ended its part: what its task then needs is its next run's.
+					if ((await db.query("select from task_wait where run = $1", [run.id])).rowCount) return refuse("task_waits", "your task waits on what you named: end your session");
+					if (kind === BLOCKED) {
+						const r = await block(db, { entity: run.entity, run: run.id, task: run.task, by: run.role, body: fields, at, max: asks!.waits_per_task });
+						if (!r.ok) return refuse(r.reason, `control refused the wait: ${r.message}`);
+					}
 					const filed = records ? await records.report(run, kind, fields, at, db, onRollback) : null;
 					if (filed && !filed.ok) return filed;
 					const r = await db.query(
@@ -246,8 +261,14 @@ export function toolServer(cfg: {
 					if (draft.body_sha256 !== undefined && draft.body_sha256 !== mail.hash) return refuse("body_mismatch", "the draft names another body's hash");
 					draft = { ...draft, body_sha256: mail.hash };
 				} else if (i.body !== undefined) return refuse("bad_input", "only a mail.send carries a body");
-				const ready = await authority.prepare({ requester: run.role, task: run.task, draft, at });
+				const again = i.resubmits;
+				if (again !== undefined && !parseId("action_request", again).ok) return refuse("bad_input", "resubmits is the req_ id of your returned request");
+				const [resubmits, sent] = [again as ActionRequestId | undefined, draft.kind];
+				const ready = await authority.prepare({ requester: run.role, task: run.task, draft, at, ...(resubmits ? { resubmits } : {}) });
 				return async (db) => {
+					// A resubmission carries its returned request's count of returns, so it names one of the role's own, once.
+					if (resubmits && !(await db.query("select from action_request q where q.id = $1 and q.requester = $2 and q.state = 'returned' and q.action ->> 'kind' = $3 and not exists (select from action_request x where x.resubmits = q.id)", [resubmits, run.role, sent])).rowCount)
+						return refuse("not_returned", "resubmits names a request of yours, of the same kind, that was returned and that you have not resubmitted");
 					if (!ready.ok) return refuse(ready.reason, `control refused the request: ${ready.reason}`);
 					if (mail) await db.query("insert into mail_body (sha256, body, recorded_at) values ($1, $2, $3) on conflict (sha256) do nothing", [mail.hash, mail.body, at]);
 					const r = await ready.value(db);
@@ -475,9 +496,17 @@ export function toolServer(cfg: {
 					const charges = customer === null ? [] : (await db.query("select charge, amount_cents::int, occurred_at from processor_event where business = $1 and customer = $2 and type = 'charge.succeeded' order by occurred_at, id", [m.business, customer])).rows;
 					return { ok: true, result: { message: { lead: m.graph_id, label: "untrusted", subject: m.subject, body: m.body, received_at: m.received_at }, customer, charges } };
 				};
-			// Consults come with a later build plan entry, PR-12c.
-			case "consult":
-				return refuse("not_built", `${tool} has no record behind it yet`);
+			// A question to another role, or on an open compliance case (docs/spec/04-authority.md#escalating-a-question).
+			case "consult": {
+				const asks = cfg.asks;
+				if (!asks) return refuse("unavailable", "control takes no questions here");
+				const other = Object.keys(i).find((k) => !["to", "question", "case", "business"].includes(k));
+				if (other) return refuse("bad_input", `${other}: a consult holds to, question, and case or business`);
+				return async (db) => {
+					const r = await ask(db, { entity: run.entity, task: run.task, by: run.role, to: i.to, question: i.question, case: i.case, business: i.business, at, tz: asks.tz, max: asks.questions_per_task });
+					return r.ok ? { ok: true, result: { consult: r.consult, asked: r.asked, due_at: r.due_at } } : refuse(r.reason, `control refused the question: ${r.message}`);
+				};
+			}
 		}
 	}
 

@@ -31,7 +31,34 @@ const Q = ["views.db.test.ts"];
 const J = ["joined.db.test.ts"];
 const DELIVERY = "control/delivery/delivery.ts";
 const D = ["decide.db.test.ts"];
+const CONSULT = "control/tasks/consult.ts";
+const WAIT = "control/tasks/wait.ts";
+const C = ["consult.db.test.ts"];
 const all: Mutation[] = [
+	// L130: questions between roles, and tasks that wait.
+	{ name: "q1: any role answers a question", file: CONSULT, from: "return q.asked_to === x.by ? { ok: true, q } : refuse(", to: "return x.by ? { ok: true, q } : refuse(", tests: C },
+	{ name: "q2: a role asks itself", file: CONSULT, from: "if (asked === x.by && !specialty)", to: "if (asked === x.by && specialty)", tests: C },
+	{ name: "q3: a task asks without end", file: CONSULT, from: "if (open >= x.max)", to: "if (open > x.max + 99)", tests: C },
+	{ name: "q4: a question joins another venture's case", file: CONSULT, from: "if (!k || (me.business && k.business !== me.business))", to: "if (!k)", tests: C },
+	{ name: "q5: a question joins a decided case", file: CONSULT, from: 'if (k.state === "decided")', to: 'if (k.state === "none")', tests: C },
+	{ name: "q6: a question past its due time stays where it is", file: CONSULT, from: "and owner_exception is null and due_at <= $2 order by", to: "and owner_exception is null and due_at < $2::timestamptz - interval '9 days' order by", tests: C },
+	{ name: "q7: a question comes back to the role that asked it", file: CONSULT, from: "if (!to || to === q.asked_by) {", to: "if (!to) {", tests: C },
+	{ name: "q8: the owner's question goes on past the owner", file: CONSULT, from: "and lapsed_at is null and owner_exception is null and due_at", to: "and lapsed_at is null and due_at", and: [["if (q && !q.owner_exception && q.due_at", "if (q && q.due_at"]], tests: C },
+	{ name: "q9: the owner clears a question with no answer", file: CONSULT, from: 'if (x.answer === undefined) return "answer_missing";', to: "if (x.answer === undefined) return null;", tests: C },
+	{ name: "w1: a blocked task stays open", file: WAIT, from: "await c.query(\"update task set state = 'waiting' where id = $1\", [x.task]);", to: "", tests: C },
+	{ name: "w2: a task waits on what is settled", file: WAIT, from: "if (done) return {", to: "if (done && x.max < 0) return {", tests: C },
+	{ name: "w3: a task waits without end", file: WAIT, from: "if (waits >= x.max)", to: "if (waits > x.max + 9)", tests: C },
+	{ name: "w4: a task opens again on its first settled record", file: WAIT, from: 'if (t.state === "waiting" && !(await c.query("select from task_wait where task = $1 and ended_at is null", [task])).rowCount)', to: 'if (t.state === "waiting")', tests: C },
+	{ name: "w5: a wait outlives its limit", file: WAIT, from: "if (done || w.since.getTime() <= old)", to: "if (done)", tests: C },
+	{ name: "w6: a run waits after its result", file: WAIT, from: "if (filed.rowCount) return", to: "if (filed.rowCount && x.max < 0) return", tests: C },
+	{ name: "w7: a blocked run counts as an attempt", file: "control/tasks/due.ts", from: "where r.task = t.id and not ${BLOCKED})", to: "where r.task = t.id and (true or ${BLOCKED}))", tests: C },
+	{ name: "w8: a run goes on after it blocked its task", file: SERVER, from: 'if ((await db.query("select from task_wait where run = $1", [run.id])).rowCount) return refuse(', to: 'if ((await db.query("select from task_wait where run = $1 and false", [run.id])).rowCount) return refuse(', tests: C },
+	// L130: a returned request sent again (decide.db.test.ts).
+	{ name: "s1: a role sends another role's returned request again", file: SERVER, from: "where q.id = $1 and q.requester = $2 and q.state", to: "where q.id = $1 and $2::text is not null and q.state", tests: D },
+	{ name: "s2: a request that still waits is sent again", file: SERVER, from: "and q.state = 'returned' and q.action ->> 'kind' = $3", to: "and q.action ->> 'kind' = $3", tests: D },
+	{ name: "s3: a returned request is sent again twice", file: SERVER, from: " and not exists (select from action_request x where x.resubmits = q.id)", to: "", tests: D },
+	{ name: "s4: a returned request comes back as another kind", file: SERVER, from: "and q.action ->> 'kind' = $3 and", to: "and $3::text is not null and", tests: D },
+	{ name: "s5: a resubmission does not carry its count of returns", file: SERVER, from: "draft, at, ...(resubmits ? { resubmits } : {}) });", to: "draft, at });", tests: D },
 	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
 	// sender from an inbound message of the business, which the action binds as a reply binds its lead.
 	{ name: "c1: a draft may name the new address", file: ACTION, from: '"customer.change_contact": { ...business, customer: text, lead: text },', to: '"customer.change_contact": { ...business, customer: text, lead: text, address: optional(text) },' },

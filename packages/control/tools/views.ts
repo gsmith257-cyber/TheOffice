@@ -21,6 +21,7 @@ import type { Brain } from "../brain/brain.ts";
 import { IN_FORCE, ref } from "../compliance/playbook.ts";
 import { openSuspense } from "../ledger/ledger.ts";
 import type { Library } from "../library/library.ts";
+import { questionsOf } from "../tasks/consult.ts";
 import { stateOn } from "../treasury/treasury.ts";
 import type { Joinable } from "./joined.ts";
 import { type Answer, type ReadView, type View, VIEWS } from "./tools.ts";
@@ -426,7 +427,8 @@ async function caseView(v: V): Promise<unknown> {
 		[v.cfg.entity, id, may],
 	);
 	if (id !== null && !found.length) return refuse("unknown_case", "you may read no case with that id");
-	return { cases: found.map((c) => ({ ...c, playbooks: IN_FORCE.cases.filter((p) => p.trigger === c.facts.reason).map((p) => ({ playbook: ref(p), outcome: p.outcome, remedy: p.remedy, review_days: p.review_days, cites: p.cites })) })) };
+	const questions = new Map(await Promise.all(found.map(async (c) => [c.case, await questionsOf(v.db, "compliance_case", c.case)] as const)));
+	return { cases: found.map((c) => ({ ...c, questions: questions.get(c.case), playbooks: IN_FORCE.cases.filter((p) => p.trigger === c.facts.reason).map((p) => ({ playbook: ref(p), outcome: p.outcome, remedy: p.remedy, review_days: p.review_days, cites: p.cites })) })) };
 }
 
 // The requests that wait on the run's title in its scope, and those its own role made: each with the whole draft.

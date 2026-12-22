@@ -130,6 +130,16 @@ A task of a type outside the registry reaches `done` when `control` records the 
 
 The share of runs at L3 is the loop's main efficiency measure. See [metrics](12-metrics-and-office.md).
 
+### What a task waits on
+
+A run whose task cannot go on reports `task.blocked` with the ids of 1 to 10 records it waits on, and what it needs from them. Each is a question, an action request, a compliance case, an owner exception, a change plan, a ticket or another task of the entity, and none of them is settled yet. `control` refuses any other id, and a run that already filed its result.
+
+- The task is then `waiting`, and due no run. A blocked run is no result, and does not count toward `loop.max_runs_per_task`.
+- Every minute `control` ends each wait whose record is settled, and opens the task again once it waits on nothing. Its next run reads what it waited on, and its questions' answers, in the `task` view.
+- A wait ends after `loop.inbox.wait_days`, 7 at launch, settled or not. The next run then ends the task on what it has.
+- A task waits at most `loop.inbox.waits_per_task` times, 3 at launch.
+- A waiting task keeps its deadline and its place among its owner's open tasks.
+
 ## Scheduling and usage
 
 The `runner` takes work from one queue in priority classes.

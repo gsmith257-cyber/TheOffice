@@ -149,6 +149,10 @@ const all: Mutation[] = [
 	// L33: control's tick judges each finished run, and the monthly close's acceptance closes its month.
 	m("L33: control's tick judges no finished run", MAIN, "judging ??= track(tasks.judgeFinished(entity)", "judging ??= track(Promise.resolve({ refused: [] })", "^L33: ", "main"),
 	m("L33: an accepted monthly close closes no month", MAIN, 'return { "controller.monthly_close": closeMonth, ', "return { ", "^L33: ", "main"),
+	// L130: questions between roles and tasks that wait, on control's minute.
+	m("L130: control's minute passes no overdue question up", MAIN, "asking ??= track(passOverdue(pool, { entity, tz, at: clock.now() })", "asking ??= track(Promise.resolve([] as unknown[])", "^L130: ", "main"),
+	m("L130: control's minute reopens no waiting task", MAIN, ".then(() => reopen(pool, { entity, at: clock.now(), days: OPERATING.loop.inbox.wait_days }))", "", "^L130: ", "main"),
+	m("L130: control's port takes no question", MAIN, "asks: { tz, ...OPERATING.loop.inbox } });", "asks: null });", "^L130: ", "main"),
 	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
 	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
 	// L106: control's minute hands an approved library version's publish to the executor's own port.
@@ -228,7 +232,7 @@ const all: Mutation[] = [
 	m("L46: issuing a capability moves its request to executing", AUTH, "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });", "await append(c, \"capability.issued\", q.business, { action_request: q.id, capability: payload.capability, expires_at: payload.expires_at });\n\t\t\tawait setState(c, q.id, \"ready\", \"executing\");", "^L46: ", "lifecycle"),
 	// L121: the automatic bank feed, the Controller's suspense task and the feed's alerts.
 	m("L121: control's tick opens no suspense task", MAIN, "explaining ??= track(openSuspenseTask(pool, tasks, { entity, controller: r.controller, hours: OPERATING.loop.watchdog.p0_ceo_hours, at: clock.now() }).catch(failed)).finally(() => (explaining = null));", "", "^L121: control pulls", "main"),
-	m("L121: control's tool server serves no suspense", MAIN, "limits: capital, suspense: true });", "limits: capital });", "^L121: control pulls", "main"),
+	m("L121: control's tool server serves no suspense", MAIN, "limits: capital, suspense: true, asks: {", "asks: {", "^L121: control pulls", "main"),
 	m("L121: the bank.feed cycle reads no bank", MAIN, "read: () => deps.ports.bankFeed() })", 'read: async () => ({ ok: false, reason: "no_token" }) })', "^L121: control pulls", "main"),
 	m("L121: a read that does not add up alerts nobody", WATCH, "if (difference) out.push(", "if (false) out.push(", "^L121: ", "unit"),
 	m("L121: a bank line left in suspense alerts nobody", WATCH, "if (suspense && s.now - suspense.since > l.feed_max_age_hours * H)", "if (false as boolean && suspense)", "^L121: ", "unit"),
@@ -244,7 +248,7 @@ const all: Mutation[] = [
 	m("L129: control's brain offers no rebuild", MAIN, "reads: publisher, rebuild: rebuild(cfg),", "reads: publisher,", "^L129: control's daily pass", "main"),
 	m("L129: control's brain offers no sweep", MAIN, "sweep: sweep(cfg),", "", "^L129: control's daily pass", "main"),
 	m("G-29: authority asks no brain for a decision's claims", MAIN, "if (mind?.claims) claims = mind.claims;", "", "^G-29: an approval on control's port", "main"),
-	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true });", "suspense: true });", "^G-18: the CEO's weekly", "main"),
+	m("G-18: control's tool server takes no owner-capital limit", MAIN, "limits: capital, suspense: true, asks: {", "suspense: true, asks: {", "^G-18: the CEO's weekly", "main"),
 ];
 
 function copy(): string {

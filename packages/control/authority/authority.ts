@@ -30,6 +30,7 @@ import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePl
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
+import { ownerAnswers } from "../tasks/consult.ts";
 import { commitmentCents, type Kept, type Outcome as TreasuryOutcome, stateOn, type Treasury, treasury } from "../treasury/treasury.ts";
 
 export type Refusal =
@@ -84,6 +85,9 @@ export type Refusal =
 	| "open_suspense"
 	| "invalid_minutes"
 	| "invalid_postal_address"
+	| "invalid_answer"
+	| "answer_missing"
+	| "no_question"
 	| "vault_missing"
 	| "vault_unchecked"
 	| "not_owner"
@@ -1357,11 +1361,13 @@ export function authority(cfg: Config) {
 
 	// The owner clears an owner exception with the minutes the console's timer measured
 	// (docs/spec/14-operating-loop.md#owner-minutes-are-a-cost). Clearing the virtual mailbox's exception records the
-	// entity's postal address, one line, in the same transaction (docs/spec/08-connectors.md#microsoft-365-mail).
-	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string }): Promise<Result<null>> {
+	// entity's postal address, one line, in the same transaction (docs/spec/08-connectors.md#microsoft-365-mail). Clearing
+	// a question no role could answer records the owner's answer in it (docs/spec/04-authority.md#escalating-a-question).
+	async function clearException(r: { exception: OwnerExceptionId; owner: RoleId; minutes: number; at: Instant; session?: OwnerSession; postal_address?: string; answer?: string }): Promise<Result<null>> {
 		if (!Number.isSafeInteger(r.minutes) || r.minutes < 1) return { ok: false, reason: "invalid_minutes" };
 		const postal = r.postal_address === undefined ? null : typeof r.postal_address === "string" ? r.postal_address.trim() : "";
 		if (postal !== null && (postal.length < 1 || postal.length > 300 || /\p{Cc}/u.test(postal))) return { ok: false, reason: "invalid_postal_address" };
+		if (r.answer !== undefined && (typeof r.answer !== "string" || !/\S/.test(r.answer) || r.answer.length > 8_000)) return { ok: false, reason: "invalid_answer" };
 		// A connector's vault exception (L61 C) names the secrets the operator puts in the vault. The executor's vault names
 		// those it does not hold, and the clear refuses while any is absent, naming them (L67, L82). The ask is an HTTP call,
 		// so it runs before the clear's transaction. An authority with no port to ask cannot check, so it clears nothing (L104).
@@ -1375,6 +1381,8 @@ export function authority(cfg: Config) {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");
 			const x = await one(c, "select business from owner_exception where id = $1 and cleared_at is null for update", [r.exception]);
 			if (!x) return refuse("wrong_state");
+			const unanswered = await ownerAnswers(c, { exception: r.exception, owner: r.owner, answer: r.answer, at: r.at });
+			if (unanswered) return refuse(unanswered);
 			await c.query("update owner_exception set cleared_at = $2 where id = $1", [r.exception, r.at]);
 			if (postal !== null) await c.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, $2, $3, $4)", [entity, postal, r.at, r.owner]);
 			const cleared = await append(c, "owner.exception_cleared", (x.business as BusinessId | null) ?? null, { owner_exception: r.exception, minutes: r.minutes, ...(postal !== null ? { postal_address: postal } : {}), ...withSession(r.session) }, r.owner);

@@ -48,6 +48,7 @@ export const ID_PREFIXES = {
 	sim: "simulation_run",
 	srp: "simulation_report",
 	cust: "customer",
+	cst: "consult",
 } as const;
 
 export type IdPrefix = keyof typeof ID_PREFIXES;

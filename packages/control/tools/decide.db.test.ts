@@ -1,6 +1,6 @@
 // `decide` on a routed action request through the agent tools, against Postgres: passing it up a level, the claims an
-// approval cites, and the challenge control finds for it (docs/spec/04-authority.md, escalation and independent
-// challenge; G-29). Each run creates its own database and drops it.
+// approval cites, the challenge control finds for it, and a returned request sent again (docs/spec/04-authority.md,
+// escalation, returns and independent challenge; G-29). Each run creates its own database and drops it.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/decide.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
@@ -55,7 +55,7 @@ before(async () => {
 	server = toolServer({ pool: s.control, authority: a, now });
 	for (const t of TITLES) {
 		const [task, run, key] = [await taskOf(t), newId("agent_run"), randomBytes(16).toString("hex")];
-		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{decide}')", [run, task, role[t], entity, createHash("sha256").update(key).digest("hex")]);
+		await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools) values ($1, $2, $3, $4, $5, false, '{decide,request_action}')", [run, task, role[t], entity, createHash("sha256").update(key).digest("hex")]);
 		runs[t] = { run, key };
 	}
 });
@@ -102,4 +102,23 @@ test("04: an approval that needs an independent challenge finds the recorded one
 	const r = await decide("ceo", { request, decision: approved() });
 	assert.equal(r.ok, true, JSON.stringify(r));
 	assert.deepEqual((await s.admin.query("select challenger from decision where action_request = $1", [request])).rows, [{ challenger: role.independent_reviewer }]);
+});
+
+test("04: a role sends its returned request again once through request_action, and the second return for the field goes up a level", async () => {
+	const draft = { entity, business, expires_at: inDays(5), kind: "purchase", vendor: VENDOR, account: "5400", category: "tools", ceilings: [], experiment: null, terms: { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } };
+	const send = (by: Title, resubmits?: unknown, d: object = draft) => server.call({ ...runs[by], tool: "request_action", input: { draft: d, ...(resubmits === undefined ? {} : { resubmits }) } }) as Promise<any>;
+	const back = (request: string) => decide("gm", { request, decision: { outcome: "returned", fields: ["category"], reason: "name the tool" } });
+	const first = await purchase();
+	assert.equal(refusal(await send("worker", first)), "not_returned", "it still waits on its approver");
+	assert.equal((await back(first)).ok, true);
+	assert.equal(refusal(await send("worker", "first")), "bad_input");
+	assert.equal(refusal(await send("gm", first)), "not_returned", "only its requester sends it again");
+	assert.equal(refusal(await send("worker", first, { kind: "venture.wind_down", entity, business, expires_at: inDays(5), reason: "x" })), "not_returned", "as the same kind");
+	const again = await send("worker", first);
+	assert.equal(again.ok, true, again.message);
+	assert.equal(refusal(await send("worker", first)), "not_returned", "once");
+	const second = again.result.request as string;
+	assert.equal((await s.admin.query("select resubmits from action_request where id = $1", [second])).rows[0].resubmits, first);
+	const r = (await back(second)) as any;
+	assert.deepEqual([r.ok, r.result?.state, r.result?.escalated], [true, "pending_approval", ["director"]], JSON.stringify(r));
 });

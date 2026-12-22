@@ -647,6 +647,35 @@ async function officeRun(entity: LegalEntityId, title: string, type: string) {
 const toolOf = (url: string, r: { run: string; key: string }) => async (tool: string, input: object) =>
 	(await fetch(`${url}/tool`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ run: r.run, key: r.key, tool, input }) })).json() as Promise<{ ok: boolean; result?: unknown; refused?: string }>;
 
+test("L130: control's port takes a question and a wait, and its minute passes an overdue question up and reopens a task whose wait is over", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const x = await stepped(entity, start);
+	try {
+		const lead = await officeRun(entity, "platform_lead", "fixture.asks");
+		const tool = toolOf(x.c.url, lead);
+		const task = (await s.admin.query("select task from agent_run where id = $1", [lead.run])).rows[0].task;
+		await s.admin.query("update agent_run set tools = '{consult,report}' where id = $1", [lead.run]);
+		// A task outside every business belongs to the entity whose task.created opened it.
+		await s.control.query("select append_event($1, 'task.created', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), '{}', $3, $4)", [newId("event"), entity, lead.role, task]);
+		const asked = (await tool("consult", { to: "controller", question: "Is the runner's plan paid?" })) as { ok: boolean; message?: string; result: { consult: string } };
+		assert.equal(asked.ok, true, asked.message);
+		const q = asked.result.consult;
+		assert.equal((await tool("report", { kind: "task.blocked", body: { waits_on: [q], reason: "the plan decides it" } })).ok, true);
+		await s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [lead.run]);
+		const row = async () => (await s.admin.query("select r.name, c.hop from consult c join role r on r.id = c.asked_to where c.id = $1", [q])).rows[0];
+		const state = async () => (await s.admin.query("select state from task where id = $1", [task])).rows[0].state;
+		await x.tick(60_000);
+		assert.deepEqual([await row(), await state()], [{ name: "controller", hop: 1 }, "waiting"], x.log.join("\n"));
+		await x.tick(86_400_000);
+		assert.deepEqual(await row(), { name: "ceo", hop: 2 }, x.log.join("\n"));
+		await x.tick(7 * 86_400_000);
+		assert.equal(await state(), "open", x.log.join("\n"));
+	} finally {
+		await x.c.stop();
+	}
+});
+
 test("L121: control pulls the bank feed on its cycle, an unexplained line opens the Controller's P0 task at the next tick, and the Controller's decide on control's port clears it", async () => {
 	const entity = await world();
 	const cash = async () => Number((await s.admin.query("select cleared_cents from treasury where entity = $1", [entity])).rows[0].cleared_cents);

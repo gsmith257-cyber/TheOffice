@@ -215,7 +215,7 @@ test("Result: the GM daily review runs as a registered task type, is judged, and
 	const req = await tc.request(task, { entity: w.entity, policy: `FAKE:${JSON.stringify([{ tool: "query", input: { view: "task" } }, { tool: "report", input: { kind: "venture.daily_report", body: report() } }])}` });
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	const t = registry.types.get("gm.daily_review")!;
-	assert.deepEqual([req.task_type, req.skill, req.identity, req.tier, req.tools, req.maxTurns, req.estimate_bps, req.data_classes], ["gm.daily_review", "gm", "gm", "strong", ["query", "report", "propose_improvement"], 20, 20, ["business_internal"]]);
+	assert.deepEqual([req.task_type, req.skill, req.identity, req.tier, req.tools, req.maxTurns, req.estimate_bps, req.data_classes], ["gm.daily_review", "gm", "gm", "strong", ["query", "report", "propose_improvement", "submit", "decide", "consult"], 20, 20, ["business_internal"]]);
 	assert.ok(req.prompt.startsWith(t.playbook.text));
 	const o = await runAgent(req, await runnerDeps());
 	assert.equal(o.kind, "finished", JSON.stringify(o));
@@ -315,8 +315,9 @@ test("Unit: a task type reaches L2 only after 20 runs at 95% accepted with no in
 });
 
 test("Unit: a task type that touches money starts at L1 in a new business, whatever its level elsewhere (G-35)", async () => {
-	// gm.daily_review touches neither, so in business B it starts where it stands in A.
-	assert.equal((await judged(await ran(await gmTask(w.b, "watch"), w.gmB, "venture.daily_report", report("watch")))).level, "L2");
+	// gm.daily_review grants submit and decide, through which a GM hires and approves spend, so it starts over in business
+	// B though it stands at L2 in A. The unit tests of ladder.ts hold a type that touches neither.
+	assert.equal((await judged(await ran(await gmTask(w.b, "watch"), w.gmB, "venture.daily_report", report("watch")))).level, "L1");
 	// support.refund reaches L2 in business A, then runs at L1 in business B, where every result goes to the reviewer.
 	const refund = async (business: string) => {
 		const o = await tc.open({ creator: null, type: "support.refund", entity: w.entity, business, owner: workerOf(business), input: { business, customer_email: "a@example.com" }, deadline: deadline() });

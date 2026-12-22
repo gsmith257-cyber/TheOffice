@@ -17,7 +17,8 @@
 		"report",
 		"propose_improvement",
 		"submit",
-		"decide"
+		"decide",
+		"consult"
 	],
 	"input": {
 		"type": "object",

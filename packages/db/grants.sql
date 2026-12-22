@@ -106,6 +106,8 @@ grant select (id, business, provider, state) on table connector to office_audit;
 grant select on table connector to office_console;
 grant select, insert, update (state) on table connector to office_control;
 grant select on table connector to office_executor;
+grant select on table consult to office_console;
+grant select, insert, update (asked_to, hop, due_at, owner_exception, answer, answered_by, answered_at, lapsed_at) on table consult to office_control;
 grant select, insert (business, customer, address, recorded_at) on table contact_request to office_control;
 grant select on table customer_contact to office_console;
 grant select, insert (business, customer, address, state, recorded_at, confirmed_at, confirmation_sha256), update (state, confirmed_at) on table customer_contact to office_control;
@@ -200,6 +202,8 @@ grant select on table improvement_review to office_console;
 grant select, insert on table improvement_review to office_control;
 grant select on table improvement_signal to office_console;
 grant select, insert on table improvement_signal to office_control;
+grant select on table inbox_item to office_console;
+grant select, insert, update (due_at, task, named_at, settled_at) on table inbox_item to office_control;
 grant select on table infra_grant to office_console;
 grant select, insert on table infra_grant to office_control;
 grant select on table journal_entry to office_audit;
@@ -354,6 +358,8 @@ grant select on table task_type to office_runner;
 grant select on table task_type_state to office_console;
 grant select, insert, update (level, level_runs, level_accepted, incident, runs, accepted, usage_bps, changed_at) on table task_type_state to office_control;
 grant select on table task_type_state to office_runner;
+grant select on table task_wait to office_console;
+grant select, insert, update (ended_at) on table task_wait to office_control;
 grant select on table ticket to office_console;
 grant select, insert, update (state, severity, breaks, owner_role, due_at, claimed_by, pull_request, released_in, verified_by, verified_on, duplicate_of, reason, p0_task) on table ticket to office_control;
 grant select on table ticket to office_runner;
@@ -439,6 +445,8 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('connector.activated', 'office_control', false, false),
 	('connector.revoked', 'office_control', false, false),
 	('connector.transitioned', 'office_control', false, false),
+	('consult.answered', 'office_control', false, false),
+	('consult.passed_up', 'office_control', false, false),
 	('contact.recorded', 'office_control', false, false),
 	('cycle.completed', 'office_control', false, false),
 	('cycle.missed', 'office_control', false, false),
@@ -544,6 +552,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('task.done', 'office_control', false, false),
 	('task.failed', 'office_control', false, false),
 	('task.judged', 'office_control', false, false),
+	('task.reopened', 'office_control', false, false),
 	('task.waiting', 'office_control', false, false),
 	('task_type.demoted', 'office_control', false, false),
 	('task_type.incident_reviewed', 'office_control', false, false),
