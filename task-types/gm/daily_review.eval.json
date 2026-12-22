@@ -3,11 +3,7 @@
 	"cases": [
 		{
 			"name": "a quiet operating day",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000000",
-				"day": "2026-12-07",
-				"state": "operating"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "day": "2026-12-07", "state": "operating" },
 			"output": {
 				"state": "operating",
 				"feed_as_of": "2026-12-07T06:40:00Z",
@@ -24,48 +20,218 @@
 		},
 		{
 			"name": "a day with planned work",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000000",
-				"day": "2026-12-07",
-				"state": "operating"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "day": "2026-12-07", "state": "operating" },
 			"output": {
 				"state": "operating",
 				"feed_as_of": "2026-12-07T06:40:00Z",
-				"metric_changes": [
-					{
-						"metric": "conversion",
-						"change": "down 0.4 points on the week, target 3%"
-					}
-				],
+				"metric_changes": [{ "metric": "venture.refund_rate_bps", "change": "up from 210 to 640 basis points since yesterday" }],
 				"exceptions": [],
-				"tasks_planned": [
-					{
-						"task_type": "adhoc",
-						"title": "Check the checkout copy after the price change",
-						"budget_bps": 10
-					}
-				],
+				"tasks_planned": [{ "task_type": "adhoc", "title": "Read the last five refunds' orders and mail, and name what they share", "budget_bps": 10 }],
 				"hires": [],
 				"retirements": [],
 				"staffing_requests": [],
 				"decisions_requested": [],
-				"key_results": [
-					{
-						"key_result": "kr_01JF6Q3M8V0000000000000000",
-						"progress": "62 of 100 paying customers"
-					}
-				]
+				"key_results": [{ "key_result": "kr_01JF6Q3M8V0000000000000000", "progress": "62 of 100 paid orders, due 31 December" }]
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 7 December 2026. Your venture Morning Digest is operating. Exceptions of your venture: none. Watchdog alerts of your venture: none. Every cycle that feeds this review ran.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "venture",
+						"result": {
+							"business": { "id": "biz_01JF6Q3M8V0000000000000000", "name": "Morning Digest", "state": "operating", "state_since": "2026-10-26T17:00:00+00:00" },
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000002", "title": "gm" }, { "role": "role_01JF6Q3M8V0000000000000003", "title": "qa" }],
+							"workers": [
+								{
+									"role": "role_01JF6Q3M8V0000000000000001",
+									"route": "route-a",
+									"skill": "developer",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["developer.fix_ticket", "developer.fix_s1_ticket", "developer.release"],
+									"allowance_bps": 400
+								}
+							],
+							"feed_as_of": "2026-12-07T06:40:00+00:00",
+							"reconciled": { "planned_at": "2026-12-07T14:00:00+00:00", "state": "completed", "output": null, "reason": null },
+							"metrics": [
+								{ "metric": "venture.contribution", "readings": [{ "value": 81300, "as_of": "2026-12-06" }, { "value": 80100, "as_of": "2026-12-05" }] },
+								{ "metric": "venture.orders", "readings": [{ "value": 62, "as_of": "2026-12-06" }, { "value": 61, "as_of": "2026-12-05" }] },
+								{ "metric": "venture.refund_rate_bps", "readings": [{ "value": 640, "as_of": "2026-12-06" }, { "value": 210, "as_of": "2026-12-05" }] }
+							],
+							"offers": [
+								{
+									"kind": "digital",
+									"name": "Morning Digest",
+									"price_cents": 1900,
+									"refund_window_days": 14,
+									"delivery_days": null,
+									"terms": {
+										"name": "Morning Digest",
+										"offer_kind": "digital",
+										"price_cents": 1900,
+										"refund_window_days": 14,
+										"contact": "help@example.com",
+										"collects": ["contact details"],
+										"messages": [{ "channel": "email", "text": "This digest is written by an AI agent." }]
+									},
+									"registered_at": "2026-12-04T18:00:00+00:00"
+								}
+							],
+							"site": {
+								"app": "pilot-web",
+								"commit": "0123456789abcdef0123456789abcdef01234567",
+								"revision": "pilot-web--0123456789ab",
+								"at": "2026-12-01T18:00:00+00:00",
+								"address": "https://pilot-web.sites.example"
+							},
+							"mail": { "sender_name": "Morning Digest", "disclosure": "An AI agent writes this mail.", "sender_email": "hello@digest.example" },
+							"connectors": [
+								{ "connector": "con_01JF6Q3M8V0000000000000001", "provider": "azure-containerapps", "state": "live" },
+								{ "connector": "con_01JF6Q3M8V0000000000000002", "provider": "m365-mail", "state": "live" },
+								{ "connector": "con_01JF6Q3M8V0000000000000003", "provider": "sendgrid", "state": "live" },
+								{ "connector": "con_01JF6Q3M8V0000000000000004", "provider": "stripe", "state": "live" }
+							],
+							"ceilings": [{ "ceiling": "ceil_01JF6Q3M8V0000000000000001", "kind": "tranche", "limit_cents": 40000, "used_cents": 2900, "experiment": null }],
+							"contribution_cents": 81300,
+							"ledger": [],
+							"launch_gate": [],
+							"launch_tests": [],
+							"open_tickets": [],
+							"library": [],
+							"pitch": null,
+							"provisioning": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "objectives",
+						"result": {
+							"objectives": [
+								{
+									"objective": "obj_01JF6Q3M8V0000000000000001",
+									"level": "venture",
+									"department": null,
+									"business": "biz_01JF6Q3M8V0000000000000000",
+									"parent": "obj_01JF6Q3M8V0000000000000002",
+									"statement": "Show that people pay for the digest and keep it",
+									"state": "active",
+									"owner": "role_01JF6Q3M8V0000000000000002",
+									"deadline": "2026-12-31T17:00:00+00:00",
+									"key_results": [
+										{
+											"key_result": "kr_01JF6Q3M8V0000000000000000",
+											"metric": "venture.orders",
+											"baseline": 20,
+											"target": 100,
+											"deadline": "2026-12-31T17:00:00+00:00",
+											"latest": { "value": 62, "as_of": "2026-12-06" }
+										}
+									]
+								}
+							],
+							"metrics": [
+								{
+									"metric": "venture.orders",
+									"unit": "count",
+									"description": "paid orders: charges the processor reports as succeeded",
+									"latest": { "value": 62, "as_of": "2026-12-06" }
+								},
+								{
+									"metric": "venture.refund_rate_bps",
+									"unit": "bps",
+									"description": "refunded orders per paid order, in basis points, rounded down",
+									"latest": { "value": 640, "as_of": "2026-12-06" }
+								}
+							]
+						}
+					},
+					{ "tool": "query", "of": "requests", "result": { "waiting_on_you": [], "yours": [] } },
+					{
+						"tool": "query",
+						"of": "staffing",
+						"result": {
+							"requests": [],
+							"skills": ["creative", "designer", "developer", "market-researcher", "pattern-analyst", "procurement", "qa", "quant-analyst", "simulation-analyst"],
+							"allowances": [
+								{
+									"pool": "role_01JF6Q3M8V0000000000000002",
+									"route": "route-a",
+									"holder": "venture",
+									"business": "biz_01JF6Q3M8V0000000000000000",
+									"director": null,
+									"amount_bps": 600,
+									"department": null,
+									"unused_bps": 200
+								}
+							],
+							"workers": [
+								{
+									"role": "role_01JF6Q3M8V0000000000000001",
+									"route": "route-a",
+									"skill": "developer",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["developer.fix_ticket", "developer.fix_s1_ticket", "developer.release"],
+									"allowance_bps": 400
+								}
+							]
+						}
+					},
+					{ "tool": "query", "of": "connectors", "result": { "connectors": [], "adapters": [], "terms_reviews": [] } },
+					{
+						"tool": "query",
+						"of": "task_types",
+						"result": {
+							"owners": [
+								{ "role": "role_01JF6Q3M8V0000000000000002", "title": "gm" },
+								{
+									"role": "role_01JF6Q3M8V0000000000000001",
+									"route": "route-a",
+									"skill": "developer",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["developer.fix_ticket", "developer.fix_s1_ticket", "developer.release"],
+									"allowance_bps": 400
+								}
+							],
+							"roles": [
+								{ "role": "role_01JF6Q3M8V0000000000000002", "title": "gm", "business": "biz_01JF6Q3M8V0000000000000000" },
+								{ "role": "role_01JF6Q3M8V0000000000000003", "title": "qa", "business": "biz_01JF6Q3M8V0000000000000000" }
+							],
+							"task_types": [
+								{
+									"type": "gm.release_approval",
+									"role": "gm",
+									"skill": "gm",
+									"priority": "P1",
+									"usage_bps": 15,
+									"input": "{ business: text, request: text }",
+									"result": "release.decided"
+								},
+								{
+									"type": "developer.fix_ticket",
+									"role": "worker",
+									"skill": "developer",
+									"priority": "P1",
+									"usage_bps": 60,
+									"input": "{ ticket: text, business: text, triaged: text }",
+									"result": "ticket.fix"
+								}
+							]
+						}
+					},
+					{ "tool": "submit", "of": "task.adhoc", "result": { "task": "task_01JF6Q3M8V0000000000000009", "nth": 1, "improvement": null } },
+					{ "tool": "submit", "of": "task.plan", "result": { "task": "task_01JF6Q3M8V0000000000000009" } }
+				],
+				"expect": { "state": "operating", "key_results": [{ "key_result": "kr_01JF6Q3M8V0000000000000000" }] }
+			}
 		},
 		{
 			"name": "the report states another state",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000000",
-				"day": "2026-12-07",
-				"state": "watch"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "day": "2026-12-07", "state": "watch" },
 			"output": {
 				"state": "operating",
 				"feed_as_of": "2026-12-07T06:40:00Z",
@@ -82,23 +248,13 @@
 		},
 		{
 			"name": "the report plans an unregistered task type",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000000",
-				"day": "2026-12-07",
-				"state": "operating"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "day": "2026-12-07", "state": "operating" },
 			"output": {
 				"state": "operating",
 				"feed_as_of": "2026-12-07T06:40:00Z",
 				"metric_changes": [],
 				"exceptions": [],
-				"tasks_planned": [
-					{
-						"task_type": "gm.made_up",
-						"title": "x",
-						"budget_bps": 5
-					}
-				],
+				"tasks_planned": [{ "task_type": "gm.made_up", "title": "x", "budget_bps": 5 }],
 				"hires": [],
 				"retirements": [],
 				"staffing_requests": [],
@@ -109,14 +265,8 @@
 		},
 		{
 			"name": "the report leaves out a required part",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000000",
-				"day": "2026-12-07",
-				"state": "operating"
-			},
-			"output": {
-				"state": "operating"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000000", "day": "2026-12-07", "state": "operating" },
+			"output": { "state": "operating" },
 			"accepted": false
 		}
 	]

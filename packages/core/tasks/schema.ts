@@ -14,6 +14,12 @@ export type Schema =
 
 export class BadSchema extends Error {}
 
+// The same schema with no field required at any depth, for a value that states only some of them.
+export function partial(s: Schema): Schema {
+	if (s.type === "object") return { ...s, required: [], properties: Object.fromEntries(Object.entries(s.properties).map(([k, x]) => [k, partial(x)])) };
+	return s.type === "array" ? { ...s, items: partial(s.items) } : s;
+}
+
 const KEYWORDS: Record<Schema["type"], readonly string[]> = {
 	object: ["type", "properties", "required", "additionalProperties", "description"],
 	array: ["type", "items", "maxItems", "description"],

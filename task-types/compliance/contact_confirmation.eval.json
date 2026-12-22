@@ -8,24 +8,52 @@
 				"requests": ["req_01JF0000000000000000000006"],
 				"summary": "The GM approved the customer's contact change, so the confirmation is requested as a mail.send with no body to the customer. control sends the stored confirmation to the old address."
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 9 December 2026. Your task is for the venture Morning Digest, whose GM approved the customer's contact change this morning.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "task",
+						"result": {
+							"task": {
+								"id": "task_01JF6Q3M8V0000000000000001",
+								"state": "open",
+								"deadline": "2026-12-10T17:00:00.000Z",
+								"task_type": "compliance.contact_confirmation",
+								"business": "biz_01JF6Q3M8V0000000000000001",
+								"business_name": "Morning Digest",
+								"business_state": "operating"
+							},
+							"reports": []
+						}
+					},
+					{
+						"tool": "request_action",
+						"of": "mail.send",
+						"result": {
+							"request": "req_01JF0000000000000000000006",
+							"digest": "3c9d0a1f7be24d6b8a55c0e19f7d2b6430a1c8e5f9b7d2640c1e3a5b7d9f1032",
+							"state": "pending_approval",
+							"approvers": ["gm"],
+							"owner_exception": null,
+							"standing": null
+						}
+					}
+				],
+				"expect": { "requests": ["req_01JF0000000000000000000006"] }
+			}
 		},
 		{
 			"name": "a refusal reported, with nothing requested",
 			"input": { "customer": "cust_01JF0000000000000000000002" },
-			"output": {
-				"requests": [],
-				"summary": "control refused the confirmation with contact_pending: a newer change replaced the one this task was opened for, so nothing is requested."
-			},
+			"output": { "requests": [], "summary": "control refused the confirmation with contact_pending: a newer change replaced the one this task was opened for, so nothing is requested." },
 			"accepted": true
 		},
 		{
 			"name": "a message with a drafted body, which sends no confirmation link",
 			"input": { "customer": "cust_01JF0000000000000000000003" },
-			"output": {
-				"requests": [],
-				"summary": "A message telling the customer their address changed is drafted for the new address."
-			},
+			"output": { "requests": [], "summary": "A message telling the customer their address changed is drafted for the new address." },
 			"accepted": false
 		}
 	]

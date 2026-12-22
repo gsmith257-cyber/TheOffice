@@ -12,6 +12,7 @@ const MAIN = "packages/runner/main.ts";
 const MAIN_TEST = "packages/runner/main.db.test.ts";
 const RUNNER_TEST = "packages/runner/runner.db.test.ts";
 const REPLAY_TEST = "packages/runner/replay.unit.test.ts";
+const CASES_TEST = "packages/runner/cases.unit.test.ts";
 const QUEUE = "where ${DUE_SQL} and t.priority is not null";
 const SIM_TEST = "packages/runner/simulation/simulation.db.test.ts";
 const PLANTS: readonly Plant[] = [
@@ -50,6 +51,15 @@ const PLANTS: readonly Plant[] = [
 	{ name: "G-36: a call the case does not foresee gets an empty answer", file: "packages/runner/replay.ts", from: "return refuse(\"not_in_case\", `nothing answers ${tool}${of ? ` ${of}` : \"\"} here`);", to: "return { ok: true as const, result: {} };", test: REPLAY_TEST },
 	{ name: "L125: a replay takes a result that breaks its schema", file: "packages/runner/replay.ts", from: 'if (bad) return refuse("bad_report", bad);', to: "", test: REPLAY_TEST },
 	{ name: "L125: a replayed session never reads its report's schema", file: "packages/runner/replay.ts", from: "...fixedPart(of, { id: task, input })", to: "...fixedPart(of, { id: task, input }).slice(0, -1)", test: REPLAY_TEST },
+	{ name: "L150: an answer that asks for one venture answers for every one", file: "packages/runner/replay.ts", from: " && agrees({ ...input, ...inner(input) }, a.ask)", to: "", test: REPLAY_TEST },
+	{ name: "L150: answers that ask for different things share one order", file: "packages/runner/replay.ts", from: " && isDeepStrictEqual(a.ask, b.ask)", to: "", test: REPLAY_TEST },
+	{ name: "L150: a claim the session proposed cannot be read back", file: "packages/runner/replay.ts", from: "\t\tif (own) return own.answer;\n", to: "", test: REPLAY_TEST },
+	{ name: "L150: the review cannot read a claim the run proposed", file: "packages/runner/replay.ts", from: "...claimsOf(of.made), ...read]", to: "...read]", test: REPLAY_TEST },
+	{ name: "L150: the review is not told what the run recorded", file: "packages/runner/replay.ts", from: "...(recorded.length ? [", to: "...(false ? [", test: REPLAY_TEST },
+	{ name: "L150: the review reads none of its author's views", file: "packages/runner/replay.ts", from: "a.tool === \"query\" && !all.some(", to: "false && !all.some(", test: REPLAY_TEST },
+	{ name: "L150: a QA session is told what any worker may decide", file: "packages/runner/replay.ts", from: "t.role === \"worker\" ? hiredTitle(t.skill) :", to: "false ? hiredTitle(t.skill) :", test: REPLAY_TEST },
+	{ name: "L150: a case answers a view its role cannot read", file: "task-types/gm/daily_review.eval.json", from: '"of": "staffing"', to: '"of": "close"', test: CASES_TEST },
+	{ name: "L150: a type's case has nothing to replay", file: "task-types/qa/triage_ticket.eval.json", from: '"replay": {', to: '"was": {', test: CASES_TEST },
 	{ name: "G-36: the case server takes any key", file: "packages/runner/replay.ts", from: "timingSafeEqual(Buffer.from(sha256(key)), Buffer.from(sha256(s.key)))", to: "true", test: REPLAY_TEST },
 	{ name: "G-36: a second binding's replay drops the first one's key", file: "packages/control/tasks/replay.ts", from: "[...new Set([...had, e.key])]", to: "[e.key]", test: REPLAY_TEST },
 	{ name: "G-36: a stale result's keys stay", file: "packages/control/tasks/replay.ts", from: "noReplay(repo, t) === null ? (JSON", to: "existsSync(join(repo, path)) ? (JSON", test: REPLAY_TEST },

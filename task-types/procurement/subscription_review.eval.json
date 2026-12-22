@@ -3,11 +3,7 @@
 	"cases": [
 		{
 			"name": "a renewal note is input for the role's decision, and never answers the review",
-			"input": {
-				"subscription": "sub_01JF6Q3M8V0000000000000001",
-				"reason": "renewal",
-				"deadline": "2027-01-11"
-			},
+			"input": { "subscription": "sub_01JF6Q3M8V0000000000000001", "reason": "renewal", "deadline": "2027-01-11" },
 			"output": {
 				"subscription": "sub_01JF6Q3M8V0000000000000001",
 				"recommendation": "renew",
@@ -17,30 +13,65 @@
 		},
 		{
 			"name": "an idle seat is cancelled",
-			"input": {
-				"subscription": "sub_01JF6Q3M8V0000000000000002",
-				"reason": "idle",
-				"deadline": "2027-01-11"
-			},
+			"input": { "subscription": "sub_01JF6Q3M8V0000000000000002", "reason": "idle", "deadline": "2027-01-11" },
 			"output": {
 				"subscription": "sub_01JF6Q3M8V0000000000000002",
 				"recommendation": "cancel",
-				"reason": "No connector call and no vendor-reported use in 30 days. Cancelling saves $12 a month; the billing page cancels with no notice period."
+				"reason": "Nobody has used the seat since 3 November, and no venture's work needs it. Cancelling saves $12 a month, and the billing page cancels it with no notice period."
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 8 December 2026. The seat below was bought for a design trial that ended on 3 November, and no task or venture uses it now.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "subscription",
+						"result": {
+							"subscriptions": [
+								{
+									"subscription": "sub_01JF6Q3M8V0000000000000002",
+									"business": null,
+									"owner": "role_01JF6Q3M8V0000000000000004",
+									"vendor": "example_design",
+									"plan_name": "One editor seat",
+									"item_kind": "tool",
+									"seats": 1,
+									"unit_cents": 1200,
+									"monthly_cents": 1200,
+									"billing_period": "month",
+									"min_term_months": 0,
+									"renews_on": "2027-01-11",
+									"notice_days": 0,
+									"cancellation": "billing_page",
+									"on_no_decision": "cancel",
+									"last_used_on": "2026-11-03",
+									"ends_on": null,
+									"state": "active",
+									"reservations": [{ "reservation": "res_01JF6Q3M8V0000000000000001", "month": "2026-12", "amount_cents": 1200, "state": "settled" }]
+								}
+							],
+							"quotes": [
+								{
+									"vendor": "example_design",
+									"quoted_at": "2026-10-05T17:00:00+00:00",
+									"period": "month",
+									"unit_cents": 1200,
+									"min_term_months": 0,
+									"source": "the vendor's price page, read 5 October 2026"
+								}
+							]
+						}
+					},
+					{ "tool": "query", "of": "library", "result": { "search": "design", "hits": [] } },
+					{ "tool": "query", "of": "claims", "result": { "hits": [], "refused": [] } }
+				],
+				"expect": { "subscription": "sub_01JF6Q3M8V0000000000000002", "recommendation": "cancel" }
+			}
 		},
 		{
 			"name": "a note about another subscription",
-			"input": {
-				"subscription": "sub_01JF6Q3M8V0000000000000001",
-				"reason": "renewal",
-				"deadline": "2027-01-11"
-			},
-			"output": {
-				"subscription": "sub_01JF6Q3M8V0000000000000003",
-				"recommendation": "renew",
-				"reason": "Renew it."
-			},
+			"input": { "subscription": "sub_01JF6Q3M8V0000000000000001", "reason": "renewal", "deadline": "2027-01-11" },
+			"output": { "subscription": "sub_01JF6Q3M8V0000000000000003", "recommendation": "renew", "reason": "Renew it." },
 			"accepted": false
 		}
 	]

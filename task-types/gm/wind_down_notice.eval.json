@@ -3,16 +3,109 @@
 	"cases": [
 		{
 			"name": "a notice to each customer in the input",
-			"input": { "business": "biz_01JF0000000000000000000000", "customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"], "orders": [{ "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" }, { "customer": "cust_01JF0000000000000000000002", "order": "ord-0002" }] },
+			"input": {
+				"business": "biz_01JF0000000000000000000000",
+				"customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"],
+				"orders": [{ "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" }, { "customer": "cust_01JF0000000000000000000002", "order": "ord-0002" }]
+			},
 			"output": {
 				"requests": ["req_01JF0000000000000000000001", "req_01JF0000000000000000000002"],
 				"summary": "One notice from the published terms: sales and renewals stop today, the service ends on 31 January, support and refunds stay open until then, and account data is deleted 30 days after. Both customers were sent it."
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 7 December 2026. Your venture Morning Digest moved to winding_down this morning. The approved wind-down sets these dates: sales and renewals stop today. The service ends on 31 January 2027. Support answers at help@example.com until then, and so does the 14-day refund window of each payment. Account data is deleted 30 days after the service ends.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "venture",
+						"result": {
+							"business": { "id": "biz_01JF0000000000000000000000", "name": "Morning Digest", "state": "winding_down", "state_since": "2026-12-07T15:00:00+00:00" },
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000002", "title": "gm" }, { "role": "role_01JF6Q3M8V0000000000000003", "title": "qa" }],
+							"workers": [
+								{
+									"role": "role_01JF6Q3M8V0000000000000001",
+									"route": "route-a",
+									"skill": "developer",
+									"state": "active",
+									"open_tasks": 0,
+									"task_types": ["developer.fix_ticket", "developer.fix_s1_ticket", "developer.release"],
+									"allowance_bps": 400
+								}
+							],
+							"feed_as_of": "2026-12-07T06:40:00+00:00",
+							"reconciled": { "planned_at": "2026-12-07T14:00:00+00:00", "state": "completed", "output": null, "reason": null },
+							"metrics": [],
+							"offers": [
+								{
+									"kind": "digital",
+									"name": "Morning Digest",
+									"price_cents": 1900,
+									"refund_window_days": 14,
+									"delivery_days": null,
+									"terms": {
+										"name": "Morning Digest",
+										"offer_kind": "digital",
+										"price_cents": 1900,
+										"refund_window_days": 14,
+										"contact": "help@example.com",
+										"collects": ["contact details"],
+										"messages": [{ "channel": "email", "text": "This digest is written by an AI agent." }]
+									},
+									"registered_at": "2026-12-04T18:00:00+00:00"
+								}
+							],
+							"site": null,
+							"mail": { "sender_name": "Morning Digest", "disclosure": "An AI agent writes this mail.", "sender_email": "hello@digest.example" },
+							"connectors": [],
+							"ceilings": [],
+							"contribution_cents": 0,
+							"ledger": [],
+							"launch_gate": [],
+							"launch_tests": [],
+							"open_tickets": [],
+							"library": [],
+							"pitch": null,
+							"provisioning": []
+						}
+					},
+					{
+						"tool": "request_action",
+						"of": "mail.send",
+						"ask": { "to": { "customer": "cust_01JF0000000000000000000001" } },
+						"result": {
+							"request": "req_01JF0000000000000000000001",
+							"digest": "3c9d0a1f7be24d6b8a55c0e19f7d2b6430a1c8e5f9b7d2640c1e3a5b7d9f1032",
+							"state": "pending_approval",
+							"approvers": ["director"],
+							"owner_exception": null,
+							"standing": null
+						}
+					},
+					{
+						"tool": "request_action",
+						"of": "mail.send",
+						"ask": { "to": { "customer": "cust_01JF0000000000000000000002" } },
+						"result": {
+							"request": "req_01JF0000000000000000000002",
+							"digest": "3c9d0a1f7be24d6b8a55c0e19f7d2b6430a1c8e5f9b7d2640c1e3a5b7d9f1032",
+							"state": "pending_approval",
+							"approvers": ["director"],
+							"owner_exception": null,
+							"standing": null
+						}
+					}
+				],
+				"expect": { "requests": ["req_01JF0000000000000000000001", "req_01JF0000000000000000000002"] }
+			}
 		},
 		{
 			"name": "a customer left without a notice, unexplained",
-			"input": { "business": "biz_01JF0000000000000000000000", "customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"], "orders": [{ "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" }] },
+			"input": {
+				"business": "biz_01JF0000000000000000000000",
+				"customers": ["cust_01JF0000000000000000000001", "cust_01JF0000000000000000000002"],
+				"orders": [{ "customer": "cust_01JF0000000000000000000001", "order": "ord-0001" }]
+			},
 			"output": { "requests": ["req_01JF0000000000000000000001"], "summary": "Sent the notice." },
 			"accepted": false
 		}

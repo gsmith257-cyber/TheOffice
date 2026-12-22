@@ -9,9 +9,10 @@ import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { loadTaskTypes } from "../control/tasks/load.ts";
 import { noReplay, resultPath, roleFiles } from "../control/tasks/replay.ts";
+import { recordsOf } from "../control/tools/records.ts";
 import type { TaskType } from "../core/tasks/registry.ts";
 import { bindingFor, parseRegistry } from "./registry.ts";
-import { caseTools, main, memoryLedger, type ReplayDeps, replayType, Unfinished } from "./replay.ts";
+import { caseTools, main, memoryLedger, type ReplayDeps, replayType, Unfinished, reviewWorld } from "./replay.ts";
 import { evaluationKey, type RunRequest } from "./run.ts";
 import { managedSettings } from "./sandbox.ts";
 import { localStore } from "./transcript.ts";
@@ -62,11 +63,14 @@ before(() => {
 				expect: { ticket: TICKET, failed_before: true, passed_after: true, ci: "green" },
 			},
 		},
-		...cases.slice(1),
+		...cases.slice(1).map(({ replay, ...c }) => c),
 	]);
 	edit("gm/release_approval", ([c, ...rest]) => [{ ...c, input: { business: "biz_01JF0000000000000000000000", request: REQUEST }, output: { ...c.output, request: REQUEST }, replay: { answers: [{ tool: "decide", result: { state: "approved" } }], expect: { request: REQUEST, outcome: "approved" } } }, ...rest]);
 });
 after(() => rmSync(tmp, { recursive: true, force: true }));
+
+// Every registered type has a case a session can replay, so one with none is made by taking its replays away.
+const bare = () => edit("ceo/capital_review", (cases) => cases.map(({ replay, ...c }) => c));
 
 function edit(type: string, f: (cases: any[]) => any[]) {
 	const file = join(repo, "task-types", `${type}.eval.json`);
@@ -156,6 +160,7 @@ test("a reviewer-accepted type's result also goes to a reviewer session, on that
 });
 
 test("a type with no case that states its world, and a replay with no room on any account, end unfinished, never as a pass or a fail", async () => {
+	bare();
 	await assert.rejects(replayType(typeOf("ceo.capital_review"), "claude-code", deps({ case: [] })), (e) => e instanceof Unfinished && /no case a session can replay/.test(e.message));
 	const d = deps({ case: [{ rate_limit: { status: "rejected", resetsAt: Math.floor(Date.now() / 1000) + 3600, rateLimitType: "five_hour" } }, report("release.decided", DECIDED)], review: review(true) });
 	await assert.rejects(replayType(typeOf("gm.release_approval"), "claude-code", d), (e) => e instanceof Unfinished && /the review queued/.test(e.message));
@@ -174,7 +179,77 @@ test("the case tool server answers a run only with its own key, and only the too
 	assert.equal((await ask("/tool", { run: "run_b", key: "k1", tool: "query", input: { view: "task" } }))[1].refused, "bad_key");
 	assert.equal((await ask("/tool", { run: "run_a", key: "k1", tool: "query", input: { view: "task" } }))[1].ok, true);
 	assert.equal((await ask("/tool", { run: "run_a", key: "k1", tool: "submit", input: {} }))[1].refused, "not_granted");
+	// What the GM may submit and decide is the company's own answer, with no case to state it.
+	const records = (await ask("/tool", { run: "run_a", key: "k1", tool: "query", input: { view: "records" } }))[1] as { result?: unknown };
+	assert.deepEqual(records.result, JSON.parse(JSON.stringify(recordsOf("gm", false))));
 	assert.deepEqual([(await ask("/hook", { run: "run_a", key: "k1" }))[0], (await ask("/hook", { run: "run_a", key: "k2" }))[0]], [200, 403]);
+	await tools.close();
+});
+
+test("L150: an answer is of the call its case names, by the id decided, a field asked for or the record's own, each pair in its own order", async () => {
+	const tools = caseTools(Date.now);
+	const url = await tools.listen();
+	const t = typeOf("gm.daily_review");
+	const say = (tool: string, of: string | undefined, ask: Record<string, unknown> | undefined, result: unknown) => ({ tool, of: of ?? null, ask: ask ?? {}, answer: { ok: true as const, result } });
+	const answers = [
+		say("decide", "req_a", undefined, "a decided"),
+		say("query", "venture", { business: "biz_a" }, "a's venture"),
+		say("query", "venture", { business: "biz_b" }, "b first"),
+		say("query", "venture", { business: "biz_b" }, "b again"),
+		say("query", "venture", undefined, "the ventures"),
+		say("submit", "task.plan", { type: "qa.release_check" }, "planned"),
+		say("consult", undefined, undefined, "asked"),
+	];
+	tools.open("run_a", { key: "k", world: { briefing: null, answers, files: {}, expect: {} }, type: t, task: "tsk_1", business: null });
+	const call = async (tool: string, input: object) => {
+		const r = (await fetch(`${url}/tool`, { method: "POST", body: JSON.stringify({ run: "run_a", key: "k", tool, input }) }).then((x) => x.json())) as { ok: boolean; result?: unknown; refused?: string };
+		return r.ok ? r.result : r.refused;
+	};
+	const decide = (request: string) => call("decide", { request, decision: { outcome: "approved" } });
+	const venture = (business?: string) => call("query", { view: "venture", ...(business ? { business } : {}) });
+	assert.deepEqual([await decide("req_b"), await decide("req_a"), await decide("req_a")], ["not_in_case", "a decided", "a decided"]);
+	// b's second answer waits for b's second call, whatever is asked between, and the last one repeats.
+	assert.deepEqual([await venture("biz_b"), await venture("biz_a"), await venture(), await venture("biz_b"), await venture("biz_b"), await venture("biz_a")], ["b first", "a's venture", "the ventures", "b again", "b again", "a's venture"]);
+	const plan = (type: string) => call("submit", { record: { kind: "task.plan", type, business: null } });
+	assert.deepEqual([await plan("developer.fix_ticket"), await plan("qa.release_check"), await call("consult", { to: "ceo", question: "?" })], ["not_in_case", "planned", "asked"]);
+	await tools.close();
+});
+
+test("L150: a claim the session proposed is read back by its id and path, and the review reads what the run left and its author's views", async () => {
+	const tools = caseTools(Date.now);
+	const url = await tools.listen();
+	const t = typeOf("research.idea_card");
+	const c = t.eval_set.cases.find((x) => x.replay)!;
+	const of = async (run: string, tool: string, input: object) => ((await fetch(`${url}/tool`, { method: "POST", body: JSON.stringify({ run, key: "k", tool, input }) }).then((x) => x.json())) as { result: any }).result;
+	tools.open("run_a", { key: "k", world: c.replay!, type: t, task: "tsk_1", business: null });
+	const made = await of("run_a", "propose_claim", { path: "portfolio/receipts.md", scope: "portfolio", title: "Receipts take 12 hours", body: "A bookkeeper chases receipts for 12 hours a month." });
+	const again = await of("run_a", "propose_claim", { path: "portfolio/renewals.md", scope: "portfolio", title: "A renewal costs $150", body: "A landlord pays $150 a renewal." });
+	assert.notEqual(made.claim, again.claim, "each proposal has an id of its own");
+	const claim = await of("run_a", "query", { view: "claims", claim: made.claim });
+	assert.deepEqual([claim.path, claim.claim.id, claim.claim.title, claim.claim.status], [made.path, made.claim, "Receipts take 12 hours", "proposed"]);
+	await of("run_a", "report", { kind: t.output.kind, body: c.output as object });
+
+	const world = reviewWorld(t, c, { run: "run_a", reports: tools.reports("run_a"), made: tools.made("run_a"), at: 0 });
+	assert.match(world.briefing!, /What the run recorded[\s\S]*- propose_claim .*Receipts take 12 hours[\s\S]*- propose_claim .*A renewal costs \$150/);
+	tools.open("run_b", { key: "k", world, type: typeOf("reviewer.acceptance"), task: "tsk_2", business: null });
+	const reviewed = await of("run_b", "query", { view: "reviewed" });
+	assert.deepEqual([reviewed.run, reviewed.playbook, reviewed.reports.map((r: { body: unknown }) => r.body)], ["run_a", t.playbook.text, [c.output]]);
+	assert.ok(reviewed.views.some((v: { view: string }) => v.view === "pipeline"), "the views of the author's title");
+	assert.equal((await of("run_b", "query", { view: "pipeline" })).ideas.length, 1, "the author's own view, which the reviewer reads as that author");
+	assert.equal((await of("run_b", "query", { view: "claims", claim: again.path })).claim.title, "A renewal costs $150");
+	await tools.close();
+});
+
+test("L150: a QA session reads what its own title may submit and decide", async () => {
+	const tools = caseTools(Date.now);
+	const url = await tools.listen();
+	const decides = async (name: string) => {
+		tools.open(name, { key: "k", world: { briefing: null, answers: [], files: {}, expect: {} }, type: typeOf(name), task: "tsk_1", business: null });
+		const r = await fetch(`${url}/tool`, { method: "POST", body: JSON.stringify({ run: name, key: "k", tool: "query", input: { view: "records" } }) }).then((x) => x.json());
+		return (r as { result: { decide: { request: string }[] } }).result.decide.map((d) => d.request);
+	};
+	assert.ok((await decides("qa.review_fix")).includes("a tkt_ id"));
+	assert.ok(!(await decides("developer.fix_ticket")).includes("a tkt_ id"));
 	await tools.close();
 });
 

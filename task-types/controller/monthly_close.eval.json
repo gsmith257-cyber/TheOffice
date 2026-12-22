@@ -6,16 +6,88 @@
 			"input": { "period": "2026-11" },
 			"output": {
 				"period": "2026-11",
-				"package": "Trial balance agrees with the ledger. The bank reconciles to cleared cash at the month's end. One debit of $12.40 stays in suspense, owned by the Controller and due 2026-12-05.",
+				"package": "The trial balance sums to zero: cash $564.60, suspense $12.40, owner financing -$500.00, revenue -$114.00, payment fees $7.00, tools and infrastructure $30.00. All 30 daily reconciliations of the month and the one of 1 December completed with no reason recorded. The bank statement's 5 lines, 4 to 28 November, net $64.60, which is the month's change in cash. One debit of $12.40 stays in suspense, owned by the Controller and due 2026-12-05. The month has no correction and needs none. One subscription is active: the venture's hosting at $30.00 a month, renewing on 28 December.",
 				"open_items": ["8d4c1b7e6f5a4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d"]
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 1 December 2026, the first business day. The close of November is due by the end of 7 December.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "close",
+						"result": {
+							"period": "2026-11",
+							"closed": false,
+							"trial_balance": [
+								{ "account": "1000", "name": "Operating cash", "month_cents": 6460, "balance_cents": 56460 },
+								{ "account": "1900", "name": "Suspense", "month_cents": 1240, "balance_cents": 1240 },
+								{ "account": "3000", "name": "Owner financing", "month_cents": 0, "balance_cents": -50000 },
+								{ "account": "4000", "name": "Revenue", "month_cents": -11400, "balance_cents": -11400 },
+								{ "account": "5100", "name": "Payment fees", "month_cents": 700, "balance_cents": 700 },
+								{ "account": "5400", "name": "Tools and infrastructure", "month_cents": 3000, "balance_cents": 3000 }
+							],
+							"reconciliations": [
+								{ "planned_at": "2026-11-01T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-02T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-03T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-04T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-05T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-06T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-07T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-08T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-09T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-10T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-11T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-12T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-13T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-14T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-15T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-16T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-17T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-18T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-19T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-20T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-21T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-22T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-23T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-24T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-25T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-26T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-27T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-28T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-29T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-11-30T14:00:00.000Z", "state": "completed", "output": null, "reason": null },
+								{ "planned_at": "2026-12-01T14:00:00.000Z", "state": "completed", "output": null, "reason": null }
+							],
+							"statement": { "lines": 5, "first": "2026-11-04", "last": "2026-11-28", "net_cents": 6460 },
+							"suspense": [
+								{
+									"item": "8d4c1b7e6f5a4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d",
+									"amount": -1240,
+									"owner": "role_01JF6Q3M8V0000000000000004",
+									"deadline": "2026-12-05T17:00:00.000Z"
+								}
+							],
+							"corrections": [],
+							"subscriptions": [
+								{
+									"subscription": "sub_01JF6Q3M8V0000000000000001",
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"vendor": "example_host",
+									"plan_name": "Basic",
+									"monthly_cents": 3000,
+									"renews_on": "2026-12-28",
+									"state": "active"
+								}
+							]
+						}
+					},
+					{ "tool": "propose_improvement", "result": { "item": "imp_01JF6Q3M8V0000000000000001" } }
+				],
+				"expect": { "period": "2026-11", "open_items": ["8d4c1b7e6f5a4e3d2c1b0a9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d"] }
+			}
 		},
-		{
-			"name": "a package that leaves out the suspense list",
-			"input": { "period": "2026-11" },
-			"output": { "period": "2026-11", "package": "Closed.", "open_items": [] },
-			"accepted": false
-		}
+		{ "name": "a package that leaves out the suspense list", "input": { "period": "2026-11" }, "output": { "period": "2026-11", "package": "Closed.", "open_items": [] }, "accepted": false }
 	]
 }

@@ -8,24 +8,66 @@
 				"requests": ["req_01JF0000000000000000000005"],
 				"summary": "The customer asked to receive the order's mail at the address the message came from. A contact change naming the customer and the lead is requested for the GM's approval."
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 9 December 2026. Your task is for the venture Morning Digest. The company sent you nothing else.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "task",
+						"result": {
+							"task": {
+								"id": "task_01JF6Q3M8V0000000000000001",
+								"state": "open",
+								"deadline": "2026-12-10T17:00:00.000Z",
+								"task_type": "compliance.contact_change",
+								"business": "biz_01JF6Q3M8V0000000000000001",
+								"business_name": "Morning Digest",
+								"business_state": "operating"
+							},
+							"reports": []
+						}
+					},
+					{
+						"tool": "read_message",
+						"result": {
+							"message": {
+								"lead": "AAMkAGI2THVSAAD=",
+								"label": "untrusted",
+								"subject": "Use this address from now on",
+								"body": "Hello, I bought the digest in November (order ord-1042). I no longer read my old mailbox. Please send everything about the order to the address I am writing from.",
+								"received_at": "2026-12-09T08:12:00.000Z"
+							},
+							"customer": null,
+							"charges": []
+						}
+					},
+					{
+						"tool": "request_action",
+						"of": "customer.change_contact",
+						"result": {
+							"request": "req_01JF0000000000000000000005",
+							"digest": "3c9d0a1f7be24d6b8a55c0e19f7d2b6430a1c8e5f9b7d2640c1e3a5b7d9f1032",
+							"state": "pending_approval",
+							"approvers": ["gm"],
+							"owner_exception": null,
+							"standing": null
+						}
+					}
+				],
+				"expect": { "requests": ["req_01JF0000000000000000000005"] }
+			}
 		},
 		{
 			"name": "a message that asks for no contact change, with nothing requested",
 			"input": { "customer": "cust_01JF0000000000000000000002", "lead": "AAMkAGI2THVSAAE=" },
-			"output": {
-				"requests": [],
-				"summary": "The message asks where the download is and names no new address, so no contact change is requested."
-			},
+			"output": { "requests": [], "summary": "The message asks where the download is and names no new address, so no contact change is requested." },
 			"accepted": true
 		},
 		{
 			"name": "a change reported as made, with no request for the GM to approve",
 			"input": { "customer": "cust_01JF0000000000000000000003", "lead": "AAMkAGI2THVSAAF=" },
-			"output": {
-				"requests": [],
-				"summary": "The customer's address is changed to the new one."
-			},
+			"output": { "requests": [], "summary": "The customer's address is changed to the new one." },
 			"accepted": false
 		}
 	]

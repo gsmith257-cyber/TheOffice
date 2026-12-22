@@ -4,7 +4,7 @@
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/tools/views.db.test.ts
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { type BusinessId, newId, type RoleId } from "../../core/ids.ts";
@@ -22,7 +22,9 @@ import type { WebAnswer, WebCall, WebPort } from "../../core/web/sites.ts";
 import { type Ctx, moveIdea } from "../research/research.ts";
 import { ok, operating, type Team, team } from "../research/team-fixture.ts";
 import { fileIdeaCard } from "../research/team.ts";
+import type { ClaimFile } from "../brain/claim.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
+import { replayable } from "../tasks/replay.ts";
 import { stateOn } from "../treasury/treasury.ts";
 import { fund, poolAs, type Scratch, scratch, type World, world } from "../treasury/fixture.ts";
 import { joinable } from "./joined.ts";
@@ -81,13 +83,14 @@ before(async () => {
 	await fund(w, 100_000, now());
 	idea = ok(await fileIdeaCard(s.control, t.creative, { buyer: "independent bookkeepers", problem: "chasing clients each month for missing receipts", offer: "a receipt-chasing service", why_now: "complaints doubled this year (observed)", evidence: ["ev_forum_2026_11"], lens: "manual services" }, now())).idea;
 	const joined = joinable(s.control);
+	const CLAIM = { id: "clm_00000000000000000000000001", title: "Refunds come early", description: "Refunds come early.", kind: "other", scope: "portfolio", status: "verified", data_class: "business_internal", owner: role.gm, author: role.gm, verifier: role.controller, source: "evt_1", observed_at: "2026-12-01", confidence: "medium", jurisdiction: null, verified_at: "2026-12-02", review_by: "2027-01-01", supersedes: null, body: "Most refunds come within two days." } as unknown as ClaimFile;
 	const brain = {
 		browse: async (x: object) => (asked.push({ browse: x }), { ok: true as const, value: "# portfolio" }),
-		read: async (x: object) => (asked.push({ read: x }), { ok: false as const, reason: "forbidden_scope" }),
-		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [], refused: [] } }),
+		read: async (x: { path: string }) => (asked.push({ read: x }), x.path === CLAIM.id ? { ok: true as const, value: { path: "portfolio/refunds.md", claim: CLAIM, cited_by: [] } } : { ok: false as const, reason: "forbidden_scope" }),
+		search: async (x: object) => (asked.push({ search: x }), { ok: true as const, value: { hits: [{ claim: CLAIM.id, path: "portfolio/refunds.md", title: CLAIM.title, description: CLAIM.description, status: CLAIM.status, passage: CLAIM.body, score: 0.03 }], refused: [] } }),
 	};
 	const lib = library({ pool: joined.pool, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
-	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, site: (app) => `https://${app}.sites.example`, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus" }, environment: "development", wip: { building: 1 }, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
+	server = toolServer({ pool: joined.pool, authority: null, now, suspense: true, views: views({ joined, entity: w.entity, tz: "UTC", registry, workersShare: 1_750, web: webPort, site: (app) => `https://${app}.sites.example`, hosting: { VENTURE_APPS: "00000000-0000-4000-8000-000000000001/rg-ventures", VENTURE_LOCATION: "westus3", GITLAB_VM: "/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-gitlab/providers/Microsoft.Compute/virtualMachines/vm-gitlab", GITLAB_LOCATION: "eastus" }, environment: "development", wip: OPERATING.loop.wip, board: OPERATING.review_board.members, inbox: { entity: w.entity, tz: "UTC", board: OPERATING.review_board.members, challenge: OPERATING.challenge, wip: OPERATING.loop.wip, inbox: OPERATING.loop.inbox }, library: lib, libraryFiles: async (x) => (fetched.push(x), typeof tagged === "string" ? Promise.reject(new Error(tagged)) : tagged), brain: brain as never, transcript: storedTranscript({ get: async (_c, name) => (kept.has(name) ? Buffer.from(kept.get(name)!, "utf8") : null) }) }) });
 });
 after(async () => {
 	await free.end();
@@ -119,8 +122,20 @@ const query = async (r: Ran, view: string, ask: object = {}): Promise<Reply> => 
 const read = async (r: Ran, view: string, ask: object = {}): Promise<any> => {
 	const a = await query(r, view, ask);
 	assert.equal(a.ok, true, `${view}: ${a.refused}: ${a.message}`);
+	note(view, "", a.result);
 	return a.result;
 };
+// The fields this file saw in each view's answers, by where they stand, two levels deep: what a view holds of its own,
+// and not what a record's free-form body holds below that.
+const seen = new Map<string, Set<string>>();
+const places = (view: string, at: string, v: unknown): [string, string[]][] => {
+	if (typeof v !== "object" || v === null || at.split(".").length > 2) return [];
+	if (Array.isArray(v)) return v.flatMap((x) => (typeof x === "object" && !Array.isArray(x) ? places(view, at, x) : []));
+	return [[`${view}${at}`, Object.keys(v)], ...Object.entries(v).flatMap(([k, x]) => places(view, `${at}.${k}`, x))];
+};
+function note(view: string, at: string, v: unknown): void {
+	for (const [place, keys] of places(view, at, v)) seen.set(place, new Set([...(seen.get(place) ?? []), ...keys]));
+}
 
 test("L125: each title reads the views that are its own and is refused every other, and the view `views` lists them", async () => {
 	const who: Partial<Record<RoleTitle, [string, string | null]>> = { ceo: [t.ceo.role, null], director: [role.director, biz.a], research_lead: [t.lead.role, null], gm: [role.gm, biz.a], worker: [role.dev, biz.a], controller: [role.controller, null], compliance: [t.compliance.role, null], independent_reviewer: [t.reviewer.role, null], qa: [role.qa, biz.a] };
@@ -218,7 +233,7 @@ test("L125: the research team reads an idea with its records and every idea by s
 	assert.deepEqual([v.idea, v.stage, v.cards.length, v.cards[0].card.buyer, v.pitch], [idea, "source", 1, "independent bookkeepers", null]);
 	ok(await moveIdea(s.control, t.lead as Ctx, operating, { idea: idea as never, to: "archived", reason: "regulated_financial_services" }));
 	const p = await read(r, "pipeline");
-	assert.deepEqual([p.limits, p.ideas, p.archived.map((x: { idea: string; buyer: string }) => [x.idea, x.buyer])], [{ building: 1 }, [], [[idea, "independent bookkeepers"]]]);
+	assert.deepEqual([p.limits, p.ideas, p.archived.map((x: { idea: string; buyer: string }) => [x.idea, x.buyer])], [OPERATING.loop.wip, [], [[idea, "independent bookkeepers"]]]);
 	// L150: when it was archived is its last move, not the day it was filed. One filed as archived never moved.
 	const last = (await s.admin.query("select max(at) as at from event where type = 'idea.moved' and payload ->> 'idea' = $1", [idea])).rows[0].at;
 	assert.equal(new Date(p.archived[0].archived_at).getTime(), last.getTime());
@@ -435,9 +450,10 @@ test("L125: the claims view asks the brain as the run's own role, and passes on 
 	asked.length = 0;
 	assert.equal(await read(r, "claims", { dir: "portfolio" }), "# portfolio");
 	assert.equal((await query(r, "claims", { claim: "ventures/x/a.md" })).refused, "forbidden_scope");
+	assert.equal((await read(r, "claims", { claim: "clm_00000000000000000000000001" })).path, "portfolio/refunds.md", "L154: by its id");
 	await read(r, "claims", { search: "refunds" });
 	await read(r, "claims", { search: "refunds", scope: ["portfolio"], historical: true });
-	const [browse, one, search, wide] = asked as Record<string, any>[];
+	const [browse, one, , search, wide] = asked as Record<string, any>[];
 	assert.deepEqual([browse!.browse.role, one!.read.role, one!.read.mode, search!.search.scopes, wide!.search.scopes, wide!.search.mode], [role.gm, role.gm, "current", [`ventures/${biz.a}`], ["portfolio"], "historical"]);
 	for (const ask of [{}, { claim: "a", dir: "b" }, { search: "" }, { search: 3 }]) assert.equal((await query(r, "claims", ask)).refused, "bad_input");
 });
@@ -671,4 +687,28 @@ test("L133: the launch gate view shows the templates before an offer is filed, t
 	}
 	assert.equal((await query(await running(role.gmB, "views.launch", {}, biz.b), "launch_gate", { business: biz.a })).refused, "not_in_scope");
 	assert.equal((await read(await running(t.compliance.role, "views.launch", {}), "launch_gate", { business: biz.a })).offers.length, 1);
+});
+
+// The last test of this file: it reads what every test above saw.
+test("L150: an evaluation case answers a view with fields the view really has", async () => {
+	// The views no test above reads: each has a test file of its own.
+	const [gm, controller] = [await running(role.gm, "gm.launch_tests", { business: biz.a }, biz.a), await running(role.controller, "controller.suspense", {})];
+	for (const [r, view] of [[gm, "task"], [gm, "inbox"], [gm, "launch_tests"], [controller, "suspense"]] as const) await read(r, view);
+	const control = new URL("../", import.meta.url);
+	const source = readdirSync(control, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.includes("node_modules")).map((f) => readFileSync(new URL(f, control), "utf8")).join("\n");
+	const named = (k: string) => new RegExp(`\\b${k}\\b`).test(source);
+	const wrong = new Map<string, Set<string>>();
+	for (const t of registry.types.values())
+		for (const c of replayable(t))
+			for (const a of c.replay!.answers) {
+				if (a.tool !== "query" || !a.answer.ok) continue;
+				for (const [place, keys] of places(a.of!, "", a.answer.result)) {
+					const real = seen.get(place);
+					if (place === a.of && !real) wrong.set(place, new Set(["no test of this file read the view"]));
+					// The inbox's `how` is keyed by the kinds that wait. A list no test filled is held to the names control's source has.
+					const stray = place === "inbox.how" ? [] : keys.filter((k) => !(real ? real.has(k) : named(k)));
+					if (stray.length) wrong.set(place, new Set([...(wrong.get(place) ?? []), ...stray.map((k) => `${t.name}: ${k}`)]));
+				}
+			}
+	assert.deepEqual([...wrong].map(([place, x]) => `${place}: ${[...x].join(", ")}`), []);
 });

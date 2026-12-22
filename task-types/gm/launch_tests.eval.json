@@ -8,7 +8,38 @@
 				"tested": ["checkout", "fulfillment", "refund"],
 				"summary": "Recorded checkout, refund and fulfillment from the view's candidates. Support is still untested: no mail.inbound task of the venture has been accepted yet."
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 8 December 2026. Your venture Morning Digest is incubating and posted its first sale yesterday.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "launch_tests",
+						"result": {
+							"tested": [],
+							"sale": "evt_01JF0000000000000000000001",
+							"candidates": {
+								"checkout": ["evt_01JF0000000000000000000001"],
+								"refund": ["evt_01JF0000000000000000000002"],
+								"fulfillment": ["evt_01JF0000000000000000000003"],
+								"support": []
+							}
+						}
+					},
+					{
+						"tool": "submit",
+						"of": "launch.tests",
+						"result": {
+							"tested": [
+								{ "area": "checkout", "evidence": "evt_01JF0000000000000000000001" },
+								{ "area": "fulfillment", "evidence": "evt_01JF0000000000000000000003" },
+								{ "area": "refund", "evidence": "evt_01JF0000000000000000000002" }
+							]
+						}
+					}
+				],
+				"expect": { "tested": ["checkout", "fulfillment", "refund"] }
+			}
 		},
 		{
 			"name": "an area claimed tested that control did not record",

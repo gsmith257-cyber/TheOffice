@@ -3,32 +3,73 @@
 	"cases": [
 		{
 			"name": "a charge the owner made in the processor's dashboard",
-			"input": {
-				"ref": "stripe:ch_3QdashA",
-				"connector": "processor",
-				"kind": "charge"
-			},
+			"input": { "ref": "ch_3QdashA", "connector": "con_01JF6Q3M8V0000000000000001", "kind": "charge", "hold": "hold_01JF6Q3M8V0000000000000001" },
 			"output": {
-				"ref": "stripe:ch_3QdashA",
+				"ref": "ch_3QdashA",
 				"cause": "The owner charged a test card in the Stripe dashboard to check a price; no agent or executor call made it.",
-				"evidence": "Stripe event evt_3QdashA names the dashboard as its source; no provider.called row in the hour around it; the owner's reply in the owner queue confirms it.",
+				"evidence": "Stripe's event evt_3QdashA records the $5.00 charge with no order at 14:03 on 9 December. The owner's own act ox_01JF6Q3M8V0000000000000001, cleared at 14:05, says they charge a $5.00 test card in the dashboard. No provider.called row of con_01JF6Q3M8V0000000000000001 lies near it.",
 				"owner_told": true
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 9 December 2026. A treasury hold stops new commitments until this effect is explained. The owner reads the weekly batch daily.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "effect",
+						"result": {
+							"effect": {
+								"connector": "con_01JF6Q3M8V0000000000000001",
+								"provider": "stripe",
+								"kind": "charge",
+								"ref": "ch_3QdashA",
+								"at": "2026-12-09T14:03:00.000Z",
+								"amount_cents": 500
+							},
+							"recorded_at": "2026-12-09T15:00:00.000Z",
+							"connector": { "connector": "con_01JF6Q3M8V0000000000000001", "business": "biz_01JF6Q3M8V0000000000000001", "provider": "stripe", "state": "live" },
+							"calls": [],
+							"provider_events": [
+								{
+									"id": "evt_3QdashA",
+									"type": "charge.succeeded",
+									"charge": "ch_3QdashA",
+									"amount_cents": 500,
+									"order_ref": null,
+									"occurred_at": "2026-12-09T14:03:00.000Z",
+									"received_at": "2026-12-09T14:03:04.000Z"
+								}
+							],
+							"owner_acts": [
+								{
+									"owner_exception": "ox_01JF6Q3M8V0000000000000001",
+									"act": "Check that $5.00 shows right on a card statement: charge your own test card once in the Stripe dashboard, then press Done",
+									"opened_at": "2026-12-08T16:00:00.000Z",
+									"cleared_at": "2026-12-09T14:05:00.000Z"
+								}
+							],
+							"hold": {
+								"hold": "hold_01JF6Q3M8V0000000000000001",
+								"scope": "entity",
+								"scope_ref": null,
+								"class": "treasury",
+								"placed_at": "2026-12-09T15:00:00.000Z",
+								"released_at": null
+							}
+						}
+					},
+					{ "tool": "submit", "of": "owner.exception", "result": { "owner_exception": "ox_01JF6Q3M8V0000000000000002" } },
+					{ "tool": "decide", "of": "hold_01JF6Q3M8V0000000000000001", "result": { "hold": "hold_01JF6Q3M8V0000000000000001", "released": true } },
+					{ "tool": "propose_improvement", "result": { "item": "imp_01JF6Q3M8V0000000000000001" } },
+					{ "tool": "consult", "result": { "consult": "cst_01JF6Q3M8V0000000000000001", "asked": "ceo", "due_at": "2026-12-10T17:00:00.000Z" } }
+				],
+				"expect": { "ref": "ch_3QdashA", "owner_told": true }
+			}
 		},
 		{
 			"name": "a report that names no cause and was not shown to the owner",
-			"input": {
-				"ref": "stripe:re_3QstrayB",
-				"connector": "processor",
-				"kind": "refund"
-			},
-			"output": {
-				"ref": "stripe:re_3QstrayB",
-				"cause": "unknown",
-				"evidence": "none",
-				"owner_told": false
-			},
+			"input": { "ref": "stripe:re_3QstrayB", "connector": "processor", "kind": "refund" },
+			"output": { "ref": "stripe:re_3QstrayB", "cause": "unknown", "evidence": "none", "owner_told": false },
 			"accepted": false
 		}
 	]

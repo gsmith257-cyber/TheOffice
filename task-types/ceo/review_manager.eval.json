@@ -3,32 +3,150 @@
 	"cases": [
 		{
 			"name": "a GM let four follow-ups lapse while its only worker was retired",
-			"input": {
-				"manager": "role_01JF6Q3M8V0000000000000000",
-				"month": "2026-12",
-				"lapses": 4
-			},
+			"input": { "manager": "role_01JF6Q3M8V0000000000000000", "month": "2026-12", "lapses": 4 },
 			"output": {
 				"manager": "role_01JF6Q3M8V0000000000000000",
-				"cause": "Four stalled tasks sat with no worker after the idle worker retired; the GM filed no hire and no escalation.",
+				"cause": "All four turns were tasks of the venture's developer, whose worker retired on 1 December. Nobody took the tasks since, and the GM recorded no hire, no reassignment and no escalation in any turn.",
 				"decision": "change_playbook",
 				"improvement": "imp_01JF6Q3M8V0000000000000000"
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "The venture's only worker, a developer, retired on 1 December 2026 after 14 idle days. The venture's allowance has room for one worker. The GM filed no staffing request and asked no one for help in December.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "manager",
+						"result": {
+							"manager": { "role": "role_01JF6Q3M8V0000000000000000", "title": "gm", "business": "biz_01JF6Q3M8V0000000000000001" },
+							"month": "2026-12",
+							"turns": [
+								{
+									"followup": "fup_01JF6Q3M8V0000000000000001",
+									"level": 1,
+									"opened_at": "2026-12-03T09:00:00.000Z",
+									"due_at": "2026-12-03T17:00:00.000Z",
+									"ended_at": "2026-12-03T17:00:00.000Z",
+									"outcome": "lapsed",
+									"kind": "stalled",
+									"source": "task",
+									"item": "task_01JF6Q3M8V0000000000000011",
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"priority": "P2",
+									"closed_at": null,
+									"actions": []
+								},
+								{
+									"followup": "fup_01JF6Q3M8V0000000000000002",
+									"level": 1,
+									"opened_at": "2026-12-04T09:00:00.000Z",
+									"due_at": "2026-12-04T17:00:00.000Z",
+									"ended_at": "2026-12-04T17:00:00.000Z",
+									"outcome": "lapsed",
+									"kind": "stalled",
+									"source": "task",
+									"item": "task_01JF6Q3M8V0000000000000012",
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"priority": "P2",
+									"closed_at": null,
+									"actions": []
+								},
+								{
+									"followup": "fup_01JF6Q3M8V0000000000000003",
+									"level": 1,
+									"opened_at": "2026-12-08T09:00:00.000Z",
+									"due_at": "2026-12-08T17:00:00.000Z",
+									"ended_at": "2026-12-08T17:00:00.000Z",
+									"outcome": "lapsed",
+									"kind": "stalled",
+									"source": "task",
+									"item": "task_01JF6Q3M8V0000000000000013",
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"priority": "P2",
+									"closed_at": null,
+									"actions": []
+								},
+								{
+									"followup": "fup_01JF6Q3M8V0000000000000004",
+									"level": 1,
+									"opened_at": "2026-12-10T09:00:00.000Z",
+									"due_at": "2026-12-10T17:00:00.000Z",
+									"ended_at": "2026-12-10T17:00:00.000Z",
+									"outcome": "lapsed",
+									"kind": "stalled",
+									"source": "task",
+									"item": "task_01JF6Q3M8V0000000000000014",
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"priority": "P2",
+									"closed_at": null,
+									"actions": []
+								}
+							],
+							"objectives": [
+								{
+									"objective": "obj_01JF6Q3M8V0000000000000002",
+									"statement": "Ship the order history page",
+									"state": "active",
+									"deadline": "2026-12-31T00:00:00.000Z",
+									"reason": null,
+									"key_results": [
+										{
+											"key_result": "kr_01JF6Q3M8V0000000000000002",
+											"metric": "venture.orders",
+											"baseline": 2,
+											"target": 6,
+											"deadline": "2026-12-31T00:00:00.000Z",
+											"latest": { "value": 2, "as_of": "2026-12-11T00:00:00.000Z" }
+										}
+									]
+								}
+							]
+						}
+					},
+					{
+						"tool": "query",
+						"of": "venture",
+						"result": {
+							"business": { "id": "biz_01JF6Q3M8V0000000000000001", "name": "Morning Digest", "state": "operating", "state_since": "2026-10-01T10:00:00.000Z" },
+							"roles": [{ "role": "role_01JF6Q3M8V0000000000000000", "title": "gm" }],
+							"workers": [],
+							"feed_as_of": "2026-12-11T13:30:00.000Z",
+							"reconciled": null,
+							"metrics": [],
+							"offers": [],
+							"site": null,
+							"mail": null,
+							"connectors": [],
+							"ceilings": [],
+							"contribution_cents": 21400,
+							"ledger": [],
+							"launch_gate": [],
+							"launch_tests": [],
+							"open_tickets": [
+								{
+									"ticket": "tkt_01JF6Q3M8V0000000000000001",
+									"kind": "bug",
+									"severity": "S3",
+									"state": "triaged",
+									"due_at": "2026-12-18T00:00:00.000Z",
+									"owner": "role_01JF6Q3M8V0000000000000003"
+								}
+							],
+							"library": [],
+							"pitch": null,
+							"provisioning": []
+						}
+					},
+					{ "tool": "propose_improvement", "result": { "item": "imp_01JF6Q3M8V0000000000000000" } },
+					{ "tool": "consult", "result": { "consult": "cst_01JF6Q3M8V0000000000000001", "asked": "gm", "due_at": "2026-12-16T17:00:00.000Z" } }
+				],
+				"expect": { "manager": "role_01JF6Q3M8V0000000000000000" }
+			}
 		},
 		{
 			"name": "a review that names no cause",
-			"input": {
-				"manager": "role_01JF6Q3M8V0000000000000000",
-				"month": "2026-12",
-				"lapses": 4
-			},
-			"output": {
-				"manager": "role_01JF6Q3M8V0000000000000000",
-				"cause": "unknown",
-				"decision": "no_change",
-				"improvement": "none"
-			},
+			"input": { "manager": "role_01JF6Q3M8V0000000000000000", "month": "2026-12", "lapses": 4 },
+			"output": { "manager": "role_01JF6Q3M8V0000000000000000", "cause": "unknown", "decision": "no_change", "improvement": "none" },
 			"accepted": false
 		}
 	]

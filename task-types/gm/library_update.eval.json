@@ -3,61 +3,98 @@
 	"cases": [
 		{
 			"name": "the venture moved to the newest approved version",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000001",
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"from": "1.0.0",
-				"to": "1.1.0",
-				"blocks_checkout": false
-			},
-			"output": {
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"version": "1.1.0"
-			},
-			"accepted": true
+			"input": { "business": "biz_01JF6Q3M8V0000000000000001", "item": "lib_01JF6Q3M8V0000000000000001", "from": "1.0.0", "to": "1.1.0", "blocks_checkout": false },
+			"output": { "item": "lib_01JF6Q3M8V0000000000000001", "version": "1.1.0" },
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 9 December 2026. Your venture Morning Digest uses version 1.0.0 of the item in your task.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "library",
+						"result": {
+							"item": "lib_01JF6Q3M8V0000000000000001",
+							"kind": "legal",
+							"slug": "refund-policy",
+							"business": null,
+							"versions": [
+								{
+									"version": "1.1.0",
+									"status": "approved",
+									"title": "Refund policy",
+									"owner_role": "compliance",
+									"author": "role_01JF6Q3M8V0000000000000005",
+									"reviewer": "role_01JF6Q3M8V0000000000000006",
+									"license": null,
+									"terms_case": null,
+									"files": [{ "path": "refund-policy.md", "sha256": "a27e4d10c9b38f65a27e4d10c9b38f65a27e4d10c9b38f65a27e4d10c9b38f65" }],
+									"variables": ["contact", "refund_window_days"],
+									"fits": { "offer_kind": ["digital"] },
+									"provenance": null,
+									"nearest": null,
+									"states_policy": true,
+									"policy_reviewer": "role_01JF6Q3M8V0000000000000006",
+									"withdrawn_reason": null,
+									"commit_sha": null,
+									"description": "Says that a refund goes back to the card that paid within 10 days. The window and the variables did not change, so no customer needs a notice.",
+									"submitted_at": "2026-12-07T18:00:00+00:00",
+									"approved_at": "2026-12-08T18:00:00+00:00"
+								},
+								{
+									"version": "1.0.0",
+									"status": "approved",
+									"title": "Refund policy",
+									"owner_role": "compliance",
+									"author": "role_01JF6Q3M8V0000000000000005",
+									"reviewer": "role_01JF6Q3M8V0000000000000006",
+									"license": null,
+									"terms_case": null,
+									"files": [{ "path": "refund-policy.md", "sha256": "5f1c0b7a93d2e8465f1c0b7a93d2e8465f1c0b7a93d2e8465f1c0b7a93d2e846" }],
+									"variables": ["contact", "refund_window_days"],
+									"fits": { "offer_kind": ["digital"] },
+									"provenance": null,
+									"nearest": null,
+									"states_policy": true,
+									"policy_reviewer": "role_01JF6Q3M8V0000000000000006",
+									"withdrawn_reason": null,
+									"commit_sha": null,
+									"description": "The refund terms of a digital product",
+									"submitted_at": "2026-10-12T18:00:00+00:00",
+									"approved_at": "2026-10-13T18:00:00+00:00"
+								}
+							],
+							"instances": [
+								{
+									"business": "biz_01JF6Q3M8V0000000000000001",
+									"version": "1.0.0",
+									"variables": { "contact": "help@example.com", "refund_window_days": "14" },
+									"recorded_at": "2026-10-20T18:00:00+00:00"
+								}
+							]
+						}
+					},
+					{ "tool": "submit", "of": "library.use", "result": { "seq": "2" } },
+					{ "tool": "consult", "result": { "consult": "cst_01JF6Q3M8V0000000000000001", "asked": "compliance", "due_at": "2026-12-10T18:00:00.000Z" } }
+				],
+				"expect": { "item": "lib_01JF6Q3M8V0000000000000001", "version": "1.1.0" }
+			}
 		},
 		{
 			"name": "a move to another version does not finish the update",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000001",
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"from": "1.0.0",
-				"to": "1.1.0",
-				"blocks_checkout": false
-			},
-			"output": {
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"version": "1.0.1"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000001", "item": "lib_01JF6Q3M8V0000000000000001", "from": "1.0.0", "to": "1.1.0", "blocks_checkout": false },
+			"output": { "item": "lib_01JF6Q3M8V0000000000000001", "version": "1.0.1" },
 			"accepted": false
 		},
 		{
 			"name": "a withdrawn legal document with no successor waits for one",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000001",
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"from": "1.0.0",
-				"blocks_checkout": true
-			},
-			"output": {
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"version": "1.0.0"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000001", "item": "lib_01JF6Q3M8V0000000000000001", "from": "1.0.0", "blocks_checkout": true },
+			"output": { "item": "lib_01JF6Q3M8V0000000000000001", "version": "1.0.0" },
 			"accepted": false
 		},
 		{
 			"name": "a move to a version approved since the task opened finishes it",
-			"input": {
-				"business": "biz_01JF6Q3M8V0000000000000001",
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"from": "1.0.0",
-				"to": "1.1.0",
-				"blocks_checkout": false
-			},
-			"output": {
-				"item": "lib_01JF6Q3M8V0000000000000001",
-				"version": "1.2.0"
-			},
+			"input": { "business": "biz_01JF6Q3M8V0000000000000001", "item": "lib_01JF6Q3M8V0000000000000001", "from": "1.0.0", "to": "1.1.0", "blocks_checkout": false },
+			"output": { "item": "lib_01JF6Q3M8V0000000000000001", "version": "1.2.0" },
 			"accepted": true
 		}
 	]

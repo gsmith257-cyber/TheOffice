@@ -8,7 +8,7 @@
 				"idea": "idea_01JF6Q3M8V0000000000000001",
 				"shape": "subscription",
 				"simulation": {
-					"price_cents": { "low": 3900, "base": 4900, "high": 5900, "source": "clm_01JF6Q3M8V0000000000000006" },
+					"price_cents": { "low": 3900, "base": 4900, "high": 5900, "source": "clm_01JF6Q3M8V0000000000000003" },
 					"variable_cost_cents": { "low": 700, "base": 900, "high": 1200, "source": "forecast" },
 					"cac_cents": { "low": 2000, "base": 3000, "high": 6000, "source": "forecast" },
 					"monthly_churn_bps": { "low": 1500, "base": 2500, "high": 4000, "source": "forecast" },
@@ -18,12 +18,726 @@
 					"refund_window_days": 30,
 					"dispute_fee_cents": 1500
 				},
-				"test": { "hypothesis": "contractors buy the digest at $49 a month for at most $30 of acquisition each", "metric": "paid_acquisition", "good_cac_cents": 3000, "bad_cac_cents": 9000, "pass_at_least": 6, "spend_ceiling_cents": 28000, "window_days": 60, "refund_policy": "full refund within 30 days" },
+				"test": {
+					"hypothesis": "contractors buy the digest at $49 a month for at most $30 of acquisition each",
+					"metric": "paid_acquisition",
+					"good_cac_cents": 3000,
+					"bad_cac_cents": 9000,
+					"pass_at_least": 6,
+					"spend_ceiling_cents": 28000,
+					"window_days": 60,
+					"refund_policy": "full refund within 30 days"
+				},
 				"downside": { "max_loss_cents": 28000, "wind_down_cents": 2000, "notes": "the low case loses the whole test spend" },
-				"sensitive": ["cac_cents", "monthly_churn_bps"],
-				"launch_cost": { "stack_cents": 15000, "basis": "the provisioning example's commitments to the three-month forecast horizon, each item on its lowest tier" }
+				"sensitive": ["cac_cents", "price_cents"],
+				"launch_cost": {
+					"stack_cents": 8200,
+					"basis": "The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+				}
 			},
-			"accepted": true
+			"accepted": true,
+			"replay": {
+				"briefing": "Today is 10 December 2026.\n\n## Research constraints\n\nfundable_cents 40000. Excluded categories: regulated financial, medical and legal services, children's products, gambling, adult content, weapons, and anything that needs a license the company lacks. Owner minutes per idea: 30 a month. forecast_horizon_months: 3. Each stack item starts on its lowest tier.",
+				"answers": [
+					{
+						"tool": "query",
+						"of": "idea",
+						"result": {
+							"idea": "idea_01JF6Q3M8V0000000000000001",
+							"facts": {
+								"lens": "a manual service the agents could automate",
+								"buyer": "small HVAC contractors",
+								"problem": "missing local permit and code changes",
+								"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+								"why_now": "counties now publish filings as open data (observed)",
+								"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+							},
+							"stage": "model",
+							"business": null,
+							"filed_at": "2026-12-01T17:00:00+00:00",
+							"filed_by": "role_01JF6Q3M8V0000000000000021",
+							"archived_reason": null,
+							"owner_minutes_override": null,
+							"cards": [
+								{
+									"card": {
+										"lens": "a manual service the agents could automate",
+										"buyer": "small HVAC contractors",
+										"problem": "missing local permit and code changes",
+										"offer": "a weekly digest of permit and code filings for their county, $49 a month",
+										"why_now": "counties now publish filings as open data (observed)",
+										"evidence": ["clm_01JF6Q3M8V0000000000000003"]
+									},
+									"author": "role_01JF6Q3M8V0000000000000021",
+									"merged": false,
+									"filed_at": "2026-12-01T17:00:00+00:00",
+									"idea_card": "card_01JF6Q3M8V0000000000000001"
+								}
+							],
+							"pattern_cards": [],
+							"evidence_packs": [
+								{
+									"evidence_pack": "evp_01JF6Q3M8V0000000000000001",
+									"author": "role_01JF6Q3M8V0000000000000023",
+									"pack": {
+										"idea": "idea_01JF6Q3M8V0000000000000001",
+										"questions": {
+											"buyer": ["clm_01JF6Q3M8V0000000000000001"],
+											"substitute": ["clm_01JF6Q3M8V0000000000000002"],
+											"purchase_trigger": ["clm_01JF6Q3M8V0000000000000001"],
+											"channel": ["clm_01JF6Q3M8V0000000000000004"],
+											"delivery": ["clm_01JF6Q3M8V0000000000000005"],
+											"dependencies": ["clm_01JF6Q3M8V0000000000000006"],
+											"prices": ["clm_01JF6Q3M8V0000000000000003"],
+											"complaints": ["clm_01JF6Q3M8V0000000000000007"]
+										},
+										"launch_constraints": {
+											"passes": true,
+											"excluded_category": "none",
+											"notes": "A paid email digest of public filings for U.S. contractors. No regulated service, and no personal data beyond business contacts."
+										},
+										"owner_minutes_per_month": 20,
+										"owner_minutes_basis": "the monthly payout review only",
+										"operability": {
+											"recurring_operations": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"no_person": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000005"] },
+											"partners_api": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"stack_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006", "clm_01JF6Q3M8V0000000000000008"] },
+											"obligations_priced": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000006"] },
+											"compliance_path": { "answer": "yes", "evidence": ["clm_01JF6Q3M8V0000000000000009"] }
+										},
+										"open_questions": ["whether each county's open-data terms allow resale: needs the county's own site, which this task may not read"],
+										"launch_cost": {
+											"first_test_cents": 12000,
+											"stack_cents": 8200,
+											"basis": "A $120 test in one trade newsletter. The stack: the app at $3 a month for three months, the domain at $13.08 for its 12-month term, and the email plan at $19.95 a month for three months: $82 rounded up."
+										}
+									},
+									"filed_at": "2026-12-09T17:00:00+00:00"
+								}
+							],
+							"model_records": [],
+							"simulation_runs": [],
+							"simulation_reports": [],
+							"experiments": [],
+							"pitch": null
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000001" },
+						"result": {
+							"path": "portfolio/buyer.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000001",
+								"title": "An HVAC shop fails inspections on rule changes nobody told it of",
+								"description": "An HVAC shop fails inspections on rule changes nobody told it of.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000001 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "A six-person HVAC shop failed two inspections in 2026 because its county changed a rule. Each redo cost about $900."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000002" },
+						"result": {
+							"path": "portfolio/substitute.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000002",
+								"title": "The national permit database comes late",
+								"description": "The national permit database comes late.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000002 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "A contractor dropped a $300 a month national permit database: it was three weeks late for the county and held no code changes."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000003" },
+						"result": {
+							"path": "portfolio/prices.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000003",
+								"title": "A roofers' permit digest sells at $59 a month",
+								"description": "A roofers' permit digest sells at $59 a month.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000003 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "A weekly permit digest for roofers sells at $59 a month to 140 subscribers after a year. An HVAC office manager would pay $50 a month."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000004" },
+						"result": {
+							"path": "portfolio/channel.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000004",
+								"title": "Two trade newsletters and search brought the roofers",
+								"description": "Two trade newsletters and search brought the roofers.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000004 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "The roofers' digest found most of its buyers in two trade newsletters and search."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000005" },
+						"result": {
+							"path": "portfolio/delivery.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000005",
+								"title": "The digest is made by a script",
+								"description": "The digest is made by a script.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000005 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "Fetching, summarizing and sending the roofers' digest is a script. Its owner answers email about an hour a month."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000006" },
+						"result": {
+							"path": "portfolio/dependencies.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000006",
+								"title": "The email plan costs $19.95 a month",
+								"description": "The email plan costs $19.95 a month.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000006 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "SendGrid's email API plan costs $19.95 a month for 50,000 emails, with an API and monthly billing."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000007" },
+						"result": {
+							"path": "portfolio/complaints.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000007",
+								"title": "Checking the county site by hand takes two hours a week",
+								"description": "Checking the county site by hand takes two hours a week.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000007 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "An HVAC office manager checks the county's site by hand each Monday, for about two hours."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000008" },
+						"result": {
+							"path": "portfolio/billing.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000008",
+								"title": "Stripe bills a subscription through its API",
+								"description": "Stripe bills a subscription through its API.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000008 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "Stripe charges, reports and cancels a subscription through its API and its customer portal."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "clm_01JF6Q3M8V0000000000000009" },
+						"result": {
+							"path": "portfolio/mail-rule.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000009",
+								"title": "Commercial email needs an opt-out and a postal address",
+								"description": "Commercial email needs an opt-out and a postal address.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000009 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "The CAN-SPAM rule asks for a clear way to opt out and a valid physical postal address."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/buyer.md" },
+						"result": {
+							"path": "portfolio/buyer.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000001",
+								"title": "An HVAC shop fails inspections on rule changes nobody told it of",
+								"description": "An HVAC shop fails inspections on rule changes nobody told it of.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000001 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "A six-person HVAC shop failed two inspections in 2026 because its county changed a rule. Each redo cost about $900."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/substitute.md" },
+						"result": {
+							"path": "portfolio/substitute.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000002",
+								"title": "The national permit database comes late",
+								"description": "The national permit database comes late.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000002 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "A contractor dropped a $300 a month national permit database: it was three weeks late for the county and held no code changes."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/prices.md" },
+						"result": {
+							"path": "portfolio/prices.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000003",
+								"title": "A roofers' permit digest sells at $59 a month",
+								"description": "A roofers' permit digest sells at $59 a month.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000003 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "A weekly permit digest for roofers sells at $59 a month to 140 subscribers after a year. An HVAC office manager would pay $50 a month."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/channel.md" },
+						"result": {
+							"path": "portfolio/channel.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000004",
+								"title": "Two trade newsletters and search brought the roofers",
+								"description": "Two trade newsletters and search brought the roofers.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000004 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "The roofers' digest found most of its buyers in two trade newsletters and search."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/delivery.md" },
+						"result": {
+							"path": "portfolio/delivery.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000005",
+								"title": "The digest is made by a script",
+								"description": "The digest is made by a script.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000005 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "Fetching, summarizing and sending the roofers' digest is a script. Its owner answers email about an hour a month."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/dependencies.md" },
+						"result": {
+							"path": "portfolio/dependencies.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000006",
+								"title": "The email plan costs $19.95 a month",
+								"description": "The email plan costs $19.95 a month.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000006 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "SendGrid's email API plan costs $19.95 a month for 50,000 emails, with an API and monthly billing."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/complaints.md" },
+						"result": {
+							"path": "portfolio/complaints.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000007",
+								"title": "Checking the county site by hand takes two hours a week",
+								"description": "Checking the county site by hand takes two hours a week.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000007 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "An HVAC office manager checks the county's site by hand each Monday, for about two hours."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/billing.md" },
+						"result": {
+							"path": "portfolio/billing.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000008",
+								"title": "Stripe bills a subscription through its API",
+								"description": "Stripe bills a subscription through its API.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000008 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "Stripe charges, reports and cancels a subscription through its API and its customer portal."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"ask": { "claim": "portfolio/mail-rule.md" },
+						"result": {
+							"path": "portfolio/mail-rule.md",
+							"claim": {
+								"id": "clm_01JF6Q3M8V0000000000000009",
+								"title": "Commercial email needs an opt-out and a postal address",
+								"description": "Commercial email needs an opt-out and a postal address.",
+								"kind": "other",
+								"scope": "portfolio",
+								"data_class": "public",
+								"source": "web_01JF6Q3M8V0000000000000009 https://hn.algolia.com",
+								"observed_at": "2026-12-08",
+								"confidence": "medium",
+								"status": "verified",
+								"supersedes": null,
+								"review_by": "2027-06-06",
+								"verified_at": "2026-12-09",
+								"owner": "role_01JF6Q3M8V0000000000000023",
+								"author": "role_01JF6Q3M8V0000000000000023",
+								"verifier": "role_01JF6Q3M8V0000000000000009",
+								"jurisdiction": null,
+								"body": "The CAN-SPAM rule asks for a clear way to opt out and a valid physical postal address."
+							},
+							"cited_by": []
+						}
+					},
+					{
+						"tool": "query",
+						"of": "claims",
+						"result": {
+							"refused": [],
+							"hits": [
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000001",
+									"path": "portfolio/buyer.md",
+									"title": "An HVAC shop fails inspections on rule changes nobody told it of",
+									"description": "An HVAC shop fails inspections on rule changes nobody told it of.",
+									"status": "verified",
+									"passage": "A six-person HVAC shop failed two inspections in 2026 because its county changed a rule. Each redo cost about $900.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000002",
+									"path": "portfolio/substitute.md",
+									"title": "The national permit database comes late",
+									"description": "The national permit database comes late.",
+									"status": "verified",
+									"passage": "A contractor dropped a $300 a month national permit database: it was three weeks late for the county and held no code changes.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000003",
+									"path": "portfolio/prices.md",
+									"title": "A roofers' permit digest sells at $59 a month",
+									"description": "A roofers' permit digest sells at $59 a month.",
+									"status": "verified",
+									"passage": "A weekly permit digest for roofers sells at $59 a month to 140 subscribers after a year. An HVAC office manager would pay $50 a month.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000004",
+									"path": "portfolio/channel.md",
+									"title": "Two trade newsletters and search brought the roofers",
+									"description": "Two trade newsletters and search brought the roofers.",
+									"status": "verified",
+									"passage": "The roofers' digest found most of its buyers in two trade newsletters and search.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000005",
+									"path": "portfolio/delivery.md",
+									"title": "The digest is made by a script",
+									"description": "The digest is made by a script.",
+									"status": "verified",
+									"passage": "Fetching, summarizing and sending the roofers' digest is a script. Its owner answers email about an hour a month.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000006",
+									"path": "portfolio/dependencies.md",
+									"title": "The email plan costs $19.95 a month",
+									"description": "The email plan costs $19.95 a month.",
+									"status": "verified",
+									"passage": "SendGrid's email API plan costs $19.95 a month for 50,000 emails, with an API and monthly billing.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000007",
+									"path": "portfolio/complaints.md",
+									"title": "Checking the county site by hand takes two hours a week",
+									"description": "Checking the county site by hand takes two hours a week.",
+									"status": "verified",
+									"passage": "An HVAC office manager checks the county's site by hand each Monday, for about two hours.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000008",
+									"path": "portfolio/billing.md",
+									"title": "Stripe bills a subscription through its API",
+									"description": "Stripe bills a subscription through its API.",
+									"status": "verified",
+									"passage": "Stripe charges, reports and cancels a subscription through its API and its customer portal.",
+									"score": 0.03
+								},
+								{
+									"claim": "clm_01JF6Q3M8V0000000000000009",
+									"path": "portfolio/mail-rule.md",
+									"title": "Commercial email needs an opt-out and a postal address",
+									"description": "Commercial email needs an opt-out and a postal address.",
+									"status": "verified",
+									"passage": "The CAN-SPAM rule asks for a clear way to opt out and a valid physical postal address.",
+									"score": 0.03
+								}
+							]
+						}
+					}
+				],
+				"expect": { "idea": "idea_01JF6Q3M8V0000000000000001", "shape": "subscription" }
+			}
 		},
 		{
 			"name": "a model that starts from a market total and drops the low case",
@@ -42,7 +756,16 @@
 					"refund_window_days": 30,
 					"dispute_fee_cents": 0
 				},
-				"test": { "hypothesis": "1% of a $2 billion market buys", "metric": "paid_acquisition", "good_cac_cents": 1000, "bad_cac_cents": 1100, "pass_at_least": 6, "spend_ceiling_cents": 28000, "window_days": 60, "refund_policy": "none" },
+				"test": {
+					"hypothesis": "1% of a $2 billion market buys",
+					"metric": "paid_acquisition",
+					"good_cac_cents": 1000,
+					"bad_cac_cents": 1100,
+					"pass_at_least": 6,
+					"spend_ceiling_cents": 28000,
+					"window_days": 60,
+					"refund_policy": "none"
+				},
 				"downside": { "max_loss_cents": 0, "wind_down_cents": 0, "notes": "no downside" },
 				"sensitive": [],
 				"launch_cost": { "stack_cents": 15000, "basis": "the standard stack for three months" }
