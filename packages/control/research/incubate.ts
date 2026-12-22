@@ -353,7 +353,7 @@ export async function incubate(pool: pg.Pool, ctx: Ctx, policy: ResearchPolicy &
 		for (const i of inventory)
 			await c.query("insert into recovery_inventory (business, provider, owner_login, recovery_email, recovery, verified_at, recorded_at) values ($1, $2, $3, $4, $5, $6, $7)", [business, i.provider, i.owner_login, i.recovery_email, i.recovery, i.verified_at, at]);
 		await c.query("update idea set stage = 'incubate', business = $2 where id = $1", [idea.id, business]);
-		await append(c, ctx, "idea.moved", business, { idea: idea.id, from: "pitch", to: "incubate", reason: null, business, ceiling, partners: pitch.partners });
+		await append(c, ctx, "idea.moved", business, { idea: idea.id, from: "pitch", to: "incubate", reason: null, business, ceiling, partners: pitch.partners, gm: opened.gm });
 		return { business, ceiling };
 	});
 }

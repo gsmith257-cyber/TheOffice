@@ -75,10 +75,12 @@ export type Reader = { role: RoleId; title: RoleTitle; business: BusinessId | nu
 export const isTitle = (v: unknown): v is RoleTitle => ROLE_TITLES.includes(v as RoleTitle);
 // `author` is the business of the claim's author, for a check on one claim; a scope-wide check passes none.
 export type Author = { business: BusinessId | null };
+// QA is a hired worker with a title of its own (packages/core/staffing hiredTitle), so a grant to workers is QA's too.
+const named = (title: RoleTitle | "any", r: Reader) => title === "any" || title === r.title || (title === "worker" && r.title === "qa");
 const holds = (r: Reader, s: Scope, grants: readonly Grant[], author?: Author) =>
 	grants.some(
 		([title, of]) =>
-			(title === "any" || title === r.title) &&
+			named(title, r) &&
 			(of === "any" ||
 				(of === "none" && r.business === null) ||
 				(of === "own" && s.kind === "venture" && r.business === s.business) ||
@@ -88,7 +90,7 @@ export const mayAuthor = (r: Reader, s: Scope) => holds(r, s, ruleOf(s).authors)
 export const mayVerify = (r: Reader, s: Scope, author?: Author) => holds(r, s, ruleOf(s).verifiers, author);
 export const mayRead = (r: Reader, s: Scope, author?: Author) => holds(r, s, ruleOf(s).readers, author);
 // Whether some claim of the scope could pass mayRead for this reader once its author is known.
-export const mayReadByAuthor = (r: Reader, s: Scope) => ruleOf(s).readers.some(([title, of]) => of === "author" && (title === "any" || title === r.title) && r.business !== null);
+export const mayReadByAuthor = (r: Reader, s: Scope) => ruleOf(s).readers.some(([title, of]) => of === "author" && named(title, r) && r.business !== null);
 
 // Review windows (09, review windows), by the claim's kind. Law, sanctions lists and provider terms are also rechecked
 // at each transaction that depends on them, outside the brain.

@@ -77,15 +77,20 @@ async function record(c: pg.ClientBase, x: { entity: LegalEntityId; business: Bu
 
 // The lifecycle's first row: the CEO signs a funded pitch, and the venture opens in the initial state with its `funded`
 // transition. research's move into Incubate (packages/control/research/incubate.ts) calls this in its own transaction,
-// which also names the venture on the idea, and migration 0041 refuses any other business control inserts.
-export async function openVenture(c: pg.ClientBase, x: { entity: LegalEntityId; name: string; by: RoleId; at: string }): Promise<{ ok: true; business: BusinessId } | { ok: false; reason: MoveRefusal }> {
+// which also names the venture on the idea, and migration 0041 refuses any other business control inserts. A venture has
+// one GM from its first moment (docs/spec/04-authority.md#roles-at-launch): the role its launch plan, its inbox and its
+// workers answer to.
+export async function openVenture(c: pg.ClientBase, x: { entity: LegalEntityId; name: string; by: RoleId; at: string }): Promise<{ ok: true; business: BusinessId; gm: RoleId } | { ok: false; reason: MoveRefusal }> {
 	const title = (await c.query("select name from role where id = $1 and business is null", [x.by])).rows[0]?.name;
 	const d = decide("none", "funded", { by: title ? [title] : [], held: await held(c, x.entity, null), guards: {} });
 	if (!d.ok) return d;
 	const business = newId("business") as BusinessId;
 	await c.query("insert into business (id, entity, name) values ($1, $2, $3)", [business, x.entity, x.name]);
 	await record(c, { entity: x.entity, business, from: "none", event: "funded", to: d.to, by: x.by, at: x.at });
-	return { ok: true, business };
+	const gm = newId("role") as RoleId;
+	await c.query("insert into role (id, business, name) values ($1, $2, 'gm')", [gm, business]);
+	await c.query("insert into environment (id, business, kind) values ($1, $3, 'dev'), ($2, $3, 'prod')", [newId("environment"), newId("environment"), business]);
+	return { ok: true, business, gm };
 }
 
 // ownerKey: the owner's public key, which G-18's limits in force are verified under. ownerCapital needs it.

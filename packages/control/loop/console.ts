@@ -21,7 +21,7 @@ import type { OwnerCapitalLimits } from "../ventures/limits.ts";
 export type ConsoleTargets = {
 	accounts: Pick<AccountDirectory, "list" | "confirm">;
 	statement: StatementPort;
-	authority: Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys">;
+	authority: Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys" | "delegate">;
 	transcripts: { read(by: OwnerSession, run: string, reason: string): Promise<{ ok: true; text: string } | { ok: false; reason: string }> };
 	capital: Pick<OwnerCapitalLimits, "setByOwner" | "changes">;
 	results: { waiting(by: OwnerSession): Promise<Waiting[]>; accept: ReturnType<typeof taskControl>["acceptByPerson"] };
@@ -32,8 +32,8 @@ export type ConsoleTargets = {
 // nothing and takes a null session; every other route needs the owner's.
 type Route = { args: "record" | "text" | "none" | "read"; call(t: ConsoleTargets, session: OwnerSession, args: any): Promise<unknown> };
 
-// The allowlist (L88, L99's statement.import and L127's accounts): every method the console may call, and no other. A name outside it
-// answers 404.
+// The allowlist (L88, L99's statement.import, L127's accounts and L132's delegate): every method the console may call,
+// and no other. A name outside it answers 404.
 export const CONSOLE_ROUTES = {
 	decide: { args: "record", call: (t, session, x) => t.authority.decide({ ...x, session }) },
 	stop: { args: "record", call: (t, session, x) => t.authority.stop({ ...x, session }) },
@@ -45,6 +45,7 @@ export const CONSOLE_ROUTES = {
 	enrollPasskey: { args: "text", call: (t, session, doc) => t.authority.enrollPasskey(doc, session) },
 	removePasskey: { args: "text", call: (t, session, doc) => t.authority.removePasskey(doc, session) },
 	releaseReservation: { args: "record", call: (t, session, x) => t.authority.releaseReservation({ ...x, session }) },
+	delegate: { args: "text", call: (t, session, doc) => t.authority.delegate(doc, session) },
 	startCheck: { args: "read", call: (t, _session, day) => t.authority.startCheck(String(day) as IsoDay) },
 	passkeys: { args: "read", call: (t) => t.authority.passkeys() },
 	"transcripts.read": { args: "record", call: (t, session, x) => t.transcripts.read(session, String(x.run), String(x.reason)) },

@@ -32,6 +32,12 @@ const SUITES = {
 	// L126: what an approved internal request does.
 	effects: ["packages/control/loop/effects.db.test.ts"],
 	accounts: ["packages/control/authority/accounts.db.test.ts", "packages/core/connector/directory.test.ts"],
+	// L132: the company's setup, what the owner delegates and where, a venture's GM and QA's title.
+	setup: ["packages/control/loop/setup.db.test.ts"],
+	delegate: ["packages/control/authority/authority.db.test.ts", "packages/core/authority/delegations.unit.test.ts"],
+	permissions: ["packages/console/control.db.test.ts"],
+	hire: ["packages/control/staffing/staffing.db.test.ts"],
+	incubate: ["packages/control/research/incubate.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -48,9 +54,45 @@ const MAIL = "packages/control/loop/mail.ts";
 const EFFECTS = "packages/control/loop/effects.ts";
 const ACCOUNTS = "packages/control/authority/accounts.ts";
 const DIRECTORY_RULE = "packages/core/connector/directory.ts";
+const SETUP = "packages/control/loop/setup.ts";
+const DELEGATIONS = "packages/core/authority/delegations.ts";
+const DECIDERS = "packages/control/authority/delegations.ts";
+const PERMISSIONS = "packages/console/permissions.ts";
+const CONSOLE = "packages/console/server.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L132: setup opens a second company", SETUP, "if (have && have.name !== x.name) throw", "if (false) throw", "a database holds one company", "setup"),
+	m("L132: setup works on a database of two companies", SETUP, 'if (other) throw new Error("this database holds more than one entity");', "", "a database holds one company", "setup"),
+	m("L132: setup signs the fixture's policy, for another entity", SETUP, "policy: { ...from.policy, entity } }", "policy: from.policy }", "three commands open the company", "setup"),
+	m("L132: setup signs a record with a decision missing", SETUP, "else problems.push(...OWNER_DECISION_IDS", "else [].push(...OWNER_DECISION_IDS", "three commands open the company", "setup"),
+	m("L132: setup drops what control refused", SETUP, "else refused.push(`${what}: ${r.reason}`);", "", "three commands open the company", "setup"),
+	m("L132: setup says a production start is ready without asking", SETUP, "start: await a.startRefusals(\"production\", today)", "start: [\"unasked\"]", "three commands open the company", "setup"),
+	m("L132: setup opens no treasury", SETUP, "	await openTreasury(pool, entity);\n", "", "three commands open the company", "setup"),
+	m("L132: setup leaves a role out", SETUP, '"independent_reviewer", "platform_lead"];', '"independent_reviewer"];', "three commands open the company", "setup"),
+	m("L132: setup never adds the director", SETUP, '...(x.director ? ["director"] : [])', "...[]", "a database holds one company", "setup"),
+	m("L132: a draft keeps the charter's links", SETUP, "answer.replace(/\\[([^\\]]*)\\]\\([^)]*\\)/g, \"$1\")", "answer", "the charter's table drafts", "setup"),
+	m("L132: a draft dates every decision today", SETUP, "decided_on: month ? isoDay(Number(day?.[3]), month, Number(day?.[1])) : today", "decided_on: today", "the charter's table drafts", "setup"),
+	m("L132: a signed set takes a role and kind twice", DELEGATIONS, "if (seen.has(`${role} ${kind}`)) return null;", "", "one owner signature grants", "delegate"),
+	m("L132: a signed set delegates policy", DELEGATIONS, ' || kind === "policy") return null;', ") return null;", "one owner signature grants", "delegate"),
+	m("L132: a delegation's limit is taken and never read", DELEGATIONS, 'if (JSON.stringify(limits) !== "{}" || ', "if (", "one owner signature grants", "delegate"),
+	m("L132: a delegation's narrower scope is taken and never read", DELEGATIONS, ' || Object.keys(scope).join() !== "entity") return null;', ") return null;", "one owner signature grants", "delegate"),
+	m("L132: the owner is never asked for the board's infra votes", DELEGATIONS, 'platform_lead: ["infra"],', "", "every title an action kind's approval", "delegate"),
+	m("L132: a set for another entity counts", AUTH, " || (set?.ok && set.value.entity !== entity)) return", ") return", "one owner signature grants", "delegate"),
+	m("L132: a delegation reaches another company's venture", AUTH, "if (business !== null && (await one(c, \"select entity from business where id = $1\", [business]))?.entity !== entity) return refuse(\"wrong_entity\");", "", "one owner signature grants", "delegate"),
+	m("L132: the owner delegates to the owner", AUTH, 'if (title === "owner") return refuse("invalid_delegation");', "", "one owner signature grants", "delegate"),
+	m("L132: a delegation's row does not keep its document", AUTH, "signature, d.revoked, signed],", "signature, d.revoked, null],", "one owner signature grants", "delegate"),
+	m("L132: a delegation signed in the console names no session", AUTH, "version: d.version, revoked: d.revoked, ...withSession(session) }", "version: d.version, revoked: d.revoked }", "one owner signature grants", "delegate"),
+	m("L132: a permission taken back still counts as waiting", DECIDERS, "filter((k) => !r.signed[k])", "filter((k) => !r.signed[k] || r.signed[k].revoked)", "the owner signs what each role may decide", "permissions"),
+	m("L132: the next version is the last one again", DECIDERS, "(d.versions[kind] ?? 0) + 1", "(d.versions[kind] ?? 1)", "the owner signs what each role may decide", "permissions"),
+	m("L132: Take back grants", CONSOLE, 'const revoked = what === "withdraw";', "const revoked = false;", "the owner signs what each role may decide", "permissions"),
+	m("L132: Approvals does not say that roles wait on the owner", CONSOLE, "${waitingRoles(deciders)}${waitingAccounts", "${waitingAccounts", "the owner signs what each role may decide", "permissions"),
+	m("L132: the page hides what the owner took back", PERMISSIONS, "const open = [...d.waiting, ...d.withdrawn];", "const open = d.waiting;", "the owner signs what each role may decide", "permissions"),
+	m("L132: a QA hire is titled worker", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"worker"', "a QA hire's identity", "hire"),
+	m("L132: every hire is titled qa", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"qa"', "a QA hire's identity", "hire"),
+	m("L132: QA answers to the CEO", "packages/control/loop/cycles.ts", 'if (owner === "worker" || owner === "qa") return "gm";', 'if (owner === "worker") return "gm";', "", "unit"),
+	m("L132: a venture opens with no GM", "packages/control/ventures/ventures.ts", "	await c.query(\"insert into role (id, business, name) values ($1, $2, 'gm')\", [gm, business]);\n", "", "", "incubate"),
+	m("L132: a venture opens with one environment", "packages/control/ventures/ventures.ts", "values ($1, $3, 'dev'), ($2, $3, 'prod')\", [newId(\"environment\"), newId(\"environment\"), business]", "values ($1, $2, 'dev')\", [newId(\"environment\"), business]", "", "incubate"),
 	// L131: the minute steps for what waits on a role, approved plans and teardowns.
 	m("L131: control opens no inbox task", MAIN, "handing ??= track(openInboxTasks(pool, tasks, waits, clock.now()).then(", "handing ??= track(Promise.resolve({ refused: [] as string[] }).then(", "control's minute opens the inbox task", "main"),
 	m("L131: control carries on no teardown", MAIN, ".then(() => prov.carryTeardowns({ at: clock.now() }))", ".then(() => [])", "control's minute reserves each plan", "main"),

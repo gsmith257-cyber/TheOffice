@@ -450,12 +450,15 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	ok(await filePitch(s.control, x.t.lead, pitchOf(idea, { partners: ["stripe", NEW], owner_minutes: 45, packets: { [NEW]: packetOf(shared) } }), T1));
 	ok(await decide(x, idea, m));
 	const { business } = ok(await move(x, idea));
+	// The venture has its GM from its first moment, and one only.
+	const gms = (await s.admin.query("select id, name from role where business = $1", [business])).rows;
+	assert.deepEqual(gms.map((r) => r.name), ["gm"]);
+	assert.deepEqual((await s.admin.query("select kind from environment where business = $1 order by kind", [business])).rows.map((r) => r.kind), ["dev", "prod"]);
+	const gm = gms[0].id as RoleId;
 	const inventory = (await s.admin.query("select provider, owner_login, verified_at from recovery_inventory where business = $1 order by provider", [business])).rows;
 	assert.deepEqual(inventory.map((r) => [r.provider, r.owner_login, r.verified_at?.toISOString() ?? null]), [[NEW, DRAFT.account.owner_login, null], ["stripe", (MANIFESTS.stripe as any).account.owner_login, VERIFIED]]);
 	// The launch waits for the owner's date: G-24's live connector for this business at the new vendor.
 	const v = ventures({ pool: s.control, policy: (operating as any).ventures, sources: { launchUntested: async () => 0 } });
-	const gm = newId("role") as RoleId;
-	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, business]);
 	const launch = () => v.move({ entity: x.w.entity, business, event: "launched", by: gm, verifiedBy: x.t.ceo.role, at: T2 });
 	assert.deepEqual(await launch(), { ok: false, reason: "partner_unrecoverable" });
 	// Another venture's live connector at that provider verifies nothing for this one.

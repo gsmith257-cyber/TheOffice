@@ -455,3 +455,23 @@ table.limits .pill { white-space: nowrap; }
 	table.limits td.wide { grid-column: 1 / -1; }
 	table.limits td[data-label]::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
 }
+
+/* The Permissions page: what each role may decide, one permission a line, with its forms at the row's end. On a phone
+   each role is a card, and each cell names its column. */
+table.permissions :is(td, th) { vertical-align: top; }
+table.permissions td.name { font-weight: 600; }
+table.permissions td.acts { text-align: end; }
+table.permissions td.acts form { display: inline-block; margin: 0 0 0.35rem 0.35rem; }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+ul.plain li + li { margin-top: 0.3rem; }
+.sign-all { margin: 0 0 1rem; }
+.sign ul.says { font-size: 1rem; font-weight: 500; padding-inline-start: 1.2rem; max-width: 72ch; }
+.sign ul.says li { margin: 0 0 0.35rem; }
+@media (max-width: 760px) {
+	table.permissions thead { display: none; }
+	table.permissions tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.75rem 0; }
+	table.permissions td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+	table.permissions td.name, table.permissions td.acts { grid-column: 1 / -1; text-align: start; }
+	table.permissions td.acts form { margin: 0 0.35rem 0 0; }
+	table.permissions td[data-label]:not(.name)::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+}

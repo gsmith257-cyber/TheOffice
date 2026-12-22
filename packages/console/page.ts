@@ -59,6 +59,7 @@ const NAV = [
 	["/standing", "Standing authorizations"],
 	["/policy", "Policy"],
 	["/decisions", "Owner decisions"],
+	["/permissions", "Permissions"],
 	["/passkey", "Passkey"],
 	["/ventures", "Ventures"],
 	["/accounts", "Accounts"],
@@ -236,9 +237,9 @@ ${rows.map((s) => h`<tr><td>${s.kind} from ${s.counterparty}</td><td>${s.busines
 
 // The body the owner signs, shown in full. The browser asks the owner's passkey for an assertion whose challenge is
 // the SHA-256 of exactly this text, and control verifies it against the owner's enrolled passkeys.
-// `says` is the change in a sentence, above the document, for a document a person cannot read at a glance.
-export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer, says: string | null = null): Html {
-	const sentence = says ? h`<p class="says">${says}</p>` : "";
+// `says` is the change in a sentence or a list of them, above the document, for a document a person cannot read at a glance.
+export function signPanel(action: string, body: string, csrf: string, what: string, signer: Signer, says: string | Html | null = null): Html {
+	const sentence = typeof says === "string" ? h`<p class="says">${says}</p>` : (says ?? "");
 	if (!signer.credentials.length)
 		return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<pre class="doc">${body}</pre><p class="banner refused" role="alert">No passkey is enrolled yet. Create one on the <a href="/passkey">Passkey</a> page; signing works once the operator signs its record with the owner key.</p></section>`;
 	return h`<section class="panel sign"><h2>Sign ${what}</h2>${sentence}<p class="meta">Your passkey signs exactly this document: the browser asks for it, and your device confirms it is you. Control checks the signature before it records anything.</p>

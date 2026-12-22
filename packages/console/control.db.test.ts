@@ -1,6 +1,6 @@
 // The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
 // waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 21 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// 22 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
 // its env and opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
@@ -42,9 +42,9 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "accounts.list", "accounts.confirm"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "accounts.list", "accounts.confirm"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
-const OUTSIDE = ["delegate", "submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
+const OUTSIDE = ["submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
 const session = (): OwnerSession => ({ id: "sess-control-a", oid: OWNER.oid, signed_in_at: new Date().toISOString() as Instant });
 
@@ -100,6 +100,55 @@ test("G-24: the owner confirms a provider login on the Accounts page, Approvals 
 	assert.equal(waiting((await c.get("/approvals")).html), before);
 });
 
+test("L132: the owner signs what each role may decide on the Permissions page, one role or all that wait at once, and takes a permission back", async () => {
+	const c = client(w.base);
+	assert.equal((await c.post("/permissions/preview", { act: "grant", role: "" })).status, 401);
+	await c.signIn();
+	const field = (html: string, name: string) => (new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1] ?? "").replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+	const row = (html: string, name: string) => new RegExp(`<tr><td class="name" data-label="Role">${name}[\\s\\S]*?</tr>`).exec(html)?.[0] ?? "";
+	const page = (await c.get("/permissions")).html;
+	// The harness signed spending for the CEO, the director and the GM. Everything else their roles need still waits.
+	const waiting = Number(/>(\d+) of \d+ roles wait on your signature\./.exec(page)?.[1]);
+	assert.ok(waiting >= 3, page.slice(0, 2000));
+	assert.match(row(page, "CEO"), /Spending[\s\S]*data-label="Not signed"[\s\S]*Hiring[\s\S]*Take back/);
+	assert.doesNotMatch(page, /data-label="Role">Owner/, "the owner needs no permission");
+	assert.match((await c.get("/approvals")).html, new RegExp(`<a href="/permissions">Sign what ${waiting} roles may decide</a>`));
+
+	// One role. The document names each kind at its next version, and nothing changes until it is signed.
+	const ceo = await c.post("/permissions/preview", { act: "grant", role: w.role.ceo });
+	assert.match(ceo.html, /<li>The CEO may decide [^<]*hiring, within its allowance[^<]*<\/li>/);
+	const body = field(ceo.html, "body");
+	const sent = JSON.parse(body);
+	assert.deepEqual([sent.entity, sent.delegations.map((d: { role: string; kind: string; version: number; revoked: boolean }) => [d.role, d.kind, d.version, d.revoked])], [w.entity, ["data", "scope", "staff", "infra"].map((k) => [w.role.ceo, k, 1, false])]);
+	assert.match((await c.post("/permissions/sign", { body, signature: "" })).html, /Control refused: owner signature required\./);
+	assert.match(row((await c.get("/permissions")).html, "CEO"), /Review and sign/);
+	const signed = (await c.post("/permissions/sign", { body, signature: w.signBody(body) })).html;
+	assert.match(signed, /Signed\. The table below shows what each role may decide now\./);
+	assert.match(row(signed, "CEO"), /data-label="Not signed">Nothing</);
+	const events = (await w.s.admin.query("select payload from event where type = 'delegation.signed' and payload ->> 'role' = $1 and payload ? 'session'", [w.role.ceo])).rows;
+	assert.deepEqual(events.map((e) => [e.payload.kind, e.payload.session.oid]), ["data", "scope", "staff", "infra"].map((k) => [k, OWNER.oid]));
+
+	// Every role that still waits, in one signature.
+	const all = await c.post("/permissions/preview", { act: "grant", role: "" });
+	assert.doesNotMatch(all.html, /<li>The CEO may/, "the CEO waits on nothing");
+	const rest = field(all.html, "body");
+	const after = (await c.post("/permissions/sign", { body: rest, signature: w.signBody(rest) })).html;
+	assert.match(after, /You signed for every role\./);
+	assert.doesNotMatch((await c.get("/approvals")).html, /href="\/permissions">Sign what/);
+	assert.match((await c.post("/permissions/preview", { act: "grant", role: "" })).html, /Control refused: nothing waits on your signature there\./);
+
+	// Taken back: every kind the role held, at once, and the page offers it again without counting it as waiting.
+	const back = await c.post("/permissions/preview", { act: "withdraw", role: w.role.director });
+	assert.match(back.html, /<li>The Director may no longer decide /);
+	const revoke = field(back.html, "body");
+	assert.ok(JSON.parse(revoke).delegations.every((d: { revoked: boolean; role: string }) => d.revoked && d.role === w.role.director));
+	const taken = (await c.post("/permissions/sign", { body: revoke, signature: w.signBody(revoke) })).html;
+	assert.match(row(taken, "Director"), /Nothing yet[\s\S]*you took it back/);
+	assert.match(taken, /You signed for every role\./);
+	assert.equal((await c.post("/permissions/preview", { act: "withdraw", role: "" })).status, 400);
+	assert.equal((await c.post("/permissions/preview", { act: "both", role: w.role.ceo })).status, 400);
+});
+
 test("04: a question no role answered shows whole in the batch, asks for an answer, and Done hands the answer to its asker's task", async () => {
 	const c = client(w.base);
 	await c.signIn();
@@ -123,7 +172,7 @@ test("04: a question no role answered shows whole in the batch, asks for an answ
 	assert.equal(item((await c.get("/batch")).html), "");
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 21 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("D11 b (L88, L99): the route table holds exactly the 22 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -141,6 +190,7 @@ test("D11 b (L88, L99): the route table holds exactly the 21 allowlisted names, 
 		enrollPasskey: () => p.control.enrollPasskey("{}", by),
 		removePasskey: () => p.control.removePasskey("{}", by),
 		releaseReservation: () => p.control.releaseReservation({ reservation: "rsv_00000000000000000000000000" as never, owner: w.role.owner, at, session: by }),
+		delegate: () => p.control.delegate("{}", by),
 		startCheck: () => p.control.startCheck(at.slice(0, 10) as never),
 		passkeys: () => p.control.passkeys(),
 		"transcripts.read": () => p.transcripts.read(by, "run_00000000000000000000000000", "fixture"),
@@ -154,8 +204,8 @@ test("D11 b (L88, L99): the route table holds exactly the 21 allowlisted names, 
 		"accounts.confirm": () => p.accounts.confirm({ provider: "no-such-provider", business: null, recoverable: true, renews_on: null, owner: w.role.owner, at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 21);
-	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
+	assert.equal(Object.keys(answers).length, 22);
+	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
 	assert.ok(Array.isArray((answers.startCheck as { refusals: unknown }).refusals));

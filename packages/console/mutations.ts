@@ -55,7 +55,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "page: a withheld value renders without the read", file: READ, from: "value: f.dataClass && SHOWN.has(f.dataClass) ? f.text : null", to: "value: f.dataClass && (SHOWN.has(f.dataClass) || VIEWABLE.has(f.dataClass)) ? f.text : null" },
 	{ name: "page: Show answers without control's read", file: SERVER, from: "const r = await cfg.withheld.read(by, task, run);", to: "const r = { ok: true as const, fields: [] as { path: string; dataClass: null; text: string }[] };" },
 	// L127: the Accounts page.
-	{ name: "accounts: Approvals names no login that waits", file: SERVER, from: "h`${waitingAccounts(accounts)}${inboxPage(", to: "h`${inboxPage(" },
+	{ name: "accounts: Approvals names no login that waits", file: SERVER, from: "${waitingAccounts(accounts)}${inboxPage(", to: "${inboxPage(" },
 	{ name: "accounts: an outcome the form does not offer is recorded as a loss", file: SERVER, from: 'if (outcome !== "recoverable" && outcome !== "lost") return', to: "if (!outcome) return" },
 	{ name: "accounts: the confirmation reaches control without the owner's session", file: CLIENT, from: 'fields("accounts.confirm", x)', to: 'fields("accounts.confirm", { ...x, session: undefined })' },
 	// L130: a question no role answered, on the weekly batch.
@@ -67,8 +67,8 @@ const MUTATIONS: Mutation[] = [
 	{ name: "routes: the internal key opens the /console routes", file: CONTROL_MAIN, from: "const serveConsole = consoleListener(keys.console, {", to: "const serveConsole = consoleListener(keys.console && keys.internal, {" },
 	{ name: "routes: a name outside the allowlist reaches Authority", file: ROUTES, from: "CONSOLE_ROUTES[method as ConsoleMethod] : null;", to: 'CONSOLE_ROUTES[method as ConsoleMethod] : { args: "read", call: (t, session, x) => (t.authority as never as Record<string, (...a: unknown[]) => unknown>)[method]?.(x, session) };' },
 	{ name: "routes: a /console route answers with no console key set", file: ROUTES, from: 'if (!key || !route || req.method !== "POST")', to: 'if (!route || req.method !== "POST")' },
-	// L99: a method outside the 21 names, an inherited one among them, never reaches control's handler.
-	{ name: "routes: a method outside the 21 names reaches control", file: ROUTES, from: "Object.hasOwn(CONSOLE_ROUTES, method)", to: "method in CONSOLE_ROUTES" },
+	// L99: a method outside the 22 names, an inherited one among them, never reaches control's handler.
+	{ name: "routes: a method outside the 22 names reaches control", file: ROUTES, from: "Object.hasOwn(CONSOLE_ROUTES, method)", to: "method in CONSOLE_ROUTES" },
 	{ name: "client: an answer whose MAC does not verify is taken", file: CLIENT, from: 'if (!same(r.headers.get(MAC_HEADER) ?? "", macOf(key, path, text))) throw', to: 'if (!r.headers.get(MAC_HEADER) && Date.now() < 0) throw' },
 	{ name: "main: the console opens a pool of another role", file: MAIN, from: 'if (me?.who !== "office_console") throw', to: 'if (me?.who === "office_runner") throw' },
 	{ name: "main: the console ignores the clock it is given", file: MAIN, from: "...(o.now ? { now: o.now } : {}),", to: "" },

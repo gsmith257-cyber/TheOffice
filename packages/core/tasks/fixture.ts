@@ -7,6 +7,7 @@ const SKILLS: Record<string, { runs_as: string[]; uses: string[]; tier: string }
 	gm: { runs_as: ["gm"], uses: [], tier: "strong" },
 	developer: { runs_as: ["worker"], uses: ["pstack", "impeccable"], tier: "strong" },
 	"accounting-clerk": { runs_as: ["worker"], uses: [], tier: "fast" },
+	qa: { runs_as: ["worker"], uses: [], tier: "fast" },
 	support: { runs_as: ["worker"], uses: [], tier: "fast" },
 };
 

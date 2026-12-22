@@ -320,6 +320,16 @@ try {
 	assert.equal(await count("select count(*)::int as n from event where type = 'statement.imported' and entity = $1 and payload->'session' ? 'oid'", [w.entity]), 1);
 	await shot("27-statement-imported", "imported as the Controller: each line's outcome, and each row not imported with its reason");
 
+	// L132: the owner signs what each role may decide, every waiting role in one passkey signature.
+	await page.goto(`${w.base}/permissions`);
+	await shot("29-permissions", "what each role may decide: the harness signed spending for three roles, and the rest waits");
+	await page.getByRole("button", { name: /^Review and sign all/ }).click();
+	await shot("30-permissions-sign", "the document in one sentence per role, above the exact text the passkey signs");
+	await page.getByRole("button", { name: "Sign with passkey" }).click();
+	await banner(/^Signed\. The table below shows what each role may decide now\./);
+	assert.equal(await count("select count(*)::int as n from delegation where signature like 'webauthn.%' and not revoked", []), await count("select count(*)::int as n from event where type = 'delegation.signed' and payload->'session' ? 'oid'", []));
+	await shot("31-permissions-signed", "every role signed for, with one passkey signature");
+
 	const phone = await (await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 })).newPage();
 	await phone.goto(`${w.base}/signin`);
 	await phone.waitForURL(/\/$/);
@@ -328,6 +338,9 @@ try {
 	await phone.goto(`${w.base}/statement`);
 	await upload(phone);
 	await phone.screenshot({ path: join(shots, "28-statement-phone.png"), fullPage: true });
+	await phone.goto(`${w.base}/permissions`);
+	await phone.screenshot({ path: join(shots, "32-permissions-phone.png"), fullPage: true });
+	steps.push("32-permissions-phone: each role as a card at phone width");
 	steps.push("28-statement-phone: the same file uploaded again at phone width, each line already imported and nothing recorded");
 
 	assert.deepEqual(errors, [], "no script errors in the pages");

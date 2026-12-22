@@ -267,6 +267,39 @@ test("Unit: a role cannot change a delegation or policy (SOD-13)", async () => {
 	assert.equal((await s.admin.query("select count(*)::int as n from delegation where role = $1 and kind = 'spend'", [w.role.ceo])).rows[0].n, 1);
 });
 
+test("L132: one owner signature grants or withdraws several delegations together, or none of them, and each row keeps the document it was signed in", async () => {
+	const w = await world();
+	const d = (role: string, kind: string, version: number, revoked = false, more: object = {}) => ({ role, kind, scope: { entity: w.entity }, limits: {}, version, revoked, ...more });
+	const set = (delegations: unknown, over: object = {}, key = owner.privateKey) => signDocument({ delegations, entity: w.entity, ...over }, key);
+	const rows = async () => (await s.admin.query("select role, kind, version, revoked, signature, document from delegation where role = any ($1) and version > 1 order by kind, role", [[w.role.gm, w.role.director]])).rows;
+	const two = [d(w.role.gm, "infra", 2), d(w.role.director, "spend", 2)];
+	assert.equal(reason(await w.a.delegate(set(two, {}, ceoKey.privateKey))), "owner_signature_required");
+	assert.equal(reason(await w.a.delegate(set(two, { entity: newId("legal_entity") }))), "wrong_entity");
+	// A document is refused whole: a kind the owner cannot delegate, limits no code would check, a scope past the entity,
+	// one role and kind twice, no delegation at all, the owner's own role, and a role that does not exist.
+	for (const bad of [[...two, d(w.role.gm, "policy", 2)], [...two, d(w.role.gm, "travel", 2)], [d(w.role.gm, "infra", 2, false, { limits: { max_cents: 5 } })], [d(w.role.gm, "infra", 2, false, { scope: { entity: w.entity, business: w.business } })], [two[0], two[0]], []])
+		assert.equal(reason(await w.a.delegate(set(bad))), "invalid_delegation", JSON.stringify(bad));
+	assert.equal(reason(await w.a.delegate(set([...two, d(w.role.owner, "spend", 1)]))), "invalid_delegation");
+	assert.equal(reason(await w.a.delegate(set([...two, d(newId("role"), "spend", 1)]))), "unknown_role");
+	assert.equal(reason(await w.a.delegate(set([...two, d(w.role.ceo, "spend", 1, true)]))), "delegation_version_exists", "the last of three, after two that were new");
+	assert.deepEqual(await rows(), [], "a refused document changes nothing");
+	const document = set(two);
+	const session = { id: "session-1", oid: "owner", signed_in_at: T1 };
+	ok(await w.a.delegate(document, session));
+	const signature = JSON.parse(document).signature;
+	assert.deepEqual(await rows(), [{ role: w.role.gm, kind: "infra", version: 2, revoked: false, signature, document }, { role: w.role.director, kind: "spend", version: 2, revoked: false, signature, document }]);
+	const events = async () => (await s.admin.query("select payload from event where type = 'delegation.signed' and payload ->> 'version' = '2' and payload ->> 'role' = any ($1) order by seq", [[w.role.gm, w.role.director]])).rows.map((r) => r.payload);
+	assert.deepEqual((await events()).map((p) => [p.role, p.kind, p.revoked, p.session]), [[w.role.gm, "infra", false, session], [w.role.director, "spend", false, session]]);
+	ok(await w.a.delegate(document));
+	assert.equal((await events()).length, 2, "the same document again changes nothing");
+	// Another company's venture has its GM out of this owner's reach.
+	const [other, biz, gm] = [newId("legal_entity"), newId("business"), newId("role")];
+	await s.admin.query("insert into entity values ($1, 'Another LLC')", [other]);
+	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Theirs')", [biz, other]);
+	await s.admin.query("insert into role values ($1, $2, 'gm')", [gm, biz]);
+	assert.equal(reason(await w.a.delegate(set([d(gm, "spend", 1)]))), "wrong_entity");
+});
+
 test("Unit: the triggering role cannot release a hold (SOD-03)", async () => {
 	const w = await world();
 	const sub = ok(await w.submit("worker", w.purchase()));

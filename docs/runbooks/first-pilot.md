@@ -9,7 +9,12 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
 ## Before you start
 
 - [ ] PR #27 and batch 8's pull request are merged, so `main` has `tools/pilot-gate.ts` with `--before-record` and `.github/workflows/deploy.yml` with PR-18a's deploy steps.
-- [ ] You hold the owner key's PEM, the public half that control reads from `OWNER_PUBLIC_KEY`, and the passkey you sign with in the console.
+- [ ] You hold the owner key's PEM, the public half that control reads from `OWNER_PUBLIC_KEY`, and the device whose passkey you will sign with in the console. Create the key once, on your own machine, and keep `owner.pem` offline, in your password manager and one more place you control. Only the first setup and a lost passkey need it:
+
+  ```sh
+  openssl genpkey -algorithm ed25519 -out owner.pem
+  openssl pkey -in owner.pem -pubout -out owner.pub.pem
+  ```
 - [ ] `gh` is signed in as you, and `az` is signed in to the company subscription.
 - [ ] The company's card pays for hosting ([O-8](../spec/01-charter.md#owner-decisions)), so the O-1 deposit is in the bank before step 2 bills anything. Step 5 records it.
 
@@ -24,7 +29,7 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
     | node tools/pilot-gate.ts --before-record
   ```
 
-  The production decision record does not exist yet: you sign it in the console in step 3. `--before-record` skips only that check. It still refuses a night that is not green on its first attempt, fewer than seven nights, and an owner decision the charter does not mark `decided`, as [the pilot gate](rehearsal.md#the-pilot-gate) says. It must print `ready for the record`, never `pass`. On 20 December 2026 the charter marks O-6 `decided in part`, so the gate refuses until you decide it and the charter says so.
+  The production decision record does not exist yet: you sign it with the owner key in step 2. `--before-record` skips only that check. It still refuses a night that is not green on its first attempt, fewer than seven nights, and an owner decision the charter does not mark `decided`, as [the pilot gate](rehearsal.md#the-pilot-gate) says. It must print `ready for the record`, never `pass`. On 20 December 2026 the charter marks O-6 `decided in part`, so the gate refuses until you decide it and the charter says so.
 - [ ] **Record.** The command's whole output, and the run ids of the seven nights.
 - [ ] **Stop and roll back.** Nothing was created. Fix the cause in a pull request, wait for the nights it needs, and run the gate again.
 
@@ -49,7 +54,24 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
   ```
 
   A second run must apply nothing.
-- [ ] **Record.** Each option's answer with its source and the date, each price you read, the server's name, region and SKU, and both migrate runs' output. The [recurring cost rule](../spec/05-treasury.md#recurring-costs) reserves three months of the price: $48 of the $60 opening `tools` envelope at $16.
+
+  **Give each process its login.** The migrations create a database role per process, with no password. In `psql`, as the admin, run `\password office_control`, then the same for `office_runner`, `office_executor`, `office_console` and `office_audit`, each with its own random password. `\password` hashes it before it leaves your machine. Keep each in Key Vault, as the process's `DATABASE_URL`.
+
+  **Open the company.** `control` refuses to start in production until you have signed a treasury policy and O-1 to O-22, as [opening the company](../spec/04-authority.md#opening-the-company) says. From the same checkout, with control's own database URL, as `office_control`:
+
+  ```sh
+  DATABASE_URL=<control's URL> node packages/control/loop/setup.ts open "Agentic First LLC" > records.json
+  ```
+
+  It prints `ENTITY=ent_...`, which step 3 gives every process. Read `records.json`: the launch treasury policy, each owner decision as the charter states it with the date you review it, and what each role may decide. Correct any answer or date in the file. Then sign it on the machine that holds the owner key, which needs no database, and record it:
+
+  ```sh
+  node packages/control/loop/setup.ts sign records.json owner.pem > signed.json
+  DATABASE_URL=<control's URL> OWNER_PUBLIC_KEY=owner.pub.pem node packages/control/loop/setup.ts record signed.json
+  ```
+
+  It must print `"refused": []` and `"start": []`: a production `control` would start. If it names something, fix `records.json` and repeat the last two commands. Nothing is recorded twice.
+- [ ] **Record.** The entity id, what `record` printed, and each option's answer with its source and the date, each price you read, the server's name, region and SKU, and both migrate runs' output. The [recurring cost rule](../spec/05-treasury.md#recurring-costs) reserves three months of the price: $48 of the $60 opening `tools` envelope at $16.
 - [ ] **Stop and roll back.** The database holds no live data yet: delete the server, and the charge stops.
 
 ## 3. Create the apps and deploy the control plane
@@ -58,7 +80,7 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
   - **The images.** `deploy.yml` builds the office, brain and runner images from the commit it deploys and pushes each, tagged with the commit, to `IMAGE_REPOSITORY`, `BRAIN_IMAGE_REPOSITORY` and `RUNNER_IMAGE_REPOSITORY`. It then sets each image by the digest its push printed: the office image on every app in `CONTAINER_APPS`, with `COMMIT` and `IMAGE_DIGEST`, and on every audit job in `AUDIT_JOB`; the brain image on `BRAIN_APP`; and the runner image on `RUNNER_APP` (PR-18a, L108, [the images' README](../../images/README.md)). A production `control` refuses to start without `COMMIT` and `IMAGE_DIGEST` (lead decision L27), and records them in `platform.deployed`. Create an Azure Container Registry, give the deploy app AcrPush on it, and give each app's and each audit job's identity AcrPull.
   - **Migrations** (lead decision D14, option a; L117 D-1 a). Before a deploy whose commit adds a migration, run `node packages/db/migrate.ts` from a checkout of that commit with the server admin's URL, as step 2 does. Then give the deploy the highest migration you applied as its input `migrated_through`, four digits such as `0061`. The deploy refuses, before it signs in to Azure, unless that is the highest number in the deployed commit's `packages/db/migrations/`, and its refusal names that number. A job that runs the migrations from the same image digest comes after the pilot.
   - **Create the apps.** One Container Apps app per process in [spec 02's table](../spec/02-architecture.md#processes-and-data-flow), in one Container Apps environment, each with its own managed identity and its image by digest: `control`, the executor, the runner, the console and `brain`. Step 4 deploys the audit job. The office image's apps run from `/app` with command `node` and these args: `control` `packages/control/loop/main.ts`, the executor `packages/executor/main.ts`, the console `packages/console/main.ts`, and the audit job `packages/audit/job.ts <task>`. Create the Key Vault they read. Each business's secrets are named under its business's prefix, `<business>--<name>`.
-  - **Control's settings**, from `packages/control/loop/main.ts`: `OFFICE_ENV=production`, `DATABASE_URL` as `office_control`, `ENTITY`, `ENTITY_TZ`, `PORT`, `EXECUTOR_INTERNAL`, `OWNER_PUBLIC_KEY`, `SIGNING_KEY`, `INTERNAL_KEY`, `UNSUBSCRIBE_KEY` and `CONSOLE_KEY`. For the owner's transcript reads, also set `TRANSCRIPTS_ACCOUNT_URL` and `AUDIT_ACCOUNT_URL`, and give control's managed identity read access on the transcripts account. Without these, control lists a finding and transcript reads answer `not_stored`. The deploy sets `COMMIT` and `IMAGE_DIGEST`.
+  - **Control's settings**, from `packages/control/loop/main.ts`: `OFFICE_ENV=production`, `DATABASE_URL` as `office_control`, `ENTITY`, `ENTITY_TZ`, `PORT`, `EXECUTOR_INTERNAL`, `OWNER_PUBLIC_KEY`, `SIGNING_KEY`, `INTERNAL_KEY`, `UNSUBSCRIBE_KEY` and `CONSOLE_KEY`. `ENTITY` is the id step 2's `open` printed, here and on every other process. For the owner's transcript reads, also set `TRANSCRIPTS_ACCOUNT_URL` and `AUDIT_ACCOUNT_URL`, and give control's managed identity read access on the transcripts account. Without these, control lists a finding and transcript reads answer `not_stored`. The deploy sets `COMMIT` and `IMAGE_DIGEST`.
   - **The console's own process.** Create the console's Container App with public ingress, from the office image, started as `node packages/console/main.ts`. Set its variables, from `packages/console/main.ts`: `PORT`, `CONSOLE_HOST`, `CONTROL_INTERNAL` (control's internal URL), `CONSOLE_KEY` (a file path), `DATABASE_URL` as `office_console`, `ENTITY`, `ENTITY_TZ`, `ENTRA_TENANT_ID`, `ENTRA_CLIENT_ID`, `ENTRA_CLIENT_SECRET` (a Container Apps Key Vault reference) and `OWNER_OBJECT_ID`. `CONSOLE_HOST` is the passkeys' relying party and the sign-in's redirect host. The console never gets `INTERNAL_KEY`, `SIGNING_KEY` or an owner key.
   - **The console key.** Generate one random key, store it in Key Vault, and mount it as a file on both `control` and the console. Set `CONSOLE_KEY` to that file's path on both. It must differ from `INTERNAL_KEY`, or `control` refuses to start with `console_key_is_internal_key`. Without it on `control`, every `/console` route answers 404.
   - **The console's sign-in app.** Register the console's Entra app with the redirect URI `https://<CONSOLE_HOST>/auth/callback`. Put its client secret in Key Vault and reference it as `ENTRA_CLIENT_SECRET`. Point the console host's DNS at the console app, and add the custom domain with a managed certificate for TLS.
@@ -89,8 +111,9 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
     The deploy refuses, naming the variable, while any of them is empty. In the repository's Settings, Environments, `production`, add yourself as a required reviewer.
   - **The replay gate** (G-36, L88 D13). Set the repository variable `REPLAY_GATE` to `on` once the evaluation runner runs in your environment. Before that, commit a passing replay result for each task type that `node tools/check-replay.ts --pr` lists under `would fail:`. Against main `221e01d`, batches 8 and 9 list 17: `controller.monthly_close`, `controller.suspense`, `controller.unexplained_effect`, `developer.fix_s1_ticket`, `developer.release`, `gm.daily_review`, `gm.launch_plan`, `gm.launch_tests`, `gm.library_update`, `gm.release_approval`, `gm.wind_down_notice`, `platform.self_hosted_upgrade`, `qa.release_check`, `research.weekly_review`, `reviewer.acceptance`, `reviewer.monthly_scoring` and `venture.fulfill_order`.
   - **Deploy.** Run `gh workflow run deploy.yml --ref main -f migrated_through=<the highest migration you applied>`, and approve it under `production`. Its first command is [the deploy gate](rehearsal.md#the-deploy-gate), so it deploys only a commit a green night tested. It then signs in with OpenID Connect, builds and pushes the office, brain and runner images, and sets each app and audit job to its image's digest. Record the three digests it prints.
-  - **Sign the decisions.** In the console, enroll your passkey on the Passkey page (`/passkey`). On the Owner decisions page (`/decisions`), sign the record of O-1 to O-22 with their review dates.
-- [ ] **Record.** The office image's digest and the commit, the brain and runner images' digests, the model's binding (`embeddingModel` and `embeddingModelSha256`), each app's name, identity object id and latest revision, the deploy run's id, control's `platform.deployed` event, the executor identity's Key Vault grants, and the decision record's version.
+  - **Enroll your passkey.** On the console's Passkey page (`/passkey`), create a passkey, sign the record it shows with `node packages/control/authority/passkey.ts <record.json> owner.pem`, and paste the signed record back. From then on you sign in the console, and `owner.pem` stays offline. The Owner decisions page (`/decisions`) must say that the record you signed in step 2 is in force.
+  - **Check what each role may decide.** The Permissions page (`/permissions`) must show no role waiting on you. Each venture's general manager waits there once the venture starts, and decides nothing until you sign.
+- [ ] **Record.** The office image's digest and the commit, the brain and runner images' digests, the model's binding (`embeddingModel` and `embeddingModelSha256`), each app's name, identity object id and latest revision, the deploy run's id, control's `platform.deployed` event, the executor identity's Key Vault grants, the decision record's version, and the passkey's enrollment.
 - [ ] **Stop and roll back.** Deactivate a bad revision with `az containerapp revision deactivate --name <app> --resource-group <group> --revision <revision>`, and activate the one before it. Before any customer exists, delete the apps' resource group, never the audit group, and remove the variables with `gh variable delete`.
 
 ## 4. Create the audit store, and lock it

@@ -349,7 +349,7 @@ test("Unit: an open chain break alerts the owner and holds the entity, and an un
 });
 
 test("supervisor follows the chain: worker to GM, GM to director or CEO, agents to the CEO, the CEO to the owner", () => {
-	assert.deepEqual(["worker", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
+	assert.deepEqual(["worker", "qa", "gm", "controller", "ceo", "owner", "audit"].map((t) => supervisor(t as never)), ["gm", "gm", "ceo", "ceo", "owner", "owner", "platform_lead"]);
 	assert.equal(supervisor("gm", true), "director");
 });
 

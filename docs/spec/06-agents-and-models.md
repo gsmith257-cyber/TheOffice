@@ -97,6 +97,8 @@ Each route's weekly usage, after the builder share, splits by use. The split is 
 
 A worker is a role identity that a GM hires to run named task types. A department lead hires workers for its department the same way: the Research lead for the research team, the Controller for finance. Each hire names one skill from [`roles/`](../../roles/README.md), and every task type in the hire must name that skill. A hire costs plan usage, not cash. Each worker has a weekly usage allowance on one route. A worker runs only when it has a task, so hiring one starts no process.
 
+A hire's role carries the title `worker`, except QA's, which carries `qa`. [Release checks](16-objectives-and-delivery.md#releases) and [ticket checks](16-objectives-and-delivery.md#qa-and-tickets) ask for that title, so no developer's role can pass a release or verify a fix. Everything else this spec gives a worker, it gives QA.
+
 ### Staffing allowances
 
 Each route's weekly `Workers` share from the table above flows down in layers:

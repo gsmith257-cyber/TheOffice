@@ -35,6 +35,7 @@ export function controlClient(base: string, key: string, get: typeof fetch = fet
 			enrollPasskey: (doc, session) => call("enrollPasskey", session ?? null, doc),
 			removePasskey: (doc, session) => call("removePasskey", session ?? null, doc),
 			releaseReservation: (x) => fields("releaseReservation", x),
+			delegate: (doc, session) => call("delegate", session ?? null, doc),
 			startCheck: (day) => call("startCheck", null, day),
 			passkeys: () => call("passkeys", null),
 		},

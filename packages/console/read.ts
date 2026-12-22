@@ -6,6 +6,7 @@ import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequest
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
+import { deciders } from "../control/authority/delegations.ts";
 import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
@@ -232,6 +233,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		stops,
 		standing,
 		decisions,
+		deciders: () => deciders(pool, entity),
 		kept,
 		businesses,
 		loop,

@@ -104,6 +104,7 @@ test("the scope table: a venture's roles and the CEO read it, another business's
 	assert.deepEqual([mayVerify(gmA, workers, { business: bizA }), mayVerify(gmA, workers, { business: bizB }), mayVerify(gmA, workers)], [true, false, false]);
 	assert.deepEqual([mayRead(gmA, workers, { business: bizA }), mayRead(gmA, workers, { business: bizB }), mayRead(gmA, workers)], [true, false, false]);
 	assert.deepEqual([mayReadByAuthor(gmA, workers), mayReadByAuthor(reader("gm"), workers), mayReadByAuthor(reader("director", bizA), workers)], [true, false, false]);
+	assert.deepEqual([mayRead(reader("qa", bizB), workers), mayAuthor(reader("qa", bizB), workers), mayVerify(reader("qa", bizB), workers, { business: bizB })], [true, true, false], "QA is a hired worker");
 	assert.deepEqual([mayRead(reader("worker", bizB), workers), mayAuthor(reader("worker", bizB), workers)], [true, true], "members of the role read and write it");
 });
 

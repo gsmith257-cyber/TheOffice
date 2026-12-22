@@ -12,7 +12,7 @@ Roles are data, not code. A role is a stable identity with delegations. Each job
 | CEO | 1 | yes | Funds, pauses and winds down ventures. Covers the director role until that role is activated. Sets [G-18](10-research-and-ventures.md#additional-owner-capital)'s downside and concentration limits, and the owner's value overrides the CEO's, by the owner's decision of 12 December 2026, [O-22](01-charter.md#owner-decisions): "set one for G-18 and allow it to be configured by me and the CEO, mine overrides CEO." Those limits are not the policy the owner alone changes. |
 | Director | 0 | no | The owner activates the role, on the CEO's recommendation, when three ventures run or when GM reviews miss their deadlines two weeks in a row. |
 | Research lead | 1 | yes | Runs the pipeline and the research team: creatives, market researchers, pattern analysts, quant analysts and simulation analysts. See [the research team](10-research-and-ventures.md#the-research-team). |
-| GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests |
+| GM | 1 per venture | yes | Owns one venture's economics, delivery, workers and vendor requests. `control` adds it in the transaction that moves the venture into Incubate. |
 | Worker | hired by a GM or a department lead | yes | Bounded tasks of named task types, under one skill, each with a cost ceiling, deadline and acceptance test. See [hiring workers](06-agents-and-models.md#hiring-workers). |
 | Controller | 1 | yes | Reconciliation, close, forecasts archive. Deterministic code does the arithmetic. |
 | Compliance | 1 | yes | Cases, holds and playbooks. Covers U.S. law, export and international intake at launch. |
@@ -38,6 +38,35 @@ A delegation grants one kind of permission. A grant of one kind never implies an
 | `consult` | asking a specialist | any role |
 | `infra` | creating, resizing and removing hosting resources | an approved change plan whose cost treasury reserved, and an infra grant scoped to it, which a GM, a director or, for company hosting, the CEO issues to a named worker under the issuer's own owner-signed `infra` delegation. See [infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes). |
 | `staff` | hiring, resizing and retiring workers, and moving staffing allowance | the staffing allowances and the routing in [hiring workers](06-agents-and-models.md#who-decides-a-hire) |
+
+### What the owner delegates
+
+A role decides only what the owner signed for it. `control` refuses any other decision as `no_delegation`, and the request keeps waiting, so a company whose delegations nobody signed approves nothing. Each role needs these kinds for the decisions this spec gives it:
+
+| Role | Needs | For |
+|---|---|---|
+| CEO, director, GM | `spend`, `data`, `scope`, `staff`, `infra` | the requests routed to it, its hires, its venture's releases, and the infra grants it issues |
+| Controller | `spend`, `infra` | card actions, a ledger correction another role asked for, and its vote on the review board |
+| Independent reviewer | `spend`, `infra` | the Controller's ledger corrections, its vote on the review board, and the library's code items |
+| Platform lead | `infra` | its vote on the review board, and the library's code items |
+| A designer worker | `infra` | the library's design items another designer wrote |
+
+A hold release and a consult need no delegation: the separation of duties below names who may release each hold, and any role may answer a question asked of it.
+
+- One owner signature may cover several delegations. `control` records them all together, or none of them, and each row keeps the whole signed document.
+- A delegation reaches the entity and carries no limit of its own. The limits are treasury's, the staffing allowances' and the review board's. `control` refuses a document that names a limit or a narrower scope, because nothing would check it, and one that delegates `policy`.
+- A change is a new version. Taking a permission back is a version marked revoked. It holds from that moment: for the next decision, and for the check `control` makes at capability issue and again at execution.
+- The owner signs the company's first delegations at [its setup](#opening-the-company). After that, the console's Permissions page shows what each role may decide and what waits on the owner, and the owner's passkey signs one role's delegations or every waiting role's at once. A new venture's GM and a new designer wait there until the owner signs. The Approvals page says so while any role waits.
+
+### Opening the company
+
+A production `control` starts only for a company whose owner signed a treasury policy and every [owner decision](01-charter.md#owner-decisions) (G-31). The console can take neither until `control` runs, so the operator opens the company from a checkout, once, before the first deploy. `packages/control/loop/setup.ts` has three steps, so the owner's private key never meets the database:
+
+1. `open` writes the entity, its launch roles and its empty treasury, each only if missing. It prints what the owner has still to sign: the launch policy, the charter's decisions with a review date each, and the delegations above. The owner reads it and corrects any answer or date.
+2. `sign` checks every record and signs it with the owner key. It needs no database.
+3. `record` hands the signed records to `control`'s own authority module, which checks each signature against the owner's public key. Then it prints what a production start would still refuse.
+
+Each step may run again. A database holds one company, because a company role belongs to no entity, and `open` refuses a second. `open --director` adds the director once the owner activates that role.
 
 A zero-dollar action is still judged. Sending mail, granting a scope and changing a customer's contact details are `data` or `scope` actions, and they never pass because their amount is zero.
 

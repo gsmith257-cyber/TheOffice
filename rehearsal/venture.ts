@@ -448,9 +448,8 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const ceo = await ctx(w.roles.ceo!);
 		await one(decideFunding(w.control, ceo, POLICY, { idea: id, outcome: "fund", memo: need(memoEvent, "capital memo"), reason: "the best use of the pilot envelope", challenger: t.reviewer }, at), "the funding decision");
 		pilot = (await one(incubate(w.control, ceo, POLICY, { idea: id }, manifestOf, at), "incubate")).business;
-		// Its GM, as a staffing hire would add it.
-		gm = newId("role") as RoleId;
-		await w.admin.query("insert into role values ($1, $2, 'gm')", [gm, pilot]);
+		// Its GM, which control added with the venture.
+		gm = (await w.q("select id from role where business = $1 and name = 'gm'", [pilot]))[0]?.id as RoleId;
 		return [...(await log("funding.decided", id, 0, "decideFunding recorded nothing")), ...(await log("venture.transitioned", pilot, 0, "incubate opened no venture"))];
 	});
 

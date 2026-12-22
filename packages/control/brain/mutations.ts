@@ -26,6 +26,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "read Date.now() instead of the clock", file: CYCLES, from: "[cfg.entity, dayOf(at), REVERIFY_DAYS]", to: "[cfg.entity, dayOf(new Date(Date.now()).toISOString() as Instant), REVERIFY_DAYS]", test: CYCLES_TEST },
 	{ name: "count a historical read as a retrieval", file: "packages/control/brain/brain.ts", from: 'if (c.mode !== "historical") await retrieved([claim.id], c.at);', to: "await retrieved([claim.id], c.at);", test: CYCLES_TEST },
 	// PR-17 C2: the claim rules, the repository's compare-and-swap, bundle and restore, and the worker's token.
+	{ name: "L132: QA reads and writes no worker claim", file: CLAIM, from: ' || (title === "worker" && r.title === "qa")', to: "", test: BRAIN_UNIT },
 	{ name: "claim: a venture's role reads another venture's scope", file: CLAIM, from: '(of === "own" && s.kind === "venture" && r.business === s.business)', to: '(of === "own" && s.kind === "venture")', test: BRAIN_UNIT },
 	{ name: "claim: a GM verifies a worker claim of another business", file: CLAIM, from: '(of === "author" && author !== undefined && r.business !== null && author.business === r.business)', to: '(of === "author" && author !== undefined && r.business !== null)', test: BRAIN_UNIT },
 	{ name: "claim: a venture's worker holds a department's grant", file: CLAIM, from: '(of === "none" && r.business === null)', to: '(of === "none")', test: BRAIN_UNIT },

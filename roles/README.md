@@ -9,7 +9,7 @@ These skills are for the company's runtime agents, not for the builders of this 
 A skill is not an identity. An identity is a role in [authority](../docs/spec/04-authority.md#roles-at-launch): it holds delegations, and `control` checks its permissions. A skill is how that identity does one job.
 
 - Several skills can run under one identity. At launch the Compliance identity covers four specialties, so `compliance`, `us-law`, `export-sanctions` and `international` all run as `compliance`.
-- Every hired worker runs as its own `worker` identity. Its skill comes from its hire.
+- Every hired worker runs as its own `worker` identity. Its skill comes from its hire. A QA hire's role carries the title `qa`, which release checks and ticket checks ask for ([hiring workers](../docs/spec/06-agents-and-models.md#hiring-workers)).
 - Methods that agents learn while they work go to the brain's `roles/<role>/` directory, as claims. See [the brain](../docs/spec/09-memory.md#scopes). A skill changes only through a pull request and an evaluation.
 
 ## How the runner loads a skill

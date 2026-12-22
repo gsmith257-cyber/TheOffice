@@ -19,6 +19,7 @@ import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { exceptionsOf } from "../../core/provisioning/license.ts";
+import { DELEGATION_KEYS, DELEGATIONS_KEYS, parseDelegations } from "../../core/authority/delegations.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
 import { ENROLLMENT_KEYS, type OwnerKeys, parsePasskey, REMOVAL_KEYS } from "../../core/authority/owner-key.ts";
 import { actionRequestLifecycle } from "../../core/lifecycle/action-request.ts";
@@ -82,6 +83,7 @@ export type Refusal =
 	| "owner_must_answer"
 	| "fixed_approver"
 	| "delegation_version_exists"
+	| "invalid_delegation"
 	| "open_suspense"
 	| "invalid_minutes"
 	| "invalid_postal_address"
@@ -1402,25 +1404,32 @@ export function authority(cfg: Config) {
 		});
 	}
 
-	// Only the owner changes a delegation or the policy: each is a new row the owner signed (SOD-13).
-	async function delegate(signed: string): Promise<Result<null>> {
-		const body = verifyDocument(signed, await owner(pool), ["kind", "limits", "revoked", "role", "scope", "version"]);
-		if (!body.ok) return { ok: false, reason: "owner_signature_required" };
-		const b = body.value as { role: RoleId; kind: string; scope: unknown; limits: unknown; version: number; revoked: boolean };
-		const signature: string = JSON.parse(signed).signature;
+	// Only the owner changes a delegation or the policy: each is a new row the owner signed (SOD-13). One signature may
+	// cover several delegations, which take effect together or not at all.
+	async function delegate(signed: string, session?: OwnerSession): Promise<Result<null>> {
 		return run(async (c) => {
-			const id = newId("delegation");
-			const added = await one(
-				c,
-				"insert into delegation (id, role, kind, scope, limits, version, signature, revoked) values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (role, kind, version) do nothing returning id",
-				[id, b.role, b.kind, b.scope, b.limits, b.version, signature, b.revoked],
-			);
-			// A replay of the same signed delegation changes nothing. Another document at a version already signed is refused.
-			if (!added) {
-				const prior = await one(c, "select signature from delegation where role = $1 and kind = $2 and version = $3", [b.role, b.kind, b.version]);
-				return prior?.signature === signature ? null : refuse("delegation_version_exists");
+			const keys = await owner(c);
+			const single = verifyDocument(signed, keys, DELEGATION_KEYS);
+			const set = single.ok ? null : verifyDocument(signed, keys, DELEGATIONS_KEYS);
+			if (!single.ok && !set?.ok) return refuse("owner_signature_required");
+			const list = parseDelegations(single.ok ? [single.value] : set?.ok ? set.value.delegations : null);
+			if (!list) return refuse("invalid_delegation");
+			if (list.some((d) => d.scope.entity !== entity) || (set?.ok && set.value.entity !== entity)) return refuse("wrong_entity");
+			const signature: string = JSON.parse(signed).signature;
+			for (const d of list) {
+				const { title, business } = await titleOf(c, d.role);
+				if (title === "owner") return refuse("invalid_delegation");
+				if (business !== null && (await one(c, "select entity from business where id = $1", [business]))?.entity !== entity) return refuse("wrong_entity");
+				const id = newId("delegation");
+				const added = await one(
+					c,
+					"insert into delegation (id, role, kind, scope, limits, version, signature, revoked, document) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict (role, kind, version) do nothing returning id",
+					[id, d.role, d.kind, d.scope, d.limits, d.version, signature, d.revoked, signed],
+				);
+				// A replay of the same signed document changes nothing. Another document at a version already signed is refused.
+				if (added) await append(c, "delegation.signed", business, { delegation: id, role: d.role, kind: d.kind, version: d.version, revoked: d.revoked, ...withSession(session) });
+				else if ((await one(c, "select signature from delegation where role = $1 and kind = $2 and version = $3", [d.role, d.kind, d.version]))?.signature !== signature) return refuse("delegation_version_exists");
 			}
-			await append(c, "delegation.signed", null, { delegation: id, role: b.role, kind: b.kind, version: b.version, revoked: b.revoked });
 			return null;
 		});
 	}

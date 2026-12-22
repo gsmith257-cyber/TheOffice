@@ -29,12 +29,12 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 
 | Table | Inserted by | Updated by |
 |---|---|---|
-| `entity` | `control`, on the owner's command | nobody |
+| `entity` | `control`, on the owner's command, at [the company's setup](04-authority.md#opening-the-company) | nobody |
 | `business` | `control`, when the CEO moves a funded pitch into Incubate | `control`, only `state`, through the business lifecycle |
 | `environment` | `control`, when a business is incubated | nobody |
 | `policy_version` | `control`, on the owner's console command, with the owner's signature | nobody. A policy change is a new version. |
-| `role` | `control` | nobody. A role is a stable identity. |
-| `delegation` | `control`, with its signature | nobody. A change is a new version. |
+| `role` | `control`, the company's at its setup, a venture's GM as it enters Incubate, and a worker's when its hire is decided | nobody. A role is a stable identity. |
+| `delegation` | `control`, on the owner's console command or at the company's setup, with [the owner's signature](04-authority.md#what-the-owner-delegates) | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for its two mail task types when the registry has not loaded them (`mail.draft_left` is outside it), per [task types](14-operating-loop.md#task-types) | `control`, only `reusable_kind` and `result_kind`, as it loads the registry. A task type's level is per business, in `task_type_state`. |
 | `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. A follow-up's `assign` or `extend` action moves its own task's owner or deadline through a trigger on `followup_action`. |
 | `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `evaluation_key`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at`, `transcript_sha256` and `outcome`, once, when the session ends. A trigger refuses any later change. |

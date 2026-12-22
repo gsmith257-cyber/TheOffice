@@ -195,11 +195,11 @@ export function cron(registry: readonly Cycle[], tz: string): string[] {
 }
 
 // The role a cycle's or a task's owner answers to. A GM answers to the business's director, or to the CEO while it has
-// none; a worker to its GM; every other agent role to the CEO; the CEO to the owner. Code answers to the Platform lead.
+// none; a worker or QA to its GM; every other agent role to the CEO; the CEO to the owner. Code answers to the Platform lead.
 export function supervisor(owner: Owner, hasDirector = false): RoleTitle {
 	if (owner === "control" || owner === "audit") return "platform_lead";
 	if (owner === "owner" || owner === "ceo") return "owner";
-	if (owner === "worker") return "gm";
+	if (owner === "worker" || owner === "qa") return "gm";
 	if (owner === "gm" && hasDirector) return "director";
 	return "ceo";
 }

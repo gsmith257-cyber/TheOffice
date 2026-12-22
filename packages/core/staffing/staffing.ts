@@ -13,6 +13,10 @@ export type Department = (typeof DEPARTMENTS)[number];
 // Each department's lead, who hires its workers.
 export const LEADS: Readonly<Record<Department, RoleTitle>> = { research: "research_lead", finance: "controller", compliance: "compliance", platform: "platform_lead" };
 
+// The title a hire's identity takes. QA has its own, so that a release check and a ticket's verification can ask for it,
+// and no developer's role passes as QA's (docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
+export const hiredTitle = (skill: string): RoleTitle => (skill === "qa" ? "qa" : "worker");
+
 // Who holds an allowance a worker draws on.
 export type Holder = { kind: "venture"; business: string } | { kind: "department"; department: Department };
 export const holderKey = (h: Holder): string => (h.kind === "venture" ? `venture:${h.business}` : `department:${h.department}`);

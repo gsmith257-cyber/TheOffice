@@ -31,12 +31,14 @@ import type { Reads } from "./read.ts";
 import { REASON_MAX, REFUSED, type ResultsPort, resultsPage } from "./results.ts";
 import { STATEMENT_MAX_BYTES, type StatementPort } from "../control/ledger/upload.ts";
 import type { AccountDirectory } from "../control/authority/accounts.ts";
+import { nextOf } from "../control/authority/delegations.ts";
 import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
+import { permissionsPage, says, waitingRoles } from "./permissions.ts";
 import { statementPage } from "./statement.ts";
 import { minutesOf } from "./static/timer.js";
 
 // The owner commands the console sends to control.
-export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys">;
+export type Control = Pick<Authority, "decide" | "stop" | "releaseHold" | "publishPolicy" | "signStanding" | "clearException" | "signOwnerDecisions" | "enrollPasskey" | "removePasskey" | "releaseReservation" | "startCheck" | "passkeys" | "delegate">;
 
 export type ConsoleConfig = {
 	entity: LegalEntityId;
@@ -227,8 +229,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					return show("Cash", cashPage(await cfg.reads.cash(at), await cfg.reads.stops(), STOPPABLE, session.csrf));
 				case "/approvals": {
 					const t0 = performance.now();
-					const [rows, accounts] = await Promise.all([cfg.reads.inbox(), cfg.accounts?.list() ?? []]);
-					return show("Approvals", h`${waitingAccounts(accounts)}${inboxPage(rows, session.csrf, Math.round(performance.now() - t0))}`);
+					const [rows, accounts, deciders] = await Promise.all([cfg.reads.inbox(), cfg.accounts?.list() ?? [], cfg.reads.deciders()]);
+					return show("Approvals", h`${waitingRoles(deciders)}${waitingAccounts(accounts)}${inboxPage(rows, session.csrf, Math.round(performance.now() - t0))}`);
 				}
 				case "/batch": {
 					const changes = cfg.capital ? await cfg.capital.changes() : null;
@@ -248,6 +250,8 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				}
 				case "/decisions":
 					return show("Owner decisions", await decisions(null, null));
+				case "/permissions":
+					return show("Permissions", permissionsPage(await cfg.reads.deciders(), session.csrf));
 				case "/passkey":
 					return show("Passkey", passkeyPage(await signer(), session.owner.name, cfg.entity, session.csrf, at));
 				case "/staffing":
@@ -428,6 +432,23 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 			case "/decisions/sign": {
 				const r = await cfg.control.signOwnerDecisions(signed(f), by);
 				return back("/decisions", r, r.ok ? `Signed. The owner decision record is version ${r.value}.` : "");
+			}
+			case "/permissions/preview": {
+				// One role's permissions, or every role's that never had the owner's signature. One document carries them all.
+				const [what, role] = [f.get("act"), f.get("role") ?? ""];
+				if (what !== "grant" && !(what === "withdraw" && role)) return send(400, "text/plain", "act must be grant, or withdraw with a role");
+				const revoked = what === "withdraw";
+				const acts = (await cfg.reads.deciders())
+					.filter((d) => !role || d.role === role)
+					.map((of) => ({ of, kinds: revoked ? of.held : role ? [...of.waiting, ...of.withdrawn] : of.waiting }))
+					.filter((a) => a.kinds.length);
+				if (!acts.length) return back("/permissions", { ok: false, reason: "nothing_waits_on_your_signature_there" }, "");
+				const body = canonical({ delegations: acts.flatMap((a) => nextOf(cfg.entity, a.of, a.kinds, revoked)), entity: cfg.entity });
+				return show(revoked ? "Take permissions back" : "Sign permissions", signPanel("/permissions/sign", body, session.csrf, "the permissions", await signer(), says(acts, revoked)));
+			}
+			case "/permissions/sign": {
+				const r = await cfg.control.delegate(signed(f), by);
+				return back("/permissions", r, "Signed. The table below shows what each role may decide now.");
 			}
 			case "/passkey/enroll": {
 				// The operator's signed record for the first passkey, or the body an enrolled passkey signed.

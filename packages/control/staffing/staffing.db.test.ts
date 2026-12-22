@@ -26,6 +26,7 @@ const policy = ((p) => (p.ok ? p.value : assert.fail(p.errors.join("; "))))(pars
 // Support task types at three tiers, and a finance one under another skill.
 const typeFiles = files(
 	taskType("support.reply", { role: "worker", skill: "support", tier: "fast" }),
+	taskType("qa.release_check", { role: "worker", skill: "qa", tier: "fast" }),
 	taskType("support.triage", { role: "worker", skill: "support", tier: "strong" }),
 	taskType("support.escalation", { role: "worker", skill: "support", tier: "frontier" }),
 	taskType("finance.match", { role: "worker", skill: "accounting-clerk", tier: "fast" }),
@@ -131,6 +132,13 @@ test("Result: a GM hires a worker for a task type within its allowance. A reques
 	assert.equal(await w.allowance(), 600);
 	assert.deepEqual((await w.workers()).map((r) => r.allowance_bps), [100, 500]);
 	assert.equal((await w.events("worker.hired")).length, 2);
+});
+
+test("L132: a QA hire's identity carries the title qa, which release checks and ticket checks ask for, and every other hire's is worker", async () => {
+	const w = await world();
+	const title = async (role: string) => (await s.admin.query("select name, business from role where id = $1", [role])).rows[0];
+	assert.deepEqual(await title(ok(await w.hire()).worker), { name: "worker", business: w.business });
+	assert.deepEqual(await title(ok(await w.hire({ skill: "qa", task_types: ["qa.release_check"] })).worker), { name: "qa", business: w.business });
 });
 
 // Batch 2 combine stage C (G-38's facts, usage.ts weekStart): a plan account whose report says its week resets more than
