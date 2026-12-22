@@ -17,6 +17,7 @@ import { type Blocker, blockedBy, covers, type Guards, type Hold, type OwnerStop
 import { ACTION_KINDS, type ActionKind, checkAutoApprove, type DataClass, REQUESTERS, ROLE_TITLES, type RoleTitle } from "../../core/authority/kinds.ts";
 import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { NEW_MESSAGE_PROVIDER } from "../../core/connector/manifest.ts";
+import { secretName } from "../../core/connector/secret-name.ts";
 import { type ChangePlanBody, parsePlan, planDigest } from "../../core/infra/plan.ts";
 import { DELEGATION_KEYS, DELEGATIONS_KEYS, parseDelegations } from "../../core/authority/delegations.ts";
 import { type IsoDay, startRefusals, verifyOwnerDecisions } from "../../core/authority/owner-decisions.ts";
@@ -152,7 +153,7 @@ export type Refusal =
 
 // Treasury's own reason when it rejects a reservation.
 export type TreasuryRejection = Extract<TreasuryOutcome, { kind: "rejected" }>["reason"];
-// `missing`: the secret names a `vault_missing` refusal names, never a value.
+// `missing`: what a `vault_missing` refusal lacks, each by its Key Vault name, never a value.
 export type Result<T> = { ok: true; value: T } | { ok: false; reason: Refusal; blockers?: Blocker[]; treasury?: TreasuryRejection; missing?: readonly string[] };
 
 class Refused extends Error {
@@ -1483,7 +1484,7 @@ export function authority(cfg: Config) {
 		if (v) {
 			if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };
 			const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });
-			if (absent.length) return { ok: false, reason: "vault_missing", missing: absent };
+			if (absent.length) return { ok: false, reason: "vault_missing", missing: absent.map((ref) => secretName(v.connector as string, ref)) };
 		}
 		return run(async (c) => {
 			if ((await titleOf(c, r.owner)).title !== "owner") return refuse("not_owner");

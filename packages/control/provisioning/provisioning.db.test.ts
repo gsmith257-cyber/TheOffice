@@ -1763,7 +1763,7 @@ test("L61 C: a configure step that writes a Stripe connector approved opens one 
 	// The row and the event name the connector, the business and the secrets, and hold nothing else: no value.
 	assert.deepEqual(
 		{ ...ask, deadline: ask.deadline.getTime() },
-		{ id: ask.id, business: l.business, act: `stripe connector ${stripe}: put its secrets in the vault under the connector's scope: ${names.join(", ")}.`, deadline: done.getTime() + 7 * 86_400_000, packet: null, action_request: null, cleared_at: null, payload: { owner_exception: ask.id, act: ask.act, connector: stripe, secrets: names }, tx: step },
+		{ id: ask.id, business: l.business, act: `stripe connector ${stripe}: store its secrets in the executor's Key Vault, each tagged environment with this environment's name: ${stripe.replace("_", "-")}--stripe-restricted-key, ${stripe.replace("_", "-")}--stripe-webhook-secret.`, deadline: done.getTime() + 7 * 86_400_000, packet: null, action_request: null, cleared_at: null, payload: { owner_exception: ask.id, act: ask.act, connector: stripe, secrets: names }, tx: step },
 	);
 	// A rerun: the done step refuses a second report, and advancing or the connectors pass again opens nothing.
 	assert.equal(reason(await l.p.configured({ plan: l.id, step: "checkout", by: l.role.gm, at: T1 })), "wrong_state");
@@ -1937,7 +1937,7 @@ test("L146: an operating venture replaces a revoked connector: sandbox tests mak
 		// Revoked with the owner's key in the vault: the owner is asked to take it away, and doing so moves nothing.
 		ok(await onConnector(l, l.role.owner, (c, x) => connectors.revoke(c, x, id, "a new key each year")));
 		const [left] = await revocations(l.business);
-		assert.equal(left!.act, `stripe connector ${id} is revoked. Take its access away at the provider (the owner deletes the restricted key and the webhook endpoint in the Stripe dashboard), and delete its secrets from the vault: stripe-restricted-key, stripe-webhook-secret.`);
+		assert.equal(left!.act, `stripe connector ${id} is revoked. Take its access away at the provider (the owner deletes the restricted key and the webhook endpoint in the Stripe dashboard), and delete its secrets from the vault: ${id.replace("_", "-")}--stripe-restricted-key, ${id.replace("_", "-")}--stripe-webhook-secret.`);
 		await onConnector(l, null, (c, x) => connectors.approveFromStep(c, x, l.business, "stripe", event));
 		const third = (await s.admin.query("select id from connector where business = $1 and state = 'approved'", [l.business])).rows[0].id as string;
 		ok(await l.a.clearException({ exception: left!.id, owner: l.role.owner, minutes: 5, at: T1 }));

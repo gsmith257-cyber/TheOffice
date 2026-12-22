@@ -24,7 +24,7 @@ import { type Scratch, scratch, world as treasuryWorld, vectors } from "../../co
 import { after, before, test } from "../../db/db-test.ts";
 import { ARM_TOKEN, AUTOMATION, GITLAB_BOOT_MS, jobOf, registerRunner, world } from "../infra/world.ts";
 import { runnerJob } from "../../core/infra/runner-job.ts";
-import { CONTROL_KEY, executorPorts, GITLAB_AUTOMATION, INTERNAL_KEY, type MainClock, startExecutor, UNSUBSCRIBE_KEY } from "../main.ts";
+import { CONTROL_KEY, executorPorts, GITLAB_AUTOMATION, INTERNAL_KEY, type MainClock, PAYER_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../main.ts";
 import type { Request } from "../connector.ts";
 import { PROCESS_SCOPE } from "../vault.ts";
 import { installCi } from "./ci.ts";
@@ -60,7 +60,7 @@ const quiet = (now: () => number): MainClock => ({ now, sleep: async () => {}, e
 function vaultFile(): string {
 	const own = (ref: string, secret: string) => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret });
 	const path = join(mkdtempSync(join(tmpdir(), "pilot-vault-")), "vault.json");
-	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, INTERNAL), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(GITLAB_AUTOMATION, AUTOMATION)]));
+	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, INTERNAL), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(PAYER_KEY, "payer-key-a"), own(GITLAB_AUTOMATION, AUTOMATION)]));
 	return path;
 }
 

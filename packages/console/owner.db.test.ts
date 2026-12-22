@@ -832,6 +832,27 @@ test("L146: the owner reads each venture's connectors and revokes one with a rea
 	assert.deepEqual((await seen(later)).filter((id) => [sendgrid, crm.value.connector].includes(id)), [crm.value.connector]);
 });
 
+test("L165: a connector's keys are asked for by their Key Vault names, and an answer before they are there names each one that is missing", async () => {
+	const c = await signedIn();
+	const biz = w.businesses[0] as never;
+	const evidence = (await rows("select id from event order by seq desc limit 1"))[0].id;
+	await caseTx(w.s.control, (db) => approveFromStep(db, { entity: w.entity, role: null, at: new Date().toISOString() as Instant }, biz, "stripe", evidence));
+	const { id } = (await rows("select id from connector where business = $1 and provider = 'stripe' and state = 'approved'", [biz]))[0];
+	const { exception, act } = (await rows("select payload ->> 'owner_exception' as exception, payload ->> 'act' as act from event where type = 'owner.exception_opened' and payload ->> 'connector' = $1", [id]))[0];
+	const [key, hook] = ["stripe-restricted-key", "stripe-webhook-secret"].map((n) => `${id.replace("_", "-")}--${n}`) as [string, string];
+	assert.ok(act.includes(`: ${key}, ${hook}.`), act);
+	assert.ok((await c.get("/batch")).html.includes(key));
+	const cleared = async () => (await rows("select cleared_at is not null as cleared from owner_exception where id = $1", [exception]))[0].cleared;
+	const done = async () => (await c.post("/batch/clear", { exception, active_seconds: "60" })).html;
+	assert.match(await done(), new RegExp(`Not done: Key Vault holds no secret tagged for this environment under ${key} or ${hook}\\.`));
+	w.vault.add(`${id} stripe-restricted-key`);
+	assert.match(await done(), new RegExp(`Not done: Key Vault holds no secret tagged for this environment under ${hook}\\.`));
+	assert.equal(await cleared(), false);
+	w.vault.add(`${id} stripe-webhook-secret`);
+	assert.match(await done(), /Done\. 1 owner minute recorded/);
+	assert.equal(await cleared(), true);
+});
+
 test("L164: the owner approves or declines an idea's market test on its batch item, which says what it risks, how it is judged and that nobody has bought anything", async () => {
 	const c = await signedIn();
 	const ask = async (over: Record<string, unknown> = {}) => {

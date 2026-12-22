@@ -72,10 +72,11 @@ const clock = (): MainClock & { timers: number } => {
 	return c;
 };
 
+const PAYER = "payer-key-fixture-a";
 function vaultFile(entries: Partial<Record<string, Partial<FileEntry>>> = {}): string {
 	const own = (ref: string, secret: string): FileEntry => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret, ...entries[ref] });
 	const path = join(mkdtempSync(join(tmpdir(), "executor-vault-")), "vault.json");
-	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, PUBLIC), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a")]));
+	writeFileSync(path, JSON.stringify([own(INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, PUBLIC), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(PAYER_KEY, PAYER)]));
 	return path;
 }
 
@@ -291,36 +292,36 @@ test("A13: an incubating venture's approved or tested Stripe connector takes its
 });
 
 // B1 (docs/spec/10-research-and-ventures.md#capital-review): a sale's payer is the HMAC of its billing address under the
-// entity's payer key, which the executor reads from its own vault scope. Without the key, the payer stays null.
-test("B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and without the key stores none", async () => {
+// entity's payer key, which the executor reads from its own vault scope. Without the key no sale would name a payer and no
+// market test could count a customer, so the executor does not start (L165).
+test("B1: the executor stores a sale's payer as the HMAC of its billing address under the payer key in its vault, and does not start without the key", async () => {
 	const ent = await entity();
 	const [business, connector] = [newId("business"), newId("connector")];
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Fixture E')", [business, ent]);
 	await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', 'live')", [connector, business]);
 	const secret = "webhook-signing-fixture-e";
-	const key = "payer-key-fixture-a";
-	const vaultWith = (payer: boolean) => {
-		const path = vaultFile();
-		const entries = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
-		entries.push({ connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-e" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret });
-		if (payer) entries.push({ connector: PROCESS_SCOPE, ref: PAYER_KEY, environment: "development", secret: key });
-		writeFileSync(path, JSON.stringify(entries));
-		return path;
-	};
+	const path = vaultFile();
+	const held = JSON.parse(readFileSync(path, "utf8")) as FileEntry[];
+	const entries = [...held, { connector, ref: "stripe-restricted-key", environment: "development", secret: "rk-fixture-e" }, { connector, ref: "stripe-webhook-secret", environment: "development", secret }] as FileEntry[];
+	writeFileSync(path, JSON.stringify(entries));
 	await recoverable(ent);
-	const payerOf = async (payer: boolean, order: string) => {
-		const x = await startExecutor(envOf(ent, vaultWith(payer)), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
-		try {
-			const d = new FakeStripe(secret, () => T0).pay(2900, "US", order, { email: " Buyer@Example.com " });
-			const r = await fetch(`${x.url}/stripe/${connector}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
-			assert.equal(r.status, 200);
-		} finally {
-			await x.stop();
-		}
-		return (await s.admin.query("select payer from processor_event where connector = $1 and type = 'charge.succeeded' order by received_at desc limit 1", [connector])).rows[0]?.payer;
-	};
-	assert.equal(await payerOf(true, "ord_j"), createHmac("sha256", Buffer.from(key, "utf8")).update("buyer@example.com", "utf8").digest("hex"));
-	assert.equal(await payerOf(false, "ord_k"), null, "an executor without the key stores no payer");
+	const start = () => startExecutor(envOf(ent, path), { clock: clock(), adapters: () => new Map([["stripe", sandbox]]) });
+	const x = await start();
+	try {
+		const d = new FakeStripe(secret, () => T0).pay(2900, "US", "ord_j", { email: " Buyer@Example.com " });
+		const r = await fetch(`${x.url}/stripe/${connector}`, { method: "POST", headers: { "stripe-signature": d.header, "content-type": "application/json" }, body: d.body });
+		assert.equal(r.status, 200);
+	} finally {
+		await x.stop();
+	}
+	const { rows } = await s.admin.query("select payer from processor_event where connector = $1 and type = 'charge.succeeded'", [connector]);
+	assert.deepEqual(rows, [{ payer: createHmac("sha256", Buffer.from(PAYER, "utf8")).update("buyer@example.com", "utf8").digest("hex") }]);
+	writeFileSync(path, JSON.stringify(entries.filter((e) => e.ref !== PAYER_KEY)));
+	const started = await start().then(
+		(y) => y.stop().then(() => "it started"),
+		(e: unknown) => (e instanceof Error ? e.message : String(e)),
+	);
+	assert.match(started, /^executor: executor\/payer-key is not in executor's scope$/);
 });
 
 // The tool's provider.called row of the request that is leaving, read as the owner, or null when none committed.

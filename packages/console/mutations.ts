@@ -125,6 +125,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "cash: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"capital_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: CASH_TEST },
 	{ name: "cash: the answer never reaches control", file: SERVER, from: "...(owner_capital ? { owner_capital } : {})", to: "", tests: CASH_TEST },
 	{ name: "cash: an approval reads as a decline", file: SERVER, from: "owner_capital ? (owner_capital.outcome === \"approved\" ?", to: "owner_capital ? (owner_capital.outcome === \"declined\" ?", tests: CASH_TEST },
+	{ name: "vault: the owner is not told which key is missing", file: SERVER, from: 'if (!r.ok && r.reason === "vault_missing") {', to: "if (false) {", tests: ["--test-name-pattern=^L165", "packages/console/owner.db.test.ts"] },
 	{ name: "market test: the owner's answer never reaches control", file: SERVER, from: "...(market_test ? { market_test } : {}), ", to: "", tests: MARKET_TEST },
 	{ name: "market test: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"test_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: MARKET_TEST },
 	{ name: "market test: the item asks for no answer", file: PAGES, from: "\tif (x.market_test)\n", to: "\tif (false as boolean && x.market_test)\n", tests: MARKET_TEST },

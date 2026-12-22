@@ -933,7 +933,7 @@ test("I17 (L67, L82): the clear of a vault exception asks the executor's vault f
 	const secrets = ["stripe/restricted-key", "stripe/webhook-secret"];
 	const { ox, connector } = await vaultException(w, secrets);
 	const open = () => count("select count(*)::int as n from owner_exception where id = $1 and cleared_at is null", [ox]);
-	assert.deepEqual(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 5, at: T1 }), { ok: false, reason: "vault_missing", missing: ["stripe/webhook-secret"] });
+	assert.deepEqual(await w.a.clearException({ exception: ox, owner: w.role.owner, minutes: 5, at: T1 }), { ok: false, reason: "vault_missing", missing: [`${connector.replace("_", "-")}--stripe-webhook-secret`] });
 	assert.deepEqual(asked, [{ connector, names: secrets }], "the vault is asked for the exception's connector and secret names");
 	assert.equal(await open(), 1, "a refused clear clears nothing");
 	absent = [];
@@ -1314,6 +1314,7 @@ test("L164: the owner's answer on a market test clears its item, with the answer
 	const [test, plain] = [await item({ market_test: { experiment, max_cents: 10_000 } }), await item({})];
 	const clear = async (exception: OwnerExceptionId, over: object = {}) => reason(await w.a.clearException({ exception, owner: w.role.owner, minutes: 2, at: T1, ...over }));
 	assert.equal(await clear(test), "test_decision_required", "a clear with no answer");
+	assert.equal(await clear(test, { market_test: { outcome: "maybe" } }), "test_decision_required", "an answer that is neither");
 	assert.equal(await clear(test, { market_test: { outcome: "declined" } }), "test_reason_required");
 	assert.equal(await clear(plain, { market_test: { outcome: "approved" } }), "not_a_market_test");
 	assert.equal((await s.admin.query("select count(*)::int as n from owner_exception where id = any ($1) and cleared_at is not null", [[test, plain]])).rows[0].n, 0);

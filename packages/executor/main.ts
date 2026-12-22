@@ -69,7 +69,7 @@ import { accountVerifier } from "./verify.ts";
 import { versionCheck } from "./infra/version.ts";
 import { publicRead, routeByHost } from "./route.ts";
 import { startProblems } from "./start.ts";
-import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PROCESS_SCOPE, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
+import { absentOf, fileVault, KEY_VAULT_RESOURCE, keyVault, keyVaultKeeper, PLATFORM_SCOPE, PROCESS_SCOPE, type Vault, VaultMissing, VaultRefused } from "./vault.ts";
 
 // The executor's clock: milliseconds, a sleep, and a repeating timer. The rehearsal's offset clock adapts to it.
 export type MainClock = Clock & { every(ms: number, tick: () => void): () => void };
@@ -142,17 +142,20 @@ export type ExecutorDeps = {
 	idleMinutes?: number;
 };
 
-// The executor's own secrets, in PROCESS_SCOPE.
+// The executor's own secrets, in PROCESS_SCOPE. The first pilot runbook names each by its Key Vault name
+// (tools/check-wired.ts).
 export const INTERNAL_KEY = "executor/internal-key";
 export const CONTROL_KEY = "executor/capability-public-key";
 export const UNSUBSCRIBE_KEY = "executor/unsubscribe-key";
 export const GITLAB_AUTOMATION = "platform/gitlab-automation-token";
-export const GITLAB_CA = "platform/gitlab-ca";
 export const M365_SCAN_SECRET = "m365/scan-client-secret";
 // The entity's key for a sale's payer (docs/spec/10-research-and-ventures.md#capital-review): `payer` is the
 // HMAC-SHA256 of the billing address under it, so G-18 counts distinct payers and no address is stored. It is read once
-// at the start, kept in this process's memory and never logged. Without it in the vault, every payer is null.
+// at the start, kept in this process's memory and never logged. The executor does not start without it: every sale would
+// have no payer, so no market test could pass and no venture would show a paying customer (L165).
 export const PAYER_KEY = "executor/payer-key";
+// The internal GitLab's certificate, in PLATFORM_SCOPE, where the ventures' runner jobs read the same secret (L156).
+export const GITLAB_CA = "gitlab-ca";
 export const NOTIFY_PATH = "/graph/notify";
 // Each live Stripe connector's webhook endpoint is <PUBLIC_BASE>/stripe/<connector>, set in Stripe by the operator.
 export const STRIPE_PATH = "/stripe";
@@ -384,13 +387,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 	const internalKey = await own(INTERNAL_KEY).catch(refused);
 	const controlKey = createPublicKey(await own(CONTROL_KEY).catch(refused));
 	const unsubscribe = { base: `${env.PUBLIC_BASE}/unsubscribe`, key: Buffer.from(await own(UNSUBSCRIBE_KEY).catch(refused), "utf8") };
-	const payerKey = await own(PAYER_KEY).then(
-		(k) => ({ payerKey: Buffer.from(k, "utf8") }),
-		(e: unknown) => {
-			if (e instanceof VaultRefused) return {};
-			throw e;
-		},
-	);
+	const payerKey = Buffer.from(await own(PAYER_KEY).catch(refused), "utf8");
 
 	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 8 });
 	const timers: (() => void)[] = [];
@@ -414,7 +411,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 			"management.azure.com": arm,
 			...Object.fromEntries(bank.endpoints.map((host) => [host, mercuryTransport(fetchFn)])),
 			"gitlab.com": publicRead(fetchFn),
-			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: await own(GITLAB_CA) })).send(r) },
+			"gitlab.office.internal": { send: async (r) => (gl ??= gitlabTransport({ ca: (await vault(PLATFORM_SCOPE, GITLAB_CA)).secret })).send(r) },
 			// Graph, through the business app whose secret a request carries, which fetches its token from
 			// login.microsoftonline.com itself, through fetchFn.
 			...(env.M365_TENANT ? { "graph.microsoft.com": mail.transport({ tenant: env.M365_TENANT, now, fetchFn }) } : {}),
@@ -457,7 +454,7 @@ export async function startExecutor(env: ExecutorEnv, deps: ExecutorDeps) {
 
 		// The processor.backfill cycle's port, through each processor connector's executor `call`.
 		// A processor connector's receiver, whose `call` is the executor's, so every read and checkout is recorded first (G-70).
-		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000), ...payerKey });
+		const receiver = (connector: ConnectorId): Receiver => ({ pool, connector, webhookSecret: "", call: (c) => ex.call(connector, c), environment, now: () => Math.floor(now() / 1000), payerKey });
 		const backfill = processorBackfill({ pool, entity: env.ENTITY, nowS: () => Math.floor(now() / 1000), receiver });
 		// Stripe's signed webhooks (08): the endpoint of each Stripe connector the executor serves (SERVES: a live one, or an
 		// incubating venture's for its launch tests) is STRIPE_PATH/<connector>, verified with that connector's

@@ -8,6 +8,8 @@
 //    names each exception with its reason, and an exception that gained a caller, or that no longer exists, fails too.
 // 2. Settings. Every environment variable a deployed process reads is in that process's step of the first pilot runbook,
 //    so an operator who follows it leaves no feature off without knowing.
+// 3. Secrets. Every secret the executor reads for itself is in a runbook by its name in Key Vault (L165). A secret under
+//    another name, or in no runbook, is one the operator never stores.
 //
 // The first check follows names through TypeScript's checker. A call through an interface counts for every function that
 // implements it, and one inside an operation nothing calls still counts, so it finds a feature's entry, not all of it.
@@ -16,6 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { secretName } from "../packages/core/connector/secret-name.ts";
 
 const TEST_ONLY = /\.(?:test|fake|compile|live)\.ts$|(?:^|\/)(?:soft-passkey|fake|db-test|harness|perf|plants|mutants|world|preview)[^/]*\.ts$|mutations\.ts$|fixtures?(?:\.ts$|\/)|(?:^|\/)live\/|^rehearsal\//;
 
@@ -175,6 +178,28 @@ export function checkSettings(runbook: string, step: string, names: readonly str
 	return names.filter((n) => !text.includes(`\`${n}\``) && !text.includes(`\`${n}=`)).map((n) => `FAIL ${RUNBOOK}'s step "${step}" does not name the setting ${n}`);
 }
 
+// The scopes the executor reads its own secrets from (packages/executor/vault.ts), and the one reference it takes from
+// another file as an argument: the library group's token.
+const SCOPES: Readonly<Record<string, string>> = { PROCESS_SCOPE: "executor", PLATFORM_SCOPE: "platform" };
+const READ_ELSEWHERE = [["PROCESS_SCOPE", "LIBRARY_SECRET"]] as const;
+
+// Each secret `source` reads from one of SCOPES, by its Key Vault name: `own(NAME)` and `vault(SCOPE, NAME)`, where NAME
+// is a constant whose text `constants` holds. A name with no text is a failure, never a secret the check passes over.
+export function secretsOf(source: string, constants: string): { names: string[]; failures: string[] } {
+	const read = [...source.matchAll(/\bown\(([A-Z][A-Z0-9_]+)\)|\bvault\((P[A-Z]+_SCOPE), ([A-Z][A-Z0-9_]+)\)/g)].map((m) => [m[2] ?? "PROCESS_SCOPE", (m[1] ?? m[3]) as string] as const);
+	const text = new Map([...constants.matchAll(/^export const ([A-Z][A-Z0-9_]+) = "([^"]+)"/gm)].map((m) => [m[1] as string, m[2] as string]));
+	const out = { names: [] as string[], failures: [] as string[] };
+	for (const [scope, name] of [...read, ...READ_ELSEWHERE]) {
+		const [s, ref] = [SCOPES[scope], text.get(name)];
+		if (s && ref) out.names.push(secretName(s, ref));
+		else out.failures.push(`FAIL the executor reads the secret ${name} from ${scope}, which this check cannot resolve`);
+	}
+	return { names: [...new Set(out.names)].sort(), failures: [...new Set(out.failures)] };
+}
+
+export const checkSecrets = (runbooks: string, names: readonly string[]): string[] =>
+	names.filter((n) => !new RegExp(`(?<![\\w-])${n}(?![\\w-])`).test(runbooks)).map((n) => `FAIL no runbook names the executor's secret ${n}, so nobody stores it`);
+
 function selfTest(): string[] {
 	const failures: string[] = [];
 	const dir = mkdtempSync(join(tmpdir(), "check-wired-self-test-"));
@@ -198,15 +223,18 @@ function selfTest(): string[] {
 		["an excuse with no reason", checkOperations(["a x"], { "a x": "later" }), 1],
 		["a setting the runbook leaves out", checkSettings("- [ ] **Do.**\n  - **App.** Set `A_B` and `D_E=x`.\n  - **Other.** `C_D`.\n", "App", ["A_B", "C_D", "D_E"]), 1],
 		["a step that is gone", checkSettings("nothing", "App", []), 1],
+		["a secret no runbook names", checkSecrets("Store `a--b` and `a--c-d`.", ["a--b", "a--c"]), 1],
 	];
 	for (const [label, got, n] of cases) if (got.length !== n) failures.push(`FAIL self-test: ${label} gave ${JSON.stringify(got)}`);
 	const read = settingsOf('const e = process.env;\nneed("A_KEY"); e.B_URL; process.env.C_DIR; env.D_INNER; e.OFFICE_CLOCK_FILE;\nconst NAMES = ["E_ONE", "PORT"] as const;');
 	if (read.join() !== "A_KEY,B_URL,C_DIR,E_ONE,PORT") failures.push(`FAIL self-test: the planted entry's settings read as ${read.join()}`);
+	const held = secretsOf("await own(A_KEY).catch(x); own(A_KEY); vault(PLATFORM_SCOPE, B_CA); vault(PROCESS_SCOPE, ref); own(LOST);", 'export const A_KEY = "executor/a-key";\nexport const B_CA = "b-ca";\nexport const LIBRARY_SECRET = "platform/lib";\n');
+	if (held.names.join() !== "executor--executor-a-key,executor--platform-lib,platform--b-ca" || held.failures.length !== 1) failures.push(`FAIL self-test: the planted executor's secrets read as ${JSON.stringify(held)}`);
 	return failures;
 }
 
 const failures = selfTest();
-let done = "ok: self-test caught 11 planted defects";
+let done = "ok: self-test caught 13 planted defects";
 if (!process.argv.includes("--self-test") && !failures.length) {
 	const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 	const excused = JSON.parse(readFileSync(join(root, "tools/unwired.json"), "utf8")) as Record<string, string>;
@@ -218,7 +246,10 @@ if (!process.argv.includes("--self-test") && !failures.length) {
 		settings += names.length;
 		failures.push(...checkSettings(runbook, p.step, names));
 	}
-	done = `ok: production reaches every operation but the ${Object.keys(excused).length} tools/unwired.json excuses, and the runbook names all ${settings} settings`;
+	const secrets = secretsOf(readFileSync(join(root, "packages/executor/main.ts"), "utf8"), sources(root, ["packages"]).map((f) => readFileSync(f, "utf8")).join("\n"));
+	const runbooks = join(root, "docs/runbooks");
+	failures.push(...secrets.failures, ...checkSecrets(readdirSync(runbooks).filter((f) => f.endsWith(".md")).map((f) => readFileSync(join(runbooks, f), "utf8")).join("\n"), secrets.names));
+	done = `ok: production reaches every operation but the ${Object.keys(excused).length} tools/unwired.json excuses, the runbook names all ${settings} settings, and the runbooks name the executor's ${secrets.names.length} secrets`;
 }
 for (const f of failures) console.log(f);
 if (!failures.length) console.log(done);

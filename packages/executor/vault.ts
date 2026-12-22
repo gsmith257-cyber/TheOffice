@@ -10,13 +10,16 @@
 //              Microsoft Learn 17 December 2026)
 import { readFile } from "node:fs/promises";
 import type { Environment } from "../core/connector/manifest.ts";
+import { secretName } from "../core/connector/secret-name.ts";
 import type { BusinessId, ConnectorId } from "../core/ids.ts";
 import { type Credential, credentialProblem } from "./credential.ts";
 
 export type Vault = (connector: ConnectorId, ref: string) => Promise<Credential>;
 
-// The scope of the executor's own secrets, which belong to no connector.
+// The scope of the executor's own secrets, which belong to no connector, and that of what the ventures' runner jobs read
+// too, such as the internal GitLab's certificate.
 export const PROCESS_SCOPE = "executor" as ConnectorId;
+export const PLATFORM_SCOPE = "platform" as ConnectorId;
 
 export class VaultRefused extends Error {
 	readonly ref: string;
@@ -54,11 +57,6 @@ export const KEY_VAULT_API = "2025-07-01";
 // The resource a managed identity's token for Key Vault names.
 export const KEY_VAULT_RESOURCE = "https://vault.azure.net";
 
-// A secret's name in Key Vault, which allows only letters, digits and dashes, 127 at most: the scope, two dashes, then
-// the reference, with each other character a dash, as spec 07 tells the operator who writes the secret. The scope is a
-// connector's, the executor's own, or a business's, where the keeper writes its runner token.
-export const secretName = (scope: string, ref: string): string => `${scope}--${ref}`.replace(/[^0-9A-Za-z-]/g, "-");
-
 export function keyVault(o: { url: string; token: () => Promise<string>; environment: Environment; fetchFn?: typeof fetch }): Vault {
 	const get = o.fetchFn ?? fetch;
 	const base = o.url.replace(/\/+$/, "");
@@ -69,11 +67,12 @@ export function keyVault(o: { url: string; token: () => Promise<string>; environ
 		const body = (await r.json().catch(() => null)) as { value?: unknown; tags?: { environment?: unknown }; error?: { code?: unknown } } | null;
 		// Key Vault answers 404 for a secret it does not hold (Microsoft Learn, the Key Vault secret client's
 		// troubleshooting, read 19 December 2026).
-		if (!r.ok) throw new (r.status === 404 ? VaultMissing : VaultRefused)(ref, `Key Vault answered ${r.status} ${String(body?.error?.code ?? "")} for ${ref}`);
-		if (typeof body?.value !== "string") throw new VaultRefused(ref, `Key Vault answered ${ref} without its value`);
+		if (!r.ok) throw new (r.status === 404 ? VaultMissing : VaultRefused)(ref, `Key Vault answered ${r.status} ${String(body?.error?.code ?? "")} for ${name}`);
+		if (typeof body?.value !== "string") throw new VaultRefused(ref, `Key Vault answered ${name} without its value`);
 		const environment = body.tags?.environment;
-		if (typeof environment !== "string") throw new VaultRefused(ref, `${ref} has no environment tag`);
-		return checked({ ref, environment: environment as Environment, secret: body.value }, o.environment);
+		if (typeof environment !== "string") throw new VaultRefused(ref, `${name} has no environment tag`);
+		// `az keyvault secret set --file` keeps the line break a text editor ends a file with, and no secret has one there.
+		return checked({ ref, environment: environment as Environment, secret: body.value.replace(/[\r\n]+$/, "") }, o.environment);
 	};
 }
 

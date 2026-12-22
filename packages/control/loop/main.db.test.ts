@@ -37,7 +37,7 @@ import { MAC_HEADER, macOf } from "../../core/mac.ts";
 import { loadTaskTypes } from "../tasks/load.ts";
 import { taskControl } from "../tasks/tasks.ts";
 import { accepting, brainCycles, brainWorker, bundleDir, bundleStore, type ControlDeps, type ControlEnv, startControl, windDownNotice } from "./main.ts";
-import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
+import { CONTROL_KEY, INTERNAL_KEY as EXECUTOR_INTERNAL_KEY, PAYER_KEY, startExecutor, UNSUBSCRIBE_KEY } from "../../executor/main.ts";
 import { PROCESS_SCOPE } from "../../executor/vault.ts";
 
 const TZ = "America/Denver";
@@ -1801,7 +1801,7 @@ async function executorBehindProxy(entity: LegalEntityId) {
 	const dir = mkdtempSync(join(tmpdir(), "control-executor-"));
 	const own = (ref: string, secret: string) => ({ connector: PROCESS_SCOPE, ref, environment: "development", secret });
 	const vault = join(dir, "vault.json");
-	writeFileSync(vault, JSON.stringify([own(EXECUTOR_INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a")]));
+	writeFileSync(vault, JSON.stringify([own(EXECUTOR_INTERNAL_KEY, "internal-key-a"), own(CONTROL_KEY, signing.publicKey.export({ type: "spki", format: "pem" }).toString()), own(UNSUBSCRIBE_KEY, "unsubscribe-key-a"), own(PAYER_KEY, "payer-key-a")]));
 	const x = await startExecutor(
 		{ OFFICE_ENV: "development", DATABASE_URL: executorUrl, ENTITY: entity, VAULT: vault, HOST_PORT: 0, INTERNAL_PORT: 0, PUBLIC_BASE: "https://hooks.example.com" },
 		{ clock: { now: () => Date.now(), sleep: async () => undefined, every: () => () => undefined } },

@@ -36,7 +36,7 @@ Mercury does not document the sign of `amount`. The feed takes a positive amount
      --file <file> --tags environment=production
    ```
 
-   Save the file with no line break at its end, and delete it afterwards.
+   Delete the file afterwards.
 3. Within four hours, the console's Statement page shows the account's balance. Check that it equals the balance Mercury shows.
 
 A token made in Mercury's sandbox works only against the sandbox, and a development executor refuses a production token.

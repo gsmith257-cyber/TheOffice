@@ -411,6 +411,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				// The answer on a market test (L164). control refuses a decline with no reason.
 				const market_test = f.has("test_outcome") ? { outcome: f.get("test_outcome") as TestAnswer["outcome"], reason: (f.get("test_reason") ?? "").trim() } : undefined;
 				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(by_hand ? { by_hand } : {}), ...(market_test ? { market_test } : {}), ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
+				if (!r.ok && r.reason === "vault_missing") {
+					session.notice = { kind: "refused", text: `Not done: Key Vault holds no secret tagged for this environment under ${(r.missing ?? []).join(" or ")}.` };
+					return redirect("/batch");
+				}
 				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : market_test ? (market_test.outcome === "approved" ? ", and the Research lead may pitch the idea" : ", and the Research lead reads why you declined") : by_hand ? (by_hand.outcome === "done" ? ", and the request is recorded as done" : ", and the role that asked reads why") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
 			}
 			case "/batch/objective": {

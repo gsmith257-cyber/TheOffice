@@ -90,6 +90,8 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	await openTreasury(s.control, entity);
 	const t = treasury(s.control, entity);
 	await fund({ entity, t } as World, opts.cents ?? 2_000_000, T0);
+	// The secrets the executor's vault holds, as `<connector> <reference>`: what a connector's vault exception asks after.
+	const vault = new Set<string>();
 	const a = authority({
 		pool: s.control,
 		entity,
@@ -97,6 +99,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		signingKey: signing.privateKey,
 		operating,
 		claims: async () => new Map(),
+		vaultAbsent: async ({ connector, names }) => ({ absent: names.filter((n) => !vault.has(`${connector} ${n}`)) }),
 	});
 	const ok = <T>(r: { ok: true; value: T } | { ok: false; reason: string }): T => {
 		if (!r.ok) throw new Error(`fixture refused: ${r.reason}`);
@@ -199,6 +202,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 	return {
 		fill,
 		accepts,
+		vault,
 		s,
 		consolePool,
 		entity,

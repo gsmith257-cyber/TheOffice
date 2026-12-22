@@ -7,6 +7,7 @@ import type { RoleTitle } from "../../core/authority/kinds.ts";
 import { manifestFor } from "../../core/connector/account.ts";
 import { type ConnectorState, nextMove, STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
+import { secretName } from "../../core/connector/secret-name.ts";
 import { type BusinessId, type LegalEntityId, newId, type OwnerExceptionId, type RoleId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { CLOSING } from "../../core/ventures/lifecycle.ts";
@@ -82,7 +83,7 @@ async function move(c: Db, x: Ctx, k: Pick<Connector, "id" | "business" | "provi
 // A done plan step made the business's connector of `provider`: it goes approved, unless the business has one that is
 // past proposed and not revoked. A provider with no call of its own moves on at once. The executor loads the connector
 // only once the vault holds every secret its manifest names, and only the owner puts them there, so one owner exception
-// asks for them by name (L61 C). A connector the Platform lead approved before is asked for here too, once.
+// asks for them by the name each has in Key Vault (L61 C, L165). A connector the Platform lead approved before is asked for here too, once.
 export async function approveFromStep(c: Db, x: Ctx, business: BusinessId, provider: string, evidence: string): Promise<void> {
 	const had = (await c.query("select id, state from connector where business = $1 and provider = $2 and state <> 'revoked' order by state = 'proposed' limit 1 for update", [business, provider])).rows[0] as { id: string; state: ConnectorState } | undefined;
 	const k = { id: had?.id ?? newId("connector"), business, provider, state: "approved" as const };
@@ -94,7 +95,7 @@ export async function approveFromStep(c: Db, x: Ctx, business: BusinessId, provi
 	} else if (had.state !== "approved") return;
 	const secrets = accessOf(provider)?.secrets ?? [];
 	if (!secrets.length || (await c.query("select from event where entity = $1 and type = 'owner.exception_opened' and payload ->> 'connector' = $2 and payload ? 'secrets'", [x.entity, k.id])).rowCount) return;
-	await ask(c, x, k, `${provider} connector ${k.id}: put its secrets in the vault under the connector's scope: ${secrets.join(", ")}.`, { secrets });
+	await ask(c, x, k, `${provider} connector ${k.id}: store its secrets in the executor's Key Vault, each tagged environment with this environment's name: ${secrets.map((ref) => secretName(k.id, ref)).join(", ")}.`, { secrets });
 }
 
 // control's minute: each approved or tested connector moves on from its first call that landed, and a proposal of a
@@ -195,7 +196,7 @@ export async function revoke(c: Db, x: Ctx, id: string, reason: string, also?: s
 	for (const o of open.rows) await append(c, x, "owner.exception_cleared", k.business, { owner_exception: o.id, withdrawn: true, connector: k.id });
 	const a = accessOf(k.provider);
 	if (a?.secrets.length && (await c.query(CLEARED, [x.entity, k.id])).rowCount)
-		await ask(c, x, k, `${k.provider} connector ${k.id} is revoked. Take its access away at the provider (${a.revocation}), and delete its secrets from the vault: ${a.secrets.join(", ")}.${also ? ` The venture is closing, so also: ${also}.` : ""}`, { revoked: true });
+		await ask(c, x, k, `${k.provider} connector ${k.id} is revoked. Take its access away at the provider (${a.revocation}), and delete its secrets from the vault: ${a.secrets.map((ref) => secretName(k.id, ref)).join(", ")}.${also ? ` The venture is closing, so also: ${also}.` : ""}`, { revoked: true });
 	return { ok: true, value: { connector: k.id, state: "revoked" } };
 }
 
