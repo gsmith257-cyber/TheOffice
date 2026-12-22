@@ -552,6 +552,7 @@ insert into event_type (type, inserter, accounting, needs_action_request) values
 	('treasury.rejected', 'office_control', true, false),
 	('treasury.reviewed', 'office_control', true, false),
 	('vendor.recorded', 'office_control', false, false),
+	('venture.move_proposed', 'office_control', false, false),
 	('venture.transitioned', 'office_control', false, false),
 	('watchdog.alert', 'office_control', false, false),
 	('worker.hired', 'office_control', false, false),

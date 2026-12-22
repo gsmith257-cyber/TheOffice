@@ -70,7 +70,6 @@ const MUTATIONS: Mutation[] = [
 	{ name: "G-36 a failed canary waits for every run", file: EVALUATIONS, from: "if ((runs - k.rejected) * 10_000", to: "if (cases >= runs && (runs - k.rejected) * 10_000", test: EVALUATIONS_TEST },
 	{ name: "G-36 a session that failed before its result counts against its canary", file: CANARY, from: "when a.outcome = 'failed' then 'void' else", to: "when a.outcome = 'failed' then 'rejected' else", test: EVALUATIONS_TEST },
 	{ name: "G-36 a run that succeeded with no result never counts", file: CANARY, from: "when a.outcome = 'failed' then 'void' else 'rejected' end", to: "when a.outcome = 'failed' then 'void' else 'pending' end", test: EVALUATIONS_TEST },
-	{ name: "G-36 a result whose task closed unjudged waits for good", file: CANARY, from: "then 'pending' else 'void' end", to: "then 'pending' else 'pending' end", test: EVALUATIONS_TEST },
 	{ name: "G-36 a person's verdict counts for no run", file: CANARY, from: "where x.run = a.id), ${BY_PERSON})", to: "where x.run = a.id), null)", test: EVALUATIONS_TEST },
 	{ name: "G-36 a person's verdict counts for every run of its task", file: CANARY, from: "and b.finished_at <= x.recorded_at)", to: "and b.finished_at <= x.recorded_at and false)", test: EVALUATIONS_TEST },
 ];

@@ -281,6 +281,8 @@ export function within(c: pg.ClientBase, entity: LegalEntityId, actor: RoleId | 
 	const run: Run = async (input, business, extra, body) => transact(c, NESTED, entity, await loadPolicy(c, entity), input, business, extra, body, actor);
 	return {
 		post: (e: Input) => run(e as Event, null, {}, async (tx) => tx.step({ event: e })),
+		// A move between envelopes, whose event keeps the mover's reason (docs/spec/05-treasury.md#moving-authority-between-envelopes).
+		move: (e: Of<"envelope.moved">, reason: string) => run(e, null, { reason }, async (tx) => tx.step({ event: e })),
 		settle: (r: Settle) => settleWith(c, run, r),
 		charge: (r: Charge) => chargeWith(c, run, r),
 		renew: (trigger: string, at: Instant, only: SubscriptionId | null = null) => renewWith(c, run, entity, trigger, at, only),

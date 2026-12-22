@@ -29,6 +29,8 @@ const SUITES = {
 	lifecycle: ["packages/control/authority/lifecycle.db.test.ts"],
 	// G-54: the watchdog's ticket read, dueTickets.
 	store: ["packages/control/loop/store.db.test.ts"],
+	// L126: what an approved internal request does.
+	effects: ["packages/control/loop/effects.db.test.ts"],
 };
 type Suite = keyof typeof SUITES;
 // The file is a path from the repository's root. `only`: the name pattern of the tests that must catch the plant, so a
@@ -42,9 +44,17 @@ const ELSEWHERE = "packages/control/loop/elsewhere.ts";
 const CONSOLE_AUDIT = "packages/console/audit/audit.ts";
 const AUTH = "packages/control/authority/authority.ts";
 const MAIL = "packages/control/loop/mail.ts";
+const EFFECTS = "packages/control/loop/effects.ts";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
+	m("L126: a rejected payment change is recorded", EFFECTS, 'const approved = (d: Pick<DecisionMade, "state">) => d.state === "approved";', 'const approved = (d: Pick<DecisionMade, "state">) => d.state !== "pending_approval";', "G-23", "effects"),
+	m("L126: a correction posts as its reviewer's", EFFECTS, "role: q.requester };", "role: d.approver };", "ledger correction", "effects"),
+	m("L126: a correction the ledger refuses throws out of the decision", EFFECTS, "if (e instanceof Refused || /^(23|55)/.test(String((e as { code?: unknown }).code)))", "if (e instanceof Refused)", "ledger correction", "effects"),
+	m("L126: an approved wind-down moves no venture", EFFECTS, 'authority.onDecision("venture.wind_down", async (c, d) => {\n\t\tif (!approved(d)) return nothing;', 'authority.onDecision("venture.wind_down", async (c, d) => {\n\t\tif (d) return nothing;', "wind-down moves", "effects"),
+	m("L126: every venture winds down as a failed pilot", "packages/control/ventures/ventures.ts", 'event: WINDS_DOWN[state ?? ""] ?? "thesis_falsified" });', 'event: "pilot_failed" });', "wind-down moves", "effects"),
+	m("L126: the wind-down moves on a connection of its own", EFFECTS, "await joined.within(c, () => cfg.ventures.windDown({ entity: d.action.entity, business: d.action.business, by: d.approver, request: d.request, at: d.at }));", "await cfg.ventures.windDown({ entity: d.action.entity, business: d.action.business, by: d.approver, request: d.request, at: d.at });", "wind-down moves", "effects"),
+	m("L126: library.updates writes no card", MAIN, "cards_refused: mind?.card ?", "cards_refused: false ?", "one virtual Monday", "main"),
 	m("G-31: control starts without its start check", MAIN, "const refusals = await a.startRefusals(env.OFFICE_ENV, dayOf(Date.parse(clock.now()), tz) as IsoDay);", "const refusals: string[] = [];", "G-31", "main"),
 	m("G-69: a broken chain alerts without the audit hold", STORE, 'if (acts.some((x) => x.act === "audit_hold")) await port(cfg.auditHold, "auditHold")(at, c);', "", "G-69", "loop"),
 	// PR-17 D: the console's audit banner says whether the audit hold the watchdog placed is in force, from its row.

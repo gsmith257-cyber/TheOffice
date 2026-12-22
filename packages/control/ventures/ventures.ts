@@ -28,6 +28,9 @@ class Refused extends Error {
 	}
 }
 
+// The wind-down event of each state that has one. A watch venture winds down because no testable cause was found.
+const WINDS_DOWN: Readonly<Record<string, VentureEvent>> = { incubating: "pilot_failed", operating: "thesis_falsified", watch: "no_testable_cause", turnaround: "turnaround_failed" };
+
 // L74: the connectors a launch plan's step made, each approved with its step's done event as the evidence, that are not
 // live yet. After the launch the executor serves only a live one, so the venture cannot launch while one waits. A revoked
 // one stops counting once the business has a live connector of its provider, its replacement (L75, L80).
@@ -246,6 +249,13 @@ export function ventures(cfg: {
 		});
 	}
 
+	// The effect of an approved venture.wind_down (04's internal kinds): the approver, who is the CEO, moves the venture
+	// from whichever state it is in, by that state's wind-down row.
+	async function windDown(x: { entity: LegalEntityId; business: BusinessId; by: RoleId; request: ActionRequestId; at: string }) {
+		const state = (await pool.query("select state from business where id = $1 and entity = $2", [x.business, x.entity])).rows[0]?.state as string | undefined;
+		return move({ ...x, event: WINDS_DOWN[state ?? ""] ?? "thesis_falsified" });
+	}
+
 	// G-42: evaluate the automatic trigger from the records, record the verdict, and move an operating venture to watch
 	// on a watch verdict. A stale or missing payment feed records a data incident and moves nothing.
 	function evaluate(x: { entity: LegalEntityId; business: BusinessId; at: string }): Promise<{ ok: true; verdict: Verdict; moved: boolean } | Refusal> {
@@ -403,5 +413,5 @@ export function ventures(cfg: {
 		});
 	}
 
-	return { move, evaluate, authorizeRecovery, ownerCapital, syncRegistry, snapshot };
+	return { move, windDown, evaluate, authorizeRecovery, ownerCapital, syncRegistry, snapshot };
 }

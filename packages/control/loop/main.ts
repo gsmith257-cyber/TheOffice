@@ -17,7 +17,7 @@ import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { type IsoDay } from "../../core/authority/owner-decisions.ts";
-import { accountReaders } from "../../core/connector/account.ts";
+import { accountReaders, manifestFor } from "../../core/connector/account.ts";
 import type { Environment } from "../../core/connector/manifest.ts";
 import { type ConnectorId, type LegalEntityId, type MemoryClaimId, newId, type PolicyVersionId, type RoleId } from "../../core/ids.ts";
 import { MAC_HEADER, macOf, same } from "../../core/mac.ts";
@@ -53,6 +53,8 @@ import { recordCanaries, recordReplays } from "../tasks/evaluations.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { type OnAccept, taskControl } from "../tasks/tasks.ts";
 import { contactChange } from "../tools/contact.ts";
+import { joinable } from "../tools/joined.ts";
+import { records } from "../tools/records.ts";
 import { type Preview, toolServer } from "../tools/server.ts";
 import { openFulfillment } from "../ventures/fulfill.ts";
 import { type VentureSources, ventures } from "../ventures/ventures.ts";
@@ -61,6 +63,7 @@ import { SERVES } from "../../executor/executor.ts";
 import { CHECKS, type Get, runChecks } from "../checks/run.ts";
 import { loopClock, offsetClock } from "../../core/clock.ts";
 import { CYCLES, type Cycle, cycleNamed, dayOf, deadlineOf, plan } from "./cycles.ts";
+import { decisionEffects } from "./effects.ts";
 import { type AgentCycle, agentOutput, auditOutput, monthBefore, openAgentTask, reconciled } from "./elsewhere.ts";
 import { type Heartbeat, heartbeats } from "./heartbeat.ts";
 import { isolationTest } from "./mail.ts";
@@ -125,8 +128,9 @@ async function recordDeploy(pool: pg.Pool, entity: LegalEntityId, commit: string
 // `console` is the console key (CONSOLE_KEY, a file path, D11 b): it opens only the /console routes, and without it they
 // all answer 404.
 export type ControlKeys = { owner: KeyObject; signing: KeyObject; internal: string; unsubscribe: Buffer; console?: string };
-// `propose`, when present, is the process's publisher's, which the agent tool propose_claim calls.
-export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"] };
+// `propose`, `transition` and `card`, when present, are the process's publisher's: the agent tools propose_claim and
+// decide call the first two, and library.updates writes the library's cards with the third.
+export type Brain = { reverify(at: Instant): Promise<{ sampled: readonly MemoryClaimId[] }>; bundle(at: Instant): Promise<{ blob: string }>; propose?: Publisher["propose"]; transition?: Publisher["transition"]; card?: Publisher["card"] };
 // The brain's cycles on control's pool (lane D's packages/control/brain/cycles.ts), with the process's one publisher,
 // which opens the repository first: it creates it with its layout when it is new, then replays what the database lacks.
 export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Worker; bundles: BundleStore; at: () => Instant }): (pool: pg.Pool) => Promise<Brain> {
@@ -134,7 +138,7 @@ export function brainCycles(o: { entity: LegalEntityId; dir: string; worker: Wor
 		const publisher = brain({ pool, entity: o.entity, dir: o.dir, worker: o.worker });
 		await publisher.open(o.at());
 		const cfg = { brain: publisher, pool, entity: o.entity, dir: o.dir, worker: o.worker, bundles: o.bundles };
-		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose };
+		return { reverify: reverify(cfg), bundle: bundle(cfg), propose: publisher.propose, transition: publisher.transition, card: publisher.card };
 	};
 }
 
@@ -276,7 +280,10 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const o = deps.cadence?.[c.name];
 		return o ? { ...c, period: { every: "minutes" as const, minutes: o.everyMinutes }, deadline: { minutes: o.deadlineMinutes } } : c;
 	});
-	const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 });
+	// An agent's submit or decide lends the operation it calls its own connection (tools/joined.ts), so every module here
+	// is built on this pool.
+	const joined = joinable(new pg.Pool({ connectionString: env.DATABASE_URL, max: 20 }));
+	const { pool } = joined;
 	try {
 		// L41: a campaign's mail.send asks the launch gate about the business's registered offer, in control's environment.
 		const a = authority({ pool, entity, ownerKey: keys.owner, signingKey: keys.signing, operating: OPERATING, claims: async () => new Map(), launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent ? { vaultAbsent: deps.ports.vaultAbsent } : {}) });
@@ -302,7 +309,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const company: CompanyRoles = { ceo: r.ceo, owner: r.owner, leads: Object.fromEntries(DEPARTMENTS.flatMap((d) => (role[LEADS[d] as (typeof ROLES)[number]] ? [[d, role[LEADS[d] as (typeof ROLES)[number]]]] : []))) };
 
 		const registry = loadTaskTypes();
-		staffing({ pool, entity, authority: a, registry, policy: staffingPolicy.value });
+		const staff = staffing({ pool, entity, authority: a, registry, policy: staffingPolicy.value });
 		const tasks: ReturnType<typeof taskControl> = taskControl({
 			pool,
 			registry,
@@ -350,6 +357,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// replaces a source, and the four the spec names no record for answer null until the owner decides.
 		const ven = ventures({ pool, policy: OPERATING.ventures, ...(deps.ventureSources ? { sources: deps.ventureSources } : {}), ownerKey: keys.owner, now: () => clock.now(), onWindingDown: windDownNotice(tasks.open) });
 
+		decisionEffects({ joined, authority: a, ventures: ven });
+
 		const by = r.controller;
 		const hold = (cls: "treasury" | "audit") => async (at: Instant, db: pg.PoolClient) => {
 			const placed = await a.placeHold({ scope: { scope: "entity", entity }, class: cls, by, at }, db);
@@ -384,7 +393,22 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const preview: Preview = (x) => deps.ports.preview(x).catch((e: unknown) => ({ ok: false as const, reason: "executor_unavailable", detail: e instanceof Error ? e.message : String(e) }));
 		// The G-18 owner-capital limits, which the CEO changes through the tools and the owner in the console.
 		const capital = ownerCapitalLimits({ pool, entity, ownerKey: keys.owner });
-		const agentTools = toolServer({ pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
+		// The records and decisions of tools/records.ts, on the modules above.
+		const filed = records({
+			joined,
+			entity,
+			tz,
+			authority: a,
+			staffing: staff,
+			delivery: tickets,
+			library: lib,
+			ventures: ven,
+			infra: inf,
+			provisioning: prov,
+			brain: mind?.transition ? { transition: mind.transition } : null,
+			research: { policy: OPERATING, holdbacks: treasuryPolicy.value.holdbacks, manifests: async () => manifestFor },
+		});
+		const agentTools = toolServer({ records: filed, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const get: Get = async (url) => {
@@ -510,8 +534,8 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 					now,
 				),
 			"synthetic.hourly": env.SITES_DOMAIN ? (p, at) => l.checkSites(p, at, (t) => rel.hourly({ entity, at: t, sites })) : null,
-			// G-83: the library's update tasks, as their cycle.
-			"library.updates": (p) => l.run("library.updates", null, p, async () => lib.updates(now()), now),
+			// G-83: the library's update tasks, as their cycle, then each item's card in the brain (docs/spec/19-company-library.md).
+			"library.updates": (p) => l.run("library.updates", null, p, async () => ({ ...(await lib.updates(now())), cards_refused: mind?.card ? (await lib.cards(now(), { card: mind.card })).refused : [] }), now),
 			"brain.reverify": mind ? (p) => l.run("brain.reverify", null, p, async () => ({ sampled: (await mind.reverify(now())).sampled }), now) : null,
 			"brain.bundle": mind ? (p) => l.run("brain.bundle", null, p, async () => ({ blob: (await mind.bundle(now())).blob }), now) : null,
 			// G-42: each operating venture's evaluation, after the day's processor backfill.

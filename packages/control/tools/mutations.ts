@@ -13,7 +13,8 @@ import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
-type Mutation = { name: string; file: string; from: string; to: string };
+// `and` changes the same file's other places too, and `tests` runs only the files that hold the plant's test.
+type Mutation = { name: string; file: string; from: string; to: string; and?: [string, string][]; tests?: string[] };
 
 const ACTION = "core/authority/action.ts";
 const AUTHORITY = "control/authority/authority.ts";
@@ -21,6 +22,10 @@ const CONTACT = "control/tools/contact.ts";
 const SERVER = "control/tools/server.ts";
 const TOOLS = "control/tools/tools.ts";
 const LAUNCH = "control/tools/launch.ts";
+const RECORDS = "control/tools/records.ts";
+const JOINED = "control/tools/joined.ts";
+const R = ["records.db.test.ts"];
+const J = ["joined.db.test.ts"];
 const DELIVERY = "control/delivery/delivery.ts";
 const all: Mutation[] = [
 	// L60: a draft names the lead the customer sent from the new address, never the address, and control reads the lead's
@@ -76,8 +81,8 @@ const all: Mutation[] = [
 	{ name: "t2: propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
 	{ name: "t3: propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
-	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Built so far: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Built so far: kind provisioning.configured" },
-	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");', to: "" },
+	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "Kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "Kind provisioning.configured" },
+	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("unknown_kind", "no record has that kind: the query view records lists the kinds your role may submit");', to: "" },
 	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.
 	{ name: "l1: checkout takes a sale at another business's connector", file: LAUNCH, from: "and p.business = ${business} and c.business = ${business}`,", to: "and p.business = ${business}`," },
@@ -125,6 +130,30 @@ const all: Mutation[] = [
 	{ name: "s3: a refused clearing keeps what it wrote", file: "control/ledger/suspense.ts", from: 'await db.query("rollback to savepoint clear_suspense");', to: "" },
 	{ name: "s4: a clearing takes an account the chart does not have", file: "control/ledger/suspense.ts", from: 'if (!isAccountCode(x.account)) return { ok: false, reason: "unknown_account", message: `the account is one of ${Object.keys(CHART).join(", ")}` };', to: "" },
 	{ name: "s5: the suspense view leaves out the owner's answer on the deposit", file: "control/ledger/suspense.ts", from: '?.["O-1"]?.answer', to: '?.["O-2"]?.answer' },
+	// L126: the table of records and decisions (records.ts), and the pool that joins an operation to the call (joined.ts).
+	{ name: "r1: a record is filed whatever the run's title", file: RECORDS, tests: R, from: "return r.by.includes(t) ? run(by, db, onRollback, at, r, kind, x, null) : no(", to: "return true ? run(by, db, onRollback, at, r, kind, x, null) : no(" },
+	{ name: "r2: a decision takes a row of another title", file: RECORDS, tests: R, from: "const mine = rows.filter((r) => r.by.includes(t));", to: "const mine = rows;" },
+	{ name: "r3: a field the record does not hold passes", file: RECORDS, tests: R, from: "if (bad.length) return no(\"bad_input\", `${what}: ${bad.join(\"; \")}`);", to: "if (bad.some((b) => !b.endsWith(\"is not a field\"))) return no(\"bad_input\", `${what}: ${bad.join(\"; \")}`);" },
+	{ name: "r4: an operation writes outside the call's transaction", file: RECORDS, tests: R, from: "return cfg.joined.within(db, async () => {", to: "return (async () => {" , and: [["\t\t\treturn no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);\n\t\t});", "\t\t\treturn no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);\n\t\t})();"]] },
+	{ name: "r5: a GM files for a venture of another GM", file: RECORDS, tests: R, from: "return asked === undefined || asked === c.business ? { ok: true, business: c.business } : refuse(\"not_your_venture\");", to: "return { ok: true, business: asked ?? c.business };" },
+	{ name: "r6: a pitch is challenged with no evidence on file", file: RECORDS, tests: R, from: "where run = $1 and kind = 'challenge.evidence'\", [c.by.id]", to: "where $1::text is not null\", [c.by.id]" },
+	{ name: "r7: an envelope move drops its reason", file: "control/treasury/treasury.ts", tests: R, from: "run(e, null, { reason }, async (tx)", to: "run(e, null, {}, async (tx)" },
+	{ name: "r8: the Controller places a compliance hold", file: RECORDS, tests: R, from: "class: (await title(c)) === \"compliance\" ? \"compliance\" : \"treasury\"", to: "class: \"compliance\"" },
+	{ name: "r9: a hold's scope names parts it does not take", file: RECORDS, tests: R, from: "if (given.sort().join() !== takes.sort().join()) return refuse(", to: "if (takes.some((k) => !given.includes(k))) return refuse(" },
+	{ name: "r10: a role releases another role's transcript hold", file: RECORDS, tests: R, from: "and h.actor like $4 || '@%'", to: "and $4::text is not null" },
+	{ name: "r11: a released transcript hold is released again", file: RECORDS, tests: R, from: "\n\t\t\t\tand not exists (select from event x where x.type = 'transcript.released' and x.payload ->> 'run' = $2 and x.payload ->> 'hold' = $3)`", to: "`" },
+	{ name: "r12: an owner exception's deadline has passed", file: RECORDS, tests: R, from: "if (Date.parse(c.x.deadline) <= Date.parse(c.at)) return refuse(\"past_deadline\");", to: "" },
+	{ name: "r13: a role verifies the move it proposed", file: RECORDS, tests: R, from: "if (p.by === c.by.role) return refuse(\"own_proposal\");", to: "" },
+	{ name: "r14: a move is verified with no proposal", file: RECORDS, tests: R, from: "if (!p) return refuse(\"not_proposed\");", to: "if (!p) return refuse(\"unknown_business\");" },
+	{ name: "r15: the CEO never stands in as a venture's director", file: RECORDS, tests: R, from: "by: [...signersOf(1), \"ceo\"],", to: "by: signersOf(1)," },
+	{ name: "r16: a library version names no task that made it", file: RECORDS, tests: R, from: "provenance: { task: c.by.task, from }", to: "provenance: { task: null, from }" },
+	{ name: "r17: a server with no records files one", file: SERVER, tests: R, from: "if (!records || records.entity !== run.entity) return refuse(\"unavailable\", \"control serves no such record here\");", to: "if (!records || records.entity !== run.entity) return refuse(\"unknown_kind\", \"\");" },
+	{ name: "r18: the owner's exception names no task", file: RECORDS, tests: R, from: "act: c.x.act, task: c.by.task });", to: "act: c.x.act });" },
+	{ name: "j1: an operation's rollback keeps what it wrote", file: JOINED, tests: J, from: "await send(`rollback to savepoint ${name}`);", to: "" },
+	{ name: "j2: an operation's commit commits the call", file: JOINED, tests: J, from: "const r = await send(`release savepoint ${name}`);", to: "const r = await send(\"commit\");" },
+	{ name: "j3: work left running past its call reaches the connection", file: JOINED, tests: J, from: "if (!call.open) return Promise.reject(new Error(\"the tool call this work belongs to has ended\"));", to: "" },
+	{ name: "j4: an operation commits what it did not begin", file: JOINED, tests: J, from: "if (verb === \"commit\") throw new Error(\"an operation committed a transaction it did not begin\");", to: "" },
+	{ name: "j5: a read inside a call goes to another connection", file: JOINED, tests: J, from: "return call ? query(call)(...a) : (pool.query", to: "return false ? query(call!)(...a) : (pool.query" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
@@ -140,10 +169,10 @@ function copy(): string {
 	return dir;
 }
 
-async function suite(dir: string): Promise<Failure | null> {
+async function suite(dir: string, tests?: string[]): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/tools");
 	try {
-		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts"))], { cwd, env: process.env, maxBuffer: 1 << 26, timeout: 600_000 });
+		await run(process.execPath, ["--test", "--test-force-exit", "--test-concurrency=1", ...(tests ?? readdirSync(cwd).filter((f) => f.endsWith(".db.test.ts")))], { cwd, env: process.env, maxBuffer: 1 << 26, timeout: 600_000 });
 		return null;
 	} catch (err) {
 		return failure(err);
@@ -152,12 +181,15 @@ async function suite(dir: string): Promise<Failure | null> {
 
 async function mutant(m: Mutation): Promise<string> {
 	const source = readFileSync(join(repo, "packages", m.file), "utf8");
-	const count = source.split(m.from).length - 1;
-	if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	const changes: [string, string][] = [[m.from, m.to], ...(m.and ?? [])];
+	for (const [from] of changes) {
+		const count = source.split(from).length - 1;
+		if (count !== 1) return `FAIL ${m.name}: the target text appears ${count} times in ${m.file}, not once`;
+	}
 	const dir = copy();
 	try {
-		writeFileSync(join(dir, "packages", m.file), source.replace(m.from, () => m.to));
-		const failed = await judged(() => suite(dir));
+		writeFileSync(join(dir, "packages", m.file), changes.reduce((text, [from, to]) => text.replace(from, () => to), source));
+		const failed = await judged(() => suite(dir, m.tests));
 		return failed ? caught(m.name, failed) : `FAIL ${m.name}: the suite still passes`;
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

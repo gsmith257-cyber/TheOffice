@@ -357,6 +357,34 @@ test("G-70: the replay takes a call's claim whose transaction ended without it o
 	assert.equal(await proposedAt(path), 0);
 });
 
+test("L126: a move whose call did not commit gives the claim back its earlier text, by the call's undo, under a later write, or by the replay", async () => {
+	const { b, dir } = await setup();
+	const git = repo(dir);
+	const moved = async () => Number((await s.admin.query("select count(*)::int as n from event where type = 'claim.transitioned' and payload ->> 'act' = 'verify' and payload ->> 'path' like $1", [`${A}/offer/undone-%`])).rows[0].n);
+	const statusOf = async (path: string) => /^status: (\w+)$/m.exec((await b.cardText(path)) ?? "")?.[1];
+	const undone = async (slug: string, how: "undo" | "under" | "replay") => {
+		const path = `${A}/offer/undone-${slug}.md`;
+		const claim = value(await b.propose({ role: role.gmA, draft: draft(path, A, `Undone ${slug}`, `Candle note ${slug}.`), at: T0 })).claim;
+		const undo: ((inDoubt: boolean) => Promise<unknown>)[] = [];
+		const c = await s.control.connect();
+		try {
+			await c.query("begin");
+			value(await b.transition({ role: role.directorA, claim, act: "verify", at: T0 }, { db: c, onRollback: (f) => undo.push(f) }));
+			assert.equal(await statusOf(path), "verified");
+			if (how === "under") await git.write(await git.head(), { [`${A}/offer/undone-other.txt`]: "x" }, "brain: card sops/x.md\n", T0);
+		} finally {
+			await c.query("rollback");
+			c.release();
+		}
+		if (how === "replay") await b.replay(T0);
+		else for (const f of undo) await f(false);
+		assert.equal(await statusOf(path), "proposed", how);
+	};
+	for (const how of ["undo", "under", "replay"] as const) await undone(how, how);
+	await b.replay(T0);
+	assert.equal(await moved(), 0, "no move that did not commit has an event");
+});
+
 test("G-45: a removal the replay makes renders its folders' README.md at the replay's time, so a claim past its review_by is not listed", async () => {
 	const { b, dir } = await setup();
 	const git = repo(dir);

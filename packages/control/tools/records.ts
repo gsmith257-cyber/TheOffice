@@ -1,0 +1,689 @@
+// The internal records and decisions a role makes through `submit` and `decide`
+// (docs/spec/06-agents-and-models.md#runtime-contract), each as one row: its fields, the titles that make it, and the
+// operation of control it calls. The operation keeps every rule of its own, such as whose venture it is; this table
+// holds only what an agent may ask and in what shape. Each runs on the tool call's own connection (joined.ts), so it
+// commits with the call's agent.tool_called row or not at all (G-70).
+import type pg from "pg";
+import { ACTION_KINDS, type RoleTitle } from "../../core/authority/kinds.ts";
+import { type AgentRunId, type BusinessId, ID_PREFIXES, type IdKind, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { DEPARTMENTS, LEVELS } from "../../core/objectives/objectives.ts";
+import { type Schema, validate } from "../../core/tasks/schema.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
+import { CATEGORIES } from "../../core/treasury/policy.ts";
+import { KINDS as LIBRARY_KINDS } from "../../core/library/library.ts";
+import { BREAKS, KINDS as TICKET_KINDS, SEVERITIES, SOURCES } from "../../core/tickets/tickets.ts";
+import { ventureLifecycle, type VentureEvent, type VentureRow } from "../../core/ventures/lifecycle.ts";
+import type { Authority } from "../authority/authority.ts";
+import type { Brain } from "../brain/brain.ts";
+import { ACTS } from "../brain/claim.ts";
+import { CaseRefused, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
+import type { Delivery } from "../delivery/delivery.ts";
+import type { Infra } from "../infra/infra.ts";
+import type { Library } from "../library/library.ts";
+import type { Provisioning } from "../provisioning/provisioning.ts";
+import { draftCapitalMemo } from "../research/capital.ts";
+import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, OUTCOMES, reviewReadiness } from "../research/incubate.ts";
+import { type Ctx, moveIdea, registerExperiment } from "../research/research.ts";
+import { ASSUMPTIONS, gradeExperiment, type Holdbacks, overrideBudget, overrideOwnerMinutes, submitSimulation } from "../research/team.ts";
+import type { Staffing } from "../staffing/staffing.ts";
+import { within } from "../treasury/treasury.ts";
+import type { ventures } from "../ventures/ventures.ts";
+import type { Joinable } from "./joined.ts";
+import type { Answer } from "./tools.ts";
+
+export type Caller = { id: AgentRunId | string; role: RoleId; task: TaskId; entity: LegalEntityId };
+type OnRollback = (undo: (inDoubt: boolean) => Promise<unknown>) => void;
+// Every operation here is built on `joined.pool`, or takes a pool and is given it.
+export type RecordsConfig = {
+	joined: Joinable;
+	entity: LegalEntityId;
+	tz: string;
+	authority: Authority;
+	staffing: Staffing;
+	delivery: Pick<Delivery, "propose" | "approve" | "drop" | "file">;
+	library: Pick<Library, "submit" | "approve" | "withdraw" | "record">;
+	ventures: Pick<ReturnType<typeof ventures>, "move" | "authorizeRecovery" | "ownerCapital">;
+	infra: Pick<Infra, "submit" | "vote" | "approveIncident" | "delegate">;
+	provisioning: Pick<Provisioning, "startChange" | "startPurchase" | "decide" | "cancel" | "used" | "tornDown">;
+	brain: Pick<Brain, "transition"> | null;
+	// The partners' manifests, each with the date the owner verified its account, read when a venture incubates.
+	research: { policy: IncubatePolicy; holdbacks: Holdbacks; manifests: () => Promise<ManifestOf> };
+};
+
+// Shapes ------------------------------------------------------------------------------------------------------------
+
+// The fields are never stored under a task type, so their data class and money marks name nothing.
+const text = (maxLength = 2_000): Schema => ({ type: "string", enum: null, pattern: /\S/u, maxLength, money: false, dataClass: "business_internal" });
+const oneOf = (values: readonly string[]): Schema => ({ type: "string", enum: values, pattern: null, maxLength: null, money: false, dataClass: "business_internal" });
+const matching = (pattern: RegExp): Schema => ({ type: "string", enum: null, pattern, maxLength: 200, money: false, dataClass: "business_internal" });
+const whole = (minimum: number | null = 0, maximum: number | null = null): Schema => ({ type: "integer", minimum, maximum, money: false, dataClass: "business_internal" });
+const flag: Schema = { type: "boolean", dataClass: "business_internal" };
+const list = (items: Schema, maxItems = 50): Schema => ({ type: "array", items, maxItems });
+const shape = (required: Record<string, Schema>, optional: Record<string, Schema> = {}): Schema => ({ type: "object", properties: { ...required, ...optional }, required: Object.keys(required) });
+const PREFIX = Object.fromEntries(Object.entries(ID_PREFIXES).map(([p, k]) => [k, p])) as Record<IdKind, string>;
+const id = (kind: IdKind): Schema => matching(new RegExp(`^${PREFIX[kind]}_[0-7][0-9A-HJKMNP-TV-Z]{25}$`, "u"));
+const day = matching(/^\d{4}-\d{2}-\d{2}$/u);
+const instant = matching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u);
+// A value an operation parses whole itself, naming each field it refuses.
+type Own = { own: string };
+type Fields = Record<string, Schema | Own>;
+const own = (what: string): Own => ({ own: what });
+const isOwn = (s: Schema | Own): s is Own => "own" in s;
+
+// A shape as an agent reads it in the `records` view.
+function say(s: Schema | Own): string {
+	if (isOwn(s)) return s.own;
+	switch (s.type) {
+		case "object":
+			return `{ ${Object.entries(s.properties).map(([k, v]) => `${k}${s.required.includes(k) ? "" : "?"}: ${say(v)}`).join(", ")} }`;
+		case "array":
+			return `[${say(s.items)}]`;
+		case "string": {
+			const prefix = s.pattern && /^\^([a-z]+_)\[0-7\]/.exec(s.pattern.source)?.[1];
+			return s.enum ? s.enum.join(" | ") : prefix ? `a ${prefix} id` : s.pattern === day_ ? "a day, YYYY-MM-DD" : s.pattern === instant_ ? "a time, YYYY-MM-DDTHH:MM:SSZ" : "text";
+		}
+		case "integer":
+			return s.minimum === 0 ? "a whole number, 0 or more" : "a whole number";
+		case "boolean":
+			return "true | false";
+	}
+}
+const day_ = (day as Extract<Schema, { type: "string" }>).pattern;
+const instant_ = (instant as Extract<Schema, { type: "string" }>).pattern;
+
+// Rows --------------------------------------------------------------------------------------------------------------
+
+type Refused = { ok: false; reason?: string; reasons?: readonly string[]; field?: string | null; fields?: readonly string[]; message?: string; errors?: readonly string[] };
+type Done = { ok: true; value?: unknown } & Record<string, unknown>;
+type Call = { x: Record<string, any>; cfg: RecordsConfig; by: Caller; business: BusinessId | null; ctx: Ctx; at: Instant; db: pg.PoolClient; onRollback: OnRollback };
+type Row = { by: readonly RoleTitle[]; does: string; fields: Fields; optional?: Fields; run: (c: Call) => Promise<Done | Refused> };
+
+const HOLDERS: readonly RoleTitle[] = ["gm", "research_lead", "controller", "compliance", "platform_lead"];
+const LEADS = HOLDERS.slice(1);
+const ANYONE: readonly RoleTitle[] = ["ceo", "director", "research_lead", "gm", "worker", "controller", "compliance", "independent_reviewer", "platform_lead", "qa"];
+const pool = (c: Call) => c.cfg.joined.pool;
+const refuse = (reason: string, message?: string): Refused => ({ ok: false, reason, ...(message === undefined ? {} : { message }) });
+
+// A venture's GM holds its venture's staffing, and a department's lead its department's: neither is named by the agent.
+const DEPARTMENT: Partial<Record<RoleTitle, (typeof DEPARTMENTS)[number]>> = { research_lead: "research", controller: "finance", compliance: "compliance", platform_lead: "platform" };
+async function holder(c: Call) {
+	if (c.business) return { kind: "venture" as const, business: c.business };
+	return { kind: "department" as const, department: DEPARTMENT[await title(c)]! };
+}
+const title = async (c: Call): Promise<RoleTitle> => (await pool(c).query("select name from role where id = $1", [c.by.role])).rows[0].name;
+
+// An operation that takes a client runs in a savepoint of the call, under the chain heads.
+async function inTx<T>(c: Call, body: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+	const db = await pool(c).connect();
+	try {
+		await db.query("begin");
+		await db.query("select lock_chain_heads()");
+		const value = await body(db);
+		await db.query("commit");
+		return value;
+	} catch (e) {
+		await db.query("rollback");
+		throw e;
+	} finally {
+		db.release();
+	}
+}
+// A compliance operation throws what it refuses.
+const onCase = (c: Call, body: (db: pg.PoolClient, ctx: Ctx & { tz: string }) => Promise<unknown>): Promise<Done | Refused> =>
+	inTx(c, (db) => body(db, { ...c.ctx, tz: c.cfg.tz })).then(
+		(value) => ({ ok: true as const, value: value ?? null }),
+		(e) => (e instanceof CaseRefused ? refuse(e.reason) : Promise.reject(e)),
+	);
+
+// Who challenged, on which route and when: control reads them from the records, so no challenger states its own
+// independence. The evidence is the `challenge.evidence` report this run attached before it read the proposer's
+// conclusion, and the conclusion is now (docs/spec/04-authority.md#independent-challenge).
+async function challenge(c: Call, proposer: { role: RoleId; at: Date }): Promise<{ ok: true; value: { evidence_at: Instant; conclusion_at: Instant; challenger_route: string; proposer_route: string; routes_available: number } } | Refused> {
+	const evidence = (await pool(c).query("select min(recorded_at) as at from task_report where run = $1 and kind = 'challenge.evidence'", [c.by.id])).rows[0].at as Date | null;
+	if (!evidence) return refuse("no_evidence", "report your evidence with kind challenge.evidence before you read the conclusion");
+	const route = async (sql: string, values: unknown[]): Promise<string | undefined> => (await pool(c).query(sql, values)).rows[0]?.account;
+	const mine = await route("select account from plan_usage where run = $1 order by reserved_at desc limit 1", [c.by.id]);
+	const theirs = await route("select p.account from plan_usage p join agent_run r on r.id = p.run where r.role = $1 and r.started_at <= $2 order by r.started_at desc limit 1", [proposer.role, proposer.at]);
+	if (!mine) return refuse("no_route", "no plan account is recorded for your run");
+	const routes = (await pool(c).query("select count(*)::int as n from plan_account")).rows[0].n as number;
+	return { ok: true, value: { evidence_at: evidence.toISOString() as Instant, conclusion_at: c.at, challenger_route: mine, proposer_route: theirs ?? "none", routes_available: Math.max(1, routes) } };
+}
+
+// One event of a record this file writes itself, by the run's role.
+async function append(c: Call, type: string, business: BusinessId | null, payload: object): Promise<void> {
+	await pool(c).query("select append_event($1, $2, $3, $4, $5, $6, $7)", [newId("event"), type, c.by.entity, business, c.ctx.policyVersion, payload, c.by.role]);
+}
+const inEntity = async (c: Call, business: string): Promise<boolean> => !!(await pool(c).query("select from business where id = $1 and entity = $2", [business, c.by.entity])).rowCount;
+// The business a record names: the run's own venture, or, from a role outside every venture, one of the entity's.
+async function named(c: Call): Promise<{ ok: true; business: BusinessId } | Refused> {
+	const asked = c.x.business as BusinessId | undefined;
+	if (c.business) return asked === undefined || asked === c.business ? { ok: true, business: c.business } : refuse("not_your_venture");
+	if (asked === undefined) return refuse("bad_input", "name the business");
+	return (await inEntity(c, asked)) ? { ok: true, business: asked } : refuse("unknown_business");
+}
+
+// The venture moves two roles sign (docs/spec/03-domain-model.md#venture-lifecycle): one proposes the move, and its
+// verifier decides it. The moves of one signer come from the same rows.
+const VENTURE_ROWS = ventureLifecycle.rows as readonly VentureRow[];
+const TWO_SIGNERS = VENTURE_ROWS.filter((r) => r.signers.some(([, verifier]) => verifier !== null)).map((r) => r.event);
+const DIRECTORS = VENTURE_ROWS.filter((r) => r.signers.length === 1 && r.signers[0]![0] === "director" && r.event !== "recovery_authorized").map((r) => r.event);
+const signersOf = (at: 0 | 1): RoleTitle[] => [...new Set(VENTURE_ROWS.filter((r) => TWO_SIGNERS.includes(r.event)).flatMap((r) => r.signers.map((s) => s[at] as RoleTitle)))];
+// A venture's director is the CEO while no director's pool holds it. The operation checks which.
+const DIRECTOR = ["director", "ceo"] as const;
+
+const REVIEWER = ["independent_reviewer"] as const;
+const LEAD = ["research_lead"] as const;
+const CEO = ["ceo"] as const;
+
+export const SUBMITS: Readonly<Record<string, Row>> = {
+	// Research (docs/spec/10-research-and-ventures.md#pipeline-stages)
+	"idea.move": {
+		by: LEAD,
+		does: "move an idea to its next stage, or archive it with a reason. You never move an idea you filed a card for",
+		fields: { idea: id("idea"), to: oneOf(["screen", "model", "simulate", "pitch", "archived"]) },
+		optional: { reason: text() },
+		run: (c) => moveIdea(pool(c), c.ctx, c.cfg.research.policy, c.x as never),
+	},
+	"experiment.register": {
+		by: LEAD,
+		does: "register the test the idea's model record proposes, which moves the idea into Test. Leave out the test's fields: control takes them from the record",
+		fields: { idea: id("idea") },
+		optional: { hypothesis: text(), metric: text(100), pass_at_least: whole(1), spend_ceiling_cents: whole(1), window_days: whole(1), refund_policy: text() },
+		run: (c) => registerExperiment(pool(c), c.ctx, c.cfg.research.policy, { ...c.x, experiment: newId("experiment") }, c.at),
+	},
+	"experiment.grade": {
+		by: REVIEWER,
+		does: "grade an experiment once from its raw results. control applies the registered pass rule",
+		fields: { experiment: id("experiment"), paid_orders: whole(), spend_cents: whole(), notes: text() },
+		run: (c) => gradeExperiment(pool(c), c.ctx, c.x as never, c.at),
+	},
+	"simulation.run": {
+		by: ["worker"],
+		does: "submit one run of a model record: its base run, a rerun `of` the base run, or a sensitivity run on `base` with one assumption at its low or high",
+		fields: { idea: id("idea"), model: id("model_record"), mode: oneOf(["base", "rerun", "sensitivity"]) },
+		optional: { of: id("simulation_run"), base: id("simulation_run"), assumption: oneOf(ASSUMPTIONS), at: oneOf(["low", "high"]) },
+		run: async (c) => {
+			const { idea, model, mode, ...rest } = c.x;
+			const needs: string[] = { base: [], rerun: ["of"], sensitivity: ["base", "assumption", "at"] }[mode as "base" | "rerun" | "sensitivity"];
+			if (needs.some((k) => !(k in rest)) || Object.keys(rest).some((k) => !needs.includes(k))) return refuse("bad_input", `a ${mode} run names ${["idea", "model", ...needs].join(", ")}`);
+			return submitSimulation(pool(c), c.ctx, c.cfg.research.policy, c.cfg.research.holdbacks, { idea, model, kind: mode, ...rest } as never, c.at);
+		},
+	},
+	"idea.override_owner_minutes": {
+		by: CEO,
+		does: "let an idea in Screen past the owner-time limit, with your reason",
+		fields: { idea: id("idea"), reason: text() },
+		run: (c) => overrideOwnerMinutes(pool(c), c.ctx, c.x as never, c.at),
+	},
+	"idea.override_budget": {
+		by: CEO,
+		does: "let an idea past the fundable figure, up to an amount, for the evidence pack or model record its launch cost comes from",
+		fields: { idea: id("idea"), record: text(60), up_to_cents: whole(), reason: text() },
+		run: (c) => overrideBudget(pool(c), c.ctx, c.x as never, c.at),
+	},
+	"pitch.file": {
+		by: LEAD,
+		does: "file the pitch of an idea in Pitch. A later pitch replaces it",
+		fields: { pitch: own("{ idea, name, stack_budget_cents, offer_kind, partners, readiness (a physical offer's, else null), owner_minutes, packets (one for each partner at a new vendor) }") },
+		run: (c) => filePitch(pool(c), c.ctx, c.x.pitch, c.at),
+	},
+	"pitch.challenge": {
+		by: REVIEWER,
+		does: "record your independent challenge of the idea's latest pitch, after your challenge.evidence report",
+		fields: { idea: id("idea"), changed_outcome: flag },
+		run: async (c) => {
+			const p = (await pool(c).query("select filed_by, filed_at from pitch where idea = $1 and entity = $2 order by id desc limit 1", [c.x.idea, c.by.entity])).rows[0];
+			if (!p) return refuse("no_pitch");
+			const ch = await challenge(c, { role: p.filed_by, at: p.filed_at });
+			return ch.ok ? challengePitch(pool(c), c.ctx, { ...ch.value, ...c.x }, c.at) : ch;
+		},
+	},
+	"pitch.readiness": {
+		by: ["compliance", "controller"],
+		does: "review a physical offer's readiness plan, naming the adviser you consulted",
+		fields: { idea: id("idea"), outcome: oneOf(["approved", "rejected"]), advisor: text(200), notes: text() },
+		run: (c) => reviewReadiness(pool(c), c.ctx, c.x as never, c.at),
+	},
+	"idea.incubate": {
+		by: CEO,
+		does: "open the venture of an idea whose pitch you funded, with its tranche",
+		fields: { idea: id("idea") },
+		run: async (c) => incubate(pool(c), c.ctx, c.cfg.research.policy, c.x as never, await c.cfg.research.manifests(), c.at),
+	},
+	"capital.draft": {
+		by: CEO,
+		does: "have control rank your options by expected cash per dollar committed, with holding cash in the ranking. It files nothing: the capital.memo report does",
+		fields: { options: own("[{ subject (an idea_ or biz_ id), commitment_cents, cases: { low, base, high: { cash_cents, probability_bps } }, max_cash_at_risk_cents, next_evidence_days, research?: { test_cost_cents, prevented_commitment_cents } }]") },
+		run: async (c) => (Array.isArray(c.x.options) ? draftCapitalMemo(pool(c), c.by.entity, c.cfg.research.policy, c.x.options, c.at) : refuse("bad_input", "options is a list")),
+	},
+
+	// Requests a role challenges (docs/spec/04-authority.md#independent-challenge)
+	"request.challenge": {
+		by: REVIEWER,
+		does: "record your independent challenge of a material request, after your challenge.evidence report",
+		fields: { request: id("action_request"), changed_outcome: flag },
+		run: async (c) => {
+			const q = (await pool(c).query("select q.requester, (select min(at) from event e where e.type = 'action.requested' and e.payload ->> 'action_request' = q.id) as at from action_request q where q.id = $1 and q.action ->> 'entity' = $2", [c.x.request, c.by.entity])).rows[0];
+			if (!q) return refuse("unknown_request");
+			const ch = await challenge(c, { role: q.requester, at: q.at ?? new Date(c.at) });
+			return ch.ok ? c.cfg.authority.recordChallenge({ request: c.x.request, challenge: { challenger: c.by.role, ...ch.value, changed_outcome: c.x.changed_outcome } as never }) : ch;
+		},
+	},
+
+	// Staffing (docs/spec/06-agents-and-models.md#hiring-workers)
+	"staffing.assign": {
+		by: ["ceo", "director"],
+		does: "set one route's staffing allowance for a director's pool, a venture (from a pool, or your own) or a department",
+		fields: { route: text(100), amount_bps: whole() },
+		optional: { director: id("role"), business: id("business"), pool: id("role"), department: oneOf(DEPARTMENTS) },
+		run: async (c) => {
+			const { director, business, department, pool: from, route, amount_bps } = c.x;
+			if ([director, business, department].filter((v) => v !== undefined).length !== 1 || (from !== undefined && business === undefined)) return refuse("bad_input", "name one of director, business or department, and a pool only with a business");
+			const target = director ? { kind: "director", director } : business ? { kind: "venture", business, ...(from ? { pool: from } : {}) } : { kind: "department", department };
+			return c.cfg.staffing.assign({ by: c.by.role, target: target as never, route, amount_bps, at: c.at });
+		},
+	},
+	"staffing.hire": {
+		by: HOLDERS,
+		does: "hire a worker for your venture or department inside its staffing allowance",
+		fields: { skill: text(100), task_types: list(text(100)), route: text(100), allowance_bps: whole(1) },
+		run: async (c) => c.cfg.staffing.hire({ ...(c.x as { skill: string; task_types: string[]; route: string; allowance_bps: number }), by: c.by.role, holder: await holder(c), at: c.at }),
+	},
+	"staffing.resize": {
+		by: HOLDERS,
+		does: "change one of your workers' weekly allowance",
+		fields: { worker: id("role"), allowance_bps: whole(1) },
+		run: (c) => c.cfg.staffing.resize({ ...(c.x as { worker: RoleId; allowance_bps: number }), by: c.by.role, at: c.at }),
+	},
+	"staffing.retire": {
+		by: HOLDERS,
+		does: "retire one of your workers, which returns its allowance",
+		fields: { worker: id("role") },
+		run: (c) => c.cfg.staffing.retire({ worker: c.x.worker as RoleId, by: c.by.role, at: c.at }),
+	},
+	"staffing.request": {
+		by: HOLDERS,
+		does: "ask for a hire or an allowance beyond your own authority. control names who decides it",
+		fields: { act: oneOf(["hire", "allowance"]), route: text(100), allowance_bps: whole(1), justification: shape({ accepted_per_month: whole(), queued_tasks: whole() }), expires_at: instant },
+		optional: { skill: text(100), task_types: list(text(100)) },
+		run: async (c) => c.cfg.staffing.request({ ...(c.x as any), by: c.by.role, task: c.by.task, holder: await holder(c), at: c.at }),
+	},
+	"staffing.input": {
+		by: ["controller"],
+		does: "answer a staffing request that waits on the CEO or the owner with your recommendation. control adds the request's own numbers",
+		fields: { request: id("staffing_request"), recommendation: oneOf(["approve", "reject"]), reason: text() },
+		run: async (c) => {
+			const facts = (await pool(c).query("select facts from staffing_request where id = $1 and entity = $2", [c.x.request, c.by.entity])).rows[0]?.facts;
+			return facts === undefined ? refuse("unknown_request") : c.cfg.staffing.input({ by: c.by.role, request: c.x.request, input: { facts, recommendation: c.x.recommendation, reason: c.x.reason }, at: c.at });
+		},
+	},
+
+	// Objectives (docs/spec/16-objectives-and-delivery.md#objectives)
+	"objective.propose": {
+		by: ["ceo", ...HOLDERS],
+		does: "propose an objective at your own level with one to three key results, each on a registered metric. The level above approves it",
+		fields: { statement: text(500), deadline: instant, key_results: list(shape({ metric: text(100), baseline: whole(null), target: whole(null), deadline: instant }), 3) },
+		optional: { parent: id("objective") },
+		run: async (c) => {
+			const h = (await title(c)) === "ceo" ? null : await holder(c);
+			const level = h === null ? LEVELS[0] : h.kind;
+			return c.cfg.delivery.propose({ entity: c.by.entity, by: c.by.role, level, department: h?.kind === "department" ? h.department : null, business: c.business, parent: c.x.parent ?? null, statement: c.x.statement, deadline: c.x.deadline, key_results: c.x.key_results, at: c.at });
+		},
+	},
+
+	// Ventures (docs/spec/03-domain-model.md#venture-lifecycle)
+	"venture.recovery": {
+		by: DIRECTOR,
+		does: "authorize a watched venture's recovery experiment, with its loss cap and the exit thresholds it must reach by the deadline",
+		fields: { business: id("business"), hypothesis: text(), deadline: instant, spend_ceiling_cents: whole(1), exit_contribution_cents: whole(null), exit_refund_rate_bps: whole(0, 10_000) },
+		run: (c) => c.cfg.ventures.authorizeRecovery({ ...(c.x as any), entity: c.by.entity, by: c.by.role, at: c.at }),
+	},
+	"venture.owner_capital": {
+		by: CEO,
+		does: "propose more owner cash for an operating venture that is an option of your latest capital memo",
+		fields: { business: id("business"), use: shape({ purpose: text(), stop_condition: text() }) },
+		run: (c) => c.cfg.ventures.ownerCapital({ entity: c.by.entity, business: c.x.business, by: c.by.role, use: c.x.use }) as Promise<Done | Refused>,
+	},
+
+	"venture.propose_move": {
+		by: signersOf(0),
+		does: "propose a venture's move that another role verifies: its launch or a close. control checks the move's guards when the verifier decides it",
+		fields: { event: oneOf(TWO_SIGNERS) },
+		optional: { business: id("business") },
+		run: async (c) => {
+			const b = await named(c);
+			if (!b.ok) return b;
+			await append(c, "venture.move_proposed", b.business, { business: b.business, event: c.x.event });
+			return { ok: true, value: { business: b.business, event: c.x.event } };
+		},
+	},
+
+	// Money (docs/spec/05-treasury.md#moving-authority-between-envelopes)
+	"envelope.move": {
+		by: CEO,
+		does: "move unspent authority from one envelope to another, with your reason",
+		fields: { from: oneOf(CATEGORIES), to: oneOf(CATEGORIES), amount_cents: whole(1), reason: text() },
+		run: async (c) => {
+			const { from, to, amount_cents: amount, reason } = c.x;
+			const event = newId("event");
+			const { outcome: r } = await inTx(c, (db) => within(db, c.by.entity, c.by.role).move({ type: "envelope.moved", id: event as never, from, to, amount, approver: "ceo", at: c.at }, reason));
+			return r.kind === "applied" ? { ok: true, value: { from, to, amount_cents: amount } } : refuse("reason" in r ? String(r.reason) : r.kind);
+		},
+	},
+
+	// Tickets and holds
+	"ticket.file": {
+		by: ["qa", "gm", "worker"],
+		does: "file a ticket against your venture's product. A support worker files only a support_case one. The summary and evidence name what happened, never the customer",
+		fields: { type: oneOf(TICKET_KINDS), severity: oneOf(SEVERITIES), breaks: list(oneOf(BREAKS)), summary: text(200), source: oneOf(SOURCES.filter((x) => x !== "synthetic_check")), found_by: text(200), evidence: own("an object with what shows the problem, such as { task, steps, expected, actual }") },
+		optional: { business: id("business"), key_result: id("key_result") },
+		run: async (c) => {
+			const b = await named(c);
+			if (!b.ok) return b;
+			const { type, key_result, business: _, ...x } = c.x;
+			if (typeof x.evidence !== "object" || x.evidence === null || Array.isArray(x.evidence)) return refuse("bad_input", "evidence is an object");
+			return c.cfg.delivery.file({ ...(x as any), kind: type, key_result: key_result ?? null, entity: c.by.entity, business: b.business, by: c.by.role, at: c.at });
+		},
+	},
+	"hold.place": {
+		by: ["compliance", "controller"],
+		does: "place a hold of your class, compliance's or treasury's, on one action kind of a business, a connector, a business or the company",
+		fields: { scope: oneOf(["action_class", "connector", "business", "entity"]) },
+		optional: { business: id("business"), kind_of_action: oneOf(Object.keys(ACTION_KINDS)), connector: id("connector"), except: list(oneOf(Object.keys(ACTION_KINDS))) },
+		run: async (c) => {
+			const { scope, business, connector, except, kind_of_action: kind } = c.x;
+			const takes = { action_class: ["business", "kind_of_action"], connector: ["connector"], business: ["business"], entity: [] }[scope as "entity"] as string[];
+			const given = Object.keys(c.x).filter((k) => k !== "scope" && !(k === "except" && scope === "business"));
+			if (given.sort().join() !== takes.sort().join()) return refuse("bad_input", `a hold on ${scope} names ${takes.join(" and ") || "nothing else"}`);
+			if (business && !(await inEntity(c, business))) return refuse("unknown_business");
+			if (connector && !(await pool(c).query("select from connector k join business b on b.id = k.business where k.id = $1 and b.entity = $2", [connector, c.by.entity])).rowCount) return refuse("unknown_connector");
+			const at = scope === "action_class" ? { scope, business, kind } : scope === "connector" ? { scope, connector } : scope === "business" ? { scope, business, except: except ?? [] } : { scope, entity: c.by.entity };
+			const r = await c.cfg.authority.placeHold({ scope: at as never, class: (await title(c)) === "compliance" ? "compliance" : "treasury", by: c.by.role, at: c.at });
+			return r.ok ? { ok: true, value: { hold: r.value } } : r;
+		},
+	},
+	// The audit job puts the hold on the stored transcript, and the purge keeps it until the last hold's release
+	// (docs/spec/17-audit-and-transcripts.md).
+	"transcript.hold": {
+		by: ["compliance", "independent_reviewer"],
+		does: "keep a run's transcript past its thirty days, with the reason. Answers the hold you later release",
+		fields: { run: id("agent_run"), reason: text() },
+		run: async (c) => {
+			if (!(await pool(c).query("select from agent_run where id = $1 and entity = $2 and transcript_sha256 is not null", [c.x.run, c.by.entity])).rowCount) return refuse("no_transcript");
+			const hold = newId("hold");
+			await append(c, "transcript.held", null, { run: c.x.run, hold, reason: c.x.reason });
+			return { ok: true, value: { run: c.x.run, hold } };
+		},
+	},
+	"transcript.release": {
+		by: ["compliance", "independent_reviewer"],
+		does: "release a transcript hold your own role placed",
+		fields: { run: id("agent_run"), hold: id("hold") },
+		run: async (c) => {
+			const open = await pool(c).query(
+				`select from event h where h.entity = $1 and h.type = 'transcript.held' and h.payload ->> 'run' = $2 and h.payload ->> 'hold' = $3 and h.actor like $4 || '@%'
+				and not exists (select from event x where x.type = 'transcript.released' and x.payload ->> 'run' = $2 and x.payload ->> 'hold' = $3)`,
+				[c.by.entity, c.x.run, c.x.hold, c.by.role],
+			);
+			if (!open.rowCount) return refuse("no_open_hold");
+			await append(c, "transcript.released", null, { run: c.x.run, hold: c.x.hold });
+			return { ok: true, value: { run: c.x.run, released: true } };
+		},
+	},
+	"owner.exception": {
+		by: ANYONE,
+		does: "ask the owner for an act only a person can do, such as signing a standing authorization or a form. Say exactly what to do and why. It waits in the owner's console",
+		fields: { act: text(1_000), deadline: instant },
+		optional: { business: id("business") },
+		run: async (c) => {
+			const b = c.business || c.x.business ? await named(c) : { ok: true as const, business: null };
+			if (!b.ok) return b;
+			if (Date.parse(c.x.deadline) <= Date.parse(c.at)) return refuse("past_deadline");
+			const ox = newId("owner_exception");
+			await pool(c).query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, $4)", [ox, b.business, c.x.deadline, c.x.act]);
+			await append(c, "owner.exception_opened", b.business, { owner_exception: ox, act: c.x.act, task: c.by.task });
+			return { ok: true, value: { owner_exception: ox } };
+		},
+	},
+
+	// The company library (docs/spec/19-company-library.md)
+	"library.submit": {
+		by: ANYONE,
+		does: "submit a version of a library item for its review. You search the library before you submit a new item, and say what the search found in your report",
+		fields: { item_kind: oneOf(LIBRARY_KINDS), slug: text(80), version: text(40), title: text(200), description: text(), license: text(100), files: own("[{ path, sha256 }]"), from: list(id("library_item")) },
+		optional: { business: id("business"), owner_role: id("role"), terms_case: id("compliance_case"), variables: list(text(100)), fits: own("{ dimension: [values] }"), commit: text(40), states_policy: flag, dependencies: own("[{ name, version, license, terms_case? }]"), template: own("an infra item's JSON template") },
+		run: async (c) => {
+			const { item_kind: kind, from, business, owner_role, files, ...x } = c.x;
+			if (!Array.isArray(files) || files.some((f) => typeof f?.path !== "string" || typeof f?.sha256 !== "string")) return refuse("bad_input", "files is a list of { path, sha256 }");
+			return c.cfg.library.submit({ ...(x as any), files, kind, business: business ?? null, owner_role: owner_role ?? "", role: c.by.role, provenance: { task: c.by.task, from }, at: c.at });
+		},
+	},
+	"library.use": {
+		by: ["gm", "worker", "qa"],
+		does: "record that your venture takes an approved version of a library item, with a legal template's variables",
+		fields: { item: id("library_item"), version: text(40), variables: own("{ name: value }, empty unless the item takes variables") },
+		run: async (c) => {
+			if (!c.business) return refuse("not_your_venture");
+			const v = c.x.variables;
+			if (typeof v !== "object" || v === null || Array.isArray(v) || Object.values(v).some((s) => typeof s !== "string")) return refuse("bad_input", "variables maps names to strings");
+			return c.cfg.library.record({ role: c.by.role, business: c.business, item: c.x.item, version: c.x.version, variables: v, task: c.by.task, at: c.at });
+		},
+	},
+
+	// Change plans and provisioning (docs/spec/18-venture-infrastructure.md)
+	"change.plan": {
+		by: ["platform_lead", "gm"],
+		does: "submit a change plan to the review board outside a provisioning plan",
+		fields: { plan: own("the change plan's body, as docs/spec/18-venture-infrastructure.md#change-plans states it"), category: oneOf(CATEGORIES) },
+		optional: { ceilings: list(id("ceiling"), 10) },
+		run: (c) => c.cfg.infra.submit({ requester: c.by.role, task: c.by.task, plan: c.x.plan, category: c.x.category, ceilings: c.x.ceilings ?? [], at: c.at }) as Promise<Done | Refused>,
+	},
+	"change.delegate": {
+		by: ["ceo", "director", "gm"],
+		does: "delegate a reserved change plan to one worker, for exactly its region and resources",
+		fields: { plan: id("change_plan"), worker: id("role"), expires_at: instant },
+		run: (c) => c.cfg.infra.delegate({ ...(c.x as any), by: c.by.role, at: c.at }),
+	},
+	"provisioning.change": {
+		by: ["platform_lead", "gm", "worker"],
+		does: "start a change plan step of a provisioning plan you are accountable for, with the change plan's body",
+		fields: { plan: id("provisioning_plan"), step: text(100), body: own("the change plan's body, which costs what the step committed"), category: oneOf(CATEGORIES) },
+		optional: { ceilings: list(id("ceiling"), 10) },
+		run: async (c) => {
+			const { plan, step, body, category, ceilings } = c.x;
+			// startChange prices the body before the board's parser reads it.
+			if (typeof body?.cost?.terms !== "object" || body.cost.terms === null) return refuse("invalid_plan", "the body states its cost's terms");
+			return c.cfg.provisioning.startChange({ plan, step, by: c.by.role, body, task: c.by.task, category, ceilings: ceilings ?? [], at: c.at }) as Promise<Done | Refused>;
+		},
+	},
+	"provisioning.purchase": {
+		by: ["platform_lead", "gm", "worker", "controller"],
+		does: "start a purchase step you are accountable for with the purchase request you submitted for it",
+		fields: { plan: id("provisioning_plan"), step: text(100), request: id("action_request") },
+		run: (c) => c.cfg.provisioning.startPurchase({ ...(c.x as any), by: c.by.role, at: c.at }) as Promise<Done | Refused>,
+	},
+	"provisioning.torn_down": {
+		by: ANYONE,
+		does: "report that a teardown step you are accountable for is done, such as an archived repository",
+		fields: { plan: id("provisioning_plan"), step: text(100) },
+		run: (c) => c.cfg.provisioning.tornDown({ ...(c.x as any), by: c.by.role, at: c.at }) as Promise<Done | Refused>,
+	},
+	"subscription.used": {
+		by: ANYONE,
+		does: "report the day a subscription you are accountable for was last used",
+		fields: { subscription: id("subscription"), on: day },
+		run: (c) => c.cfg.provisioning.used({ subscription: c.x.subscription, on: c.x.on, by: c.by.role }) as Promise<Done | Refused>,
+	},
+	"subscription.cancel": {
+		by: ANYONE,
+		does: "cancel a subscription you are accountable for at its term's end",
+		fields: { subscription: id("subscription") },
+		run: (c) => c.cfg.provisioning.cancel({ subscription: c.x.subscription, by: c.by.role, at: c.at }) as Promise<Done | Refused>,
+	},
+
+	// Compliance (docs/spec/11-legal-compliance.md)
+	"case.open": {
+		by: ANYONE,
+		does: "open a compliance case for a business, which holds the affected action kind until Compliance decides",
+		fields: { business: id("business"), reason: text(), activity: text(100), authorities: list(text(200)), review_on: day },
+		optional: { affected: oneOf(Object.keys(ACTION_KINDS)) },
+		run: async (c) => {
+			if (c.business && c.x.business !== c.business) return refuse("not_your_venture");
+			const { business, affected, ...facts } = c.x;
+			return onCase(c, (db, ctx) => openCase(db, ctx, business, { ...(facts as any), affected: affected ?? null }, c.at));
+		},
+	},
+};
+
+// What `decide` takes for an item, by its id's prefix. A row's `decision` is one of its shapes: the first whose keys
+// are all known and whose required keys are all there.
+type Verdict = Omit<Row, "run"> & { run: (c: Call & { item: string }) => Promise<Done | Refused> };
+export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
+	idea: [
+		{
+			by: CEO,
+			does: "sign the pitch of the idea: fund, defer, retest or decline, citing your latest capital memo",
+			fields: { outcome: oneOf(OUTCOMES), memo: id("event"), reason: text() },
+			run: async (c) => {
+				const who = (await pool(c).query("select f.challenger from pitch p join funding_challenge f on f.pitch = p.id where p.idea = $1 and p.id = (select max(id) from pitch where idea = $1) order by f.recorded_at desc limit 1", [c.item])).rows[0]?.challenger;
+				return decideFunding(pool(c), c.ctx, c.cfg.research.policy, { idea: c.item, ...c.x, challenger: who ?? null }, c.at);
+			},
+		},
+	],
+	obj: [
+		{ by: ["owner", "ceo", "director"], does: "approve an objective one level below you", fields: { outcome: oneOf(["approved"]) }, run: (c) => c.cfg.delivery.approve({ entity: c.by.entity, objective: c.item, by: c.by.role, at: c.at }) },
+		{ by: ["ceo", "director", ...HOLDERS], does: "drop an objective, with the reason", fields: { outcome: oneOf(["dropped"]), reason: text() }, run: (c) => c.cfg.delivery.drop({ entity: c.by.entity, objective: c.item, by: c.by.role, reason: c.x.reason, at: c.at }) },
+	],
+	chg: [
+		{
+			by: ANYONE,
+			does: "vote your board seat on a change plan. A rejection names the failed checks, a return the fields",
+			fields: { vote: oneOf(["approve", "reject", "return"]) },
+			optional: { checks: list(text(200)), fields: list(text(60)) },
+			run: async (c) => {
+				const { vote, checks, fields } = c.x;
+				if ((vote === "reject") !== !!checks?.length || (vote === "return") !== !!fields?.length) return refuse("bad_input", "a reject names checks, a return names fields, and an approve neither");
+				return c.cfg.infra.vote({ plan: c.item as never, by: c.by.role, ballot: { vote, ...(checks ? { checks } : {}), ...(fields ? { fields } : {}) } as never, at: c.at });
+			},
+		},
+		{ by: CEO, does: "approve alone a change plan that cites an open S1 ticket. The board reviews it a business day later", fields: { outcome: oneOf(["incident_approved"]) }, run: (c) => c.cfg.infra.approveIncident({ plan: c.item as never, by: c.by.role, at: c.at }) },
+	],
+	sub: [{ by: ANYONE, does: "renew or cancel a subscription whose review is due and that you are accountable for", fields: { decision: oneOf(["renew", "cancel"]) }, run: (c) => c.cfg.provisioning.decide({ subscription: c.item as never, by: c.by.role, decision: c.x.decision, at: c.at }) as Promise<Done | Refused> }],
+	case: [
+		{
+			by: ["compliance"],
+			does: "decide an open case under the reviewed playbooks you applied, each as id@version",
+			fields: { outcome: oneOf(["allow", "allow_with_conditions", "block"]), conditions: list(text(500)), review_on: day, playbooks: list(text(100)) },
+			run: (c) => onCase(c, (db, ctx) => decideCase(db, ctx, c.item, c.x as never, c.at)),
+		},
+		{ by: ["compliance"], does: "refer an open case no playbook decides to counsel, the accountant or the owner", fields: { refer_to: oneOf(["counsel", "accountant", "owner"]), reason: text() }, run: (c) => onCase(c, (db, ctx) => referCase(db, ctx, c.item, { to: c.x.refer_to, reason: c.x.reason }, c.at)) },
+		{ by: ["compliance"], does: "reopen a decided case, with the reason", fields: { outcome: oneOf(["reopened"]), reason: text() }, run: (c) => onCase(c, (db, ctx) => reopenCase(db, ctx, c.item, c.x.reason, c.at)) },
+	],
+	lib: [
+		{ by: ANYONE, does: "approve a submitted version as its kind's reviewer. You never approve your own", fields: { version: text(40), outcome: oneOf(["approved"]) }, run: (c) => c.cfg.library.approve({ role: c.by.role, item: c.item, version: c.x.version, at: c.at }) },
+		{ by: ANYONE, does: "withdraw an approved version, with the reason", fields: { version: text(40), outcome: oneOf(["withdrawn"]), reason: text() }, run: (c) => c.cfg.library.withdraw({ role: c.by.role, item: c.item, version: c.x.version, reason: c.x.reason, at: c.at }) },
+	],
+	biz: [
+		{
+			by: [...signersOf(1), "ceo"],
+			does: "verify a venture's move that another role proposed. control checks every guard of the move",
+			fields: { verify: oneOf(TWO_SIGNERS) },
+			run: async (c) => {
+				// The proposal since the venture's last move, by a role other than the verifier.
+				const p = (
+					await pool(c).query(
+						`select split_part(p.actor, '@', 1) as by from event p where p.entity = $1 and p.type = 'venture.move_proposed' and p.business = $2 and p.payload ->> 'event' = $3
+						and p.seq > coalesce((select max(t.seq) from event t where t.business = $2 and t.type = 'venture.transitioned'), 0) order by p.seq desc limit 1`,
+						[c.by.entity, c.item, c.x.verify],
+					)
+				).rows[0];
+				if (!p) return refuse("not_proposed");
+				if (p.by === c.by.role) return refuse("own_proposal");
+				return c.cfg.ventures.move({ entity: c.by.entity, business: c.item as BusinessId, event: c.x.verify as VentureEvent, by: p.by, verifiedBy: c.by.role, at: c.at }) as Promise<Done | Refused>;
+			},
+		},
+		{ by: DIRECTOR, does: "move a venture back to operating: recovered from watch, or its turnaround's exit met", fields: { event: oneOf(DIRECTORS) }, run: (c) => c.cfg.ventures.move({ entity: c.by.entity, business: c.item as BusinessId, event: c.x.event, by: c.by.role, at: c.at }) as Promise<Done | Refused> },
+	],
+	clm: [
+		{
+			by: ANYONE,
+			does: "verify, reject, contest, revalidate, supersede or withdraw a memory claim in a scope you verify. You never verify your own",
+			fields: { act: oneOf(Object.keys(ACTS).filter((a) => (ACTS[a as keyof typeof ACTS].by as readonly string[]).includes("verifier"))) },
+			optional: { review_by: day, by: id("memory_claim") },
+			run: async (c) => (c.cfg.brain ? (c.cfg.brain.transition({ role: c.by.role, claim: c.item as never, at: c.at, ...(c.x as any) }, { db: c.db, onRollback: c.onRollback }) as Promise<Done | Refused>) : refuse("unavailable", "control serves no brain here")),
+		},
+	],
+};
+
+// The table's use -----------------------------------------------------------------------------------------------------
+
+export const isRecord = (kind: unknown): kind is string => typeof kind === "string" && Object.hasOwn(SUBMITS, kind);
+const prefixOf = (item: unknown): string | null => {
+	const p = typeof item === "string" ? /^([a-z]+)_/.exec(item)?.[1] : undefined;
+	return p !== undefined && Object.hasOwn(DECISIONS, p) ? p : null;
+};
+export const isDecidable = (item: unknown): item is string => prefixOf(item) !== null;
+
+const problems = (r: Pick<Row, "fields" | "optional">, x: Record<string, unknown>): string[] => {
+	const all: Fields = { ...r.fields, ...r.optional };
+	return [
+		...Object.keys(r.fields).filter((k) => x[k] === undefined).map((k) => `${k} is missing`),
+		...Object.entries(x).flatMap(([k, v]) => {
+			if (!Object.hasOwn(all, k)) return [`${k} is not a field`];
+			const s = all[k]!;
+			return isOwn(s) ? [] : validate(s, v, k);
+		}),
+	];
+};
+const described = (r: Pick<Row, "does" | "fields" | "optional">) => ({ does: r.does, fields: Object.fromEntries([...Object.entries(r.fields).map(([k, s]) => [k, say(s)]), ...Object.entries(r.optional ?? {}).map(([k, s]) => [`${k}?`, say(s)])]) });
+
+// The `records` view: what a title may submit and decide, with each field's shape. A role reads its own title's rows.
+export function recordsOf(t: RoleTitle) {
+	return {
+		submit: Object.entries(SUBMITS).filter(([, r]) => r.by.includes(t)).map(([kind, r]) => ({ kind, ...described(r) })),
+		decide: Object.entries(DECISIONS).flatMap(([prefix, rows]) => rows.filter((r) => r.by.includes(t)).map((r) => ({ request: `a ${prefix}_ id`, ...described(r) }))),
+	};
+}
+
+export function records(cfg: RecordsConfig) {
+	const no = (refused: string, message: string): Answer => ({ ok: false, refused, message });
+
+	async function run(by: Caller, db: pg.PoolClient, onRollback: OnRollback, at: Instant, r: Verdict | Row, what: string, x: Record<string, unknown>, item: string | null): Promise<Answer> {
+		const bad = problems(r, x);
+		if (bad.length) return no("bad_input", `${what}: ${bad.join("; ")}`);
+		return cfg.joined.within(db, async () => {
+			const policyVersion = (await cfg.joined.pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [by.entity])).rows[0]?.id;
+			const business = (await cfg.joined.pool.query("select business from role where id = $1", [by.role])).rows[0]?.business ?? null;
+			const done = await r.run({ x, cfg, by, business, ctx: { entity: by.entity, policyVersion, role: by.role }, at, db, onRollback, item: item ?? "" });
+			if (done.ok) {
+				const { ok: _, value, ...rest } = done;
+				return { ok: true, result: value === undefined ? rest : value };
+			}
+			const reason = done.reason ?? done.reasons?.join(", ") ?? "refused";
+			const why = [done.message, done.field, ...(done.fields ?? []), ...(done.errors ?? [])].filter((s) => typeof s === "string" && s !== "").join("; ");
+			return no(reason, `control refused ${what}: ${why ? `${reason} (${why})` : reason}`);
+		});
+	}
+	const titleOf = async (by: Caller, db: pg.PoolClient): Promise<RoleTitle> => (await db.query("select name from role where id = $1", [by.role])).rows[0].name;
+
+	return {
+		entity: cfg.entity,
+		submit: async (by: Caller, kind: string, x: Record<string, unknown>, at: Instant, db: pg.PoolClient, onRollback: OnRollback): Promise<Answer> => {
+			const r = SUBMITS[kind]!;
+			const t = await titleOf(by, db);
+			return r.by.includes(t) ? run(by, db, onRollback, at, r, kind, x, null) : no("not_yours", `${kind} is not a ${t}'s record`);
+		},
+		decide: async (by: Caller, item: string, decision: unknown, at: Instant, db: pg.PoolClient, onRollback: OnRollback): Promise<Answer> => {
+			const rows = DECISIONS[prefixOf(item)!]!;
+			const t = await titleOf(by, db);
+			const mine = rows.filter((r) => r.by.includes(t));
+			if (!mine.length) return no("not_yours", `no decision on ${item} is a ${t}'s`);
+			if (typeof decision !== "object" || decision === null || Array.isArray(decision)) return no("bad_input", "the decision is an object");
+			const x = decision as Record<string, unknown>;
+			// The row the decision fits, or the nearest one, whose problems the refusal names.
+			const r = mine.map((row) => ({ row, n: problems(row, x).length })).sort((a, b) => a.n - b.n)[0]!.row;
+			return run(by, db, onRollback, at, r, `the decision on ${item}`, x, item);
+		},
+	};
+}
+export type Records = ReturnType<typeof records>;

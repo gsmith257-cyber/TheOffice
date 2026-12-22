@@ -243,12 +243,12 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 
 	// The item's card from its rows, written to the brain: null, or the brain's refusal. A refused write leaves the rows
 	// as they are, the caller hears of it, and `cards` repairs it.
-	async function writeCard(item: string, at: Instant): Promise<{ reason: string; errors?: string[] } | null> {
-		if (!cfg.brain) return null;
+	async function writeCard(item: string, at: Instant, brain = cfg.brain): Promise<{ reason: string; errors?: string[] } | null> {
+		if (!brain) return null;
 		const rows = (await pool.query(`${VERSION} where v.item = $1`, [item])).rows;
 		const r = rows[0];
 		if (!r) return null;
-		const w = await cfg.brain.card({ path: cardPath(r.kind, r.slug, r.business), text: card({ id: item, kind: r.kind, slug: r.slug, business: r.business, versions: rows as CardVersion[] }), at });
+		const w = await brain.card({ path: cardPath(r.kind, r.slug, r.business), text: card({ id: item, kind: r.kind, slug: r.slug, business: r.business, versions: rows as CardVersion[] }), at });
 		return w.ok ? null : w;
 	}
 	// A committed change whose card the brain refused comes back as `card_refused`, with the brain's reason first.
@@ -500,10 +500,11 @@ export function library(cfg: { pool: pg.Pool; entity: LegalEntityId; allowed: re
 			return { opened, skipped };
 		},
 		// Writes every item's card again; only a changed one commits. The items whose card the brain refused, with its reason.
-		cards: async (at: Instant) => {
+		// control's daily library.updates passes the process's publisher, since a tool call's own transaction writes none.
+		cards: async (at: Instant, brain = cfg.brain) => {
 			const refused: { item: string; reason: string }[] = [];
 			for (const r of (await pool.query("select id from library_item where entity = $1 order by id", [entity])).rows) {
-				const w = await writeCard(r.id, at);
+				const w = await writeCard(r.id, at, brain);
 				if (w) refused.push({ item: r.id, reason: w.reason });
 			}
 			return { refused };

@@ -155,6 +155,8 @@ test("a person's verdict counts for the run it covers, and a result whose task c
 	const pass = (runs: number) => recordCanaries(s.control, { entity: w.entity, policy: { runs, min_accepted_bps: 5000 } });
 	const t = await task("support.signoff");
 	const says = async (accepted: boolean) => assert.deepEqual(await tc.acceptByPerson({ task: t, by: w.counsel, accepted, reason: "read" }), { ok: true });
+	// The verdict is on the newest result, and says nothing of the session before it that failed.
+	await ran(key, { task: t, outcome: "failed", result: false });
 	await ran(key, { task: t });
 	await says(false);
 	await ran(key, { task: t });

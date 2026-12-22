@@ -24,6 +24,7 @@ import { clearItem, isSuspenseItem, suspenseView } from "../ledger/suspense.ts";
 import type { Priority } from "../../core/tasks/registry.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
+import { isDecidable, isRecord, type Records, recordsOf } from "./records.ts";
 import { ticketView } from "./ticket.ts";
 import { type Answer, isSubmitKind, isTool, TICKET_MOVES, type TicketMove, type ToolName } from "./tools.ts";
 
@@ -62,6 +63,7 @@ export type DeliveryTools = { checkPreview: Releases["checkPreview"]; preview?: 
 // ticket.<event>, as their actor (G-54, docs/spec/16-objectives-and-delivery.md#qa-and-tickets).
 // Both write on the call's own connection, after its agent.tool_called row, and commit with the call.
 // The ticket view (ticket.ts) answers the one ticket a run's own task names.
+// records: the records and decisions of records.ts, each with its fields, its titles and the operation it calls (L126).
 // suspense: whether the Controller reads the bank lines in suspense with the suspense view and clears each with `decide`
 // on its key (packages/control/ledger/suspense.ts, docs/spec/05-treasury.md#reconciliation-and-close).
 export type Tasks = Pick<ReturnType<typeof taskControl>, "open">;
@@ -89,6 +91,7 @@ export function toolServer(cfg: {
 	tasks?: Tasks | null;
 	tickets?: Tickets | null;
 	suspense?: boolean;
+	records?: Records | null;
 }) {
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
@@ -179,7 +182,12 @@ export function toolServer(cfg: {
 						const ticket = await ticketView(db, run);
 						return ticket ? { ok: true, result: ticket } : refuse("no_ticket", "your task names no ticket");
 					};
-				if (i.view !== "task") return refuse("unknown_view", "views: task, ticket, launch_tests, suspense");
+				// What the run's title may submit and decide, with each field's shape (records.ts).
+				if (i.view === "records") {
+					if (!cfg.records) return refuse("unavailable", "control serves no records here");
+					return async (db) => ({ ok: true, result: recordsOf((await db.query("select name from role where id = $1", [run.role])).rows[0].name) });
+				}
+				if (i.view !== "task") return refuse("unknown_view", "views: task, ticket, launch_tests, suspense, records");
 				return async (db) => {
 					const t = (await db.query("select t.id, t.state, t.deadline, tt.name as task_type, t.business, b.name as business_name, b.state as business_state from task t join task_type tt on tt.id = t.task_type left join business b on b.id = t.business where t.id = $1", [run.task])).rows[0];
 					const reports = (await db.query("select kind, body_sha256, recorded_at from task_report where task = $1 order by recorded_at, run, n", [run.task])).rows;
@@ -267,6 +275,11 @@ export function toolServer(cfg: {
 						return r.ok ? { ok: true, result: { item, cleared: true } } : refuse(r.reason, `control refused the clearing: ${r.message}`);
 					};
 				}
+				if (isDecidable(i.request)) {
+					const [records, item] = [cfg.records, i.request];
+					if (!records || records.entity !== run.entity) return refuse("unavailable", "control serves no decision on this record here");
+					return (db, onRollback) => records.decide(run, item, i.decision, at, db, onRollback);
+				}
 				if (!authority) return refuse("unavailable", "control serves no decisions here");
 				// A hold's id (`hold_`) takes a release, as the run's role, through authority's releaseHold (spec 06 `decide`,
 				// "a hold release"; spec 04 `hold.release`): the Controller's unexplained-effect playbook ends this way.
@@ -294,12 +307,18 @@ export function toolServer(cfg: {
 					return r.ok ? { ok: true, result: r.value } : refuse(r.reason, r.message);
 				};
 			}
-			// submit takes the record kinds SUBMIT_KINDS lists, which its description names: the GM's provisioning plan
-			// (packages/control/provisioning), and the CEO's change of a G-18 limit (packages/control/ventures/limits.ts).
+			// submit takes the kinds of records.ts, and those SUBMIT_KINDS lists, which its description names: the GM's
+			// provisioning plan (packages/control/provisioning), and the CEO's change of a G-18 limit (packages/control/ventures/limits.ts).
 			// limits.setByCeo checks the run's role and task type, and refuses the owner, who signs a change in the console.
 			case "submit": {
 				const rec = (typeof i.record === "object" && i.record !== null && !Array.isArray(i.record) ? i.record : {}) as Record<string, unknown>;
-				if (!isSubmitKind(rec.kind)) return refuse("not_built", "submit has no record of that kind behind it yet");
+				if (isRecord(rec.kind)) {
+					const records = cfg.records;
+					if (!records || records.entity !== run.entity) return refuse("unavailable", "control serves no such record here");
+					const { kind, ...fields } = rec as { kind: string };
+					return (db, onRollback) => records.submit(run, kind, fields, at, db, onRollback);
+				}
+				if (!isSubmitKind(rec.kind)) return refuse("unknown_kind", "no record has that kind: the query view records lists the kinds your role may submit");
 				// A task the run's role plans: tasks.open with the role as its creator, so it is planned work that cites the key
 				// result it serves (G-53). tasks.open checks the type, its input and priority, the scope, both roles and the key
 				// result, and writes on the call's connection after its agent.tool_called row.

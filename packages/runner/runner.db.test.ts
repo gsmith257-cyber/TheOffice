@@ -388,15 +388,21 @@ test("a key in its canary starts only as many runs as the policy allows, waits f
 	await record("replay", true);
 	assert.deepEqual(await why(), ["refused", "no_evaluation"], "replay alone starts nothing");
 	await record("shadow", true);
-	// A session that failed before it attached a result says nothing of the key, so another takes its place.
+	// A result whose task closed before anyone judged it says nothing of the key, so another run takes its place.
+	const closed = newId("task");
+	await s.admin.query("insert into task (id, business, task_type, owner_role, deadline) select $1, business, task_type, owner_role, deadline from task where id = $2", [closed, world.task]);
+	const unjudged = await runAgent({ ...gmRun([{ tool: "report", input: { kind: "venture.daily_report", body: {} } }]), task: closed }, d);
+	assert.ok(unjudged.kind === "finished" && unjudged.outcome === "succeeded");
+	await s.admin.query("update task set state = 'cancelled' where id = $1", [closed]);
+	// So does a session that failed before it attached one.
 	assert.deepEqual([await why([{ fail: true }]), await why(), await why()], [["finished"], ["finished"], ["finished"]]);
 	const runs = async () => (await s.admin.query("select outcome from agent_run where evaluation_key = $1 order by started_at, id", [key])).rows.map((r) => r.outcome);
-	assert.deepEqual(await runs(), ["failed", "succeeded", "succeeded"], "each run's row names the key it started under");
+	assert.deepEqual(await runs(), ["succeeded", "failed", "succeeded", "succeeded"], "each run's row names the key it started under");
 	assert.deepEqual(await why(), ["queued", "canary_full"]);
 	// The start counts them again under its lock, so a run placed before another took the last place never starts.
 	const late = { run: newId("agent_run"), task: world.task, role: world.gm, entity: world.entity, business: world.business, keySha256: "0".repeat(64), evaluationKey: key, canaryRuns: 2, sandbox: false, tools: [], account: accounts[0]!.id as never, priority: "P1" as const, estimate_bps: 20, payload: {} };
 	assert.equal(await ledger.start(late, Date.now(), () => true), false);
-	assert.equal((await runs()).length, 3);
+	assert.equal((await runs()).length, 4);
 	assert.equal(await ledger.start({ ...late, canaryRuns: 3 }, Date.now(), () => true), true);
 	await s.admin.query("update agent_run set finished_at = now(), outcome = 'failed' where id = $1", [late.run]);
 	await record("canary", false);

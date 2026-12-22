@@ -113,6 +113,7 @@ export type Refusal =
 	| "apply_missing"
 	// A contact change's apply could not open Compliance's confirmation task (packages/control/tools/contact.ts, L68).
 	| "confirmation_refused"
+	| "correction_refused"
 	| ApplyRefusal
 	| StandingRefusal;
 
@@ -1526,7 +1527,8 @@ export function authority(cfg: Config) {
 	}
 
 	// The owner approved vendor.update_payment_details: the new details are usable 72 hours after the approval.
-	async function applyPaymentDetails(r: { request: ActionRequestId }): Promise<Result<Instant>> {
+	// The decision's effect applies it on the decision's connection (effects.ts).
+	async function applyPaymentDetails(r: { request: ActionRequestId }, db?: Db): Promise<Result<Instant>> {
 		return run(async (c) => {
 			const q = await load(c, r.request);
 			if (q.state !== "approved" || q.action.kind !== "vendor.update_payment_details") return refuse("wrong_state");
@@ -1537,7 +1539,7 @@ export function authority(cfg: Config) {
 			await c.query("insert into payment_details (entity, vendor, checkout_domain, payment_ref, usable_from, decision) values ($1, $2, $3, $4, $5, $6)", [entity, a.vendor, a.checkout_domain, a.payment_ref, from, d.id]);
 			await append(c, "vendor.recorded", null, { vendor: a.vendor, decision: d.id, usable_from: from });
 			return from;
-		});
+		}, db);
 	}
 
 	return {

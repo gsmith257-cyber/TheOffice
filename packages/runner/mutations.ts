@@ -37,6 +37,7 @@ const PLANTS: readonly Plant[] = [
 	{ name: "G-36: two runs placed at once take a canary past its runs", file: "packages/runner/ledger.ts", from: "if (s.canaryRuns !== null && (await canaryRuns(c, s.evaluationKey)) >= s.canaryRuns) return false;", to: "", test: RUNNER_TEST },
 	{ name: "G-36: a failed canary still runs", file: "packages/runner/ledger.ts", from: "if (r.before < 2 || r.canary === false)", to: "if (r.before < 2)", test: RUNNER_TEST },
 	{ name: "G-36: a session that failed takes a canary's place", file: "packages/runner/ledger.ts", from: "and ${CANARY_SQL} <> 'void'`", to: "and ${CANARY_SQL} <> ''`", test: RUNNER_TEST },
+	{ name: "G-36: a result whose task closed unjudged holds a canary's place", file: "packages/control/tasks/canary.ts", from: "then 'pending' else 'void' end", to: "then 'pending' else 'pending' end", test: RUNNER_TEST },
 	{ name: "G-36: adhoc borrows a key in its canary", file: "packages/runner/run.ts", from: "else if (!req.borrowed || e.canaryRuns === null) {", to: "else {", test: RUNNER_TEST },
 	{ name: "G-36: a replay passes on a result its case does not expect", file: "packages/runner/replay.ts", from: "return off.length ? off.map", to: "return false ? off.map", test: REPLAY_TEST },
 	{ name: "G-36: a replay skips its type's deterministic check", file: "packages/runner/replay.ts", from: "if (why) return why;", to: "", test: REPLAY_TEST },

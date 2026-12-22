@@ -141,11 +141,15 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 	const beats: Heartbeat[] = [];
 	const log: string[] = [];
 	const fetched: string[] = [];
+	const ceo = (await s.admin.query("select id from role where name = 'ceo' and business is null order by id limit 1")).rows[0].id;
+	const kit = await library({ pool: s.control, entity, allowed: [], policy: OPERATING.library }).submit({ role: ceo, kind: "brand", slug: "house-kit", business: null, version: "1.0.0", title: "House kit", description: "The company's logo.", owner_role: ceo, license: "company-owned", files: [{ path: "logo.svg", sha256: "a".repeat(64) }], provenance: { task: null, from: [] }, at: at(start) as never });
+	assert.ok(kit.ok, JSON.stringify(kit));
+	const cards = new Map<string, string>();
 	const c = await startControl(env(entity, "production"), {
 		clock: loopClock(clock),
 		keys,
 		ports: fakePorts,
-		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }) },
+		brain: { reverify: async () => ({ sampled: [] }), bundle: async () => ({ blob: "bundle-a" }), card: async (x) => (cards.set(x.path, x.text), { ok: true, value: { path: x.path, commit: "a".repeat(40), changed: true } }) },
 		fetchFn: async (url) => (fetched.push(String(url)), new Response("", { status: 200 })),
 		rollback: async () => ({ revision: "rev-a" }),
 		beat: async (b) => void beats.push(b),
@@ -193,6 +197,7 @@ test("PR-17: a production start with every decision runs one virtual Monday on t
 	assert.deepEqual(c.findings, FINDINGS, "every cycle has its producer, and every port its dep");
 	for (const f of c.findings) assert.ok(log.includes(`control: finding: ${f}`), `the startup log names ${f}`);
 	assert.deepEqual(fetched, [], "no venture operates, so no site was fetched");
+	assert.deepEqual([...cards.keys()], ["library/brand/house-kit/ITEM.md"], "library.updates wrote the library's card");
 });
 
 test("PR-17: control opens a GM's daily review task and records the run when its report lands, and records the audit job's runs from its events", async () => {

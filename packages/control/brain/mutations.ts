@@ -59,7 +59,10 @@ const PLANTS: readonly Plant[] = [
 	{ name: "spec 17: the replay passes over every commit once the general chain is purged", file: BRAIN, from: "+ PURGE_MARGIN_MS : -Infinity", to: "+ Infinity : -Infinity", test: PURGE },
 	// PR-17 H: the horizon and the events the replay checks come from one snapshot.
 	{ name: "spec 17: the replay reads its horizon and the events it checks in separate snapshots", file: BRAIN, from: 'await c.query("begin isolation level repeatable read read only");', to: 'await c.query("begin");', test: PURGE },
-	{ name: "PR-17: a removal leaves its directory's README listing the claim", file: BRAIN, from: "const files = { [w.path]: null, ...(await readmes(s, { [w.path]: null }, at)) };", to: "const files = { [w.path]: null };", test: CLAIM_TOOL },
+	{ name: "PR-17: a removal leaves its directory's README listing the claim", file: BRAIN, from: "const files = { [w.path]: was, ...(await readmes(s, { [w.path]: was }, at)) };", to: "const files = { [w.path]: was };", test: CLAIM_TOOL },
+	{ name: "L126: undoing a call's move takes the claim off the branch", file: BRAIN, from: 'const was = w.act === "propose" ? null : await', to: "const was = w ? null : await", test: BRAIN_DB },
+	{ name: "L126: a move in a call queues behind the publisher's other writes", file: BRAIN, from: "(tx ? retried(() => transitionIn(m, tx)) : ", to: "(", test: BRAIN_DB },
+	{ name: "L126: a call's move is no row of the lifecycle", file: BRAIN, from: "(!w.call || w.actor !== null)", to: '(!w.call || w.act === "propose")', test: BRAIN_DB },
 	{ name: "repo: unwrite leaves the branch where it is", file: REPO, from: '["update-ref", BRANCH, parent, commit]', to: '["update-ref", BRANCH, commit, commit]', test: "packages/control/tools/claim.db.test.ts" },
 	{ name: "repo: a bundle names its ref, not its commit", file: REPO, from: '.out.trim().split(" ")[0] ?? ""', to: '.out.trim().split(" ")[1] ?? ""', test: CYCLES_TEST },
 	{ name: "repo: a restore leaves the branch unset", file: REPO, from: "file, `${BRANCH}:${BRANCH}`]", to: "file, BRANCH]", test: CYCLES_TEST },

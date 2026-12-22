@@ -115,8 +115,9 @@ export type Write = {
 	act: "propose" | Act;
 	from: ClaimStatus | null;
 	to: ClaimStatus;
-	// A proposal inside a tool call's transaction (G-70), whose commit says so with `Call: yes`: its event is appended
-	// only by that transaction, never by the replay, which removes the claim once that transaction ended without it.
+	// A proposal or a role's move inside a tool call's transaction (G-70), whose commit says so with `Call: yes`: its
+	// event is appended only by that transaction, never by the replay, which removes the write once that transaction
+	// ended without it.
 	call?: true;
 };
 const TRAILERS = { Event: "event", Type: "type", Actor: "actor", Claim: "claim", Path: "path", Scope: "scope", Business: "business", Act: "act", From: "from", To: "to" } as const;
@@ -189,7 +190,7 @@ export function writeOf(message: string): { ok: true; value: Write } | { ok: fal
 	if (errors.length) return { ok: false, errors };
 	if (call === "yes") w.call = true;
 	const row = w.act === "propose" ? { type: "claim.proposed", from: [null], to: "proposed", by: ["verifier"] } : { type: "claim.transitioned", ...ACTS[w.act] };
-	const fits = w.type === row.type && (row.from as readonly (ClaimStatus | null)[]).includes(w.from) && w.to === row.to && (row.by as readonly string[]).includes(w.actor === null ? "control" : "verifier") && (!w.call || w.act === "propose");
+	const fits = w.type === row.type && (row.from as readonly (ClaimStatus | null)[]).includes(w.from) && w.to === row.to && (row.by as readonly string[]).includes(w.actor === null ? "control" : "verifier") && (!w.call || w.actor !== null);
 	return fits ? { ok: true, value: w } : { ok: false, errors: ["Type, Act, From, To and Actor are not one row of the lifecycle"] };
 }
 
@@ -268,7 +269,7 @@ export function brain(cfg: Config) {
 	const citing = async (claim: MemoryClaimId): Promise<string[]> => (await pool.query("select decision from decision_citation where claim = $1 order by decision", [claim])).rows.map((r) => r.decision as string);
 	// The business of a claim's author, for the grants that hold per claim (claim.ts). An unknown author has none. The
 	// query runs for a missing claim too, so refusing a missing claim takes the steps refusing a hidden one does.
-	const authorOf = async (c: ClaimFile | undefined): Promise<Author> => ({ business: (await roleOf(c?.author))?.business ?? null });
+	const authorOf = async (c: ClaimFile | undefined, db?: pg.ClientBase): Promise<Author> => ({ business: (await roleOf(c?.author, db))?.business ?? null });
 	// Whether a reader sees a claim: it may read the claim's scope, or this claim by its author, and a proposed claim
 	// shows only to its author and the scope's verifiers. A search passes no author: it reads whole scopes.
 	const shows = (r: Reader, scope: Scope, c: ClaimFile, author?: Author) =>
@@ -394,18 +395,21 @@ export function brain(cfg: Config) {
 		return { claim: claim.id, path: w.path, status: claim.status, commit: id, event: write.event };
 	}
 
-	// Takes a call's claim off the branch in a removal (undoMessage), dated `at` and with its README files rendered at
+	// Takes a call's write off the branch in a removal (undoMessage), dated `at` and with its README files rendered at
 	// `at`: the call's own time for its undo, which runs as the call ends, or the replay's, never that of a write the
-	// replay removes, which may be days old. It removes nothing once
-	// the file at the head holds another claim or none: another removal, or the branch's move back, came first. False
-	// when it lost the branch twice; the next replay removes the claim then.
+	// replay removes, which may be days old. A proposal's file goes, and a move's file gets back the text it had before
+	// the move. It removes nothing once the file at the head holds another claim or none, or a later move of this one:
+	// another removal, or the branch's move back, came first. False when it lost the branch twice; the next replay
+	// removes the write then.
 	async function remove(commit: string, w: Write, at: Instant): Promise<boolean> {
 		const r = await retried(async () => {
 			const s = await snapshot();
 			const text = await textAt(s, w.path);
 			const c = text === null ? null : parseClaim(text);
 			if (!c?.ok || c.value.id !== w.claim) return;
-			const files = { [w.path]: null, ...(await readmes(s, { [w.path]: null }, at)) };
+			const was = w.act === "propose" ? null : await textAt({ head: null, files: await git.files(`${commit}^`) }, w.path);
+			if (was !== null && c.value.status !== w.to) return;
+			const files = { [w.path]: was, ...(await readmes(s, { [w.path]: was }, at)) };
 			const id = (await git.write(s.head, files, undoMessage(commit), at)) ?? (await lost());
 			void cfg.worker.sync(id).catch(() => undefined);
 		});
@@ -448,13 +452,13 @@ export function brain(cfg: Config) {
 	}
 
 	type Move = { role: RoleId | null; claim: MemoryClaimId; act: Act; at: Instant; review_by?: string; by?: MemoryClaimId };
-	async function transitionIn(m: Move) {
+	async function transitionIn(m: Move, tx?: Tx) {
 		if (!isAct(m.act)) refuse("invalid_act");
-		const reader = m.role === null ? null : await readerOf(m.role);
+		const reader = m.role === null ? null : await readerOf(m.role, tx?.db);
 		const s = await snapshot();
 		const found = (await claimIndex(s)).byId.get(m.claim);
 		const scope = found && parseClaimPath(found.path)?.scope;
-		const author = await authorOf(found?.claim);
+		const author = await authorOf(found?.claim, tx?.db);
 		// A role learns nothing of a claim it does not see, not even that it exists: a missing claim and a hidden one are
 		// refused alike, before any check that tells the claim's state.
 		if (!found || !scope || (reader && !shows(reader, scope, found.claim, author))) return refuse("unknown_claim");
@@ -474,7 +478,7 @@ export function brain(cfg: Config) {
 			const newer = m.by ? (await claimIndex(s)).byId.get(m.by) : undefined;
 			if (!newer || newer.claim.scope !== claim.scope || newer.claim.supersedes !== claim.id || !isCurrent(newer.claim, m.at)) refuse("not_superseded");
 		}
-		return commit(s, { type: "claim.transitioned", actor: m.role, claim: claim.id, path, scope: claim.scope, business: businessOf(scope), act: m.act, from: claim.status, to: rule.to }, next, m.at);
+		return commit(s, { type: "claim.transitioned", actor: m.role, claim: claim.id, path, scope: claim.scope, business: businessOf(scope), act: m.act, from: claim.status, to: rule.to }, next, m.at, tx);
 	}
 
 	// Appends the event of each write commit that lacks one, in commit order, except a call's: a call's claim that never
@@ -583,8 +587,8 @@ export function brain(cfg: Config) {
 		// only on the call's connection; the branch's compare-and-swap keeps the writes apart.
 		propose: (c: { role: RoleId; draft: Draft; at: Instant }, tx?: Tx) => (tx ? retried(() => proposeIn(c.role, c.draft, c.at, tx)) : serial(() => retried(() => proposeIn(c.role, c.draft, c.at)))),
 		// A reviewer's move on a claim: verify, reject, contest, revalidate (with a new review_by), supersede (naming the
-		// verified claim that supersedes it) or withdraw.
-		transition: (m: Move & { role: RoleId }) => serial(() => retried(() => transitionIn(m))),
+		// verified claim that supersedes it) or withdraw. An agent's `decide` passes its call's transaction, as propose does.
+		transition: (m: Move & { role: RoleId }, tx?: Tx) => (tx ? retried(() => transitionIn(m, tx)) : serial(() => retried(() => transitionIn(m)))),
 		// control's daily job (G-45): each verified claim whose review_by has passed moves to expired, one commit each.
 		expire: (at: Instant) =>
 			serial(async () => {

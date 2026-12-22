@@ -468,7 +468,7 @@ test("R3i: a venture's move and a run start that names the venture both commit, 
 		const move = v.move({ entity: w.entity, business: biz, event: "launched", by: manager, verifiedBy: dir, at: ago(1) });
 		await until(() => waiting("insert into venture_transition%"), "the move to wait on the director's row");
 		let settled = false;
-		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
+		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), evaluationKey: "1".repeat(64), canaryRuns: null, sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
 		start.then(() => (settled = true), () => (settled = true));
 		await until(async () => settled || (await waiting("select append_event%")), "the run start to finish or wait");
 		await gate.query("commit");
