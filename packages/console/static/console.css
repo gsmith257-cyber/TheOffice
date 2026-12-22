@@ -172,6 +172,8 @@ pre.transcript + form { margin-top: 0.9rem; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0.9rem 1.25rem; align-items: end; }
 .grid .wide { grid-column: 1 / -1; }
+/* Three fields a row, so the counterparty's hint shows whole. */
+.grid.standing { grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); }
 .grid > p { margin: 0; }
 label { display: grid; gap: 0.3rem; font-size: 0.85rem; font-weight: 600; color: var(--ink-2); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
@@ -299,7 +301,7 @@ table.requests td.when { white-space: nowrap; }
 	:is(table.businesses, table.logins, table.standing, table.decisions, table.flagged, table.preview) td { border: 0; padding: 0; min-width: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 	:is(table.businesses, table.logins) td.act { grid-column: 1 / -1; }
 	:is(table.standing, table.preview) td:first-child { grid-column: 1 / -1; font-weight: 600; }
-	table.preview tr { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+	table.preview tr { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
 	table.preview td:first-child { overflow-wrap: normal; }
 	table.decisions tr { grid-template-columns: 3.5rem minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
 	table.decisions td:nth-child(2) { grid-column: 2 / -1; }
