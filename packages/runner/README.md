@@ -17,6 +17,7 @@
 | `sandbox/` | the sandbox host a developer, designer or QA session runs on, the runner's client for it, and the sandbox's rules. See its [README](sandbox/README.md). |
 | `sandbox.ts` | the managed settings that install the sandbox hooks |
 | `eval.ts` | the evaluation runner of G-36 |
+| `replay.ts` | the replay stage as a command: each case of a task type's evaluation set as one real session over a tool server that answers from the case ([how to run it](../../evals/README.md#replay-a-task-type)) |
 | `feed.ts` | the processor backfill's schedule in the feed cycle, which the loop runs as `processor.backfill` |
 | `fake-cli.ts` | a fake `claude` and `codex` for the tests. No test starts a real CLI or uses an account. |
 | `perf.ts` | the Perf item: overhead per tool call |

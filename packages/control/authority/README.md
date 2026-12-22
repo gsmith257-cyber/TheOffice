@@ -8,6 +8,7 @@
 | `accounts.ts` | `accountDirectory(config)`: `confirm`, the owner's word on a provider login or one business's account there, `list` for the console, and `manifests`, which dates a pitch partner's manifest by it (L127) |
 | `delegations.ts` | `deciders(db, entity)`: each role the owner delegates to, with the kinds it holds, waits on and lost, and `nextOf`, the next version of each, for the document the owner signs ([what the owner delegates](../../../docs/spec/04-authority.md#what-the-owner-delegates), L132) |
 | `standing.ts` | `proposeStanding(client, ctx, terms)`, the CEO's proposed standing authorization, and `standingView`, what the CEO reads to propose one (L148) |
+| `vendors.ts` | `vendorRows`: each vendor with the payment method and the price a purchase would use now, for the owner's Accounts page and the agents' `vendors` view (L138) |
 | `start.ts` | G-31's start check: in production it exits 1 and names each owner decision that is missing or past its review date |
 | `passkey.ts` | the operator's step for the owner's first passkey: it signs the Passkey page's record with the owner key, offline |
 | `accounts.db.test.ts` | G-24's owner command. Its plants are in `packages/control/loop/mutations.ts`, suite `accounts` |

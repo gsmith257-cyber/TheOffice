@@ -9,6 +9,11 @@
 | `tasks.ts` | `taskControl`: opens tasks and adhoc tasks, builds the runner's request from a task's type, judges each finished run, and moves task types on the ladder; and `supervisorOf`, the role a role answers to, which accountability's chain reads too |
 | `consult.ts` | a question from one role's task to another role: asking it, answering it once, passing it up a level by hand or past its due time, and the owner's answer to one no role could answer ([escalating a question](../../../docs/spec/04-authority.md#escalating-a-question)) |
 | `inbox.ts` | what waits on each role (`waitingNow`), how a role answers each kind (`KINDS`), the minute that opens each role's inbox task, and the check that an item called done waits no longer ([the inbox](../../../docs/spec/14-operating-loop.md#the-inbox)) |
+| `evaluations.ts` | G-36's records in production: the replay of each committed result, the shadow of a type with no live version, and each key's canary from its first runs' verdicts ([evaluation stages](../../../docs/spec/06-agents-and-models.md#evaluation-stages)) |
+| `canary.ts` | what a run counts for in its key's canary, as SQL that `evaluations.ts` and the runner both read |
+| `replay.ts` | a committed replay result: its path, how it is written, and why one no longer counts |
+| `close.ts` | the monthly close's acceptance closes the month the task names, in the same transaction |
+| `waiting.ts` | the results that wait on the owner's acceptance, for the console's Results page, with each withheld field null |
 | `wait.ts` | a task that waits: a run's `task.blocked` report names the records it waits on, and `reopen` opens the task again once they are settled or the wait is `loop.inbox.wait_days` old ([what a task waits on](../../../docs/spec/14-operating-loop.md#what-a-task-waits-on)) |
 
 ## The rules
@@ -45,7 +50,7 @@ DATABASE_URL=... node packages/control/tasks/mutations.ts                     # 
 ## Not yet
 
 - No code moves a task to `claimed`: a run's claim is the runner's advisory lock and its `agent_run` row.
-- G-36's CI check, that a change to `task-types/` carries its replay result, is built: `ci.yml`'s `g36` job runs `node tools/check-replay.ts --self-test`, then `--pr`, which fails a pull request only while the repository variable `REPLAY_GATE` is `on` (L88 D13). No command writes a real replay result yet: `writeReplayResult` in `replay.ts` has no caller outside the check's self-test (batch 9 plan, F-e).
+- G-36's CI check, that a change to `task-types/` carries its replay result, is built: `ci.yml`'s `g36` job runs `node tools/check-replay.ts --self-test`, then `--pr`, which fails a pull request only while the repository variable `REPLAY_GATE` is `on` (L88 D13).
 - The database accepts a `via 'person'` row for any task type: only `acceptByPerson` checks that the type's file names a person.
 - A role over no business, such as the CEO, has no entity of record, so `open` cannot refuse one of another entity as a task's owner or creator. A `role.entity` column would close this. It changes the domain model in 03, so it is an owner question, and it is needed before a second entity exists.
 - The L3 replay is the caller's claim: no table stores a replay record yet.

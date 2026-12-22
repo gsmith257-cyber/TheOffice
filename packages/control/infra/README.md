@@ -29,7 +29,7 @@ DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffic
 DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts
 ```
 
-`infra.db.test.ts` holds PR-09b's Result and Unit tests against the database and a fake Azure Resource Manager. `mutations.ts` breaks one rule at a time in a temporary copy of `packages/core`, `packages/db` and `packages/control`, and fails unless the tests catch each break.
+`infra.db.test.ts` holds PR-09b's Result and Unit tests against the database and a fake Azure Resource Manager. `mutations.ts` breaks one rule at a time in a temporary copy of the repository, and fails unless the tests catch each break.
 
 ## Live: an operator step
 

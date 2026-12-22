@@ -57,7 +57,21 @@ Role definitions name a tier, not a model. The model registry binds each tier to
 
 - A task type uses the least expensive tier that passes that task type's evaluation on held-out inputs, within its latency and data-handling limits.
 - One retry on the next tier up is allowed when it fits the budget. The evaluation tracks whether retries raised acceptance enough to pay for themselves.
-- A change of model, prompt, tool or playbook ships through an evaluation: replay against past successes, failures and a held-out set, then shadow, then a canary on a small permitted slice. Promotion needs quality, risk and cost per accepted result inside thresholds. Rules and models version and roll back independently.
+- A change of model, prompt, tool or playbook ships through the [evaluation stages](#evaluation-stages) below. Rules and models version and roll back independently.
+
+### Evaluation stages
+
+Gate G-36 in the [gate register](15-gates.md) lets a run start only under an evaluation key that passed. The key is a hash over everything the run loads: the task type's files, the role skill, `roles/COMMON.md`, the tool list and the model binding. A change to any of them makes a new key, which passes these stages in order:
+
+| Stage | What runs | Who records it |
+|---|---|---|
+| `replay` | Each case of the task type's evaluation set that has a `replay`, as one real session. The case is the session's whole world: a tool server answers each call from it, so nothing reads or writes production. A result a reviewer or a person accepts also goes to a real review session. The operator runs it with [the replay command](../../evals/README.md#replay-a-task-type), and commits each passing result under `evaluations/`. | `control`, when it starts, for each key a committed result of the content it serves names |
+| `shadow` | The new version on live inputs, with its results discarded. A task type no key of which ever passed a canary has no live version to run beside, so its shadow passes on no cases. | `control`, with the replay |
+| `canary` | The key's first `loop.canary.runs` runs, 10 at launch, each on a real task and each reviewed whatever the type's rung. It passes when at least `loop.canary.min_accepted_bps` of them, 80% at launch, are accepted. | `control`, once the verdicts decide it |
+
+- With no passing replay and shadow, the runner refuses a run as `no_evaluation`. While the canary waits for verdicts, its next run waits as `canary_full`. A failed canary stops the key as `canary_failed`, until a file or the binding changes.
+- `control` logs at start each task type with no passing replay, since the runner refuses them all.
+- The shadow stage on live inputs is not built. Until it is, a changed task type that already passed a canary gets no shadow record, so the runner refuses it. This fails closed. It must be built before the first change to a role, a playbook or a model after go-live.
 
 ## Runtime runs on plan usage
 
