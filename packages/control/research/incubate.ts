@@ -86,7 +86,9 @@ export function parsePitch(raw: unknown): Result<PitchFiling, IncubateReason> {
 	if (!Number.isSafeInteger(raw.owner_minutes) || (raw.owner_minutes as number) < 0) return bad("owner_minutes");
 	// Each packet has the shape of a provisioning plan's step, which PR-12g's parse checks; the move into Incubate judges it.
 	const k = raw.packets ?? {};
-	if (!isObject(k) || unknownKey(k, p) !== undefined || !parsePlan({ id: "packets", business: "", stack_budget_cents: 0, steps: Object.entries(k).map(([id, s]) => ({ ...(s as object), id })) }).ok) return bad("packets");
+	if (!isObject(k) || unknownKey(k, p) !== undefined) return bad("packets");
+	const steps = parsePlan({ id: "packets", business: "", stack_budget_cents: 0, steps: Object.entries(k).map(([id, s]) => ({ ...(s as object), id })) });
+	if (!steps.ok) return bad(`packets: ${steps.errors.join("; ")}`);
 	return {
 		ok: true,
 		value: { idea: raw.idea as IdeaId, name: raw.name as string, stack_budget_cents: raw.stack_budget_cents as number, offer_kind: raw.offer_kind as OfferKind, partners: p, readiness: r as PitchFiling["readiness"], owner_minutes: raw.owner_minutes as number, packets: k as PitchFiling["packets"] },
@@ -285,7 +287,8 @@ const PARTS: readonly [string, (k: NonNullable<Packet["packet"]>) => boolean][] 
 // because only a valid draft can be the provider's account reader (L87, L89).
 function draft(provider: string, k: NonNullable<Packet["packet"]>) {
 	const m = parseManifest(k.manifest);
-	if (!m.ok || m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
+	if (!m.ok) throw refuse("partner_manifest_invalid", `${provider}: ${m.errors.join("; ")}`);
+	if (m.value.provider !== provider) throw refuse("partner_manifest_invalid", provider);
 	if (m.value.account.owner_recoverable_verified_at !== null) throw refuse("draft_claims_recovery", provider);
 	return m.value;
 }

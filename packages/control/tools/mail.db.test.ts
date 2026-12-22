@@ -122,6 +122,23 @@ test("A3: a mail.inbound run answers with a mail.send to its message's lead and 
 	assert.equal((await action("refund")).original_charge, charge);
 });
 
+test("L152: a draft needs neither the company's id nor its business, which control names, and a bad draft's refusal names each field", async () => {
+	const t = await answering(ADDRESS);
+	const { lead } = ok(await t.call("read_message", {})).message as { lead: string };
+	const reply = { kind: "mail.send", to: { lead }, data: ["business_internal"], expires_at: LATER };
+	const body = "Re: Refund, please\n\nThis reply comes from an AI agent.";
+	const asked = ok(await t.call("request_action", { draft: reply, body }));
+	const action = (await s.admin.query("select action from action_request where id = $1", [asked.request])).rows[0].action;
+	assert.deepEqual([action.entity, action.business], [entity, business]);
+	// A draft that names another company, or a business its task is not for, is still refused.
+	assert.equal(refused(await t.call("request_action", { draft: { ...reply, entity: newId("legal_entity") }, body })), "wrong_entity");
+	assert.equal(refused(await t.call("request_action", { draft: { kind: "card.create", monthly_limit_cents: 100, business: null, expires_at: LATER } })), "wrong_business");
+	const bad = (await t.call("request_action", { draft: { kind: "refund", charge, amount: 100, expires_at: "soon" } })) as { refused: string; message: string };
+	assert.equal(bad.refused, "invalid_draft");
+	for (const f of ["action.amount is not a field", "action.amount_cents must be", "expires_at"]) assert.ok(bad.message.includes(f), `${f}: ${bad.message}`);
+	assert.match(((await t.call("request_action", { draft: { kind: "gift", expires_at: LATER } })) as { message: string }).message, /kind must be a registered action kind/);
+});
+
 test("L63: read_message reads the lead its task's input names, of its own business only, and no other business's message", async () => {
 	const changeType = newId("task_type");
 	await s.admin.query("insert into task_type values ($1, 'compliance.contact_change', 'manual')", [changeType]);

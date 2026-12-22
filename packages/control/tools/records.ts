@@ -41,6 +41,7 @@ import { REVIEWS_INCIDENTS } from "../tasks/inbox.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
 import type { ventures } from "../ventures/ventures.ts";
+import { CHANGE_PLAN, draftsOf, PACKETS, plansOf } from "./drafts.ts";
 import type { Joinable } from "./joined.ts";
 import { type Answer, ASKED } from "./tools.ts";
 
@@ -120,6 +121,8 @@ const HOLDERS: readonly RoleTitle[] = ["gm", "research_lead", "controller", "com
 const LEADS = HOLDERS.slice(1);
 const ANYONE: readonly RoleTitle[] = ["ceo", "director", "research_lead", "gm", "worker", "controller", "compliance", "independent_reviewer", "platform_lead", "qa"];
 const pool = (c: Call) => c.cfg.joined.pool;
+// A change plan's body with the company, whose id no session is told, and the business it is for when it names none (L152).
+const withIds = (body: unknown, entity: string, business: string | null): unknown => (typeof body === "object" && body !== null && !Array.isArray(body) ? { entity, business, ...body } : body);
 const refuse = (reason: string, message?: string): Refused => ({ ok: false, reason, ...(message === undefined ? {} : { message }) });
 
 // A venture's GM holds its venture's staffing, and a department's lead its department's: neither is named by the agent.
@@ -276,7 +279,7 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	"pitch.file": {
 		by: LEAD,
 		does: "file the pitch of an idea in Pitch. A later pitch replaces it",
-		fields: { pitch: own("{ idea, name, stack_budget_cents, offer_kind, partners, readiness (a physical offer's, else null), owner_minutes, packets (one for each partner at a new vendor) }") },
+		fields: { pitch: own(`{ idea, name, stack_budget_cents, offer_kind, partners, readiness (a physical offer's, else null), owner_minutes, packets }, where packets holds, ${PACKETS}`) },
 		run: (c) => filePitch(pool(c), c.ctx, c.x.pitch, c.at),
 	},
 	"pitch.challenge": {
@@ -589,9 +592,9 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	"change.plan": {
 		by: ["platform_lead", "gm"],
 		does: "submit a change plan to the review board outside a provisioning plan",
-		fields: { plan: own("the change plan's body, as docs/spec/18-venture-infrastructure.md#change-plans states it"), category: oneOf(CATEGORIES) },
+		fields: { plan: own(CHANGE_PLAN), category: oneOf(CATEGORIES) },
 		optional: { ceilings: list(id("ceiling"), 10) },
-		run: (c) => c.cfg.infra.submit({ requester: c.by.role, task: c.by.task, plan: c.x.plan, category: c.x.category, ceilings: c.x.ceilings ?? [], at: c.at }) as Promise<Done | Refused>,
+		run: (c) => c.cfg.infra.submit({ requester: c.by.role, task: c.by.task, plan: withIds(c.x.plan, c.by.entity, c.business), category: c.x.category, ceilings: c.x.ceilings ?? [], at: c.at }) as Promise<Done | Refused>,
 	},
 	"change.delegate": {
 		by: ["ceo", "director", "gm"],
@@ -602,13 +605,14 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	"provisioning.change": {
 		by: ["platform_lead", "gm", "worker"],
 		does: "start a change plan step of a provisioning plan you are accountable for, with the change plan's body",
-		fields: { plan: id("provisioning_plan"), step: text(100), body: own("the change plan's body, which costs what the step committed"), category: oneOf(CATEGORIES) },
+		fields: { plan: id("provisioning_plan"), step: text(100), body: own(`${CHANGE_PLAN}, which costs what the step committed`), category: oneOf(CATEGORIES) },
 		optional: { ceilings: list(id("ceiling"), 10) },
 		run: async (c) => {
 			const { plan, step, body, category, ceilings } = c.x;
 			// startChange prices the body before the board's parser reads it.
 			if (typeof body?.cost?.terms !== "object" || body.cost.terms === null) return refuse("invalid_plan", "the body states its cost's terms");
-			return c.cfg.provisioning.startChange({ plan, step, by: c.by.role, body, task: c.by.task, category, ceilings: ceilings ?? [], at: c.at }) as Promise<Done | Refused>;
+			const of = (await pool(c).query("select business from provisioning_plan where id = $1", [plan])).rows[0]?.business ?? null;
+			return c.cfg.provisioning.startChange({ plan, step, by: c.by.role, body: withIds(body, c.by.entity, of) as typeof body, task: c.by.task, category, ceilings: ceilings ?? [], at: c.at }) as Promise<Done | Refused>;
 		},
 	},
 	"provisioning.purchase": {
@@ -865,11 +869,13 @@ const problems = (r: Pick<Row, "fields" | "optional">, x: Record<string, unknown
 };
 const described = (r: Pick<Row, "does" | "fields" | "optional">) => ({ does: r.does, fields: Object.fromEntries([...Object.entries(r.fields).map(([k, s]) => [k, say(s)]), ...Object.entries(r.optional ?? {}).map(([k, s]) => [`${k}?`, say(s)])]) });
 
-// The `records` view: what a title may submit and decide, with each field's shape. A role reads its own title's rows.
-export function recordsOf(t: RoleTitle) {
+// The `records` view: what a title may submit and decide, with each field's shape, and with `request_action` what it may
+// ask for. A role reads its own title's rows.
+export function recordsOf(t: RoleTitle, asks: boolean) {
 	return {
-		submit: Object.entries(SUBMITS).filter(([, r]) => r.by.includes(t)).map(([kind, r]) => ({ kind, ...described(r) })),
+		submit: [...Object.entries(SUBMITS).filter(([, r]) => r.by.includes(t)).map(([kind, r]) => ({ kind, ...described(r) })), ...plansOf(t)],
 		decide: Object.entries(DECISIONS).flatMap(([prefix, rows]) => rows.filter((r) => r.by.includes(t)).map((r) => ({ request: `a ${prefix}_ id`, ...described(r) }))),
+		...(asks ? { request_action: draftsOf(t) } : {}),
 	};
 }
 

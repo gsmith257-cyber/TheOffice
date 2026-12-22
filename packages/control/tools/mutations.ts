@@ -28,6 +28,8 @@ const P = ["report.db.test.ts"];
 const VIEW = "control/tools/views.ts";
 const Q = ["views.db.test.ts"];
 const J = ["joined.db.test.ts"];
+const M = ["mail.db.test.ts"];
+const DL = ["delivery.db.test.ts"];
 const DELIVERY = "control/delivery/delivery.ts";
 const D = ["decide.db.test.ts"];
 const CONSULT = "control/tasks/consult.ts";
@@ -35,6 +37,14 @@ const WAIT = "control/tasks/wait.ts";
 const C = ["consult.db.test.ts"];
 const all: Mutation[] = [
 	// L130: questions between roles, and tasks that wait.
+	{ name: "a session must name the company, whose id nothing tells it", file: SERVER, from: "draft = { entity: run.entity, ...draft };", to: "draft = { ...draft };", tests: M },
+	{ name: "a session must name its task's business", file: SERVER, from: "if (draft.business === undefined) draft.business =", to: "if (draft.business === 0) draft.business =", tests: M },
+	{ name: "a draft's own company is replaced, not judged", file: SERVER, from: "draft = { entity: run.entity, ...draft };", to: "draft = { ...draft, entity: run.entity };", tests: M },
+	{ name: "a refused draft names no field", file: SERVER, from: 'if (!parsed.ok) return refuse("invalid_draft"', to: 'if (!parsed.ok && !again && again) return refuse("invalid_draft"', tests: M },
+	{ name: "a change plan must name the company", file: RECORDS, from: "? { entity, business, ...body } : body);", to: "? { business, ...body } : body);", tests: R },
+	{ name: "a change plan's own company is replaced, not judged", file: RECORDS, from: "? { entity, business, ...body } : body);", to: "? { ...body, entity, business } : body);", tests: R },
+	{ name: "a launch plan must name its venture", file: SERVER, from: "{ business: await businessOf(run.role), ...rec.plan }", to: "{ ...rec.plan }", tests: DL },
+	{ name: "a refused launch plan names no step", file: SERVER, from: "(p.step ? `${p.step}: ${p.code}` : p.code)", to: "p.code", tests: DL },
 	{ name: "q1: any role answers a question", file: CONSULT, from: "return q.asked_to === x.by ? { ok: true, q } : refuse(", to: "return x.by ? { ok: true, q } : refuse(", tests: C },
 	{ name: "q2: a role asks itself", file: CONSULT, from: "if (asked === x.by && !specialty)", to: "if (asked === x.by && specialty)", tests: C },
 	{ name: "q3: a task asks without end", file: CONSULT, from: "if (open >= x.max)", to: "if (open > x.max + 99)", tests: C },
@@ -104,7 +114,7 @@ const all: Mutation[] = [
 	// PR-17: QA's release check and the GM's provisioning plan reach their owners as the run's own role and venture.
 	{ name: "d1: a release check from an entity-wide role goes through", file: SERVER, from: 'if (!business) return refuse("not_venture_role", "a release check comes from a venture\'s QA");', to: "" },
 	{ name: "d2: a release check of any decision passes", file: SERVER, from: 'passed: d.outcome === "pass"', to: "passed: true" },
-	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan: rec.plan, at }, db)", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan: rec.plan, at }, db)" },
+	{ name: "d3: a provisioning plan is accepted as the CEO's", file: SERVER, from: "accept({ by: run.role, plan, at }, db)", to: "accept({ by: run.role.replace(/./, \"x\") as RoleId, plan, at }, db)" },
 	{ name: "d4: a provisioning plan has no path behind submit", file: SERVER, from: 'if (rec.kind === "provisioning.plan") {', to: 'if (rec.kind === "provisioning.none") {' },
 	// PR-17 E: QA's release check lands in the call's transaction, after its agent.tool_called row, or not at all (G-70).
 	{ name: "d5: a release check commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await delivery.checkPreview(check, db);", to: "const early = await delivery.checkPreview(check);\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
@@ -115,7 +125,7 @@ const all: Mutation[] = [
 	{ name: "t2: propose_claim's schema leaves out a field control requires", file: TOOLS, from: '"source", "observed_at", "confidence", "review_by", "body"],', to: '"source", "observed_at", "confidence", "body"],' },
 	{ name: "t3: propose_claim's schema offers the status control sets", file: TOOLS, from: "\t\t\t\towner: { type: \"string\" },\n", to: "\t\t\t\towner: { type: \"string\" },\n\t\t\t\tstatus: { type: \"string\" },\n" },
 	// PR-17 D: submit's description names exactly the record kinds control's submit takes.
-	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "own rules: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan; control refuses a plan that fails its checks, naming each problem. And kind provisioning.configured", to: "own rules: kind provisioning.configured" },
+	{ name: "t4: submit's description leaves out a record kind control takes", file: TOOLS, from: "own rules: kind provisioning.plan, the GM's launch provisioning plan for its own venture, with field plan, whose shape the GM's records view gives; control refuses a plan that fails its checks, naming each step and its problem. And kind provisioning.configured", to: "own rules: kind provisioning.configured" },
 	{ name: "t5: submit takes a record kind its description does not name", file: SERVER, from: 'if (!isSubmitKind(rec.kind)) return refuse("unknown_kind", "no record has that kind: the query view records lists the kinds your role may submit");', to: "" },
 	{ name: "t6: control's submit takes a kind the description does not name", file: TOOLS, from: "...(Object.keys(TICKET_MOVES) as TicketMove[])] as const;", to: '...(Object.keys(TICKET_MOVES) as TicketMove[]), "task"] as const;' },
 	// B1 (G-43): a launch_test row only for an area whose named event on the log shows it, from the venture's GM.

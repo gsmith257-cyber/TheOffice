@@ -441,7 +441,7 @@ test("G-40 option (a): a partner at a new vendor enters Incubate on a complete o
 	assert.deepEqual(await move(x, idea, unverified), refusal("packet_terms_not_allowed", "acme-maps"));
 	// The draft manifest passes the core schema for this partner, and only the owner's command dates its recovery.
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: manifest("sendgrid") }) } }, "partner_manifest_invalid", NEW);
-	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", NEW);
+	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: { ...DRAFT, recovery: undefined } }) } }, "partner_manifest_invalid", `${NEW}: manifest.recovery must be a nonempty string`);
 	await refused({ packets: { [NEW]: packetOf(allowed, {}, { manifest: recoverable(DRAFT) }) } }, "draft_claims_recovery", NEW);
 	assert.deepEqual(await stageOf(idea), { stage: "pitch", business: null });
 	// A complete packet: the venture opens, the partner with a connector keeps its date, and the new one is pending. Its

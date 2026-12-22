@@ -9,6 +9,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type pg from "pg";
+import { parseDraft } from "../../core/authority/action.ts";
 import { type ActionRequestId, type BusinessId, type HoldId, type LegalEntityId, newId, parseId, type ProvisioningPlanId, type RoleId, type TaskId } from "../../core/ids.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Accountability } from "../accountability/accountability.ts";
@@ -207,7 +208,7 @@ export function toolServer(cfg: {
 				// What the run's title may submit and decide, with each field's shape (records.ts).
 				if (view === "records") {
 					if (!cfg.records) return refuse("unavailable", "control serves no records here");
-					return async (db) => ({ ok: true, result: recordsOf((await db.query("select name from role where id = $1", [run.role])).rows[0].name) });
+					return async (db) => ({ ok: true, result: recordsOf((await db.query("select name from role where id = $1", [run.role])).rows[0].name, run.tools.includes("request_action")) });
 				}
 				if (view !== "task") return refuse("unknown_view", `views: ${Object.keys(VIEWS).join(", ")}`);
 				return async (db) => {
@@ -248,6 +249,10 @@ export function toolServer(cfg: {
 				if (!authority) return refuse("unavailable", "control serves no action requests here");
 				let draft = i.draft as Record<string, unknown> | undefined;
 				if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return refuse("bad_input", "draft is an object");
+				// A session is never told the company's id, so control names it, and the task's business when the draft leaves
+				// it out (L152). A draft that names either is judged as it stands.
+				draft = { entity: run.entity, ...draft };
+				if (draft.business === undefined) draft.business = (await cfg.pool.query("select business from task where id = $1", [run.task])).rows[0].business;
 				// The drafted body of a mail.send goes into PR-11's mail_body store, keyed by its SHA-256, and the request
 				// names the hash, so the approval covers exactly this body and the adapter sends exactly it.
 				let mail: { body: string; hash: string } | null = null;
@@ -267,6 +272,8 @@ export function toolServer(cfg: {
 				const again = i.resubmits;
 				if (again !== undefined && !parseId("action_request", again).ok) return refuse("bad_input", "resubmits is the req_ id of your returned request");
 				const [resubmits, sent] = [again as ActionRequestId | undefined, draft.kind];
+				const parsed = parseDraft(draft);
+				if (!parsed.ok) return refuse("invalid_draft", `${parsed.errors.join("; ")}. The query view records lists each kind you may ask for, with its fields`);
 				const ready = await authority.prepare({ requester: run.role, task: run.task, draft, at, ...(resubmits ? { resubmits } : {}) });
 				return async (db) => {
 					// A resubmission carries its returned request's count of returns, so it names one of the role's own, once.
@@ -454,9 +461,12 @@ export function toolServer(cfg: {
 				if (rec.kind === "provisioning.plan") {
 					const provisioning = cfg.provisioning;
 					if (!provisioning) return refuse("unavailable", "control serves no provisioning plans here");
+					// The plan is for the venture of the GM who files it, unless it names another, which accept refuses. It is read
+					// before the call's transaction, which needs no second connection.
+					const plan = typeof rec.plan === "object" && rec.plan !== null ? { business: await businessOf(run.role), ...rec.plan } : rec.plan;
 					return async (db) => {
-						const r = await provisioning.accept({ by: run.role, plan: rec.plan, at }, db);
-						return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the plan: ${[...(r.problems ?? []).map((p) => p.code), ...(r.errors ?? [])].join(", ") || r.reason}`);
+						const r = await provisioning.accept({ by: run.role, plan, at }, db);
+						return r.ok ? { ok: true, result: r.value } : refuse(r.reason, `control refused the plan: ${[...(r.problems ?? []).map((p) => (p.step ? `${p.step}: ${p.code}` : p.code)), ...(r.errors ?? [])].join(", ") || r.reason}`);
 					};
 				}
 				if (Object.keys(rec).some((k) => !["kind", "field", "value", "reason"].includes(k)) || !("value" in rec)) return refuse("bad_input", "an owner_capital.limit holds kind, field, value (null clears it) and reason");

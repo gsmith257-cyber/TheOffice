@@ -86,8 +86,8 @@ test("PR-17: QA's release check with decide reaches checkPreview for its own ven
 
 test("PR-17: the GM's provisioning plan with submit reaches accept as the run's role, and a refused plan names its problems", async () => {
 	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: { steps: [] } } }), { ok: true, result: { plan: "prov_fixture", committed_cents: 1200, owner_minutes: 30 } });
-	assert.deepEqual(plans, [{ by: role.gm, plan: { steps: [] } }]);
-	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: no_teardown" });
+	assert.deepEqual(plans, [{ by: role.gm, plan: { business, steps: [] } }], "control names the GM's own venture (L152)");
+	assert.deepEqual(await call("gm", "submit", { record: { kind: "provisioning.plan", plan: "bad" } }), { ok: false, refused: "plan_rejected", message: "control refused the plan: s1: no_teardown" });
 	assert.deepEqual(await answers("gm"), ["true", "true"]);
 });
 

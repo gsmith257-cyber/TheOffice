@@ -161,7 +161,7 @@ export function infra(cfg: Config) {
 	// votes on the plan meanwhile.
 	async function submit(r: { requester: RoleId; task: TaskId; plan: unknown; category: Category; ceilings?: readonly CeilingId[]; at: Instant }) {
 		const parsed = parsePlan(r.plan);
-		if (!parsed.ok) return { ok: false as const, reason: "invalid_plan" as const };
+		if (!parsed.ok) return { ok: false as const, reason: "invalid_plan" as const, errors: parsed.errors };
 		const body = parsed.value;
 		if (body.entity !== entity) return { ok: false as const, reason: "wrong_entity" as const };
 		for (const x of body.resources) {

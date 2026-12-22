@@ -624,6 +624,22 @@ test("L126: a role submits a library item, its kind's reviewer approves it, and 
 	done(await decide("ceo", item, { version: "1.0.0", outcome: "withdrawn", reason: "a new logo" }));
 });
 
+test("L152: a change plan needs no company id, and a refused one names each field, also through a plan's step", async () => {
+	const plan = {
+		provider: "azure", region: "westus3", resources: [{ id: "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/office/providers/Microsoft.App/containerApps/gitlab", change: "resize", size: "4 GB" }],
+		cost: { terms: { period: "month", unit_cents: 100, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 }, price_source: "the Azure price list", priced_on: "2026-12-07" },
+		lifetime: { removal_condition: "the tool is retired" }, data: ["business_internal"], network: { public_endpoint: false, egress: [] }, rollback: "resize it back", test: "it starts", incident: null, expires_at: inDays(5),
+	};
+	const filed = await submit("platform_lead", "change.plan", { plan, category: "tools" });
+	assert.equal(filed.refused, "unknown_vendor", "the plan itself passes: only its vendor is not on file here");
+	const { region: _, ...bad } = plan;
+	const no = await submit("platform_lead", "change.plan", { plan: { ...bad, size: "x" }, category: "tools" });
+	assert.equal(no.refused, "invalid_plan");
+	for (const f of ["plan.size is not a field", "plan.region must be"]) assert.ok(no.message!.includes(f), no.message);
+	assert.ok(!no.message!.includes("entity"), no.message);
+	assert.equal((await submit("platform_lead", "change.plan", { plan: { ...plan, entity: newId("legal_entity") }, category: "tools" })).refused, "wrong_entity", "a plan that names another company is judged, not corrected");
+});
+
 test("L126: a move two roles sign needs the first one's proposal since the last move, and its verifier's decision reaches the move's guards", async () => {
 	const biz = newId("business") as BusinessId;
 	await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Second')", [biz, entity]);

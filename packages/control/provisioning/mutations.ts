@@ -109,7 +109,8 @@ const all: Mutation[] = [
 	{ name: "any role accepts a plan", file: CONTROL, from: 'if (!(await answersFor(r.by, business, q))) return refuse("not_accountable");', to: "" },
 	// PR-17 E: the GM's plan through submit lands in the call's transaction, after its agent.tool_called row, or not at
 	// all, and reads only on the call's connection (G-70).
-	{ name: "a plan through submit commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept({ by: run.role, plan: rec.plan, at }, db);", to: "const early = await provisioning.accept({ by: run.role, plan: rec.plan, at });\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "a plan through submit commits before the call's record", file: SERVER, from: "return async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept({ by: run.role, plan, at }, db);", to: "const early = await provisioning.accept({ by: run.role, plan, at });\n\t\t\t\t\treturn async () => {\n\t\t\t\t\t\tconst r = early;" },
+	{ name: "a launch plan's venture is read on a second connection", file: SERVER, from: "\t\t\t\t\treturn async (db) => {\n\t\t\t\t\t\tconst r = await provisioning.accept(", to: "\t\t\t\t\treturn async (db) => {\n\t\t\t\t\t\tawait businessOf(run.role);\n\t\t\t\t\t\tconst r = await provisioning.accept(" },
 	{ name: "a plan in a call commits on a connection of its own", file: CONTROL, from: "const c = db ?? (await pool.connect());", to: "db = undefined;\n\t\tconst c = await pool.connect();" },
 	{ name: "a plan in a call reads its roles through the pool", file: CONTROL, from: "const q = db ?? pool;", to: "const q = pool;" },
 	{ name: "a retried accept stores a second plan", file: CONTROL, from: 'if (stored) return stored.same ? { ok: true, value: stored.id } : refuse("label_taken");', to: 'if (stored && !stored.same) return refuse("label_taken");' },

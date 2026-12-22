@@ -374,7 +374,7 @@ export function provisioning(cfg: Config) {
 		let approvers: readonly string[] = [];
 		if (!id) {
 			const sub = await cfg.infra.submit({ requester: r.by, task: r.task, plan: r.body, category: r.category, ceilings: r.ceilings ?? [], at: r.at });
-			if (!sub.ok) return refuse(sub.reason);
+			if (!sub.ok) return refuse(sub.reason, "errors" in sub ? { errors: sub.errors } : {});
 			({ plan: id, approvers } = sub.value);
 		}
 		const done = await started(p, s, "change_plan", id);
