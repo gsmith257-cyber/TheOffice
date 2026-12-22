@@ -482,6 +482,11 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
 				return back("/", r, "Resumed.");
 			}
+			// The hold a broken chain placed, which only the owner releases (G-69).
+			case "/audit/release": {
+				const r = await cfg.control.releaseHold({ hold: f.get("hold") as HoldId, by: cfg.owner, at, session: by });
+				return back("/audit", r, "Released. New commitments are decided again.");
+			}
 			case "/policy/preview": {
 				const p = await cfg.reads.policy();
 				const draft = f.get("document") ?? "";

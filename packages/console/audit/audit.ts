@@ -82,6 +82,11 @@ export function auditPage(v: AuditView, csrf: string): Html {
 	const effects = v.open.unexplained;
 	return h`<p class="meta">The audit job anchors each chain in write-once storage and checks it every day. A break or an effect the trail does not explain stays here until it is answered.</p>
 ${broken.length ? h`<p class="banner refused" role="alert">${broken.map((b) => h`The ${b.chain} chain is broken at seq ${b.seq}. `)}You were alerted. ${v.hold ? "An audit hold pauses new commitments until you release it." : "No audit hold is in force."}</p>` : ""}
+${v.hold
+	? h`<section class="panel" aria-labelledby="audit-hold"><h2 id="audit-hold">Audit hold</h2>
+<p>New commitments wait until you release this hold. ${broken.length ? "A chain is still broken, so releasing it now accepts the break as it stands. Restore the trail and wait for the next verification first, unless you mean that." : "Every chain verifies again, so you can release it."}</p>
+<form method="post" action="/audit/release" class="inline"><input type="hidden" name="csrf" value="${csrf}"><input type="hidden" name="hold" value="${v.hold.id}"><button type="submit" class="${broken.length ? "danger" : ""}">Release the audit hold</button></form></section>`
+	: ""}
 <div class="audit-chains">${v.chains.map(chainPanel)}</div>
 <section class="panel" aria-labelledby="unexplained"><h2 id="unexplained">Unexplained effects</h2>
 ${effects.length

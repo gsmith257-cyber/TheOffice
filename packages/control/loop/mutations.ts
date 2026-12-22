@@ -189,6 +189,9 @@ const all: Mutation[] = [
 	m("G-69: the console's banner never says the audit hold is in force", CONSOLE_AUDIT, 'v.hold ? "An audit hold pauses new commitments until you release it." : ', "", "audit hold is in force", "console"),
 	m("G-69: the console's banner counts a released audit hold as in force", CONSOLE_AUDIT, "class = 'audit' and released_at is null and (scope", "class = 'audit' and (scope", "audit hold is in force", "console"),
 	// PR-17 E: the banner reads only an audit hold, on this entity or on the portfolio.
+	m("G-69: the console hides an audit hold once the chain verifies again", CONSOLE_AUDIT, "${v.hold\n\t? h`<section", "${v.hold && broken.length\n\t? h`<section", "audit hold is in force", "console"),
+	m("G-69: the console does not say a release accepts a break", CONSOLE_AUDIT, '${broken.length ? "A chain is still broken,', '${!broken ? "A chain is still broken,', "audit hold is in force", "console"),
+	m("G-69: the owner's release of the audit hold names no session", "packages/console/server.ts", 'by: cfg.owner, at, session: by });\n\t\t\t\treturn back("/audit", r,', 'by: cfg.owner, at });\n\t\t\t\treturn back("/audit", r,', "audit hold is in force", "console"),
 	m("G-69: the console's banner reads another entity's audit hold", CONSOLE_AUDIT, "scope = 'entity' and scope_ref = $1)", "scope = 'entity' and $1::text is not null)", "audit hold is in force", "console"),
 	m("G-69: the console's banner reads a hold of any class", CONSOLE_AUDIT, "where class = 'audit' and released_at is null", "where released_at is null", "audit hold is in force", "console"),
 	m("G-69: the console's banner leaves out the portfolio's audit hold", CONSOLE_AUDIT, "(scope = 'portfolio' or scope = 'entity'", "(scope = 'entity'", "audit hold is in force", "console"),

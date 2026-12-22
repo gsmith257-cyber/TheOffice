@@ -269,6 +269,15 @@ async function rich(): Promise<void> {
 			await run(page, `(() => { const f = document.querySelector('input[name=run][value="${stored}"]').closest('form'); setTimeout(() => f.submit()); })()`);
 			await page.locator("pre.transcript").waitFor();
 		});
+		// An audit hold in force: the chain verifies again, then it is broken, then the owner releases the hold.
+		await w.s.admin.query("insert into hold (id, scope, scope_ref, class, placed_by) values ($1, 'entity', $2, 'audit', 'fixture')", [newId("hold"), w.entity]);
+		await see("audit-held", "/audit");
+		await job.query("select append_event($1, 'audit.chain_broken', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3)", [newId("event"), w.entity, { chain: "general", seq: 2, reason: "hash_mismatch" }]);
+		await see("audit-broken", "/audit");
+		await see("audit-released", "/audit", async () => {
+			await page.getByRole("button", { name: "Release the audit hold" }).click();
+			await page.locator(".banner.done").waitFor();
+		});
 
 		await see("accounts", "/accounts");
 		await see("accounts-revoke", "/accounts", async () => {

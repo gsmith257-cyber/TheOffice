@@ -54,7 +54,7 @@ test("Result: the console shows each chain's head, last segment and last verific
 	assert.match(page, /<code>stripe:ch_console_a<\/code><\/th><td data-label="Connector">processor<\/td><td data-label="Effect">charge<\/td><td data-label="Reported">/, "the open unexplained effect, each cell naming its column for the narrow layout");
 });
 
-test("a broken chain's banner says the owner was alerted and whether the entity's audit hold is in force, and each run's cells name their columns", async () => {
+test("a broken chain's banner says the owner was alerted and whether the entity's audit hold is in force, the owner releases it there, and each run's cells name their columns", async () => {
 	const ctx = { db: job, store: fileStore(dir, { accounting: 2557, general: 365, "insights-activity-logs": 365, runs: 30 }), entity: w.entity };
 	await writeSegments(ctx);
 	const first = Number((await w.s.admin.query("select min(seq) as m from event where chain = 'general'")).rows[0].m);
@@ -93,8 +93,36 @@ test("a broken chain's banner says the owner was alerted and whether the entity'
 	// The watchdog's pass places the audit hold on the entity, as control's main does (G-69), and the banner reads it.
 	const placed = await w.a.placeHold({ scope: { scope: "entity", entity: w.entity }, class: "audit", by: w.role.controller, at: new Date().toISOString() as never });
 	assert.ok(placed.ok, JSON.stringify(placed));
-	assert.match((await c.get("/audit")).html, held, "the hold in force");
-	await release(placed.ok && placed.value);
+	const waiting = (await c.get("/audit")).html;
+	assert.match(waiting, held, "the hold in force");
+	// The owner releases it on the page, whether or not the chain verifies again, and the page says which it is.
+	const button = `<input type="hidden" name="hold" value="${placed.ok && placed.value}"><button type="submit" class="danger">Release the audit hold</button>`;
+	assert.ok(waiting.includes(button), "the page offers the hold's release");
+	assert.match(waiting, /releasing it now accepts the break as it stands/);
+	const heal = async (sign: string) => {
+		const u = await w.s.admin.connect();
+		try {
+			await u.query("begin");
+			await u.query("set local session_replication_role = replica");
+			await u.query(`update event set payload = ${sign} where chain = 'general' and seq = $1`, [first]);
+			await u.query("commit");
+		} finally {
+			u.release();
+		}
+		await verifyAll(ctx);
+	};
+	await heal("payload - 'x'");
+	const healed = (await c.get("/audit")).html;
+	assert.doesNotMatch(healed, /chain is broken/, "the chain verifies again");
+	assert.ok(healed.includes(button.replace('"danger"', '""')), "and the hold, which the check does not lift, is still there to release");
+	assert.match(healed, /Every chain verifies again, so you can release it\./);
+	const released = await c.post("/audit/release", { hold: String(placed.ok && placed.value) });
+	assert.match(released.html, /Released\. New commitments are decided again\./);
+	assert.doesNotMatch(released.html, /Release the audit hold/);
+	const log = (await w.s.admin.query("select payload from event where type = 'hold.released' order by seq desc limit 1")).rows[0].payload;
+	assert.deepEqual([log.hold, Boolean(log.session?.oid)], [placed.ok && placed.value, true], "the release is on the log with the owner's session");
+	assert.match((await c.post("/audit/release", { hold: String(placed.ok && placed.value) })).html, /Control refused: wrong state/, "a hold is released once");
+	await heal(`payload || '{"x": 1}'`);
 	assert.match((await c.get("/audit")).html, none, "once released, no hold");
 	// An audit hold on the portfolio pauses this entity's commitments too.
 	const portfolio = await hold("portfolio", null, "audit");
