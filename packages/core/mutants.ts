@@ -3,7 +3,8 @@
 // that names only test files, or nothing, caught nothing, so the plant is broken and the suite must fail until it is
 // fixed. A run stopped by a signal (a timeout, the OOM killer, a full output buffer) is broken too: a kill is not a
 // catch. A failing test file counts as one test in the summary, so the files did not load when they are all the
-// tests it counts.
+// tests it counts. A failed hook goes by the file it was set in, any .ts file, so a test pattern that matches no test,
+// whose file then fails only in its after(), caught nothing either.
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -16,7 +17,7 @@ export function failure(err: unknown): Failure {
 	const output = `${out}${String(e.stderr ?? "")}`;
 	if (e.signal) return { broken: true, text: `killed by ${String(e.signal)}`, output };
 	const names = [...out.matchAll(/^\s*not ok \d+ - (.*)$/gm)].map((m) => m[1]!);
-	if (names.some((n) => !n.endsWith(".test.ts"))) return { broken: false, text: names.join("; "), output };
+	if (names.some((n) => !n.endsWith(".ts"))) return { broken: false, text: names.join("; "), output };
 	if (!names.length) return { broken: true, text: `the run exited ${String(e.code)} and named no test`, output };
 	const ran = Number(/^# tests (\d+)$/m.exec(out)?.[1] ?? 0) - names.length;
 	const files = names.join("; ");

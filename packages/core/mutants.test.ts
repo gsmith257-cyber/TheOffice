@@ -79,6 +79,17 @@ test("a test file that ran tests and then failed is broken, and the line says it
 	assert.doesNotMatch(line, /did not load/);
 });
 
+// With no test to run, node does not wait for the setup, so the cleanup finds nothing set up.
+test("a run whose test pattern matches nothing, and whose cleanup then fails, is broken, not caught", async () => {
+	const files = {
+		"hooks.ts": 'import { after, before } from "node:test";\nexport const cleanup = (fn: () => void) => after(fn, { timeout: 1000 });\nexport const setup = (fn: () => unknown) => before(fn, { timeout: 1000 });\n',
+		"a.test.ts": `${header}import { cleanup, setup } from "./hooks.ts";\nlet s: { drop(): void };\nsetup(async () => {\n\tawait new Promise((r) => setTimeout(r, 200));\n\ts = { drop() {} };\n});\ncleanup(() => s.drop());\ntest("the planted rule", () => {});\n`,
+	};
+	const line = await lineFor(files, ["--test", "--test-force-exit", "--test-name-pattern=no such test"]);
+	assert.match(line, /^BROKEN plant: .*hooks\.ts/);
+	assert.equal(failsSuite(line), true);
+});
+
 // The copy does not load on its first run only, as a run under load can fail without naming its test.
 const flaky = `${header}import { existsSync, writeFileSync } from "node:fs";\nif (!existsSync("ran")) {\n\twriteFileSync("ran", "");\n\tthrow new Error("the first run");\n}\ntest("the planted rule", () => assert.equal(1, 2));\n`;
 
