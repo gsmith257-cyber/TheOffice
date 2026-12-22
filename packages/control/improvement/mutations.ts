@@ -3,12 +3,11 @@
 // database per test file from DATABASE_URL, as the DB tests do.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/improvement/mutations.ts [name filter...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = join(fileURLToPath(new URL(".", import.meta.url)), "../../..");
@@ -103,16 +102,7 @@ const all: Mutation[] = [
 	{ name: "F6: an adhoc item that closed blocks the next one", file: SQL, from: "drop index improvement_item_adhoc;", to: "" },
 ];
 
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-improvement-mutant-"));
-	for (const p of ["core", "db", "control", "runner", "console"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "runner", "console", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	for (const p of ["spec", "roles", "task-types", "docs"]) cpSync(join(repo, p), join(dir, p), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-improvement-mutant-");
 
 async function suite(dir: string, which: Mutation["suite"]): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control", which === "tasks" ? "tasks" : "improvement");

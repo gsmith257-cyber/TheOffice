@@ -4,12 +4,11 @@
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/tools/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -273,20 +272,14 @@ const all: Mutation[] = [
 	{ name: "L144: a removed account is offered as a route", file: VIEW, from: "from plan_account p where p.removed is null order by", to: "from plan_account p order by", tests: Q },
 	{ name: "L145: Compliance allows a vendor's terms unread", file: "control/compliance/cases.ts", tests: R, from: ".facts.reason === VENDOR_TERMS && d.outcome", to: ".facts.reason === \"\" && d.outcome" },
 	{ name: "L145: a blocked review owes the facts too", file: "control/compliance/cases.ts", tests: R, from: "=== VENDOR_TERMS && d.outcome !== \"block\" && !terms", to: "=== VENDOR_TERMS && !terms" },
+	{ name: "L146: a GM proposes a connector as control", file: RECORDS, tests: R, from: "connectors.propose(db, { entity: c.by.entity, role: c.by.role, at: c.at }", to: "connectors.propose(db, { entity: c.by.entity, role: null, at: c.at }" },
+	{ name: "L146: only the Platform lead revokes a connector", file: RECORDS, tests: R, from: "by: [\"platform_lead\", \"compliance\"],\n\t\t\tdoes: \"revoke", to: "by: [\"platform_lead\"],\n\t\t\tdoes: \"revoke" },
+	{ name: "L146: a GM reads every venture's connectors", file: VIEW, tests: Q, from: "where b.entity = $1 and ($2::text[] is null or k.business = any ($2)) order by k.state = 'revoked'", to: "where b.entity = $1 and ($2::text[] is null or true) order by k.state = 'revoked'" },
+	{ name: "L146: a terms review nobody decided is listed", file: VIEW, tests: Q, from: "and k.state = 'decided' and ($2::text[]", to: "and k.state = k.state and ($2::text[]" },
+	{ name: "L146: the connectors view keeps the owner's session", file: VIEW, tests: Q, from: "- 'connector' - 'provider' - 'session')", to: "- 'connector' - 'provider')" },
 ];
 
-// Every package with each package's node_modules linked to the original, and the files the tests read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-tools-mutant-"));
-	cpSync(join(repo, "packages"), join(dir, "packages"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
-	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-tools-mutant-");
 
 async function suite(dir: string, tests?: string[]): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/tools");

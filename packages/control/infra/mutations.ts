@@ -3,12 +3,11 @@
 // only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/infra/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -101,17 +100,7 @@ const all: Mutation[] = [
 	{ name: "L45: the driver never reconciles", file: "infra/infra.ts", from: "if (open.length) {", to: "if (false) {" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec files they read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-infra-mutant-"));
-	for (const p of ["core", "db", "control", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => !["node_modules"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
-	for (const p of ["db", "runner", ...readdirSync(join(repo, "packages/control")).map((d) => `control/${d}`)]) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	for (const d of ["spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-infra-mutant-");
 
 async function suite(dir: string): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/infra");

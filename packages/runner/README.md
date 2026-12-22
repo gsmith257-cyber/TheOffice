@@ -45,7 +45,7 @@ Each run's MCP server is `packages/control/tools/mcp.ts`, started with the run's
 pnpm --filter @theoffice/runner test                                   # tsc and the unit tests
 DATABASE_URL=postgresql://postgres@localhost:5432/office pnpm --filter @theoffice/runner test:db
 DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/runner/perf.ts 500
-DATABASE_URL=... node packages/runner/mutations.ts                    # 39 plants, each must fail the test it names; run it from a git archive snapshot
+DATABASE_URL=... node packages/runner/mutations.ts                    # plants, each must fail the test it names; run it from a git archive snapshot
 node packages/runner/sandbox.ts '<hook command>'                        # the sandbox image's managed-settings.json
 ```
 

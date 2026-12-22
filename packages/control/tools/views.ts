@@ -9,6 +9,7 @@
 import type pg from "pg";
 import type { RoleTitle } from "../../core/authority/kinds.ts";
 import type { AgentRunId, BusinessId, LegalEntityId, RoleId, TaskId } from "../../core/ids.ts";
+import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import { KINDS as LIBRARY_KINDS, TAGGED } from "../../core/library/library.ts";
 import { METRICS } from "../../core/metrics/registry.ts";
 import { DEPARTMENTS, LEADS } from "../../core/staffing/staffing.ts";
@@ -27,6 +28,7 @@ import { documentsOf, filedOffer, launches } from "../compliance/launch.ts";
 import { loadLibrary } from "../compliance/library.ts";
 import { IN_FORCE, ref } from "../compliance/playbook.ts";
 import { openSuspense } from "../ledger/ledger.ts";
+import { VENDOR_TERMS } from "../research/terms.ts";
 import { type FilesPort, filesOf, type Library, type LibraryFiles } from "../library/library.ts";
 import { SEARCHES, type WebAnswer, type WebAsk, type WebPort } from "../../core/web/sites.ts";
 import { questionsOf } from "../tasks/consult.ts";
@@ -433,6 +435,30 @@ async function claims(v: V): Promise<unknown> {
 	return r.ok ? r.value : refuse(r.reason, `the brain refused the read: ${r.reason}`);
 }
 
+// The connectors of the ventures the reader answers for (docs/spec/03-domain-model.md#connector-lifecycle, L146), with
+// what a proposal and its approval rest on.
+async function connectorsView(v: V): Promise<unknown> {
+	const may = await scope(v);
+	return {
+		connectors: await rows(
+			v,
+			`select k.id as connector, k.provider, k.state, k.business, b.name as business_name, b.state as business_state,
+				(select coalesce(jsonb_agg((e.payload - 'connector' - 'provider' - 'session') || jsonb_build_object('at', e.at) order by e.seq), '[]') from event e where e.type = 'connector.transitioned' and e.payload ->> 'connector' = k.id) as history,
+				(select coalesce(jsonb_agg(jsonb_build_object('act', o.act, 'due', o.deadline, 'done_at', o.cleared_at) order by o.id), '[]') from event e join owner_exception o on o.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'connector' = k.id) as asked_of_the_owner
+			from connector k join business b on b.id = k.business where b.entity = $1 and ($2::text[] is null or k.business = any ($2)) order by k.state = 'revoked', b.name, k.provider, k.id`,
+			[v.cfg.entity, may],
+		),
+		adapters: Object.entries(STEP_CONNECTORS).map(([provider, x]) => ({ provider, step: x.step })),
+		terms_reviews: await rows(
+			v,
+			`select k.id as case, k.business, o.payload ->> 'activity' as activity, d.payload ->> 'outcome' as outcome, d.payload -> 'conditions' as conditions, d.payload -> 'data_classes' as data_classes, d.payload -> 'automated_access' as automated_access, d.payload -> 'agent_use' as agent_use, d.payload -> 'commercial_use' as commercial_use, d.payload ->> 'review_on' as review_on
+			from compliance_case k join event o on o.type = 'case.opened' and o.payload ->> 'case' = k.id join lateral (select e.payload from event e where e.type = 'case.decided' and e.payload ->> 'case' = k.id order by e.seq desc limit 1) d on true
+			where o.entity = $1 and o.payload ->> 'reason' = $3 and k.state = 'decided' and ($2::text[] is null or k.business = any ($2)) order by k.id desc`,
+			[v.cfg.entity, may, VENDOR_TERMS],
+		),
+	};
+}
+
 // What a hire draws on: the allowances of the role's own venture, pool or department, its workers, and the staffing
 // requests it made or may decide.
 async function staffing(v: V): Promise<unknown> {
@@ -640,6 +666,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	web: webView,
 	launch_gate: launchGate,
 	task_types: taskTypes,
+	connectors: connectorsView,
 	reviewed,
 	views: async (v) => ({ views: viewsOf(v.title) }),
 };

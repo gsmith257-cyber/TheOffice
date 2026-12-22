@@ -528,17 +528,22 @@ table.permissions :is(td, th) { vertical-align: top; }
 table.permissions td.name { font-weight: 600; }
 table.permissions td.acts { text-align: end; white-space: nowrap; }
 table.permissions td.acts form { display: inline-block; margin-left: var(--clear); }
-table.vendors td { vertical-align: top; }
+table.vendors td, table.connectors td { vertical-align: top; }
+table.connectors td.says { max-width: 26rem; }
+table.connectors td.act { min-width: 7rem; text-align: start; }
+table.connectors .reject > summary { display: inline-block; }
+table.connectors .reason { min-width: 14rem; }
 ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li + li { margin-top: 0.3rem; }
 .sign-all { margin: 0 0 1rem; }
 .sign ul.says { font-size: 1rem; font-weight: 500; padding-inline-start: 1.2rem; max-width: 72ch; }
 .sign ul.says li { margin: 0 0 0.35rem; }
 @media (max-width: 760px) {
-	:is(table.permissions, table.vendors) thead { display: none; }
-	:is(table.permissions, table.vendors) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.75rem 0; }
-	:is(table.permissions, table.vendors) td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
-	table.permissions td.name, table.permissions td.acts, table.vendors td.name, table.vendors td.act { grid-column: 1 / -1; text-align: start; }
+	:is(table.permissions, table.vendors, table.connectors) thead { display: none; }
+	:is(table.permissions, table.vendors, table.connectors) tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.35rem 0.75rem; border-bottom: 1px solid var(--line); padding: 0.75rem 0; }
+	:is(table.permissions, table.vendors, table.connectors) td { border: 0; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+	table.permissions td.name, table.permissions td.acts, table.vendors td.name, table.vendors td.act, table.connectors td:is(.name, .says, .act) { grid-column: 1 / -1; text-align: start; }
 	table.permissions td.acts form { margin: 0 var(--clear) 0 0; }
-	:is(table.permissions, table.vendors) td[data-label]:not(.name)::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
+	table.connectors td.act:has(details) { margin-top: 0.3rem; }
+	:is(table.permissions, table.vendors, table.connectors) td[data-label]:not(.name)::before { content: attr(data-label); display: block; font-size: 0.8rem; font-weight: 600; color: var(--ink-2); }
 }

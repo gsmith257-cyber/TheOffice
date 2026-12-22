@@ -37,7 +37,9 @@ import { nextOf } from "../control/authority/delegations.ts";
 import { zoned } from "../control/loop/cycles.ts";
 import type { ImprovementPort } from "../control/improvement/improvement.ts";
 import type { ObjectivePort } from "../control/delivery/delivery.ts";
+import type { ConnectorPort } from "../control/provisioning/connectors.ts";
 import { accountsPage, recorded, waitingAccounts } from "./accounts.ts";
+import { connectorsPanel } from "./connectors.ts";
 import { companyPanel } from "./objectives.ts";
 import { price, VENDOR_REFUSED, type VendorPort, vendorsPage } from "./vendors.ts";
 import { permissionsPage, says, waitingRoles } from "./permissions.ts";
@@ -91,6 +93,8 @@ export type ConsoleConfig = {
 	improvements?: ImprovementPort;
 	// The owner's decision on the CEO's company objective, through control (L144).
 	objectives?: ObjectivePort;
+	// The owner's revocation of a connector, through control (L146).
+	connectors?: ConnectorPort;
 };
 
 type Session = { public: OwnerSession; owner: Owner; csrf: string; expires: number; notice: Notice | null };
@@ -279,7 +283,7 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				case "/results":
 					return show("Results to accept", resultsPage(cfg.results ? await cfg.results.waiting(session.public) : null, session.csrf));
 				case "/accounts":
-					return show("Accounts", h`${accountsPage((await cfg.accounts?.list()) ?? null, session.csrf)}${cfg.vendors ? vendorsPage(await cfg.vendors.list(at), session.csrf) : null}`);
+					return show("Accounts", h`${accountsPage((await cfg.accounts?.list()) ?? null, session.csrf)}${cfg.connectors ? connectorsPanel(await cfg.reads.connectors(at), session.csrf) : null}${cfg.vendors ? vendorsPage(await cfg.vendors.list(at), session.csrf) : null}`);
 				case "/statement":
 					return show("Statement", statementPage(await cfg.reads.feed(at), cfg.uploadBanks ?? [], session.csrf, null));
 				case "/office": {
@@ -424,6 +428,14 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 				const [provider, business] = [String(f.get("provider") ?? ""), f.get("business") || null];
 				const r = await cfg.accounts.confirm({ provider, business, recoverable: outcome === "recoverable", renews_on: f.get("renews_on") || null, owner: cfg.owner, at, session: by });
 				return back("/accounts", r, recorded(provider, business !== null, outcome === "recoverable"));
+			}
+			case "/accounts/revoke": {
+				if (!cfg.connectors) break;
+				const reason = (f.get("reason") ?? "").trim();
+				if (!reason) return send(400, "text/plain", "a reason is required");
+				const r = await cfg.connectors.revoke({ connector: f.get("connector") ?? "", reason, at, session: by });
+				session.notice = r.ok ? { kind: "done", text: "Revoked. Nothing goes through it from now on. If you put its key in the vault, the weekly batch now asks you to take the key away at the provider." } : { kind: "refused", text: refusedText(r.reason) };
+				return redirect("/accounts#connectors");
 			}
 			case "/task-types/close": {
 				if (!cfg.improvements) break;

@@ -48,6 +48,7 @@ import { offerOf } from "../compliance/offers.ts";
 import { improvementControl } from "../improvement/improvement.ts";
 import { infra } from "../infra/infra.ts";
 import { library } from "../library/library.ts";
+import { connectorPort } from "../provisioning/connectors.ts";
 import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
@@ -775,6 +776,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			financing: depositPort({ pool, entity, policyVersion }),
 			improvements: { close: (x) => improvement.close({ ...x, entity, by: r.owner }) },
 			objectives: objectivePort(tickets, entity, r.owner!),
+			connectors: connectorPort(pool, entity, r.owner!),
 			statement: statementImport({ pool, entity, banks: LIVE_BANKS, controller: r.controller, owner: r.owner, policyVersion }),
 			transcripts: { read: async (by, run, reason) => (deps.transcripts ? readTranscript(pool, deps.transcripts, entity, { role: r.owner, session: by }, run, reason) : { ok: false, reason: "not_stored" }) },
 			capital,

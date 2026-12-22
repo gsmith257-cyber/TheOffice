@@ -7,12 +7,11 @@
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/library/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -187,18 +186,7 @@ const all: Mutation[] = [
 	{ name: "L49: a new approval rewrites the version", file: CONTROL, from: "if (again) return {", to: "if (again && false) return {", suite: "publish" },
 ];
 
-// Every package with each package's node_modules linked to the original, and the files the tests read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-library-mutant-"));
-	cpSync(join(repo, "packages"), join(dir, "packages"), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
-	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-library-mutant-");
 
 async function suite(dir: string, m: Mutation): Promise<Failure | null> {
 	const [folder, tests] = m.suite ? SUITES[m.suite] : ["packages/control/library", null];

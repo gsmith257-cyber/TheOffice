@@ -11,6 +11,7 @@ import type { Owner } from "../control/loop/cycles.ts";
 import { loopStatus } from "../control/loop/store.ts";
 import { VENDOR_TERMS } from "../control/research/terms.ts";
 import { type Kept, treasury } from "../control/treasury/treasury.ts";
+import { connectorRows } from "./connectors.ts";
 import { staffingView } from "./staffing.ts";
 import { feedView } from "./statement.ts";
 import { assignedItems, taskTypeRows } from "./tasktypes.ts";
@@ -252,6 +253,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 		loop,
 		taskTypes: () => taskTypeRows(pool, entity),
 		assigned: () => assignedItems(pool, entity),
+		connectors: (at: Instant) => connectorRows(pool, entity, at),
 		staffing: (now: Instant) => staffingView(pool, entity, now),
 		ventures: (at: Instant, policy: BoardPolicy) => portfolioRows(pool, entity, at, policy),
 		company: (at: Instant, policy: BoardPolicy) => companyObjectives(pool, entity, at, policy),

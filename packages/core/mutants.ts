@@ -4,9 +4,9 @@
 // fixed. A run stopped by a signal (a timeout, the OOM killer, a full output buffer) is broken too: a kill is not a
 // catch. A failing test file counts as one test in the summary, so the files did not load when they are all the
 // tests it counts.
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 export type Failure = { broken: boolean; text: string; output: string };
 
@@ -75,4 +75,16 @@ export function answerCheck(root: string, targets: readonly Target[]): void {
 	const lines = targetLines(root, targets);
 	console.log(lines.join("\n"));
 	process.exit(lines.some(failsSuite) ? 1 : 0);
+}
+
+// A copy of the whole repository to plant in, with each package's node_modules linked to the original. A suite that
+// listed the folders its tests read went stale each time one of them imported another package.
+export function wholeCopy(root: string, prefix: string): string {
+	const dir = mkdtempSync(join(tmpdir(), prefix));
+	cpSync(root, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules", "rehearsal-out"].includes(basename(src)) && !basename(src).startsWith(".mutant-") });
+	for (const p of ["", ...["packages", "packages/control", "packages/connectors"].flatMap((g) => readdirSync(join(root, g)).map((d) => join(g, d)))]) {
+		const modules = join(root, p, "node_modules");
+		if (existsSync(modules) && existsSync(join(dir, p))) symlinkSync(modules, join(dir, p, "node_modules"));
+	}
+	return dir;
 }

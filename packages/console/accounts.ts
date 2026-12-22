@@ -5,7 +5,7 @@ import type { AccountView, Standing } from "../control/authority/accounts.ts";
 import { csrfField, type Html, h, when } from "./page.ts";
 
 const NAME: Record<string, string> = { azure: "Microsoft Azure", gitlab: "GitLab", "m365-mail": "Microsoft 365", mercury: "Mercury", sendgrid: "SendGrid", stripe: "Stripe" };
-const named = (provider: string) => NAME[provider] ?? provider;
+export const named = (provider: string) => NAME[provider] ?? provider;
 
 // The banner after the owner's word on a login, or on one business's account.
 export const recorded = (provider: string, own: boolean, recoverable: boolean) =>

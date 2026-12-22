@@ -5,12 +5,11 @@
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/accountability/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -121,23 +120,7 @@ const all: Mutation[] = [
 	{ name: "the CEO's review opens no owner exception", file: CONTROL, from: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tawait c.query(', to: 'const act = `review the CEO: ${r.lapses} follow-ups passed their due time in ${month}`;\n\t\t\tif (act) return;\n\t\t\tawait c.query(' },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the files they read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-accountability-mutant-"));
-	// audit: the console's harness reads transcripts through packages/audit since PR-09c. executor: the m365-mail
-	// connector, which the provisioning suite loads, imports packages/executor/connector.ts.
-	for (const p of ["core", "db", "control", "runner", "console", "connectors", "audit", "executor"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	// Every package the copy holds, so a package added above gets its node_modules too.
-	for (const p of ["", "control", "connectors"].flatMap((p) => readdirSync(join(repo, "packages", p)).map((d) => join(p, d)))) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules) && existsSync(join(dir, "packages", p))) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	if (existsSync(join(repo, "node_modules"))) symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
-	// The console's harness imports control/loop/main.ts for `accepting` (L65), which imports nothing under rehearsal/ (F8).
-	// playbooks: the provisioning suite reads playbooks/fixtures.json.
-	for (const d of ["spec", "docs/spec", "task-types", "roles", "playbooks"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-accountability-mutant-");
 
 type Suite = "accountability" | "core" | "board" | "delivery" | "provisioning";
 const SUITES: Record<Suite, { cwd: string; files: (cwd: string) => string[] }> = {

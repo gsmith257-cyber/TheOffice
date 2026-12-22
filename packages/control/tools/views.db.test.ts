@@ -266,6 +266,43 @@ test("L138: every role reads the vendor registry: each vendor's price now and wh
 	]);
 });
 
+test("L146: a GM reads its own venture's connectors with their history, the CEO every venture's, and both the adapters and the terms reviews a proposal rests on", async () => {
+	const at = now();
+	const make = async (business: string, provider: string, state: string) => {
+		const id = newId("connector");
+		await put("connector", { id, business, provider, state });
+		return id;
+	};
+	// The tests above gave the ventures connectors of their own.
+	const before = (await s.admin.query("select id from connector")).rows.map((r) => r.id as string);
+	const [ours, theirs, elsewhere] = [await make(biz.a, "example-crm", "proposed"), await make(biz.b, "stripe", "revoked"), await make(biz.c, "stripe", "live")];
+	await s.control.query("select append_event($1, 'connector.transitioned', $2, $3, $4, $5, $6)", [newId("event"), w.entity, biz.a, w.policyId, { connector: ours, provider: "example-crm", from: null, to: "proposed", proposal: { purpose: "keep the customer list" }, session: { id: "sess-1" } }, role.gm]);
+	const gm = await running(role.gm, "gm.launch_plan", { business: biz.a }, biz.a);
+	const v = await read(gm, "connectors");
+	assert.deepEqual(v.connectors.filter((k: { connector: string }) => !before.includes(k.connector)).map(({ history, ...k }: { history: { at: string }[] }) => ({ ...k, history: history.map(({ at: _, ...h }) => h) })), [{ connector: ours, provider: "example-crm", state: "proposed", business: biz.a, business_name: "Quiet Hours", business_state: "incubating", asked_of_the_owner: [], history: [{ from: null, to: "proposed", proposal: { purpose: "keep the customer list" } }] }]);
+	assert.ok(v.adapters.some((x: { provider: string; step: string }) => x.provider === "stripe" && x.step === "configure"));
+	// The owner is asked for the other venture's keys back.
+	const ox = newId("owner_exception");
+	await s.control.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3::timestamptz + interval '7 days', 'take the key away')", [ox, biz.b, at]);
+	await s.control.query("select append_event($1, 'owner.exception_opened', $2, $3, $4, $5, null)", [newId("event"), w.entity, biz.b, w.policyId, { owner_exception: ox, act: "take the key away", connector: theirs, revoked: true }]);
+	const ctx = { entity: w.entity, policyVersion: w.policyId, role: t.compliance.role, tz: "UTC" } as never;
+	const terms = await tx(s.control, (c) => openCase(c, ctx, biz.a as never, { reason: "vendor_terms", activity: "an account at Example CRM", authorities: [], affected: null, review_on: "2027-06-01" }, at));
+	const seen = async (r: Ran) => {
+		const a = await read(r, "connectors");
+		return [a.connectors.map((k: { connector: string }) => k.connector).filter((id: string) => !before.includes(id)), a.terms_reviews.map((x: { case: string }) => x.case)];
+	};
+	assert.deepEqual(await seen(gm), [[ours], []], "a review nobody decided allows nothing yet");
+	await s.admin.query("update compliance_case set state = 'decided' where id = $1", [terms.case]);
+	await s.control.query("select append_event($1, 'case.decided', $2, $3, $4, $5, $6)", [newId("event"), w.entity, biz.a, w.policyId, { case: terms.case, outcome: "allow", conditions: [], review_on: "2027-06-01", data_classes: ["business_internal"], automated_access: true, agent_use: true, commercial_use: true }, t.compliance.role]);
+	assert.deepEqual((await read(gm, "connectors")).terms_reviews, [{ case: terms.case, business: biz.a, activity: "an account at Example CRM", outcome: "allow", conditions: [], data_classes: ["business_internal"], automated_access: true, agent_use: true, commercial_use: true, review_on: "2027-06-01" }]);
+	await s.admin.query("update compliance_case set state = 'referred' where id = $1", [terms.case]);
+	assert.deepEqual((await read(gm, "connectors")).terms_reviews, [], "a review reopened since allows nothing until it is decided again");
+	const all = await read(await running(t.ceo.role, "ceo.inbox", {}), "connectors");
+	assert.deepEqual(all.connectors.map((k: { connector: string }) => k.connector).filter((id: string) => !before.includes(id)), [ours, theirs]);
+	assert.deepEqual(all.connectors.at(-1).asked_of_the_owner.map((x: { act: string; done_at: unknown }) => [x.act, x.done_at]), [["take the key away", null]]);
+	assert.ok(!JSON.stringify(all).includes(elsewhere));
+});
+
 test("L125: a role reads its own subscriptions and those of its venture, each with the vendor's quotes", async () => {
 	const sub = async (business: string | null, owner: string, vendor: string) => {
 		const id = newId("subscription");

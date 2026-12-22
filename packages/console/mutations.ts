@@ -6,12 +6,11 @@
 // each target text appears once. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/console/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -28,6 +27,8 @@ const SERVER = "packages/console/server.ts";
 const TASKS = "packages/control/tasks/tasks.ts";
 // `tests`, when set, is what fails on the plant instead of TESTS: one test by its name, since its file takes half a minute.
 type Mutation = { name: string; file: string; from: string; to: string; tests?: string[] };
+const P_CONNECTORS = "packages/console/connectors.ts";
+const CONNECTOR_TEST = ["--test-name-pattern=^L146", "packages/console/owner.db.test.ts"];
 const CASE_TEST = ["--test-name-pattern=^L145", "packages/console/owner.db.test.ts"];
 const CASES = "packages/control/compliance/cases.ts";
 
@@ -105,15 +106,17 @@ const MUTATIONS: Mutation[] = [
 	{ name: "case: the decision names no exception", file: CASES, from: "owner_exception: x.exception }, x.at", to: "}, x.at", tests: CASE_TEST },
 	{ name: "case: a terms review shows no terms fields", file: "packages/console/read.ts", from: "'terms', o.payload ->> 'reason' = $3", to: "'terms', o.payload ->> 'reason' <> $3", tests: CASE_TEST },
 	{ name: "case: a ticked box is lost", file: SERVER, from: "const on = (name: string) => f.get(name) === \"on\";", to: "const on = (name: string) => f.get(name) === \"yes\";", tests: CASE_TEST },
+	{ name: "connector: the owner revokes one with no reason", file: SERVER, from: "if (!reason) return send(400, \"text/plain\", \"a reason is required\");", to: "", tests: CONNECTOR_TEST },
+	{ name: "connector: a refused revocation reads as done", file: SERVER, from: "session.notice = r.ok ? { kind: \"done\", text: \"Revoked. ", to: "session.notice = r ? { kind: \"done\", text: \"Revoked. ", tests: CONNECTOR_TEST },
+	{ name: "connector: a revocation carries no session", file: "packages/control/provisioning/connectors.ts", from: "role: owner, at, ...(session ? { session } : {}) }", to: "role: owner, at }", tests: CONNECTOR_TEST },
+	{ name: "connector: the port keeps nothing", file: "packages/control/provisioning/connectors.ts", from: "connector, reason);\n\t\t\tawait c.query(\"commit\");", to: "connector, reason);\n\t\t\tawait c.query(\"rollback\");", tests: CONNECTOR_TEST },
+	{ name: "connector: a revoked one offers its Revoke again", file: P_CONNECTORS, from: "k.state === \"revoked\"\n\t\t? null", to: "k.state === \"none\"\n\t\t? null", tests: CONNECTOR_TEST },
+	{ name: "connector: a revoked one never leaves the page", file: P_CONNECTORS, from: "interval '30 days'", to: "interval '300 days'", tests: CONNECTOR_TEST },
+	{ name: "connector: the page never says what waits on the owner", file: P_CONNECTORS, from: "${k.asked ? h`", to: "${false as boolean ? h`", tests: CONNECTOR_TEST },
+	{ name: "connector: the reason a connector went is not shown", file: P_CONNECTORS, from: "`Revoked: ${k.reason ?? \"no reason is on record\"}.`", to: "\"Revoked.\"", tests: CONNECTOR_TEST },
 ];
 
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "console-mutant-"));
-	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
-	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
-	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "console-mutant-");
 
 async function suite(dir: string, tests = TESTS): Promise<Failure | null> {
 	try {

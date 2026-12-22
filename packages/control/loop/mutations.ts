@@ -6,12 +6,11 @@
 // contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/loop/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -148,7 +147,7 @@ const all: Mutation[] = [
 	m("G-17: the card's limit is never asked for", CARD, "if (limit === undefined && !(await", "if (limit === undefined || !(await", "G-17: once a vendor holds", "loop"),
 	m("G-17: the card's exception clears without its limit", AUTH, 'if (card !== (r.card_limit_cents !== undefined)) return refuse(card ? "card_limit_required" : "not_the_card");', "", "G-17: once a vendor holds", "loop"),
 	m("G-17: the limit the owner enters is not recorded", AUTH, 'if (card) await append(c, "card.limit_recorded"', 'if (false) await append(c, "card.limit_recorded"', "G-17: once a vendor holds", "loop"),
-	m("G-17: the batch asks for no card limit", "packages/console/page.ts", ": x.card ? h`<label>The card's", ": false as boolean ? h`<label>The card's", "Every console command's event carries", "owner"),
+	m("G-17: the batch asks for no card limit", "packages/console/page.ts", "if (x.card) return h`<label>The card's", "if (false as boolean) return h`<label>The card's", "Every console command's event carries", "owner"),
 	m("L132: a QA hire is titled worker", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"worker"', "a QA hire's identity", "hire"),
 	m("L132: every hire is titled qa", "packages/core/staffing/staffing.ts", '(skill === "qa" ? "qa" : "worker")', '"qa"', "a QA hire's identity", "hire"),
 	m("L132: QA answers to the CEO", "packages/control/loop/cycles.ts", 'if (owner === "worker" || owner === "qa") return "gm";', 'if (owner === "worker") return "gm";', "", "unit"),
@@ -369,13 +368,7 @@ const all: Mutation[] = [
 	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
 ];
 
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "loop-mutant-"));
-	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
-	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
-	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "loop-mutant-");
 
 // What failed, or null when every suite passes. `only` runs just the tests whose names match it.
 async function suites(dir: string, names: Suite[], only?: string): Promise<Failure | null> {

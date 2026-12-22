@@ -1,6 +1,6 @@
 // The console's calls to control (D11 b, L73, L88): office_console cannot read a result's body, and control serves the
 // waiting results with every withheld value null; control's /console routes answer only the console key, only for the
-// 28 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
+// 29 allowlisted names, and sign each answer, which the console's client verifies; and the console's own main reads only
 // its env and opens only the office_console pool.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/console/control.db.test.ts
 import assert from "node:assert/strict";
@@ -43,7 +43,7 @@ after(async () => {
 const registry = loadTaskTypes();
 // The customer personal text a mail.inbound result's summary holds.
 const ADDRESS = "ada.withheld@customers.example.com";
-const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm", "vendors.list", "vendors.record", "vendors.price", "improvements.close", "objectives.decide"];
+const ALLOWED = ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "startCheck", "passkeys", "transcripts.read", "capital.setByOwner", "capital.changes", "results.waiting", "results.accept", "withheld.read", "statement.import", "financing.record", "accounts.list", "accounts.confirm", "vendors.list", "vendors.record", "vendors.price", "improvements.close", "objectives.decide", "connectors.revoke"];
 // Names outside the allowlist: Authority's other methods, prototype names, a prefix and a case change.
 const OUTSIDE = ["submit", "registerVendor", "authorize", "toString", "constructor", "__proto__", "hasOwnProperty", "results", "transcripts.purge", "Decide", ""];
 const INTERNAL_ROUTES = ["/runner/request", "/runner/mint", "/signup", "/checkout", "/releases/recheck", "/confirm", "/unsubscribe"];
@@ -231,7 +231,7 @@ test("L144: the weekly batch shows the CEO's company objective with its figures,
 	assert.deepEqual(events.map((e) => [e.objective, e.to, e.session?.oid]), [[first, "dropped", OWNER.oid], [second, "active", OWNER.oid]]);
 });
 
-test("D11 b (L88, L99): the route table holds exactly the 28 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
+test("D11 b (L88, L99): the route table holds exactly the 29 allowlisted names, and the console's client reaches each one through control's routes over HTTP, every answer signed with the console key", async () => {
 	assert.deepEqual(Object.keys(CONSOLE_ROUTES).sort(), [...ALLOWED].sort());
 	const p = w.ports;
 	const by = session();
@@ -267,9 +267,10 @@ test("D11 b (L88, L99): the route table holds exactly the 28 allowlisted names, 
 		"vendors.price": () => p.vendors.price({ vendor: "no-such-vendor" as never, quoted_at: at, period: "once", unit_cents: 100, min_term_months: 0, source: "its page", session: by }),
 		"improvements.close": () => p.improvements.close({ item: "imp_none", pull_request: "PR 1", merged_at: at, at, session: by }),
 		"objectives.decide": () => p.objectives.decide({ objective: "obj_none", outcome: "approved", reason: "", at, session: by }),
+		"connectors.revoke": () => p.connectors.revoke({ connector: "con_none", reason: "fixture", at, session: by }),
 	};
 	const answers = Object.fromEntries(await Promise.all(Object.entries(calls).map(async ([m, call]) => [m, await call()] as const)));
-	assert.equal(Object.keys(answers).length, 28);
+	assert.equal(Object.keys(answers).length, 29);
 	for (const m of ["decide", "stop", "releaseHold", "publishPolicy", "signStanding", "clearException", "signOwnerDecisions", "enrollPasskey", "removePasskey", "releaseReservation", "delegate", "capital.setByOwner", "results.accept", "withheld.read", "statement.import"])
 		assert.equal((answers[m] as { ok: boolean }).ok, false, `${m}: ${JSON.stringify(answers[m])}`);
 	assert.equal((answers.passkeys as string[]).length, 1, "the harness's enrolled passkey");
@@ -281,6 +282,7 @@ test("D11 b (L88, L99): the route table holds exactly the 28 allowlisted names, 
 	assert.deepEqual([answers["vendors.record"], answers["vendors.price"]], [{ ok: false, reason: "invalid_vendor" }, { ok: false, reason: "unknown_vendor" }]);
 	assert.equal((answers["improvements.close"] as { reason: string }).reason, "unknown_item");
 	assert.equal((answers["objectives.decide"] as { reason: string }).reason, "unknown_objective");
+	assert.deepEqual(answers["connectors.revoke"], { ok: false, reason: "unknown_connector" });
 	assert.ok((answers["vendors.list"] as { vendor: string }[]).some((x) => x.vendor === "example-hosting"));
 	assert.ok((answers["accounts.list"] as { provider: string }[]).some((x) => x.provider === "stripe"));
 	assert.deepEqual(answers["withheld.read"], { ok: false, reason: "not_waiting" });

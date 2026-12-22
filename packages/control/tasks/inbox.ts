@@ -9,12 +9,13 @@
 import type pg from "pg";
 import { type ChallengePolicy, requiresChallenge } from "../../core/authority/challenge.ts";
 import type { ActionKind, RoleTitle } from "../../core/authority/kinds.ts";
+import { STEP_CONNECTORS } from "../../core/connector/lifecycle.ts";
 import type { BusinessId, LegalEntityId, RoleId } from "../../core/ids.ts";
 import { oneBusinessDayAfter } from "../../core/infra/board.ts";
 import { compareVersions, type Kind as LibraryKind, TAGGED } from "../../core/library/library.ts";
 import type { Instant } from "../../core/treasury/keys.ts";
 import { LEADS } from "../../core/staffing/staffing.ts";
-import { ventureLifecycle } from "../../core/ventures/lifecycle.ts";
+import { CLOSING, ventureLifecycle } from "../../core/ventures/lifecycle.ts";
 import { mayVerify, parseScope, ruleOf } from "../brain/claim.ts";
 import { TRIGGER as COUNTRY } from "../compliance/country.ts";
 import { launches } from "../compliance/launch.ts";
@@ -75,8 +76,12 @@ export const KINDS = {
 	"claim.cited": { once: true, how: "a decision you made cites a memory claim that is now contested (the decision, then the claim): read both, and undo or change what no longer stands with its own record" },
 	question: { how: 'read it below, then decide { request, decision: { answer } }, or { outcome: "escalated" } to pass it up' },
 	"provisioning.step": { how: "every step it needs is done: start or finish it with provisioning.change, provisioning.purchase or provisioning.configured, by its kind" },
+	"connector.proposed": { how: "a GM proposed it: read it in the connectors view. Compare its provider with at least one other way, open a case with the reason vendor_terms when no review covers it, and decide it approved { comparison, terms_case, request }, or revoked { reason } to turn it down. Then file propose_improvement for its adapter: a builder adds the manifest, the adapter and its plan step" },
+	"connector.adapted": { how: "the company has its adapter now: submit provisioning.plan with a step that names the connector" },
+	"connector.untested": { how: "its venture is past its launch tests, so no launch test covers it. Read what the adapter's sandbox tests with synthetic data showed, then decide it { outcome: tested | failed, evidence }" },
+	"connector.unplanned": { how: "its venture is closing and no plan step takes it down: decide it revoked, with the reason, once nothing uses it" },
 	"provisioning.teardown": { how: "the venture is winding down: submit provisioning.teardown { plan }, and control takes its steps down in order. Submit it again when a removal plan was turned down" },
-	"provisioning.torn_down": { how: "take down what the step made, then submit provisioning.torn_down { plan, step }" },
+	"provisioning.torn_down": { how: "take down what the step made, then submit provisioning.torn_down { plan, step }. control takes down a step that made a connector itself" },
 	"incident.review": { how: "an incident holds the task type after the slash, and its ticket or case is settled: read both, then submit incident.review { incident, task_type, finding }" },
 	unheld: { once: true, how: "no role can decide this record: fill the role with staffing.hire, or ask the owner with owner.exception" },
 } as const satisfies Record<string, { how: string; once?: true }>;
@@ -375,21 +380,44 @@ const provisioning: Source = async (x) => {
 	const steps = await rows(
 		x,
 		`select p.id as plan, p.state as plan_state, p.business, b.state as business_state, s.step, s.kind, s.owner_role, s.state, s.teardown,
+			exists (select from jsonb_array_elements(p.body -> 'steps') d where d ->> 'id' = s.step and d ? 'connector') as connector,
 			(select coalesce(array_agg(n), '{}') from jsonb_array_elements(p.body -> 'steps') d, jsonb_array_elements_text(d -> 'needs') n where d ->> 'id' = s.step) as needs,
 			exists (select from change_plan r where r.id = s.removal_plan and r.state in ('rejected', 'returned', 'failed', 'expired')) as unremoved
 		from provisioning_plan p join provisioning_step s on s.plan = p.id left join business b on b.id = p.business where p.entity = $1 and p.state in ('running', 'tearing_down') order by p.id, s.step`,
 	);
 	const done = new Set(steps.filter((s) => s.state === "done").map((s) => `${s.plan}/${s.step}`));
-	const closing = [...new Map(steps.filter((s) => (s.plan_state === "running" ? s.business_state === "winding_down" : s.teardown === "started" && s.unremoved)).map((s) => [s.plan, s.business])).entries()];
+	const closing = [...new Map(steps.filter((s) => (s.plan_state === "running" ? s.business_state === "winding_down" || s.business_state === "commercially_closed" : s.teardown === "started" && s.unremoved)).map((s) => [s.plan, s.business])).entries()];
 	return [
 		...steps.flatMap((s): Found[] => {
 			const item = `${s.plan}/${s.step}`;
-			if (s.plan_state === "running" && s.business_state !== "winding_down" && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
-			return s.teardown === "started" && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];
+			if (s.plan_state === "running" && !CLOSING.includes(s.business_state) && s.state === "pending" && s.kind !== "owner_exception" && s.needs.every((n: string) => done.has(`${s.plan}/${n}`))) return [{ kind: "provisioning.step", item, role: s.owner_role, about: s.business }];
+			return s.teardown === "started" && !s.connector && (s.kind === "configure" || s.kind === "owner_exception") ? [{ kind: "provisioning.torn_down", item, role: s.owner_role, about: s.business }] : [];
 		}),
 		...closing.map(([plan, business]): Found => ({ kind: "provisioning.teardown", item: plan, title: "gm", business })),
 	];
 };
+
+// A connector waits on the Platform lead while it is proposed, while an approved one has only its sandbox tests to be
+// tested by, and while its venture closes with no plan step to take it down. One the lead approved before the company had
+// an adapter waits on its GM once it has one, for the plan step that connects it (L146).
+const connectors: Source = async (x) =>
+	(
+		await rows(
+			x,
+			`select k.id, k.business, k.provider, k.state, b.state as business_state,
+				(select array_agg(s.state) from provisioning_plan p join provisioning_step s on s.plan = p.id join lateral jsonb_array_elements(p.body -> 'steps') d on d ->> 'id' = s.step
+					where p.business = k.business and d ->> 'connector' = k.provider and s.state not in ('failed', 'blocked') and s.teardown <> 'done') as steps
+			from connector k join business b on b.id = k.business where b.entity = $1 and k.state <> 'revoked' order by k.id`,
+		)
+	).flatMap((k): Found[] => {
+		const lead = (kind: InboxKind): Found[] => [{ kind, item: k.id, title: "platform_lead", business: null, about: k.business }];
+		if (CLOSING.includes(k.business_state)) return k.steps || k.state === "proposed" ? [] : lead("connector.unplanned");
+		if (k.state === "proposed") return lead("connector.proposed");
+		const made = STEP_CONNECTORS[k.provider];
+		if (k.state !== "approved" || !made) return [];
+		if (!k.steps) return [{ kind: "connector.adapted", item: k.id, title: "gm", business: k.business }];
+		return made.step === "configure" && k.steps.includes("done") && k.business_state !== "incubating" ? lead("connector.untested") : [];
+	});
 
 // A task type an incident holds, once the incident's ticket closed or its case was decided. The review is of a role that
 // never did that work, as the ladder asks: the first of these that did not.
@@ -408,7 +436,7 @@ const incidents: Source = async (x) =>
 		)
 	).map((i) => ({ kind: "incident.review", item: `${i.incident}/${i.task_type}`, role: i.reviewer ?? "", about: i.business }));
 
-const SOURCES: readonly Source[] = [requests, returned, objectives, changes, library, cases, offers, ideas, experiments, moves, claims, questions, provisioning, incidents];
+const SOURCES: readonly Source[] = [requests, returned, objectives, changes, library, cases, offers, ideas, experiments, moves, claims, questions, provisioning, connectors, incidents];
 
 // Everything that waits on a role now --------------------------------------------------------------------------------
 

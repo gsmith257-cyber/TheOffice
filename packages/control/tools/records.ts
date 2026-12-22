@@ -27,6 +27,7 @@ import type { Delivery } from "../delivery/delivery.ts";
 import type { Infra } from "../infra/infra.ts";
 import { type Library, PLAYBOOKS, TEXTS, textSha } from "../library/library.ts";
 import { loadLibrary } from "../compliance/library.ts";
+import * as connectors from "../provisioning/connectors.ts";
 import type { Provisioning } from "../provisioning/provisioning.ts";
 import { draftCapitalMemo, fileCapitalMemo } from "../research/capital.ts";
 import { challengePitch, decideFunding, filePitch, incubate, type IncubatePolicy, type ManifestOf, OUTCOMES, reviewReadiness } from "../research/incubate.ts";
@@ -601,6 +602,12 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 		fields: { plan: id("provisioning_plan"), step: text(100), request: id("action_request") },
 		run: (c) => c.cfg.provisioning.startPurchase({ ...(c.x as any), by: c.by.role, at: c.at }) as Promise<Done | Refused>,
 	},
+	"connector.propose": {
+		by: ["gm"],
+		does: "propose a connector to a provider the company has no adapter for: the hours or the dollars it saves a month, how you will use it, and the least it must be allowed to do. The Platform lead compares providers and decides. One the company has an adapter for is a step of a provisioning.plan instead",
+		fields: { provider: matching(/^[a-z][a-z0-9-]{1,39}$/u), purpose: text(500), hours_saved_month: whole(0, 744), saved_cents_month: whole(0, 100_000_000), projected_use: text(500), scopes: list(text(200), 20) },
+		run: (c) => inTx(c, (db) => connectors.propose(db, { entity: c.by.entity, role: c.by.role, at: c.at }, c.business!, c.x as never)),
+	},
 	"provisioning.teardown": {
 		by: ["gm"],
 		does: "start the teardown of your closing venture's plan, or start it again once a removal plan ended without applying. control takes each step down after every step that needs it",
@@ -609,7 +616,7 @@ export const SUBMITS: Readonly<Record<string, Row>> = {
 	},
 	"provisioning.torn_down": {
 		by: ANYONE,
-		does: "report that a teardown step you are accountable for is done, such as an archived repository",
+		does: "report that a teardown step you are accountable for is done, such as a closed account. control takes down a step that made a connector itself",
 		fields: { plan: id("provisioning_plan"), step: text(100) },
 		run: (c) => c.cfg.provisioning.tornDown({ ...(c.x as any), by: c.by.role, at: c.at }) as Promise<Done | Refused>,
 	},
@@ -711,6 +718,27 @@ export const DECISIONS: Readonly<Record<string, readonly Verdict[]>> = {
 			},
 		},
 		{ by: CEO, does: "approve alone a change plan that cites an open S1 ticket. The board reviews it a business day later", fields: { outcome: oneOf(["incident_approved"]) }, run: (c) => c.cfg.infra.approveIncident({ plan: c.item as never, by: c.by.role, at: c.at }) },
+	],
+	con: [
+		{
+			by: ["platform_lead"],
+			does: "approve a proposed connector: its provider beside at least one other way, each with its monthly cost, the source you read it in and a note, doing without counted as the provider none; the decided vendor_terms case that lets agents use it; and, when it costs money, the venture's approved purchase",
+			fields: { outcome: oneOf(["approved"]), comparison: list(shape({ provider: text(60), monthly_cents: whole(0, 100_000_000), source: text(300), note: text(500) }), 10), terms_case: id("compliance_case") },
+			optional: { request: id("action_request") },
+			run: (c) => inTx(c, (db) => connectors.approve(db, { entity: c.by.entity, role: c.by.role, at: c.at }, c.item, c.x as never)),
+		},
+		{
+			by: ["platform_lead"],
+			does: "record what the adapter's sandbox tests with synthetic data showed, for an approved connector of a venture past its launch tests. It goes live once they pass and the owner has put its secrets in the vault. Three failures revoke it",
+			fields: { outcome: oneOf(["tested", "failed"]), evidence: text(1_000) },
+			run: (c) => inTx(c, (db) => connectors.tested(db, { entity: c.by.entity, role: c.by.role, at: c.at }, c.item, c.x.outcome === "tested", c.x.evidence)),
+		},
+		{
+			by: ["platform_lead", "compliance"],
+			does: "revoke a connector, or turn a proposed one down, with the reason. Nothing goes through it from then on, and the owner is asked to take its access away at the provider",
+			fields: { outcome: oneOf(["revoked"]), reason: text(1_000) },
+			run: (c) => inTx(c, (db) => connectors.revoke(db, { entity: c.by.entity, role: c.by.role, at: c.at }, c.item, c.x.reason)),
+		},
 	],
 	sub: [{ by: ANYONE, does: "renew or cancel a subscription whose review is due and that you are accountable for", fields: { decision: oneOf(["renew", "cancel"]) }, run: (c) => c.cfg.provisioning.decide({ subscription: c.item as never, by: c.by.role, decision: c.x.decision, at: c.at }) as Promise<Done | Refused> }],
 	case: [

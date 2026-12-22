@@ -15,6 +15,7 @@ import { capitalOption } from "../research/capital.ts";
 import { archive } from "../research/research.ts";
 import { ownerKeys } from "../authority/authority.ts";
 import { limitsInForce } from "./limits.ts";
+import { openMoney } from "./open-money.ts";
 import { closeSources } from "./sources.ts";
 import { directorOfSql } from "../tasks/tasks.ts";
 import { within } from "../treasury/treasury.ts";
@@ -53,7 +54,6 @@ export type VentureSources = {
 };
 const iso = (d: Date | string) => new Date(d).toISOString();
 const LIVE_REQUEST = "('approved', 'ready', 'executing', 'succeeded')";
-const OPEN_REQUEST = "('pending_approval', 'approved', 'ready', 'executing', 'ambiguous')";
 
 // A hold over the portfolio, the entity, or the business once it exists.
 const held = async (c: pg.ClientBase, entity: LegalEntityId, business: BusinessId | null) =>
@@ -173,6 +173,7 @@ export function ventures(cfg: {
 	async function closeRecords(c: pg.ClientBase, entity: LegalEntityId, business: BusinessId): Promise<CloseRecords> {
 		const policyDays = (await c.query("select (document -> 'holdbacks' ->> 'dispute_days')::integer as days from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0]?.days;
 		const lastSale = (await c.query("select max(occurred_at) as at from processor_event where business = $1 and type = 'charge.succeeded'", [business])).rows[0].at;
+		const money = await openMoney(c, business);
 		return {
 			live_checkouts: await sources.liveCheckouts(c, business),
 			live_campaigns: await sources.liveCampaigns(c, business),
@@ -181,8 +182,8 @@ export function ventures(cfg: {
 			last_sale_at: lastSale ? iso(lastSale) : null,
 			// G-14 keeps the policy's dispute_days at least the processor manifest's window.
 			dispute_days: policyDays ?? Number.POSITIVE_INFINITY,
-			open_holdbacks: await count(c, "select count(*) as n from holdback h join obligation o on o.id = h.obligation join processor_event s on s.connector = h.connector and s.id = h.sale where s.business = $1 and o.closed_at is null", [business]),
-			open_refunds: await count(c, `select count(*) as n from action_request q join task k on k.id = q.task where k.business = $1 and q.action ->> 'kind' = 'refund' and q.state in ${OPEN_REQUEST}`, [business]),
+			open_holdbacks: money.holdbacks,
+			open_refunds: money.refunds,
 			open_suspense: await openSuspense(c, entity),
 			live_connectors: await count(c, "select count(*) as n from connector where business = $1 and state <> 'revoked'", [business]),
 		};

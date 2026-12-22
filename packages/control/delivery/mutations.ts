@@ -3,12 +3,11 @@
 // that each target text appears once. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/delivery/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -262,14 +261,7 @@ const all: Mutation[] = [
 	m("L144: a failed test settles no hypothesis", "packages/core/metrics/registry.ts", "events(\"experiment.graded\", \"true\")", "events(\"experiment.graded\", \"(e.payload ->> 'passed')::boolean\")", "metrics"),
 ];
 
-// The repository without its git data, with each node_modules folder linked to the original's.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "delivery-mutant-"));
-	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
-	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
-	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "delivery-mutant-");
 
 // What failed, or null when every suite passes.
 async function suites(dir: string, names: Suite[]): Promise<Failure | null> {

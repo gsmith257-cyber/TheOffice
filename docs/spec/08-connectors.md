@@ -30,7 +30,7 @@ The lifecycle is in the [domain model](03-domain-model.md). A connector author c
 
 ## Finding and reusing connectors
 
-Agents look for missing capabilities. A GM proposes a connector with the hours or dollars it saves, the projected use and the minimum scopes. The registry answers whether another business already vetted the provider. A second business reuses the adapter with its own credential and its own contract.
+Agents look for missing capabilities. A GM proposes a connector with the hours or dollars it saves, the projected use and the minimum scopes, as the record `connector.propose`. The `connectors` view answers whether another business already vetted the provider: it lists the providers the company has an adapter for, and the terms reviews decided so far with what each allows. A second business reuses the adapter with its own credential and its own contract, through a step of its provisioning plan. The Platform lead decides a proposal, and files an improvement item for the adapter of one it approves, as the [connector lifecycle](03-domain-model.md#connector-lifecycle) says.
 
 ## Launch connectors
 

@@ -11,7 +11,7 @@ import { signDocument } from "../../core/authority/signed.ts";
 import { parseBoardPolicy } from "../../core/infra/board.ts";
 import type { Applier } from "../../core/infra/grant.ts";
 import { type ChangePlanBody, parsePlan, parseResourceId, type ResourceId } from "../../core/infra/plan.ts";
-import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type ProvisioningPlanId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CeilingId, type ChangePlanId, type LegalEntityId, newId, type OwnerExceptionId, type ProvisioningPlanId, type RoleId, type SubscriptionId, type TaskId } from "../../core/ids.ts";
 import { type Instant, type VendorKey } from "../../core/treasury/keys.ts";
 import { BROKEN } from "../../../spec/provisioning/broken.ts";
 import { checkPlan } from "../../../spec/provisioning/plan.ts";
@@ -28,6 +28,8 @@ import { taskControl } from "../tasks/tasks.ts";
 import { close, failingCommit, fund, hoursAfter, type Scratch, scratch, stallPool, vectors, type World } from "../treasury/fixture.ts";
 import { openTreasury, treasury } from "../treasury/treasury.ts";
 import { toolServer, Unrecorded } from "../tools/server.ts";
+import * as connectors from "./connectors.ts";
+import type { Ctx as ConnectorCtx } from "./connectors.ts";
 import { provisioning, REVIEW_TASK_TYPE } from "./provisioning.ts";
 import { accountReaders } from "../../core/connector/account.ts";
 
@@ -1780,6 +1782,186 @@ test("L74: a Stripe connector's vault exception, cleared, moves nothing extra: a
 	const call = await landed(l, stripe);
 	await l.p.connectors({ at: T1 });
 	assert.deepEqual((await movesOf(l.business, "stripe")).slice(1), [["approved", "tested", call], ["tested", "live", call]]);
+});
+
+// L146 (docs/spec/03-domain-model.md#connector-lifecycle): what a GM, the Platform lead, Compliance, the owner and a
+// venture's teardown do to a connector.
+const onConnector = <T>(l: Pick<W, "entity">, role: RoleId | null, fn: (c: pg.ClientBase, x: ConnectorCtx) => Promise<T>, at: Instant = T1) => caseTx(s.control, (c) => fn(c, { entity: l.entity, role, at }));
+const revocations = async (business: BusinessId) =>
+	(await s.admin.query("select x.id, x.act, x.cleared_at from owner_exception x join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id where x.business = $1 and e.payload ? 'revoked' order by x.id", [business])).rows as { id: OwnerExceptionId; act: string; cleared_at: Date | null }[];
+const lastMove = async (connector: string) => (await s.admin.query("select actor, payload from event where type = 'connector.transitioned' and payload ->> 'connector' = $1 order by at desc, chain, seq desc limit 1", [connector])).rows[0] as { actor: string; payload: Record<string, unknown> };
+const PROPOSAL = { provider: "example-crm", purpose: "keep the customer list", hours_saved_month: 6, saved_cents_month: 0, projected_use: "about 200 contacts a month", scopes: ["contacts.read", "contacts.write"] };
+
+test("L146: a GM proposes a connector the company has no adapter for, and the Platform lead approves it only beside another way, with terms that allow it and the money for it", async () => {
+	const l = await world();
+	const ask = (p: Partial<typeof PROPOSAL>, business = l.business) => onConnector(l, l.role.gm, (c, x) => connectors.propose(c, x, business, { ...PROPOSAL, ...p }));
+	for (const [p, why] of [[{ provider: "stripe" }, "made_by_a_plan_step"], [{ provider: "mercury" }, "company_account"], [{ hours_saved_month: 0 }, "saves_nothing"], [{ scopes: [] }, "no_scopes"]] as const) assert.equal(reason(await ask(p as Partial<typeof PROPOSAL>)), why);
+	assert.equal(reason(await ask({}, newId("business") as BusinessId)), "unknown_business");
+	const { connector } = ok(await ask({}));
+	assert.equal(reason(await ask({})), "already_connected");
+	const { provider: _, ...proposal } = PROPOSAL;
+	const made = await lastMove(connector);
+	assert.deepEqual([made.actor.split("@")[0], made.payload], [l.role.gm, { connector, provider: "example-crm", from: null, to: "proposed", proposal }]);
+
+	const terms = await l.terms();
+	const undecided = await l.terms(null);
+	const chosen = { provider: "example-crm", monthly_cents: 1200, source: "https://crm.example.com/pricing", note: "has the two scopes" };
+	const none = { provider: "none", monthly_cents: 0, source: "the GM's own estimate", note: "six hours a month by hand" };
+	const decide = (over: Partial<connectors.Approval>, id = connector) => onConnector(l, l.role.platform_lead, (c, x) => connectors.approve(c, x, id, { comparison: [chosen, none], terms_case: terms, ...over }));
+	assert.equal(reason(await decide({}, "con_00000000000000000000000000")), "unknown_connector");
+	assert.equal(reason(await decide({ comparison: [chosen] })), "not_compared");
+	assert.equal(reason(await decide({ comparison: [none] })), "not_compared");
+	assert.equal(reason(await decide({ terms_case: undecided })), "terms_not_reviewed");
+	assert.equal(reason(await decide({})), "not_funded");
+	const purchase = newId("action_request") as ActionRequestId;
+	const buys = (business: string, state: string) => s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, $6) on conflict (id) do update set state = excluded.state", [purchase, l.task, l.worker, createHash("sha256").update(purchase).digest("hex"), { kind: "purchase", business }, state]);
+	await buys(l.business, "pending_approval");
+	assert.equal(reason(await decide({ request: purchase })), "not_funded", "a request nobody approved funds nothing");
+	await buys(l.business, "approved");
+	assert.equal(ok(await decide({ request: purchase })).state, "approved");
+	assert.deepEqual((await lastMove(connector)).payload, { connector, provider: "example-crm", from: "proposed", to: "approved", comparison: [chosen, none], terms_case: terms, request: purchase });
+	assert.equal(reason(await decide({ request: purchase })), "wrong_state");
+	// No adapter, so no sandbox test and no secret to ask for yet.
+	assert.equal(reason(await onConnector(l, l.role.platform_lead, (c, x) => connectors.tested(c, x, connector, true, "ran it"))), "no_adapter");
+	assert.deepEqual(await vaultAsks(l.business), []);
+
+	// One that costs nothing needs no purchase, a proposal the lead turns down asks the owner for nothing, and one of a
+	// venture that starts to close goes down on control's next minute.
+	const free = ok(await ask({ provider: "example-forms" })).connector;
+	assert.equal(ok(await decide({ comparison: [{ ...chosen, provider: "example-forms", monthly_cents: 0 }, none] }, free)).state, "approved");
+	const turned = ok(await ask({ provider: "example-chat" })).connector;
+	assert.equal(ok(await onConnector(l, l.role.platform_lead, (c, x) => connectors.revoke(c, x, turned, "email does it"))).state, "revoked");
+	assert.deepEqual((await lastMove(turned)).payload, { connector: turned, provider: "example-chat", from: "proposed", to: "revoked", reason: "email does it" });
+	const late = ok(await ask({ provider: "example-chat" })).connector;
+	await windDown(l);
+	assert.equal(reason(await ask({ provider: "example-maps" })), "venture_closing");
+	await l.p.connectors({ at: T1 });
+	assert.deepEqual([(await lastMove(late)).payload.to, (await lastMove(late)).payload.reason], ["revoked", "the venture is closing"]);
+	assert.deepEqual(await revocations(l.business), []);
+	assert.equal((await lastMove(free)).payload.to, "approved");
+});
+
+test("L146: an operating venture replaces a revoked connector: sandbox tests make the new one tested, the owner's clear makes it live whichever comes first, and three failures revoke it", async () => {
+	for (const clearFirst of [true, false]) {
+		const l = await launched(CONNECTED);
+		const old = await connectorOf(l.business, "stripe");
+		const test = (id: string, passed = true) => onConnector(l, l.role.platform_lead, (c, x) => connectors.tested(c, x, id, passed, "twelve sandbox calls with synthetic data"));
+		assert.equal(reason(await test(old)), "tested_by_its_first_call");
+		assert.equal(reason(await onConnector(l, l.role.gm, (c, x) => connectors.revoke(c, x, old, "not mine to do"))), "not_yours");
+		assert.equal(ok(await onConnector(l, l.role.platform_lead, (c, x) => connectors.revoke(c, x, old, "its key leaked"))).state, "revoked");
+		assert.equal(reason(await onConnector(l, l.role.platform_lead, (c, x) => connectors.revoke(c, x, old, "again"))), "wrong_state");
+		// The owner had put nothing in the vault, so the open ask is withdrawn and there is no access to take away.
+		assert.ok((await vaultAsks(l.business))[0]!.cleared_at);
+		assert.deepEqual(await revocations(l.business), []);
+		await s.admin.query("alter table business disable trigger user");
+		await s.admin.query("update business set state = 'operating' where id = $1", [l.business]);
+		await s.admin.query("alter table business enable trigger user");
+
+		// The same step done again makes a new one, and asks for its own secrets.
+		const event = await doneOf(l, "checkout");
+		await onConnector(l, null, (c, x) => connectors.approveFromStep(c, x, l.business, "stripe", event));
+		const id = (await s.admin.query("select id from connector where business = $1 and state = 'approved'", [l.business])).rows[0].id as string;
+		const ask = (await vaultAsks(l.business)).find((a) => a.payload.connector === id)!;
+		const clear = async () => ok(await l.a.clearException({ exception: ask.id, owner: l.role.owner, minutes: 10, at: T1 }));
+		if (clearFirst) await clear();
+		assert.equal(ok(await test(id)).state, clearFirst ? "live" : "tested");
+		const move = await lastMove(id);
+		if (!clearFirst) {
+			assert.deepEqual(move.payload, { connector: id, provider: "stripe", from: "approved", to: "tested", tests: "twelve sandbox calls with synthetic data" });
+			await clear();
+			assert.deepEqual((await lastMove(id)).payload, { connector: id, provider: "stripe", from: "tested", to: "live", evidence: (await clearedOf(ask.id))[0] });
+		}
+		assert.equal(reason(await test(id)), "wrong_state");
+		// Revoked with the owner's key in the vault: the owner is asked to take it away, and doing so moves nothing.
+		ok(await onConnector(l, l.role.owner, (c, x) => connectors.revoke(c, x, id, "a new key each year")));
+		const [left] = await revocations(l.business);
+		assert.equal(left!.act, `stripe connector ${id} is revoked. Take its access away at the provider (the owner deletes the restricted key and the webhook endpoint in the Stripe dashboard), and delete its secrets from the vault: stripe-restricted-key, stripe-webhook-secret.`);
+		await onConnector(l, null, (c, x) => connectors.approveFromStep(c, x, l.business, "stripe", event));
+		const third = (await s.admin.query("select id from connector where business = $1 and state = 'approved'", [l.business])).rows[0].id as string;
+		ok(await l.a.clearException({ exception: left!.id, owner: l.role.owner, minutes: 5, at: T1 }));
+		for (const [n, to] of [[1, "approved"], [2, "approved"], [3, "revoked"]] as const) assert.equal(ok(await test(third, false)).state, to, `failure ${n}`);
+		assert.equal((await lastMove(third)).payload.reason, "its sandbox tests failed 3 times");
+	}
+});
+
+test("L146: a closing venture's connectors come down with its plan, after its dispute window and its open money, even once it is commercially closed, and the owner takes the access away", async () => {
+	const l = await launched(CONNECTED);
+	await applyIt(l, l.changes.app!, T1);
+	await s.admin.query("update change_plan set state = 'applied' where id = $1", [l.changes.runner]);
+	ok(await l.p.advance({ plan: l.id, at: T1 }));
+	const stripe = await connectorOf(l.business, "stripe");
+	const [ask] = await vaultAsks(l.business);
+	ok(await l.a.clearException({ exception: ask!.id, owner: l.role.owner, minutes: 10, at: T1 }));
+	await landed(l, stripe);
+	await l.p.connectors({ at: T1 });
+	await windDown(l);
+	const states = async () => Object.fromEntries((await s.admin.query("select provider, state from connector where business = $1", [l.business])).rows.map((r) => [r.provider, r.state]));
+	const run = async (at: Instant) => ok(await l.p.teardown({ plan: l.id, by: l.role.gm, task: l.task, category: "pilot", disputeWindowEnds: WEEK, removal: (id) => l.body(id, "remove"), at }));
+	const first = await run(hoursAfter(T1, 2));
+	assert.deepEqual([first.checkout, first.app, first.runner], ["waiting", "started", "started"]);
+	assert.equal(reason(await l.p.tornDown({ plan: l.id, step: "checkout", by: l.role.gm, at: T1 })), "wrong_state");
+	assert.deepEqual(await states(), { stripe: "live", "azure-containerapps": "approved", "gitlab-runner": "live" });
+	// Each hosting connector goes with its removal, which takes its access with it, so nobody is asked for anything.
+	await s.admin.query("update change_plan set state = 'applied' where id in (select removal_plan from provisioning_step where plan = $1 and step in ('app', 'runner'))", [l.id]);
+	const second = await run(hoursAfter(T1, 3));
+	assert.deepEqual([second.app, second.runner, second.checkout], ["done", "done", "waiting"]);
+	assert.deepEqual(await states(), { stripe: "live", "azure-containerapps": "revoked", "gitlab-runner": "revoked" });
+
+	// Past the window, an open refund and then an open holdback still need the processor.
+	await s.admin.query("alter table business disable trigger user");
+	await s.admin.query("update business set state = 'commercially_closed' where id = $1", [l.business]);
+	await s.admin.query("alter table business enable trigger user");
+	const refund = newId("action_request");
+	await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [refund, l.task, l.worker, createHash("sha256").update(refund).digest("hex"), { kind: "refund", business: l.business }]);
+	assert.equal((await run(hoursAfter(WEEK, 1))).checkout, "waiting", "an open refund");
+	await s.admin.query("update action_request set state = 'succeeded' where id = $1", [refund]);
+	const held = newId("obligation");
+	await s.admin.query("insert into processor_event (connector, id, entity, business, type, charge, amount_cents, occurred_at) values ($1, 'evt_held', $2, $3, 'charge.succeeded', 'ch_held', 4900, $4)", [stripe, l.entity, l.business, T0]);
+	await s.admin.query("insert into obligation (id, entity, business, kind, amount_cents) values ($1, $2, $3, 'holdback', 4900)", [held, l.entity, l.business]);
+	await s.admin.query("insert into holdback (obligation, connector, sale, kind, releases_at) values ($1, $2, 'evt_held', 'dispute', now() + interval '30 days')", [held, stripe]);
+	assert.equal((await run(hoursAfter(WEEK, 2))).checkout, "waiting", "an open holdback");
+	await s.admin.query("update obligation set closed_at = now() where id = $1", [held]);
+	assert.equal((await states()).stripe, "live");
+
+	// Then control revokes it and asks the owner, whose clear is what takes the step down.
+	assert.equal((await run(hoursAfter(WEEK, 3))).checkout, "started");
+	assert.equal((await states()).stripe, "revoked");
+	const [left, ...more] = await revocations(l.business);
+	assert.equal(more.length, 0);
+	assert.match(left!.act, /^stripe connector con_\w+ is revoked\. .* The venture is closing, so also: .+\.$/u);
+	assert.equal((await run(hoursAfter(WEEK, 4))).checkout, "started", "the owner has not taken it away yet");
+	assert.equal((await revocations(l.business)).length, 1);
+	ok(await l.a.clearException({ exception: left!.id, owner: l.role.owner, minutes: 10, at: hoursAfter(WEEK, 5) }));
+	assert.equal((await run(hoursAfter(WEEK, 6))).checkout, "done");
+	assert.equal((await s.admin.query("select count(*)::int as n from connector where business = $1 and state <> 'revoked'", [l.business])).rows[0].n, 0, "nothing of the close waits on a connector");
+});
+
+test("L146: a step connects what its GM proposed or the Platform lead approved before, and asks the owner for its secrets once", async () => {
+	for (const state of ["proposed", "approved"]) {
+		const l = await world();
+		const id = newId("connector");
+		await s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'stripe', $3)", [id, l.business, state]);
+		const evidence = (await s.admin.query("select id from event where entity = $1 order by seq desc limit 1", [l.entity])).rows[0].id as string;
+		for (const _ of [1, 2]) await onConnector(l, null, (c, x) => connectors.approveFromStep(c, x, l.business, "stripe", evidence));
+		assert.deepEqual(await connectorsOf(l.business), [["stripe", "approved"]]);
+		assert.deepEqual(await movesOf(l.business, "stripe"), state === "proposed" ? [["proposed", "approved", evidence]] : []);
+		assert.deepEqual((await vaultAsks(l.business)).map((a) => a.payload.connector), [id]);
+	}
+});
+
+test("L146: a connector two steps stand on is revoked with the last of them", async () => {
+	const l = await launched(CONNECTED);
+	const id = newId("provisioning_plan");
+	// A second plan of the venture, whose done step also names Stripe.
+	const body = { ...l.plan, id: "second", steps: [{ ...step(l.plan as never, "checkout"), id: "checkout-b", needs: [] }] };
+	await s.admin.query("insert into provisioning_plan select (jsonb_populate_record(p, $2)).* from provisioning_plan p where p.id = $1", [l.id, { id, label: "second", body }]);
+	await s.admin.query("insert into provisioning_step select (jsonb_populate_record(t, $2)).* from provisioning_step t where t.plan = $1 and t.step = 'checkout'", [l.id, { plan: id, step: "checkout-b" }]);
+	const retire = (plan: string, stepId: string) => onConnector(l, null, (c, x) => connectors.retire(c, x, { business: l.business, provider: "stripe", plan, step: stepId, teardown: "close it" }));
+	assert.equal(await retire(l.id, "checkout"), true);
+	assert.deepEqual(await connectorsOf(l.business), [["stripe", "approved"]]);
+	await s.admin.query("update provisioning_step set teardown = 'done' where plan = $1 and step = 'checkout'", [l.id]);
+	assert.equal(await retire(id, "checkout-b"), true, "the owner had put no key in the vault");
+	assert.deepEqual(await connectorsOf(l.business), [["stripe", "revoked"]]);
 });
 
 test("G-12: a change plan step's request names the ceilings its spend draws on, so a funded venture's step that names its tranche reserves, and one that names none is refused missing_ceiling", async () => {

@@ -3,12 +3,11 @@
 // run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/tasks/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -94,7 +93,14 @@ const MUTATIONS: Mutation[] = [
 	{ name: "G-36 a person's verdict counts for no run", file: CANARY, from: "where x.run = a.id), ${BY_PERSON})", to: "where x.run = a.id), null)", test: EVALUATIONS_TEST },
 	{ name: "G-36 a person's verdict counts for every run of its task", file: CANARY, from: "and b.finished_at <= x.recorded_at)", to: "and b.finished_at <= x.recorded_at and false)", test: EVALUATIONS_TEST },
 	// L131 (14's inbox): what waits on each role, the task that names it, and what its report is held to.
-	{ name: "L131 a question waits on nobody", file: INBOX, from: "questions, provisioning, incidents];", to: "provisioning, incidents];", test: INBOX_TEST },
+	{ name: "L146 a connector waits on nobody", file: INBOX, from: "questions, provisioning, connectors, incidents];", to: "questions, provisioning, incidents];", test: INBOX_TEST },
+	{ name: "L146 a closing venture's own connector waits on the lead", file: INBOX, from: 'return k.steps || k.state === "proposed" ? []', to: 'return k.state === "proposed" ? []', test: INBOX_TEST },
+	{ name: "L146 an adapted connector waits on nobody", file: INBOX, from: 'if (!k.steps) return [{', to: 'if (false as boolean) return [{', test: INBOX_TEST },
+	{ name: "L146 an incubating venture's connector waits on the lead's tests", file: INBOX, from: ' && k.business_state !== "incubating" ? lead(', to: " ? lead(", test: INBOX_TEST },
+	{ name: "L146 a connector is tested before its step is done", file: INBOX, from: ' && k.steps.includes("done") &&', to: " &&", test: INBOX_TEST },
+	{ name: "L146 a role takes a connector's step down", file: INBOX, from: 's.teardown === "started" && !s.connector && (', to: 's.teardown === "started" && (', test: INBOX_TEST },
+	{ name: "L146 a commercially closed venture's teardown waits on nobody", file: INBOX, from: ' || s.business_state === "commercially_closed" :', to: " :", test: INBOX_TEST },
+	{ name: "L131 a question waits on nobody", file: INBOX, from: "questions, provisioning, connectors, incidents];", to: "provisioning, connectors, incidents];", test: INBOX_TEST },
 	{ name: "L131 an action request waits on nobody", file: INBOX, from: "[requests, returned,", to: "[returned,", test: INBOX_TEST },
 	{ name: "L131 a challenged class of request skips its challenge", file: INBOX, from: "if (!q.challenged && requiresChallenge(", to: "if (false && requiresChallenge(", test: INBOX_TEST },
 	{ name: "L131 a request the approver already approved waits on it again", file: INBOX, from: "&& !q.approved.includes(t) &&", to: "&&", test: INBOX_TEST },
@@ -154,13 +160,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "L144 an objective in force for a month is told again", file: INBOX, from: "and state = 'active' and started_at > $2::timestamptz - interval '7 days' order by id", to: "and state = 'active' and $2::timestamptz is not null order by id", test: INBOX_TEST },
 ];
 
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "tasks-mutant-"));
-	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
-	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
-	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "tasks-mutant-");
 
 async function suite(dir: string, test: string): Promise<Failure | null> {
 	try {

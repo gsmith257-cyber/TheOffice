@@ -232,15 +232,21 @@ A hold is a separate layer, not a venture state. Any number of holds can apply a
 
 | From | Trigger | To |
 |---|---|---|
-| none | a GM records the hours or dollars it saves, its projected use and its minimum scopes | `proposed` |
-| `proposed` | the Platform lead compares providers and the approver funds it | `approved` |
-| `approved` | sandbox tests pass with synthetic data | `tested` |
+| none | a GM records the hours or dollars it saves, its projected use and its minimum scopes, for its own venture, unless that venture is closing | `proposed` |
+| `proposed` | the Platform lead compares its provider with at least one other way, cites the decided terms review that allows it, and names the approved purchase that funds it when it costs money | `approved` |
+| `approved` | sandbox tests pass with synthetic data, or, while its venture is `incubating`, its first launch-test call lands | `tested` |
 | `approved` | sandbox tests fail | `approved`, with the failure recorded. Three failures revoke it. |
-| `tested` | scopes granted for one business, and the owner records the manual bootstrap steps. For a step-made connector whose provider needs the bootstrap (`m365-mail`), the owner records it by clearing the connector's own vault exception (L61 C), and no other command does (lead decision L74) | `live` |
+| `tested` | scopes granted for one business, and the owner records the manual bootstrap steps. For a step-made connector whose provider needs the bootstrap (`m365-mail`), the owner records it by clearing the connector's own vault exception (L61 C), and no other command does (lead decision L74). A connector its sandbox tests made `tested` goes live on the same clear, before the test or after it (lead decision L146) | `live` |
 | `live` | a hold on the connector | `live`, frozen by the hold |
-| any | revoked by the owner, the Platform lead or Compliance | `revoked` |
+| any | revoked by the owner, the Platform lead or Compliance, or by `control` as its venture closes | `revoked` |
 
 A connector author can never grant its own production scopes.
+
+A venture proposes only what the company has no adapter for (lead decision L146). A provider that a plan step makes a connector of is refused `made_by_a_plan_step`, and the company's own accounts, such as Mercury, `company_account`. The GM's proposal and the Platform lead's comparison stay on the connector's own `connector.transitioned` events, which the `connectors` view shows. An approved proposal waits for a builder to add the provider's manifest, adapter and plan step. Once the company has them, the GM's inbox asks for a `provisioning.plan` whose step names the connector, and that step asks the owner for its secrets.
+
+A venture past `incubating` replaces a revoked connector the same way, with a plan step. No launch test covers it then, so the Platform lead records what the adapter's sandbox tests with synthetic data showed.
+
+Nothing goes through a revoked connector from its commit, since the executor reads the row again before each call. A revocation withdraws the open request for the connector's secrets. When the owner had already put them in the vault, `control` opens an owner exception that asks the owner to take the access away at the provider, as the manifest's `revocation` says, and to delete the secrets. No agent can do either. The owner revokes a connector on the console's Accounts page. A closing venture's connectors come down with its [teardown](18-venture-infrastructure.md#teardown).
 
 The executor loads a live connector through the adapter of its provider. A venture's `azure-containerapps` connector has no adapter, so the executor's start lists it as refused, and the deployer reads that row itself. A `gitlab-runner` connector is not loaded at all, as [reconciling against the providers](17-audit-and-transcripts.md#reconciling-against-the-providers) says.
 

@@ -3,12 +3,11 @@
 // contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/executor/mutations.ts [--check] [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, wholeCopy } from "../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../..", import.meta.url));
@@ -708,14 +707,7 @@ const all: Mutation[] = [
 	m("L143: the executor serves no owner stop to the web reader", MAIN, "\t\t\tstopped,\n\t\t\tnow,\n\t\t\twait: (ms) => clock.sleep(ms),", "\t\t\tstopped: async () => false,\n\t\t\tnow,\n\t\t\twait: (ms) => clock.sleep(ms),", "maindb", WEB_PORT),
 ];
 
-// The repository without its git data, with each node_modules folder linked to the original's.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "executor-mutant-"));
-	cpSync(repo, dir, { recursive: true, filter: (src) => ![".git", ".claude", "node_modules"].includes(basename(src)) });
-	const linked = ["", ...["packages", "packages/control", "packages/connectors"].flatMap((p) => readdirSync(join(repo, p)).map((d) => join(p, d)))];
-	for (const p of linked) if (existsSync(join(repo, p, "node_modules")) && existsSync(join(dir, p))) symlinkSync(join(repo, p, "node_modules"), join(dir, p, "node_modules"));
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "executor-mutant-");
 
 // What failed, or null when every suite passes. The runs are capped in time, since a kill is not a catch.
 async function suites(dir: string, names: readonly Suite[]): Promise<Failure | null> {

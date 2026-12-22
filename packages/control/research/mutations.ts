@@ -2,12 +2,11 @@
 // database tests fail. Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/research/mutations.ts [name ...]
 import { execFile } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails } from "../../core/mutants.ts";
+import { answerCheck, caught, type Failure, failsSuite, failure, judged, unmutatedFails, wholeCopy } from "../../core/mutants.ts";
 
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
@@ -586,20 +585,7 @@ const all: Mutation[] = [
 	{ name: "join b: a model record with no launch cost read without a named refusal", file: I, from: 'if (!model?.record.launch_cost) throw refuse("no_launch_cost", model?.id ?? p.idea);', to: "" },
 ];
 
-// The packages the tests import, with each package's node_modules linked to the original, and the spec, task-type,
-// playbook, role skill and research memo files they read.
-function copy(): string {
-	const dir = mkdtempSync(join(tmpdir(), "control-research-mutant-"));
-	// A pattern card's compliance case loads the compliance checks, which load the mail connector and the executor. A
-	// model record's check reads the simulation code's month.
-	for (const p of ["core", "db", "control", "connectors", "executor", "runner"]) cpSync(join(repo, "packages", p), join(dir, "packages", p), { recursive: true, filter: (src) => basename(src) !== "node_modules" });
-	for (const p of ["db", "executor", "runner", ...["control", "connectors"].flatMap((g) => readdirSync(join(repo, "packages", g)).map((d) => `${g}/${d}`))]) {
-		const modules = join(repo, "packages", p, "node_modules");
-		if (existsSync(modules)) symlinkSync(modules, join(dir, "packages", p, "node_modules"));
-	}
-	for (const d of ["spec", "task-types", "playbooks", "roles", "research"]) cpSync(join(repo, d), join(dir, d), { recursive: true });
-	return dir;
-}
+const copy = (): string => wholeCopy(repo, "control-research-mutant-");
 
 async function suite(dir: string): Promise<Failure | null> {
 	const cwd = join(dir, "packages/control/research");

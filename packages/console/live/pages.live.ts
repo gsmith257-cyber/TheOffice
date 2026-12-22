@@ -17,9 +17,11 @@ import { verifyAll, writeSegments } from "../../audit/trail.ts";
 import { openCase, referCase, tx as caseTx } from "../../control/compliance/cases.ts";
 import { delivery } from "../../control/delivery/delivery.ts";
 import { improvementControl } from "../../control/improvement/improvement.ts";
+import { approveFromStep, propose } from "../../control/provisioning/connectors.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { softPasskey } from "../../core/authority/soft-passkey.ts";
 import { newId } from "../../core/ids.ts";
+import type { Instant } from "../../core/treasury/keys.ts";
 import { syncRegistry } from "../../core/metrics/registry.ts";
 import { seed } from "../board/fixture.ts";
 import { type Harness, harness, type Vendor } from "../harness.ts";
@@ -148,6 +150,10 @@ async function rich(): Promise<void> {
 
 		// Provider logins that two businesses have accounts under.
 		for (const [provider, business] of [["m365-mail", biz], ["m365-mail", other], ["stripe", other]]) await w.s.admin.query("insert into connector (id, business, provider, state) values ($1, $2, $3, 'live') on conflict do nothing", [newId("connector"), business, provider]);
+		// A proposal, and one a launch plan made whose secrets wait on the owner.
+		const now = { entity: w.entity, at: new Date().toISOString() as Instant };
+		await caseTx(w.s.control, (c) => propose(c, { ...now, role: w.role.gm }, biz as never, { provider: "example-crm", purpose: "keep the customer list with each customer's plan and renewal day", hours_saved_month: 6, saved_cents_month: 0, projected_use: "about 200 contacts a month", scopes: ["contacts.read"] }));
+		await caseTx(w.s.control, async (c) => approveFromStep(c, { ...now, role: null }, biz as never, "sendgrid", (await c.query("select id from event order by seq desc limit 1")).rows[0].id));
 
 		// The operating loop: a completed and a missed cycle, and two open alerts.
 		for (const [loop, business, state] of [["reconcile.daily", null, "missed"], ["venture.daily_review", biz, "completed"], ["audit.verification", null, "completed"], ["subscription.daily_review", null, "completed"]] as const)
@@ -240,6 +246,18 @@ async function rich(): Promise<void> {
 		});
 
 		await see("accounts", "/accounts");
+		await see("accounts-revoke", "/accounts", async () => {
+			const form = page.locator("#connectors tr:has(.pill:not(.warn)) details:has(form)").first();
+			await form.locator("summary").click();
+			await form.locator("textarea").fill("Its restricted key was pasted into a support reply");
+		});
+		await see("accounts-revoked", "/accounts", async () => {
+			const form = page.locator("#connectors tr:has(.pill:not(.warn)) details:has(form)").first();
+			await form.locator("summary").click();
+			await form.locator("textarea").fill("Its restricted key was pasted into a support reply");
+			await form.locator("button").click();
+			await page.locator(".banner.done").waitFor();
+		});
 		await see("accounts-said", "/accounts", async () => {
 			await page.getByRole("button", { name: "I can recover the Microsoft 365 login" }).click();
 			await page.locator(".banner.done").waitFor();

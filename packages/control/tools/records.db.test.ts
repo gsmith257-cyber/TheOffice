@@ -159,7 +159,7 @@ const filled = (r: { fields: Record<string, Schema | { own: string }> }) => Obje
 
 test("L126: every record a role may submit or decide reaches its operation, which answers for itself", async () => {
 	// The fields only one of which a row takes, or that an operation parses whole.
-	const over: Record<string, object> = { "incident.record": { incident: newId("ticket") }, "incident.review": { incident: newId("compliance_case") }, "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
+	const over: Record<string, object> = { "connector.propose": { provider: "example-crm" }, "incident.record": { incident: newId("ticket") }, "incident.review": { incident: newId("compliance_case") }, "staffing.assign": { business }, "capital.draft": { options: [] }, "case.open": { business: newId("business") }, "offer.file": { contact: "help@example.com" }, "case.launch_check": { preview_check: "1" }, "provisioning.change": { body: { cost: { terms: {} } } }, "envelope.move": { to: "pilot" }, "ticket.file": { business: newId("business"), evidence: { task: "a" } }, "hold.place": { scope: "connector", connector: newId("connector") }, "library.submit": { files: [] } };
 	const answers: Record<string, string | undefined> = {};
 	for (const [kind, r] of Object.entries(SUBMITS)) {
 		const a = await submit(r.by[0] as Title, kind, { ...filled(r), ...over[kind] });
@@ -211,6 +211,7 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"provisioning.purchase": "unknown_plan",
 		"provisioning.torn_down": "unknown_plan",
 		"provisioning.teardown": "unknown_plan",
+		"connector.propose": "ok",
 		"offer.file": "ok",
 		"case.launch_check": "no_offer_filed",
 		"case.refund_sales": "no_venture",
@@ -222,6 +223,9 @@ test("L126: every record a role may submit or decide reaches its operation, whic
 		"obj 1": "unknown_objective",
 		"chg 0": "unknown_plan",
 		"chg 1": "unknown_plan",
+		"con 0": "unknown_connector",
+		"con 1": "unknown_connector",
+		"con 2": "unknown_connector",
 		"sub 0": "unknown_subscription",
 		"case 0": "unknown_case",
 		"case 1": "unknown_case",
@@ -304,6 +308,24 @@ test("L126: a GM opens a compliance case only for its own venture, its hold land
 	assert.equal((await decide("compliance", review.case, { ...allow, terms: { ...terms, agent_use: "yes" } })).refused, "bad_input");
 	assert.equal((await decide("compliance", review.case, { ...allow, terms })).refused, "no_matching_playbook");
 	assert.equal((await decide("compliance", review.case, { ...allow, outcome: "block" })).refused, "no_matching_playbook", "a blocked review says nothing of what is allowed");
+});
+
+test("L146: a GM proposes a connector for its own venture, the Platform lead decides it by what its decision names, and Compliance or the lead revokes it", async () => {
+	const wish = { provider: "example-books", purpose: "send invoices", hours_saved_month: 5, saved_cents_month: 0, projected_use: "ten invoices a month", scopes: ["invoices.write"] };
+	assert.equal((await submit("platform_lead", "connector.propose", wish)).refused, "not_yours");
+	assert.equal((await submit("gm", "connector.propose", { ...wish, provider: "Example Books" })).refused, "bad_input");
+	assert.equal((await submit("gm", "connector.propose", { ...wish, provider: "sendgrid" })).refused, "made_by_a_plan_step");
+	const { connector } = done(await submit("gm", "connector.propose", wish)) as { connector: string };
+	assert.deepEqual((await events("connector.transitioned")).at(-1), { actor: `${role.gm}@office_control`, business, payload: { connector, provider: "example-books", from: null, to: "proposed", proposal: (({ provider: _, ...p }) => p)(wish) } });
+	const row = { provider: "example-books", monthly_cents: 0, source: "its pricing page", note: "free up to ten a month" };
+	const yes = { outcome: "approved", comparison: [row, { ...row, provider: "none", note: "by hand" }], terms_case: newId("compliance_case") };
+	assert.equal((await decide("gm", connector, yes)).refused, "not_yours");
+	assert.equal((await decide("compliance", connector, yes)).refused, "bad_input", "Compliance only revokes one");
+	assert.equal((await decide("platform_lead", connector, yes)).refused, "terms_not_reviewed");
+	assert.equal((await decide("platform_lead", connector, { outcome: "tested", evidence: "ran it" })).refused, "wrong_state");
+	assert.deepEqual(done(await decide("compliance", connector, { outcome: "revoked", reason: "the vendor sells its customers' data" })), { connector, state: "revoked" });
+	assert.deepEqual((await events("connector.transitioned")).at(-1)?.actor, `${role.compliance}@office_control`);
+	assert.equal((await decide("platform_lead", connector, { outcome: "revoked", reason: "again" })).refused, "wrong_state");
 });
 
 test("L133: a venture's GM files its offer and Compliance runs the launch gate on the site QA passed, each through the tools", async () => {

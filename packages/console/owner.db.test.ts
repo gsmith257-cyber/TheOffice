@@ -11,6 +11,7 @@ import { signDocument } from "../core/authority/signed.ts";
 import { softPasskey } from "../core/authority/soft-passkey.ts";
 import { type ActionRequestId, newId } from "../core/ids.ts";
 import { type Ctx, openCase, referCase, reopenCase, tx as caseTx } from "../control/compliance/cases.ts";
+import { type Ctx as ConnectorCtx, approveFromStep, propose } from "../control/provisioning/connectors.ts";
 import { termsAllow } from "../control/research/terms.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import { client, type Harness, harness, OWNER, PLAN } from "./harness.ts";
@@ -602,4 +603,47 @@ test("L145: the owner records the decision on a referred case, which frees the a
 	const barred = await referred("vendor_terms", "an account at Example Scraper", null, "owner");
 	assert.match((await c.post("/batch/clear", { ...allow, exception: barred.ox, data_classes: "", automated_access: "on", commercial_use: "on" })).html, /with the decision on the case\./);
 	assert.equal(await termsAllow(w.s.control, w.entity, barred.id), false, "an unticked box is a no");
+});
+
+// Nothing in production could revoke a connector, so no venture could finish closing and no leaked key could be cut off (L146).
+test("L146: the owner reads each venture's connectors and revokes one with a reason, and the batch then asks for the key it left at the provider", async () => {
+	const c = await signedIn();
+	const biz = w.businesses[0] as never;
+	const cx = (role: string | null): ConnectorCtx => ({ entity: w.entity, role: role as never, at: new Date().toISOString() as Instant });
+	const made = async (provider: string) => {
+		const evidence = (await rows("select id from event order by seq desc limit 1"))[0].id;
+		await caseTx(w.s.control, (db) => approveFromStep(db, cx(null), biz, provider, evidence));
+		return (await rows("select id from connector where business = $1 and provider = $2 and state = 'approved'", [biz, provider]))[0].id as string;
+	};
+	const wish = { provider: "example-crm", purpose: "keep the <customer> list", hours_saved_month: 6, saved_cents_month: 0, projected_use: "200 contacts", scopes: ["contacts.read"] };
+	const crm = await caseTx(w.s.control, (db) => propose(db, cx(w.role.gm), biz, wish));
+	const sendgrid = await made("sendgrid");
+	const row = (html: string, id: string) => html.split("<tr>").find((r) => r.includes(id)) ?? "";
+	const page = (await c.get("/accounts")).html;
+	assert.ok(crm.ok);
+	assert.match(row(page, crm.value.connector), /example-crm.*proposed.*The Platform lead compares providers and decides\..*For: keep the &lt;customer&gt; list/s);
+	assert.match(row(page, sendgrid), /SendGrid.*approved.*It waits on you in the weekly batch/s);
+	assert.match(row(page, sendgrid), /action="\/accounts\/revoke"/);
+
+	// A reason is asked for before control is, and an unknown connector is refused.
+	assert.equal((await c.post("/accounts/revoke", { connector: sendgrid, reason: "  " })).status, 400);
+	assert.match((await c.post("/accounts/revoke", { connector: "con_none", reason: "x" })).html, /Control refused: unknown connector\./);
+	// Its key never reached the vault, so revoking it withdraws the ask and asks for nothing more.
+	const open = () => rows("select o.act from owner_exception o join event e on e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = o.id where e.payload ->> 'connector' = $1 and o.cleared_at is null", [sendgrid]);
+	assert.equal((await open()).length, 1);
+	const said = (await c.post("/accounts/revoke", { connector: sendgrid, reason: "we moved the mail" })).html;
+	assert.match(said, /Revoked\. Nothing goes through it from now on\./);
+	assert.match(said.replace(/\s+/g, " "), /Revoked: we moved the mail\./);
+	assert.deepEqual(await open(), []);
+	const event = (await rows("select actor, payload from event where type = 'connector.transitioned' and payload ->> 'connector' = $1 order by seq desc limit 1", [sendgrid]))[0];
+	assert.deepEqual([event.actor.split("@")[0], event.payload.to, event.payload.reason, event.payload.session.oid], [w.role.owner, "revoked", "we moved the mail", OWNER.oid]);
+	assert.ok(!said.includes(`value="${sendgrid}"`), "a revoked one has no Revoke");
+	assert.match((await c.post("/accounts/revoke", { connector: sendgrid, reason: "again" })).html, /Control refused: wrong state\./);
+	assert.deepEqual(await rows("select state from connector where id = $1", [crm.value.connector]), [{ state: "proposed" }]);
+
+	// A revoked one leaves the page after 30 days.
+	const later = new Date(Date.now() + 31 * 86_400_000).toISOString() as Instant;
+	const seen = async (at: Instant) => (await reads(w.consolePool, w.entity).connectors(at)).map((k) => k.id);
+	assert.ok((await seen(new Date().toISOString() as Instant)).includes(sendgrid));
+	assert.deepEqual((await seen(later)).filter((id) => [sendgrid, crm.value.connector].includes(id)), [crm.value.connector]);
 });

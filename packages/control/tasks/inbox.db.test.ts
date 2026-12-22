@@ -391,6 +391,38 @@ test("the inbox: a provisioning step waits on its accountable role once its need
 	assert.deepEqual((await waits(w)).filter((x) => x[1] === "provisioning.teardown"), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"]], "one turned down goes back to the GM");
 });
 
+test("L146, the inbox: a connector waits on the Platform lead to decide, test and take down, and on its GM once the company has its adapter", async () => {
+	const w = await company();
+	const sells = ["gm", "offer.file", `${w.biz}/no_offer`, "gm.inbox", "biz"];
+	const connector = (provider: string, state: string) => put("connector", { id: newId("connector"), business: w.biz, provider, state });
+	const lead = (kind: string, id: string) => ["platform_lead", kind, id, "platform.inbox", "biz"];
+	const crm = await connector("example-crm", "proposed");
+	const stripe = await connector("stripe", "approved");
+	await connector("sendgrid", "live");
+	await connector("m365-mail", "revoked");
+	// Approved while the company had no adapter: now that one exists, its GM's plan connects it.
+	same(await waits(w), [lead("connector.proposed", crm), ["gm", "connector.adapted", stripe, "gm.inbox", "biz"]], "a live and a revoked one wait on nobody");
+	await free.query("update connector set state = 'approved' where id = $1", [crm]);
+	const plan = newId("provisioning_plan");
+	await put("provisioning_plan", { id: plan, entity: w.entity, business: w.biz, body: { steps: [{ id: "checkout", needs: [], connector: "stripe" }] }, state: "running" });
+	await put("provisioning_step", { plan, step: "checkout", kind: "configure", owner_role: w.role.gm, state: "started", teardown: "none" });
+	same(await waits(w), [sells], "an approved one with no adapter waits on a builder, and one whose step runs waits on it");
+	await free.query("update provisioning_step set state = 'done' where plan = $1", [plan]);
+	same(await waits(w), [sells, lead("connector.untested", stripe)], "an operating venture has no launch test to cover it");
+	await free.query("update business set state = 'incubating' where id = $1", [w.biz]);
+	assert.deepEqual((await waits(w)).filter((x) => String(x[1]).startsWith("connector.")), [], "an incubating venture's launch tests do");
+
+	// Closing: the plan's own connector comes down with its step, which waits on no role, and any other on the lead.
+	await free.query("update business set state = 'commercially_closed' where id = $1", [w.biz]);
+	const left = (await free.query("select id from connector where business = $1 and provider = 'sendgrid'", [w.biz])).rows[0].id;
+	same(await waits(w), [["gm", "provisioning.teardown", plan, "gm.inbox", "biz"], lead("connector.unplanned", crm), lead("connector.unplanned", left)], "a commercially closed venture's teardown still starts");
+	await free.query("update provisioning_plan set state = 'tearing_down' where id = $1", [plan]);
+	await free.query("update provisioning_step set teardown = 'started' where plan = $1", [plan]);
+	same(await waits(w), [lead("connector.unplanned", crm), lead("connector.unplanned", left)], "control takes the step down");
+	await free.query("update connector set state = 'revoked' where id = any ($1)", [[crm, left]]);
+	same(await waits(w), [], "nothing is left");
+});
+
 // The minute ---------------------------------------------------------------------------------------------------------
 
 function control(w: W, at: () => Instant = () => AT) {
