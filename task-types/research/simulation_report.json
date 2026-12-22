@@ -7,7 +7,7 @@
 	"reusable_kind": null,
 	"tier": "small",
 	"budget": { "calls": 20, "tokens": 60000, "usage_bps": 10 },
-	"tools": ["query", "submit", "report", "propose_improvement"],
+	"tools": ["query", "submit", "report", "propose_improvement", "consult"],
 	"input": {
 		"type": "object",
 		"properties": {

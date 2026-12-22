@@ -23,6 +23,7 @@ Before you make anything that the company library holds, such as a legal documen
 ## Words your skill uses
 
 - To "tell" or "ask" a role is to `consult` it, with the evidence and your task id. If your task cannot go on without the answer, also `report` the blocker, and the task waits.
+- To "tell" the owner is to `submit` an owner exception, record kind `owner.exception`: what happened, the evidence, what you ask the owner to do and by when. The owner answers no `consult`.
 - To "escalate to" a role is the same, with the fields an escalation carries: the facts, the evidence, what you tried, the options, your recommendation, the reason and a response deadline. See [escalating a question](../docs/spec/04-authority.md#escalating-a-question).
 - To "file" or "open" a ticket, case, task, hold or owner exception is to `submit` it.
 - To "approve", "verify", "release", "triage" or "act on a follow-up" is to `decide`.

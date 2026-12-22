@@ -4,7 +4,7 @@
 		{
 			"name": "one forecast scored against its outcome",
 			"input": { "month": "2026-11" },
-			"output": { "month": "2026-11", "forecast_scores": [{ "forecast": "evt_01JF6Q3M8V0000000000000001", "score_bps": 7200 }] },
+			"output": { "month": "2026-11", "forecast_scores": [{ "forecast": "fct_01JF6Q3M8V0000000000000001", "score_bps": 7200 }] },
 			"accepted": true
 		},
 		{

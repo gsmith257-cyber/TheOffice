@@ -285,6 +285,8 @@ const all: Mutation[] = [
 	{ name: "L146: a GM reads every venture's connectors", file: VIEW, tests: Q, from: "where b.entity = $1 and ($2::text[] is null or k.business = any ($2)) order by k.state = 'revoked'", to: "where b.entity = $1 and ($2::text[] is null or true) order by k.state = 'revoked'" },
 	{ name: "L146: a terms review nobody decided is listed", file: VIEW, tests: Q, from: "and k.state = 'decided' and ($2::text[]", to: "and k.state = k.state and ($2::text[]" },
 	{ name: "L146: the connectors view keeps the owner's session", file: VIEW, tests: Q, from: "- 'connector' - 'provider' - 'session')", to: "- 'connector' - 'provider')" },
+	{ name: "L150: an archived idea shows the day it was filed", file: VIEW, tests: Q, from: "order by e.seq desc limit 1), filed_at) as archived_at", to: "order by e.seq desc limit 0), filed_at) as archived_at" },
+	{ name: "L150: an idea filed as archived has no archive time", file: VIEW, tests: Q, from: "coalesce((select e.at from event e where", to: "nullif((select e.at from event e where" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-tools-mutant-");

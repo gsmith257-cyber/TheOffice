@@ -219,6 +219,15 @@ test("L125: the research team reads an idea with its records and every idea by s
 	ok(await moveIdea(s.control, t.lead as Ctx, operating, { idea: idea as never, to: "archived", reason: "regulated_financial_services" }));
 	const p = await read(r, "pipeline");
 	assert.deepEqual([p.limits, p.ideas, p.archived.map((x: { idea: string; buyer: string }) => [x.idea, x.buyer])], [{ building: 1 }, [], [[idea, "independent bookkeepers"]]]);
+	// L150: when it was archived is its last move, not the day it was filed. One filed as archived never moved.
+	const last = (await s.admin.query("select max(at) as at from event where type = 'idea.moved' and payload ->> 'idea' = $1", [idea])).rows[0].at;
+	assert.equal(new Date(p.archived[0].archived_at).getTime(), last.getTime());
+	const old = newId("idea");
+	await put("idea", { id: old, entity: w.entity, card_key: "filed-archived", facts: { buyer: "x" }, stage: "archived", archived_reason: "duplicate", filed_by: t.lead.role, filed_at: "2020-01-02T00:00:00Z" });
+	const both = (await read(await running(t.lead.role, "research.weekly_review", { week: "2026-W51" }), "pipeline")).archived;
+	assert.deepEqual(both.map((x: { idea: string }) => x.idea), [idea, old]);
+	assert.equal(new Date(both[1].archived_at).toISOString(), "2020-01-02T00:00:00.000Z");
+	await s.admin.query("delete from idea where id = $1", [old]);
 	assert.equal((await query(r, "idea", { idea: newId("idea") })).refused, "unknown_idea");
 	assert.equal((await query(await running(role.gm, "gm.daily_review", {}, biz.a), "idea", { idea })).refused, "not_yours");
 });

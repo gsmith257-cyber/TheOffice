@@ -256,7 +256,13 @@ async function pipeline(v: V): Promise<unknown> {
 	return {
 		limits: v.cfg.wip,
 		ideas: await rows(v, `select ${brief}, business from idea where entity = $1 and stage <> 'archived' order by filed_at, id`, one),
-		archived: await rows(v, `select ${brief}, archived_reason from idea where entity = $1 and stage = 'archived' order by filed_at desc, id desc limit 200`, one),
+		// An idea a memo filed as archived never moved, so it was archived when it was filed.
+		archived: await rows(
+			v,
+			`select ${brief}, archived_reason, coalesce((select e.at from event e where e.entity = $1 and e.type = 'idea.moved' and e.payload ->> 'idea' = idea.id order by e.seq desc limit 1), filed_at) as archived_at
+			from idea where entity = $1 and stage = 'archived' order by archived_at desc, id desc limit 200`,
+			one,
+		),
 		experiments: await rows(v, "select x.id as experiment, x.idea, x.registration ->> 'metric' as metric, x.registration -> 'pass_at_least' as pass_at_least, x.registered_at, x.observed, x.passed, x.graded_at from experiment x join idea i on i.id = x.idea where i.entity = $1 order by x.registered_at desc limit 100", one),
 		// The Research lead's last weekly ranking.
 		ranking: await row(v, "select r.body, r.recorded_at from task_report r join agent_run a on a.id = r.run where a.entity = $1 and r.kind = 'research.ranking' order by r.recorded_at desc limit 1", one),

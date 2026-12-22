@@ -8,7 +8,7 @@
 	"tier": "strong",
 	"priority": "P2",
 	"budget": { "calls": 30, "tokens": 80000, "usage_bps": 25 },
-	"tools": ["query", "report", "propose_improvement"],
+	"tools": ["query", "report", "propose_improvement", "consult", "submit"],
 	"input": {
 		"type": "object",
 		"properties": {
@@ -30,7 +30,7 @@
 					"items": {
 						"type": "object",
 						"properties": {
-							"forecast": { "type": "string", "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the forecast.archived event", "x-data-class": "business_internal", "x-money": false },
+							"forecast": { "type": "string", "pattern": "^fct_[0-9A-HJKMNP-TV-Z]{26}$", "description": "the forecast's id, as the forecasts view gives it", "x-data-class": "business_internal", "x-money": false },
 							"score_bps": { "type": "integer", "minimum": 0, "maximum": 10000, "description": "the forecast's score against its outcome", "x-data-class": "business_internal", "x-money": false }
 						},
 						"required": ["forecast", "score_bps"],

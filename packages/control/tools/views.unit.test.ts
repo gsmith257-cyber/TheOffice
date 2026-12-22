@@ -24,6 +24,25 @@ test("L125: a playbook names only views that exist and that its role reads, and 
 	}
 });
 
+// What a skill or a playbook has a session do by telling a role, or the owner, needs the tool that does it (roles/COMMON.md,
+// "Words your skill uses"). A result's review alone tells nobody: its verdict's reason says it (reviewer/acceptance.md).
+test("L150: a type told to tell or ask a role grants consult, and one told to tell the owner grants submit", () => {
+	const TELL_ROLE = /\b(?:tell|ask) the (?:GM|CEO|Controller|director|Research lead|Platform lead|Compliance)\b/i;
+	const TELL_OWNER = /\btell the (?:(?:CEO|Controller) and the )?owner\b(?! role)/i;
+	// The Controller's skill tells the owner only of an unexplained effect, a task type of its own.
+	const NOT_OWNER = ["controller.monthly_close", "controller.suspense"];
+	const seen = { role: 0, owner: 0 };
+	for (const t of loadTaskTypes().types.values()) {
+		if (t.name === "reviewer.acceptance") continue;
+		const text = `${readFileSync(new URL(`../../../roles/${t.skill}/SKILL.md`, import.meta.url), "utf8")}\n${t.playbook.text}`;
+		if (TELL_ROLE.test(text)) assert.ok((t.tools as string[]).includes("consult"), `${t.name} is told to ${TELL_ROLE.exec(text)![0]} and does not grant consult`);
+		if (TELL_OWNER.test(text) && !NOT_OWNER.includes(t.name)) assert.ok((t.tools as string[]).includes("submit"), `${t.name} is told to ${TELL_OWNER.exec(text)![0]} and does not grant submit`);
+		seen.role += Number(TELL_ROLE.test(text));
+		seen.owner += Number(TELL_OWNER.test(text));
+	}
+	assert.ok(seen.role > 20 && seen.owner >= 5, JSON.stringify(seen));
+});
+
 test("L130: a type whose role skill tells it to ask with consult grants it", () => {
 	for (const t of loadTaskTypes().types.values()) {
 		const skill = readFileSync(new URL(`../../../roles/${t.skill}/SKILL.md`, import.meta.url), "utf8");

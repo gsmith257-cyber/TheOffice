@@ -10,5 +10,5 @@ Task type `research.weekly_review`, opened by `control` for the `research.weekly
    - An idea whose next stage needs a record gets the task that makes it: `research.evidence_pack` in Screen, `research.model_record` in Model, `research.simulation_report` in Simulate.
    - While Screen has room, or fewer ideas wait in Source than it could take, give each creative a `research.idea_card` task with its own lens, and the pattern analyst a `research.pattern_card` task.
    - An idea that fails a line of the operability test or a launch constraint is archived with its reason, never worked on.
-6. List the experiments registered this week and the ideas archived this week, each by its id.
+6. List the experiments registered this week and the ideas archived this week, each by its id: `registered_at` and `archived_at` in the `pipeline` view say when.
 7. Call `report` once, with kind `research.ranking` and a body that fits the schema under "Your report". The CEO's capital review reads it.

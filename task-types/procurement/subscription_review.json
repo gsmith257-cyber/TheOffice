@@ -15,7 +15,9 @@
 	"tools": [
 		"query",
 		"report",
-		"decide"
+		"decide",
+		"consult",
+		"submit"
 	],
 	"input": {
 		"type": "object",
