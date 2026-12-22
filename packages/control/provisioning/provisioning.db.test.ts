@@ -1164,6 +1164,8 @@ const CANCELS = "select x.act, x.deadline, x.cleared_at, e.payload ->> 'page' as
 test("L163: a role's cancellation asks the owner, once, to cancel at the vendor a subscription the owner bought, and never one a change plan made or nobody bought", async () => {
 	const l = await launched();
 	const [data, app] = [await subOf(l, "data_plan"), await subOf(l, "app")];
+	// The change plan's request ran, as the owner's purchase did, so only its kind tells them apart.
+	await s.admin.query("set session_replication_role = replica; update action_request q set state = 'succeeded' from reservation r where r.action_request = q.id and r.subscription = '" + app + "'; reset session_replication_role");
 	ok(await l.p.cancel({ subscription: data, by: l.role.gm, at: T1 }));
 	ok(await l.p.cancel({ subscription: app, by: await ownerRole(app), at: T1 }));
 	const asked = (await s.admin.query(CANCELS, [data])).rows;

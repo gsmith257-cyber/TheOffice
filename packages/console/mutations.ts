@@ -124,7 +124,7 @@ const MUTATIONS: Mutation[] = [
 	{ name: "cash: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"capital_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: CASH_TEST },
 	{ name: "cash: the answer never reaches control", file: SERVER, from: "...(owner_capital ? { owner_capital } : {})", to: "", tests: CASH_TEST },
 	{ name: "cash: an approval reads as a decline", file: SERVER, from: "owner_capital ? (owner_capital.outcome === \"approved\" ?", to: "owner_capital ? (owner_capital.outcome === \"declined\" ?", tests: CASH_TEST },
-	{ name: "by hand: the owner's answer never reaches control", file: SERVER, from: "...(by_hand ? { by_hand } : {})", to: "", tests: HAND_TEST },
+	{ name: "by hand: the owner's answer never reaches control", file: SERVER, from: "...(by_hand ? { by_hand } : {}), ", to: "", tests: HAND_TEST },
 	{ name: "by hand: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"hand_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: HAND_TEST },
 	{ name: "by hand: an item asks for no answer", file: PAGES, from: "\tif (x.by_hand)\n", to: "\tif (false as boolean && x.by_hand)\n", tests: HAND_TEST },
 	{ name: "by hand: a purchase says nothing of what to buy", file: PAGES, from: "${x.by_hand?.purchase ? purchase(x.by_hand.purchase) : \"\"}", to: "", tests: HAND_TEST },
