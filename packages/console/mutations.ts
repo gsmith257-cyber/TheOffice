@@ -29,6 +29,7 @@ const TASKS = "packages/control/tasks/tasks.ts";
 type Mutation = { name: string; file: string; from: string; to: string; tests?: string[] };
 const P_CONNECTORS = "packages/console/connectors.ts";
 const CONNECTOR_TEST = ["--test-name-pattern=^L146", "packages/console/owner.db.test.ts"];
+const HAND_TEST = ["--test-name-pattern=^L163", "packages/console/owner.db.test.ts"];
 const CASH_TEST = ["--test-name-pattern=^L149", "packages/console/owner.db.test.ts"];
 const STANDING_TEST = ["--test-name-pattern=^L148", "packages/console/owner.db.test.ts"];
 const CASE_TEST = ["--test-name-pattern=^L145", "packages/console/owner.db.test.ts"];
@@ -123,6 +124,11 @@ const MUTATIONS: Mutation[] = [
 	{ name: "cash: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"capital_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: CASH_TEST },
 	{ name: "cash: the answer never reaches control", file: SERVER, from: "...(owner_capital ? { owner_capital } : {})", to: "", tests: CASH_TEST },
 	{ name: "cash: an approval reads as a decline", file: SERVER, from: "owner_capital ? (owner_capital.outcome === \"approved\" ?", to: "owner_capital ? (owner_capital.outcome === \"declined\" ?", tests: CASH_TEST },
+	{ name: "by hand: the owner's answer never reaches control", file: SERVER, from: "...(by_hand ? { by_hand } : {})", to: "", tests: HAND_TEST },
+	{ name: "by hand: the owner's reason is lost", file: SERVER, from: "reason: (f.get(\"hand_reason\") ?? \"\").trim()", to: "reason: \"\"", tests: HAND_TEST },
+	{ name: "by hand: an item asks for no answer", file: PAGES, from: "\tif (x.by_hand)\n", to: "\tif (false as boolean && x.by_hand)\n", tests: HAND_TEST },
+	{ name: "by hand: a purchase says nothing of what to buy", file: PAGES, from: "${x.by_hand?.purchase ? purchase(x.by_hand.purchase) : \"\"}", to: "", tests: HAND_TEST },
+	{ name: "by hand: a card change reads as a purchase", file: READS, from: "case when r.action ->> 'kind' = 'purchase' then jsonb_build_object('instructions'", to: "case when true then jsonb_build_object('instructions'", tests: HAND_TEST },
 	// L148: the CEO's proposed standing authorization, signed from its batch item.
 	{ name: "proposal: the form loses the plan's price", file: "packages/console/page.ts", from: 'plan_unit: plan ? dollarsOf(plan.unit_cents) : ""', to: 'plan_unit: ""', tests: STANDING_TEST },
 	{ name: "proposal: the caps lose their cents", file: "packages/console/page.ts", from: "(cents / 100).toFixed(2)", to: "(cents / 100).toFixed(0)", tests: STANDING_TEST },

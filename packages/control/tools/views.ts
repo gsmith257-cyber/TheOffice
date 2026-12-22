@@ -95,6 +95,10 @@ const untrusted = (value: unknown) => ({ label: "untrusted" as const, value });
 // Requests with the text each `mail.send` among them would send, which its action names only by its hash. Whoever decides
 // or reviews a message reads what it says. An agent wrote it from a customer's words, so it is labeled untrusted (L151).
 const MESSAGE = "(select m.body from mail_body m where q.action ->> 'kind' = 'mail.send' and m.sha256 = q.action ->> 'body_sha256') as message";
+// What the owner answered on a request they were asked to carry out by hand (L163), with why when they did not.
+const BY_HAND = "(select jsonb_build_object('outcome', case e.payload ->> 'trigger' when 'owner_did' then 'done' else 'not_done' end, 'reason', e.payload ->> 'reason', 'at', e.at) from event e where e.type = 'action.transitioned' and e.payload ->> 'trigger' in ('owner_did', 'owner_did_not') and e.payload ->> 'action_request' = q.id limit 1) as owner_answer";
+// Why treasury reserved nothing for a request someone had approved, such as an exhausted category or a stale bank feed.
+const TREASURY = "case q.state when 'rejected' then (select e.payload ->> 'reason' from event e where e.type = 'treasury.rejected' and e.payload -> 'fields' ->> 'action_request' = q.id limit 1) end as treasury_refused";
 const withMessage = (r: any) => {
 	const { message, ...rest } = r;
 	return message === null ? rest : { ...rest, message: untrusted(message) };
@@ -629,7 +633,7 @@ async function requests(v: V): Promise<unknown> {
 	const waiting = v.title === "worker" ? [] : await rows(v, `select ${body}, ${MESSAGE} from action_request q ${hop} where q.state = 'pending_approval' and q.action ->> 'entity' = $1 and $2 = any (h.approvers) and ($3::text[] is null or q.action ->> 'business' = any ($3)) order by q.action ->> 'expires_at', q.id limit 50`, [v.cfg.entity, v.title, may]);
 	const mine = await rows(
 		v,
-		`select ${body}, (select jsonb_build_object('outcome', d.outcome, 'by', d.approver, 'reason', d.reason, 'fields', d.fields, 'at', d.decided_at) from decision d where d.action_request = q.id order by d.decided_at desc limit 1) as decision
+		`select ${body}, (select jsonb_build_object('outcome', d.outcome, 'by', d.approver, 'reason', d.reason, 'fields', d.fields, 'at', d.decided_at) from decision d where d.action_request = q.id order by d.decided_at desc limit 1) as decision, ${BY_HAND}, ${TREASURY}
 		from action_request q ${hop} where q.requester = $1 order by q.id desc limit 30`,
 		[v.as.role],
 	);

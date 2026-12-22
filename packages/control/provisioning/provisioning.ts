@@ -21,6 +21,7 @@ import { addDays, addMonths, noticeDeadline, type Registered, review as reviewDa
 import type { Instant } from "../../core/treasury/keys.ts";
 import type { Category } from "../../core/treasury/policy.ts";
 import { CLOSING } from "../../core/ventures/lifecycle.ts";
+import { askCancel } from "../authority/by-hand.ts";
 import { type CompanyRoles, LATEST_DECISION, orgOf } from "../accountability/accountability.ts";
 import type { Infra } from "../infra/infra.ts";
 import { loadLibrary, render } from "../compliance/library.ts";
@@ -310,7 +311,8 @@ export function provisioning(cfg: Config) {
 					const q = (await c.query("select state from action_request where id = $1", [s.action_request])).rows[0]?.state;
 					const sub = s.subscription ?? (await subscriptionOf(c, s));
 					if (sub && !s.subscription) await register(c, p, s, sub, r.at);
-					if (sub) await finish(c, p, s, "done", null);
+					// Done once it is bought, not once its money is held: the steps that need it need the thing itself (L163).
+					if (q === "succeeded") await finish(c, p, s, "done", null);
 					else if (["rejected", "expired", "returned", "failed"].includes(q)) await finish(c, p, s, "failed", `purchase request ${s.action_request} is ${q}`);
 				} else if (s.kind === "owner_exception" && verified.has(s.step)) {
 					const account = verified.get(s.step)!;
@@ -499,6 +501,7 @@ export function provisioning(cfg: Config) {
 		const ends = late ? addMonths(s.renews_on, termMonths(s.min_term_months)) : s.renews_on;
 		await c.query("update subscription set state = 'cancelled', ends_on = $2 where id = $1", [s.id, ends]);
 		await append(c, "subscription.cancelled", s.business, { subscription: s.id, ends_on: ends, by, at });
+		await askCancel(c, { subscription: s.id, business: s.business, ends_on: ends, at, append: (type, payload) => append(c, type, s.business, payload) });
 		if (late) await reserveTerm(c, s, "cancellation", s.renews_on, by, at);
 	}
 
@@ -630,19 +633,19 @@ export function provisioning(cfg: Config) {
 		return registered;
 	}
 
-	// A purchase's subscription starts when treasury reserves it, and its step is done then, so the step path never sees a
-	// request that ends afterwards with nothing bought (R4a gap 4). A subscription whose buying request, the request of its
+	// A purchase's subscription starts when treasury reserves it, before the owner makes the purchase (L163), so it can end
+	// with nothing bought (R4a gap 4). A subscription whose buying request, the request of its
 	// first month, ended failed, expired or returned was never bought: the review ends it on the day it runs, answers its
 	// open tasks, and releaseMonths releases its open months. A change plan's subscription is left to its plan's removal.
 	async function endUnbought(at: Instant, today: string): Promise<string[]> {
 		const UNBOUGHT = `exists (select from reservation r join action_request q on q.id = r.action_request where r.subscription = s.id and r.month = 1
 			and q.action ->> 'kind' <> 'infra.change' and q.state in ('failed', 'expired', 'returned'))`;
-		const found = await pool.query(`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.state in ('active', 'renewal_due') and ${UNBOUGHT} order by s.id`, [entity]);
+		const found = await pool.query(`select s.id from subscription s left join business b on b.id = s.business where coalesce(s.entity, b.entity) = $1 and s.state in ('active', 'renewal_due', 'cancelled') and ${UNBOUGHT} order by s.id`, [entity]);
 		const ended: string[] = [];
 		for (const { id } of found.rows)
 			await tx(async (c) => {
 				const s = await lockSub(c, id);
-				if (!s || !["active", "renewal_due"].includes(s.state)) return;
+				if (!s || !["active", "renewal_due", "cancelled"].includes(s.state)) return;
 				const q = (await c.query("select q.id, q.state from reservation r join action_request q on q.id = r.action_request where r.subscription = $1 and r.month = 1", [id])).rows[0];
 				await c.query("update subscription set state = 'ended', ends_on = $2 where id = $1", [id, today]);
 				await closeTasks(c, s, [s.review_task, s.cancel_task]);

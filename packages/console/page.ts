@@ -8,6 +8,7 @@ import type { Preview } from "./preview.ts";
 import type { CheckName } from "../control/loop/watchdog.ts";
 import { type Limit, LIMIT_FIELDS, LIMIT_REASON_MAX, type LimitField, type Limits } from "../core/ventures/capital.ts";
 import type { LimitChange } from "../control/ventures/limits.ts";
+import { priceOf } from "../control/authority/by-hand.ts";
 import type { AlertRow, BatchItem, BusinessRow, Cash, CycleRow, DecisionsRow, InboxRow, KeptOpen, LoopView, HoldRow, StandingRow, StopRow } from "./read.ts";
 
 export type Html = { readonly html: string };
@@ -173,6 +174,10 @@ ${c.terms ? h`<label class="wide">Data classes the vendor receives, separated by
 		return h`<fieldset class="case"><legend>Your answer</legend>
 <label>Decision<select name="capital_outcome" required><option value="">Choose one</option><option value="approved">Approve</option><option value="declined">Decline</option></select></label>
 <label class="wide">Why, for the CEO, when you decline<input name="capital_reason" maxlength="500" autocomplete="off"></label></fieldset>`;
+	if (x.by_hand)
+		return h`<fieldset class="case"><legend>Your answer</legend>
+<label>${x.by_hand.purchase ? "Did you buy it?" : "Did you do it?"}<select name="hand_outcome" required><option value="">Choose one</option><option value="done">${x.by_hand.purchase ? "Bought at this price" : "Done"}</option><option value="not_done">${x.by_hand.purchase ? "Not bought" : "Not done"}</option></select></label>
+<label class="wide">Why not, for the role that asked<input name="hand_reason" maxlength="500" autocomplete="off"></label></fieldset>`;
 	if (x.standing) return h``;
 	return h`<label class="postal">Postal address, when this sets up the virtual mailbox <input name="postal_address" maxlength="300" autocomplete="off" placeholder="One line, as mail footers print it"></label>`;
 }
@@ -199,6 +204,9 @@ function capital(p: NonNullable<BatchItem["capital"]>): Html {
 <div><dt>The cash</dt><dd>Your answer moves no money. If the account does not hold it, record the deposit under <a href="/statement">Statement</a> before you send it.</dd></div>`;
 }
 
+// An approved purchase on its batch item: what to buy, as the role that asked wrote it, and what control approved.
+const purchase = (p: NonNullable<NonNullable<BatchItem["by_hand"]>["purchase"]>): Html => h`<div><dt>What to buy</dt><dd class="question">${p.instructions ?? "The request does not say. Buy the plan whose price you recorded on the Accounts page."}</dd></div><div><dt>Price</dt><dd>${priceOf(p)}</dd></div><div><dt>Pay with</dt><dd>${p.payment_details}, only at the address below</dd></div>`;
+
 export function batchPage(items: BatchItem[], csrf: string, limits: Html | null = null): Html {
 	const total = items.reduce((a, x) => a + x.blockedCents, 0);
 	return h`<p class="meta">${items.length} open ${items.length === 1 ? "item blocks" : "items block"} ${money(total)}. A stop's steps come first, then items older than 7 days, then the value each blocks.</p>
@@ -208,7 +216,7 @@ ${items.length ? h`<ol class="batch">${items.map((x) => item(x, csrf))}</ol>` : 
 function item(x: BatchItem, csrf: string): Html {
 	const p = x.standing ? proposal(x.standing, csrf) : null;
 	return h`<li class="${x.overdue ? "overdue" : ""}" data-exception="${x.exception}"><details><summary><span class="what"><strong>${x.act}</strong><span class="sub">${x.businessName ?? "entity-wide"} · opened ${when(x.openedAt)} · due ${when(x.deadline)}${x.overdue ? " · older than 7 days" : ""}</span></span><span class="n">${money(x.blockedCents)}</span></summary>
-<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}${x.capital ? capital(x.capital) : ""}<div><dt>Where</dt><dd>${x.question || x.compliance || x.capital || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : x.page ? h`<a href="${x.page}" rel="noreferrer">${new URL(x.page).host}</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.capital ? "Approved, the venture may spend up to the new figure. Declined, it stays as it is and the CEO reads why." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
+<dl class="item"><div><dt>Act</dt><dd>${x.act}</dd></div>${x.question ? h`<div><dt>Question</dt><dd class="question">${x.question.text}</dd></div>` : ""}${x.compliance ? h`<div><dt>Activity</dt><dd>${x.compliance.activity}</dd></div><div><dt>Rests on</dt><dd>${x.compliance.authorities.join(", ") || "No source named"}</dd></div><div><dt>Who decides</dt><dd>${REFEREE[x.compliance.referee]}. ${x.compliance.referee === "owner" ? "Record your decision below." : "Record their decision below."}</dd></div>` : ""}${p?.facts}${x.capital ? capital(x.capital) : ""}${x.by_hand?.purchase ? purchase(x.by_hand.purchase) : ""}<div><dt>Where</dt><dd>${x.question || x.compliance || x.capital || p ? "Below" : x.link ? h`<a href="${x.link}">Open the request in Approvals</a>` : x.page ? h`<a href="${x.page}" rel="noreferrer">${new URL(x.page).host}</a>` : "Outside the console"}</dd></div><div><dt>When done</dt><dd>${x.compliance ? "An allowed case releases the action it holds. A blocked one keeps it held." : x.capital ? "Approved, the venture may spend up to the new figure. Declined, it stays as it is and the CEO reads why." : p ? "Requests inside signed terms stop coming to you. Unsigned, each still does." : x.by_hand?.purchase ? "Bought, the bank line that pays for it matches by itself. Not bought, the money it holds is free again and the role that asked reads why." : x.by_hand ? "The role that asked reads your answer, with why when you did not do it." : x.resumes ? `Resumes: ${x.resumes}.` : "Nothing recorded waits on it."}</dd></div></dl>
 ${p?.form}<form method="post" action="/batch/clear" class="inline">${csrfField(csrf)}<input type="hidden" name="exception" value="${x.exception}"><input type="hidden" name="active_seconds" value="0">${asks(x)}<span class="timer"><span>Owner minutes on this item</span> <output>0:00</output></span> <button class="primary" aria-label="${`Done: ${x.act}`}">Done</button></form></details></li>`;
 }
 

@@ -1155,3 +1155,133 @@ test("A12, A14: a gitlab.create_project names the venture's project and carries 
 	await s.admin.query("update capability set claimed_at = $2 where action_request = $1", [sub.request, T1]);
 	assert.deepEqual(await dispatch(T1), [], "a claimed capability is not sent again");
 });
+
+// L163: a purchase treasury holds the money for, and what the owner's weekly batch asks about it.
+async function toBuy(w: Awaited<ReturnType<typeof world>>, over: Record<string, unknown> = {}) {
+	const sub = ok(await w.submit("worker", w.purchase(over)));
+	ok(await w.a.decide({ request: sub.request, approver: w.role[sub.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
+	const executed: string[] = [];
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (executed.push(c.payload.request), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
+	const items = async () => (await s.admin.query("select x.id, x.act, x.deadline, x.cleared_at is null as open, e.payload ->> 'page' as page from event e join owner_exception x on x.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'by_hand' = $1 order by e.seq", [sub.request])).rows as { id: OwnerExceptionId; act: string; deadline: Date; open: boolean; page: string }[];
+	const state = async () => (await s.admin.query("select q.state, r.state as money from action_request q left join reservation r on r.action_request = q.id where q.id = $1", [sub.request])).rows[0] as { state: string; money: string };
+	const moves = async () => (await s.admin.query("select payload ->> 'trigger' as trigger, payload ->> 'reason' as reason from event where type = 'action.transitioned' and payload ->> 'action_request' = $1 order by seq", [sub.request])).rows;
+	const answer = (by_hand: object | undefined, at: Instant = T1) => items().then((x) => w.a.clearException({ exception: x.at(-1)!.id, owner: w.role.owner, minutes: 5, at, ...(by_hand ? { by_hand: by_hand as never } : {}) }));
+	return { request: sub.request, dispatch, executed, items, state, moves, answer };
+}
+
+test("L163: an approved purchase goes to the owner once, never to the executor, and the owner's Bought ends it succeeded with its money still held for the bank line", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	const [first] = (await p.dispatch(T1)) as { outcome: { ok: boolean; value: { owner_exception: string } } }[];
+	const [item] = await p.items();
+	assert.equal(first?.outcome.value.owner_exception, item?.id);
+	assert.deepEqual([item?.act, item?.deadline.toISOString(), item?.page], ["Buy from Example Hosting: $20.00 once. Pay with card-on-file-1", hoursAfter(T1, 7 * 24), "https://billing.example.com/"]);
+	assert.deepEqual([await p.state(), p.executed], [{ state: "ready", money: "open" }, []]);
+	// Each later minute finds the same item.
+	await p.dispatch(hoursAfter(T1, 1));
+	assert.equal((await p.items()).length, 1);
+	assert.equal(reason(await p.answer(undefined)), "outcome_required", "it does not clear without an answer");
+	assert.equal(reason(await p.answer({ outcome: "maybe" })), "outcome_required");
+	assert.equal(reason(await p.answer({ outcome: "not_done", reason: " " })), "outcome_reason_required");
+	assert.equal((await p.items())[0]?.open, true, "a refused answer leaves it open");
+	ok(await p.answer({ outcome: "done" }));
+	assert.deepEqual([await p.state(), await p.moves()], [{ state: "succeeded", money: "open" }, [{ trigger: "owner_did", reason: null }]]);
+	assert.deepEqual([await p.dispatch(hoursAfter(T1, 2)), (await p.items()).length], [[], 1]);
+	await w.a.advance(hoursAfter(T1, 2));
+	assert.equal((await p.state()).money, "open");
+	// An item that asks for no purchase takes no such answer.
+	const other = newId("owner_exception") as OwnerExceptionId;
+	await s.admin.query("insert into owner_exception (id, business, deadline, act) values ($1, $2, $3, 'Something else')", [other, w.business, WEEK]);
+	assert.equal(reason(await w.a.clearException({ exception: other, owner: w.role.owner, minutes: 1, at: T1, by_hand: { outcome: "done" } })), "not_by_hand");
+});
+
+test("L163: an approved card action goes to the owner too, and a new limit they set is the card's limit on record", async () => {
+	const w = await world();
+	const executed: string[] = [];
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (executed.push(c.payload.request), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
+	const limits = async () => (await s.admin.query("select (payload ->> 'limit_cents')::int as cents, payload ->> 'owner_exception' as exception from event where type = 'card.limit_recorded' and entity = $1 order by seq", [w.entity])).rows;
+	const cases: [object, string, number | null][] = [
+		[{ kind: "card.create", monthly_limit_cents: 5_000 }, "Create a company card at Mercury with a monthly limit of $50.00", 5_000],
+		[{ kind: "card.raise_limit", card: "card-1", monthly_limit_cents: 7_550 }, "Set the monthly limit of the card card-1 at Mercury to $75.50", 7_550],
+		[{ kind: "card.unfreeze", card: "card-1" }, "Unfreeze the card card-1 at Mercury", null],
+	];
+	for (const [draft, act, limit] of cases) {
+		const { request } = ok(await w.submit("gm", { entity: w.entity, business: null, expires_at: WEEK, ...draft }, { task: w.entityTask }));
+		for (const title of ["ceo", "controller"] as const) ok(await w.a.decide({ request, approver: w.role[title], outcome: approve(), at: T1 }));
+		await dispatch(T1);
+		const item = (await s.admin.query("select x.id, x.act, x.business, e.payload ->> 'page' as page from event e join owner_exception x on x.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'by_hand' = $1", [request])).rows;
+		assert.deepEqual(item.map((x) => [x.act, x.business, x.page]), [[act, null, "https://app.mercury.com/"]]);
+		const before = await limits();
+		ok(await w.a.clearException({ exception: item[0].id, owner: w.role.owner, minutes: 5, at: T1, by_hand: { outcome: "done" } }));
+		assert.equal(await w.stateOf(request), "succeeded");
+		assert.deepEqual((await limits()).slice(before.length), limit === null ? [] : [{ cents: limit, exception: item[0].id }]);
+	}
+	assert.deepEqual(executed, []);
+	// A card the owner did not change keeps its limit.
+	const { request } = ok(await w.submit("gm", { kind: "card.raise_limit", card: "card-1", monthly_limit_cents: 8_000, entity: w.entity, business: null, expires_at: WEEK }, { task: w.entityTask }));
+	for (const title of ["ceo", "controller"] as const) ok(await w.a.decide({ request, approver: w.role[title], outcome: approve(), at: T1 }));
+	const [asked] = (await dispatch(T1)) as { outcome: { value: { owner_exception: OwnerExceptionId } } }[];
+	ok(await w.a.clearException({ exception: asked!.outcome.value.owner_exception, owner: w.role.owner, minutes: 5, at: T1, by_hand: { outcome: "not_done", reason: "Too high" } }));
+	assert.deepEqual([await w.stateOf(request), (await limits()).length], ["failed", 2]);
+});
+
+test("L163: a purchase the owner does not make ends failed with why, and its money is free again", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	await p.dispatch(T1);
+	ok(await p.answer({ outcome: "not_done", reason: "The price went up" }));
+	assert.deepEqual([(await p.state()).state, await p.moves()], ["failed", [{ trigger: "owner_did_not", reason: "The price went up" }]]);
+	await w.a.advance(hoursAfter(T1, 1));
+	assert.equal((await p.state()).money, "released");
+});
+
+test("L163: a hold or a stop takes the owner's item back and its release asks again, while an answer already on its way still counts", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	// Held before the owner was asked: nothing is asked.
+	const early = ok(await w.a.placeHold({ scope: { scope: "business", business: w.business, except: [] }, class: "treasury", by: w.role.controller, at: T1 }));
+	await p.dispatch(T1);
+	assert.deepEqual([await p.items(), (await p.state()).state], [[], "ready"]);
+	ok(await w.a.releaseHold({ hold: early, by: w.role.controller, at: T1 }));
+	await p.dispatch(T1);
+	assert.deepEqual((await p.items()).map((x) => x.open), [true]);
+	const stop = ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: T1 }));
+	await p.dispatch(hoursAfter(T1, 1));
+	assert.deepEqual([(await p.items()).map((x) => x.open), (await p.state()).state], [[false], "ready"]);
+	const back = (await s.admin.query("select payload ->> 'withdrawn' as withdrawn from event where type = 'owner.exception_cleared' and payload ->> 'by_hand' = $1", [p.request])).rows;
+	assert.deepEqual(back, [{ withdrawn: "true" }]);
+	ok(await w.a.releaseHold({ hold: stop, by: w.role.owner, at: hoursAfter(T1, 2) }));
+	await p.dispatch(hoursAfter(T1, 2));
+	assert.deepEqual((await p.items()).map((x) => x.open), [false, true]);
+	// The owner bought it just before the second stop, and says so before control's minute sees that stop.
+	ok(await w.a.stop({ scope: { scope: "business", business: w.business, except: [] }, owner: w.role.owner, at: hoursAfter(T1, 3) }));
+	ok(await p.answer({ outcome: "done" }, hoursAfter(T1, 3)));
+	assert.equal((await p.state()).state, "succeeded");
+});
+
+test("L163: a purchase nobody makes in seven days, or that a hold keeps past its window, expires and frees its money", async () => {
+	const w = await world();
+	const p = await toBuy(w);
+	await p.dispatch(T1);
+	// The approval's own window counts as the owner is asked, not while the owner has the item.
+	const [d] = (await s.admin.query("select expires_at from decision where action_request = $1", [p.request])).rows;
+	assert.ok(d.expires_at.getTime() < Date.parse(hoursAfter(T1, 7 * 24)), "the approval passes first");
+	await p.dispatch(new Date(d.expires_at.getTime() + 60_000).toISOString() as Instant);
+	assert.deepEqual([(await p.items()).map((x) => x.open), (await p.state()).state], [[true], "ready"]);
+	const late = hoursAfter(T1, 7 * 24);
+	assert.deepEqual(((await p.dispatch(late)) as { outcome: unknown }[]).map((x) => x.outcome), [{ ok: false, reason: "approval_expired" }]);
+	assert.deepEqual([(await p.items()).map((x) => x.open), (await p.state()).state, await p.moves()], [[false], "expired", [{ trigger: "window_passed", reason: null }]]);
+	assert.equal(reason(await p.answer({ outcome: "done" }, late)), "wrong_state");
+	await w.a.advance(late);
+	assert.equal((await p.state()).money, "released");
+	// One a hold covers from the start is never asked for. Its window passes under the hold, and its money comes back.
+	const held = await world();
+	const h = await toBuy(held);
+	ok(await held.a.placeHold({ scope: { scope: "business", business: held.business, except: [] }, class: "treasury", by: held.role.controller, at: T1 }));
+	await h.dispatch(hoursAfter(T1, 1));
+	assert.equal((await h.state()).state, "ready", "the hold may be released in time");
+	await h.dispatch(late);
+	assert.deepEqual([await h.items(), (await h.state()).state], [[], "expired"]);
+	await held.a.advance(late);
+	assert.equal((await h.state()).money, "released");
+});

@@ -627,6 +627,61 @@ test("L149: the owner approves or declines the CEO's request for more cash on it
 	}
 });
 
+test("L163: the owner makes an approved purchase from its batch item, which says what to buy, at what price and where, and answers whether it was bought", async () => {
+	const c = await signedIn();
+	const at = () => new Date().toISOString() as Instant;
+	const terms = { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+	// A purchase names every tranche its venture holds, such as the one the test above raised.
+	const ceilings = (await rows("select id from ceiling where business = $1", [w.businesses[0]])).map((x) => x.id);
+	const asked = async (over: Record<string, unknown> = {}) => {
+		const sub = await w.a.submit({ requester: w.role.worker, task: w.task, draft: w.purchase({ vendor: "example-domains", terms, ceilings, ...over }), at: at() });
+		assert.ok(sub.ok, JSON.stringify(sub));
+		const { request, approvers } = sub.value;
+		assert.ok((await w.a.decide({ request, approver: w.role[approvers[0] as "gm"], outcome: { outcome: "approved", expires_at: new Date(Date.now() + 2 * 86_400_000).toISOString() as Instant }, at: at() })).ok);
+		const held = await w.a.reserve({ request, at: at() });
+		assert.ok(held.ok, JSON.stringify(held));
+		const ask = await w.a.askOwner({ request, at: at() });
+		assert.ok(ask.ok, JSON.stringify(ask));
+		return { request, ox: ask.value.owner_exception };
+	};
+	const item = async (ox: string) => new RegExp(`<li[^>]*data-exception="${ox}">[^]*?</form></details></li>`).exec((await c.get("/batch")).html)![0];
+	const stateOf = async (request: string) => (await rows("select state from action_request where id = $1", [request]))[0].state;
+	const one = await asked({ instructions: "Buy the <Starter> plan.\nTurn auto-renew off." });
+	const li = await item(one.ox);
+	assert.match(li, /<span class="n">\$20\.00<\/span>/, "it sorts by the money it holds");
+	assert.match(li, /What to buy<\/dt><dd class="question">Buy the &lt;Starter&gt; plan\.\nTurn auto-renew off\.<\/dd>/);
+	assert.match(li, /Price<\/dt><dd>\$20\.00 once<\/dd>/);
+	assert.match(li, /Pay with<\/dt><dd>[a-z0-9-]+, only at the address below<\/dd>/);
+	assert.match(li, /Where<\/dt><dd><a href="https:\/\/[^"/]+\/" rel="noreferrer">/, "it links the vendor's own site");
+	assert.doesNotMatch(li, /Postal address/);
+	assert.match((await c.post("/batch/clear", { exception: one.ox })).html, /Control refused: outcome required\./, "Done alone answers nothing");
+	assert.match((await c.post("/batch/clear", { exception: one.ox, hand_outcome: "not_done", hand_reason: " " })).html, /outcome reason required/);
+	assert.equal(await stateOf(one.request), "ready");
+	assert.match((await c.post("/batch/clear", { exception: one.ox, hand_outcome: "done", hand_reason: "" })).html, /recorded, and the request is recorded as done\./);
+	assert.equal(await stateOf(one.request), "succeeded");
+	const two = await asked();
+	assert.match(await item(two.ox), /The request does not say\./);
+	assert.match((await c.post("/batch/clear", { exception: two.ox, hand_outcome: "not_done", hand_reason: "It costs more now" })).html, /recorded, and the role that asked reads why\./);
+	assert.equal(await stateOf(two.request), "failed");
+	// A card change says what to do and where, and has no purchase's facts.
+	const task = newId("task") as typeof w.task;
+	await rows("insert into task (id, business, task_type, owner_role, deadline) select $1, null, task_type, owner_role, deadline from task where id = $2", [task, w.task]);
+	const card = await w.a.submit({ requester: w.role.gm, task, draft: { kind: "card.unfreeze", entity: w.entity, business: null, card: "card-1", expires_at: new Date(Date.now() + 2 * 86_400_000).toISOString() as Instant }, at: at() });
+	assert.ok(card.ok, JSON.stringify(card));
+	const { request } = card.value;
+	for (const by of ["ceo", "controller"] as const) assert.ok((await w.a.decide({ request, approver: w.role[by], outcome: { outcome: "approved", expires_at: new Date(Date.now() + 2 * 86_400_000).toISOString() as Instant }, at: at() })).ok);
+	assert.ok((await w.a.reserve({ request, at: at() })).ok);
+	const ask = await w.a.askOwner({ request, at: at() });
+	assert.ok(ask.ok, JSON.stringify(ask));
+	const three = await item(ask.value.owner_exception);
+	assert.match(three, /Unfreeze the card card-1 at Mercury/);
+	assert.match(three, /Did you do it\?/);
+	assert.match(three, /href="https:\/\/app\.mercury\.com\/"/);
+	assert.doesNotMatch(three, /What to buy|Did you buy it/);
+	assert.match((await c.post("/batch/clear", { exception: ask.value.owner_exception, hand_outcome: "done", hand_reason: "" })).html, /recorded as done\./);
+	assert.equal(await stateOf(request), "succeeded");
+});
+
 test("L148: the CEO's proposed standing authorization is signed from its batch item with the terms shown there, and the item then says so", async () => {
 	const c = await signedIn();
 	const [biz] = w.businesses as unknown as [string];

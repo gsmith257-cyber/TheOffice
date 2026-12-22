@@ -20,10 +20,14 @@ type Asked = { does: string; fields: Record<string, string>; optional?: Record<s
 // version each make their own, and the owner's resume makes the restart of a paused subscription.
 export const MADE_ELSEWHERE = ["infra.change", "staffing.request", "library.publish", "billing.resume"] as const satisfies readonly ActionKind[];
 
-export const DRAFTS: Record<Exclude<ActionKind, (typeof MADE_ELSEWHERE)[number]>, Asked> = {
+// The kinds authority refuses as registry_unavailable, since no connector exists that they could act on, so no session is
+// offered them.
+export const UNBUILT = ["connector.grant_scope", "connector.set_data_classes", "ads.pause", "mail.cancel_scheduled"] as const satisfies readonly ActionKind[];
+
+export const DRAFTS: Record<Exclude<ActionKind, (typeof MADE_ELSEWHERE | typeof UNBUILT)[number]>, Asked> = {
 	purchase: {
-		does: "buy from a registered vendor. It reserves the whole commitment",
-		fields: { vendor: "the vendor's key in the vendors view", account: "the four-digit ledger account the cost belongs in", category: `one of ${CATEGORIES.join(", ")}`, ceilings: "a list of the cel_ ids it draws on, all your venture's own", experiment: "an exp_ id, or null", terms: TERMS },
+		does: "buy from a registered vendor. It reserves the whole commitment, and once it is approved the owner makes the purchase by hand from the weekly batch, within 7 days, so your task may wait on it",
+		fields: { vendor: "the vendor's key in the vendors view", account: "the four-digit ledger account the cost belongs in", category: `one of ${CATEGORIES.join(", ")}`, ceilings: "a list of the cel_ ids it draws on, all your venture's own", experiment: "an exp_ id, or null", terms: TERMS, instructions: "what the owner buys, step by step: the plan's name and each setting to choose. Never a card number, a password or a person's details" },
 		optional: { provisioning: "{ plan: a prv_ id, step: the step's name }, for a launch plan's purchase step" },
 	},
 	refund: { does: "refund a charge of your venture, whole or in part", fields: { charge: "the processor's charge id", amount_cents: CENTS } },
@@ -32,15 +36,11 @@ export const DRAFTS: Record<Exclude<ActionKind, (typeof MADE_ELSEWHERE)[number]>
 		fields: { to: "{ customer: a customer's id } for a new message, or { lead: a lead's id } for a reply", data: DATA },
 		optional: { purpose: "campaign, or { transactional: { order: the order's reference } } or { transactional: { charge: the charge's id } } for a message about that customer's own order. A reply names none" },
 	},
-	"connector.grant_scope": { does: "give a connector more scopes", fields: { connector: CONNECTOR, scopes: "a list of the provider's scope names" } },
-	"connector.set_data_classes": { does: "set the data classes a connector may carry", fields: { connector: CONNECTOR, data: "a list of data classes" } },
 	"vendor.update_payment_details": { does: "change how a vendor is paid. The new details work 72 hours after the owner approves them", fields: { vendor: "the vendor's key in the vendors view", checkout_domain: "a lower-case domain name", payment_ref: "the payment method's name, never a card number", confirmed_via: "how the change was confirmed with the vendor" } },
-	"card.create": { does: "ask for a company card", fields: { monthly_limit_cents: CENTS } },
-	"card.raise_limit": { does: "raise a card's monthly limit", fields: { card: "the card's name", monthly_limit_cents: CENTS } },
-	"card.unfreeze": { does: "unfreeze a card", fields: { card: "the card's name" } },
+	"card.create": { does: "ask for a company card, which the owner makes by hand once the CEO and the Controller approve it", fields: { monthly_limit_cents: CENTS } },
+	"card.raise_limit": { does: "raise a card's monthly limit, by the owner's hand", fields: { card: "the card's name", monthly_limit_cents: CENTS } },
+	"card.unfreeze": { does: "unfreeze a card, by the owner's hand", fields: { card: "the card's name" } },
 	"billing.pause": { does: "pause a venture's subscriptions at its processor", fields: { connector: CONNECTOR, void_open_invoices: "true or false" } },
-	"ads.pause": { does: "pause a venture's ads", fields: { connector: CONNECTOR } },
-	"mail.cancel_scheduled": { does: "cancel a venture's scheduled messages", fields: { connector: CONNECTOR } },
 	"ledger.correction": { does: "reverse a posted entry and post its replacement", fields: { entry: "the jnl_ id of the entry to reverse", replacement: "{ effectiveOn: a day YYYY-MM-DD, memo, legs: a list of { account, business: a biz_ id or null, amount: cents, a debit above zero and a credit below } that sums to zero }" } },
 	"venture.wind_down": { does: "close your venture", fields: { reason: "why it should close, with the evidence" } },
 	"venture.release_tranche": { does: "add the next tranche to what your venture may spend", fields: { amount_cents: "a whole number of cents above zero", purpose: "what the money is for", stop_condition: "the result that ends the spending" } },

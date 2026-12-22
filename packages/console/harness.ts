@@ -103,7 +103,7 @@ export async function harness(tag: string, opts: { cents?: number; now?: () => I
 		return r.value;
 	};
 	if (opts.enrolled !== false) ok(await a.enrollPasskey(signDocument(authenticator.record, owner.privateKey)));
-	for (const title of ["gm", "director", "ceo"] as const) ok(await a.delegate(signDocument({ role: role[title], kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	for (const title of ["gm", "director", "ceo", "controller"] as const) ok(await a.delegate(signDocument({ role: role[title], kind: "spend", scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	const hosting = "example-hosting" as VendorKey;
 	for (const [i, [vendor, unit]] of Object.entries(VENDORS).entries()) {
 		ok(await a.registerVendor({ vendor: vendor as VendorKey, merchant: `Example ${vendor.slice(8, 9).toUpperCase()}${vendor.slice(9)}`, checkout_domain: `billing${i}.example.com`, payment_ref: `card-on-file-${i}`, at: T0 }));

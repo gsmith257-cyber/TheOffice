@@ -39,8 +39,11 @@ export type ProvisioningRef = { plan: ProvisioningPlanId; step: string };
 // message that names no purpose. A reply to a lead answers that lead's message and names none.
 export type MailPurpose = "campaign" | { transactional: { order: string } | { charge: string } };
 
+// L163: a purchase says what to buy and with which settings, since the owner makes it by hand.
+export const INSTRUCTIONS_MAX = 4_000;
+
 export type Drafts = {
-	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; provisioning?: ProvisioningRef };
+	purchase: InBusiness<"purchase"> & { vendor: VendorKey; account: LedgerAccount; category: Category; ceilings: readonly CeilingId[]; experiment: ExperimentId | null; terms: Terms; instructions?: string; provisioning?: ProvisioningRef };
 	refund: InBusiness<"refund"> & { charge: string; amount_cents: Cents };
 	"mail.send": InBusiness<"mail.send"> & { to: { customer: string } | { lead: string }; body_sha256: string; data: readonly DataClass[]; purpose?: MailPurpose };
 	"connector.grant_scope": InBusiness<"connector.grant_scope"> & { connector: ConnectorId; scopes: readonly string[] };
@@ -155,7 +158,7 @@ export const PAYMENT_DETAILS_DELAY_HOURS = 72;
 // A return names fields of the request schema, never free text (docs/spec/04-authority.md#escalating-a-question). It
 // never names `business`: the task fixes it, and a request for another business is a new task.
 export const RETURNABLE_FIELDS: { [K in ActionKind]: readonly Exclude<keyof Drafts[K], "kind" | "entity" | "business">[] } = {
-	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "expires_at"],
+	purchase: ["vendor", "account", "category", "ceilings", "experiment", "terms", "instructions", "expires_at"],
 	refund: ["charge", "amount_cents", "expires_at"],
 	"mail.send": ["to", "body_sha256", "data", "purpose", "expires_at"],
 	"connector.grant_scope": ["connector", "scopes", "expires_at"],
@@ -188,6 +191,7 @@ const id = <K extends Parameters<typeof parseId>[0]>(k: K): Parser<unknown> => (
 const nullable = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === null ? ok(null) : p(raw, path));
 const optional = (p: Parser<unknown>): Parser<unknown> => (raw, path) => (raw === undefined ? ok(undefined) : p(raw, path));
 const text: Parser<unknown> = (raw, path) => parseKey(raw, path);
+const prose = (max: number): Parser<unknown> => (raw, path) => (typeof raw === "string" && raw.trim() && raw.length <= max && !raw.includes("\u0000") ? ok(raw) : fail(path, `text of 1 to ${max} characters`));
 const bool: Parser<unknown> = (raw, path) => (typeof raw === "boolean" ? ok(raw) : fail(path, "true or false"));
 export const nat: Parser<unknown> = (raw, path) => (Number.isSafeInteger(raw) && (raw as number) >= 0 ? ok(raw) : fail(path, "a nonnegative integer"));
 const cents: Parser<unknown> = (raw, path) => {
@@ -223,7 +227,7 @@ const COMMON: Spec = { kind: text, entity: id("legal_entity"), expires_at: parse
 const business = { business: id("business") };
 const entityWide = { business: (raw: unknown, path: string) => (raw === null ? ok(null) : fail(path, "null for an entity-wide action")) };
 const DRAFT_SPECS: Record<ActionKind, Spec> = {
-	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
+	purchase: { ...business, vendor: text, account, category: oneOf(CATEGORIES), ceilings: listOf(id("ceiling")), experiment: nullable(id("experiment")), terms, instructions: optional(prose(INSTRUCTIONS_MAX)), provisioning: optional(object({ plan: id("provisioning_plan"), step: text })) },
 	refund: { ...business, charge: text, amount_cents: cents },
 	"mail.send": {
 		...business,

@@ -174,6 +174,7 @@ Some acts only a person can do. An agent opens an owner exception (`ox_`) and it
 |---|---|
 | Creating a provider account, passing KYC, enrolling MFA | Providers require a person, and the account's recovery must stay with the owner. Agents prepare an onboarding packet for each one, as [venture infrastructure](18-venture-infrastructure.md) describes. |
 | Any outbound bank transfer | No second human exists to approve one |
+| Making an approved purchase at a vendor, cancelling a subscription on a vendor's billing page, or changing the company's card | No connector does it yet, and no agent holds a card or a vendor's login. Unlike the other acts here, a connector may take it over ([by hand](03-domain-model.md#what-the-owner-carries-out-by-hand)). |
 | Signing a contract outside delegated authority | Legal capacity |
 | A professional judgment: a legal opinion, a license determination, a tax filing | Professional responsibility |
 | A policy change | The owner owns the controls |
@@ -182,4 +183,4 @@ Each exception names the business, the exact act, a deep link to the provider pa
 
 An exception that passes its deadline fails the task that waits on it, with the reason recorded. The action is never taken by default. The console lists open exceptions by age.
 
-The CEO gathers open exceptions into the owner's weekly batch, sorted by the value each blocks. A standing authorization can replace the owner's approval of a repeated spend or data action. It can never replace an act in the table above.
+The CEO gathers open exceptions into the owner's weekly batch, sorted by the value each blocks. A standing authorization can replace the owner's approval of a repeated spend or data action. It can never replace an act in the table above. It may approve a purchase the owner then makes by hand.

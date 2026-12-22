@@ -61,7 +61,7 @@ async function world() {
 	await openTreasury(s.control, entity);
 	await fund({ entity, t: treasury(s.control, entity) } as World, 2_000_000, at(T0 - MIN));
 	const a = authority({ pool: s.control, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating, claims: async () => new Map() });
-	for (const t of TITLES) if (t !== "owner") for (const kind of ["spend", "data", "scope"]) ok(await a.delegate(signDocument({ role: role[t], kind, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
+	for (const t of TITLES) if (t !== "owner") for (const kind of ["spend", "data", "scope", "infra"]) ok(await a.delegate(signDocument({ role: role[t], kind, scope: { entity }, limits: {}, version: 1, revoked: false }, owner.privateKey)));
 	const decisions = Object.fromEntries(OWNER_DECISION_IDS.map((id) => [id, { answer: `as the charter says for ${id}`, decided_on: "2026-11-30", review_on: "2027-11-30" }]));
 	ok(await a.signOwnerDecisions(signDocument({ editor: "owner", effective_at: "2026-11-30T00:00:00.000Z", decisions }, owner.privateKey)));
 	const vendor = "example-hosting" as VendorKey;
@@ -105,6 +105,12 @@ async function world() {
 		const cap = ok(await a.issue({ request, at: at(T0) }));
 		return { request, reservation: String(reservation), capability: cap.capability };
 	}
+	// A project for the venture, which the executor makes, approved by the GM.
+	async function project(): Promise<ActionRequestId> {
+		const { request, approvers } = ok(await a.submit({ requester: role.worker, task, draft: { kind: "gitlab.create_project", entity, business, expires_at: at(T0 + 7 * 24 * 60 * MIN) }, at: at(T0) }));
+		ok(await a.decide({ request, approver: role[approvers[0] as RoleTitle], outcome: { outcome: "approved", expires_at: at(T0 + 7 * 24 * 60 * MIN) }, at: at(T0) }));
+		return request;
+	}
 	// The executor's claim: provider.called and claimed_at in one transaction, as executor.ts's claim statement does.
 	async function claim(r: { request: ActionRequestId; capability: string }): Promise<void> {
 		const x = await executor.connect();
@@ -134,7 +140,7 @@ async function world() {
 		events: (await s.admin.query("select type, count(*)::int as n from event where entity = $1 and (payload ? 'action_request' or payload ? 'reservation') group by type order by type", [entity])).rows,
 		reservations: (await s.admin.query("select id, state from reservation where entity = $1 or business = $2 order by id", [entity, business])).rows,
 	});
-	return { c, log, sent, tick, issued, claim, outcome, stateOf, moves, released, snapshot };
+	return { c, log, sent, tick, issued, project, claim, outcome, stateOf, moves, released, snapshot };
 }
 
 test("L46: a request whose capability the executor claimed moves to executing on control's next tick, and stays there without an outcome", async () => {
@@ -246,13 +252,13 @@ test("L46: a rerun of control's tick changes nothing once every request has move
 test("L46: a request whose capability nobody claimed stays ready, and control's dispatch still sends it", async () => {
 	const w = await world();
 	try {
-		const r = await w.issued();
+		const request = await w.project();
 		await w.tick();
-		assert.equal(await w.stateOf(r.request), "ready", w.log.join("\n"));
-		assert.ok(w.sent.includes(r.request), "the dispatch sent its capability");
+		assert.equal(await w.stateOf(request), "ready", w.log.join("\n"));
+		assert.deepEqual(w.sent, [request], "the dispatch sent its capability");
 		await w.tick();
-		assert.equal(await w.stateOf(r.request), "ready");
-		assert.deepEqual(await w.released(r.reservation), { state: "open", events: 0 });
+		assert.equal(await w.stateOf(request), "ready");
+		assert.deepEqual(w.sent, [request, request], "and sends it again while nobody claims it");
 	} finally {
 		await w.c.stop();
 	}

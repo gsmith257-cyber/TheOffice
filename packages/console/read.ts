@@ -5,6 +5,7 @@ import type pg from "pg";
 import type { BusinessId, HoldId, LegalEntityId, OwnerExceptionId, ActionRequestId, StandingAuthorizationId } from "../core/ids.ts";
 import type { Instant } from "../core/treasury/keys.ts";
 import type { Policy } from "../core/treasury/policy.ts";
+import type { Terms } from "../core/authority/action.ts";
 import { type Derived, derive, type State } from "../core/treasury/treasury.ts";
 import { deciders } from "../control/authority/delegations.ts";
 import { SIGNED_AFTER, type StandingProposal } from "../control/authority/standing.ts";
@@ -51,6 +52,9 @@ export type BatchItem = {
 	standing: (StandingProposal & { signedAt: Instant | null }) | null;
 	// The CEO's proposal of more owner cash for the venture, with what G-18 compared it with (L149).
 	capital: OwnerCapitalAsk | null;
+	// An approved request the owner carries out by hand (L163), and for a purchase what to buy, at what price, with which
+	// payment method.
+	by_hand: { purchase: { instructions: string | null; terms: Terms; amount_cents: number; payment_details: string } | null } | null;
 };
 // The latest owner decision record, as stored: control verified its signature when it wrote it.
 export type DecisionsRow = { version: number; decisions: Record<string, { answer: string; decided_on: string; review_on: string }> } | null;
@@ -138,7 +142,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			`select x.id, x.act, x.opened_at < $2::timestamptz - interval '7 days' as overdue, b.name as business_name, x.action_request, x.opened_at, x.deadline, coalesce((r.action ->> 'amount_cents')::bigint, (ask.capital ->> 'commitment_cents')::bigint, 0)::bigint as blocked, ask.capital,
 				r.state, r.task, r.action ->> 'kind' as kind, coalesce(r.action ->> 'merchant', r.action ->> 'vendor') as counterparty, ro.name as requester, tt.name as task_type, k.question, kr.name as asked_by, k.task as question_task, kt.name as question_type,
 				exists (select from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'card_backstop_cents') as card,
-				step.page,
+				step.page, case when step.by_hand then jsonb_build_object('purchase', case when r.action ->> 'kind' = 'purchase' then jsonb_build_object('instructions', r.action ->> 'instructions', 'terms', r.action -> 'terms', 'amount_cents', r.action -> 'amount_cents', 'payment_details', r.action ->> 'payment_details') end) end as by_hand,
 				(select jsonb_build_object('id', cc.id, 'activity', o.payload ->> 'activity', 'authorities', coalesce(o.payload -> 'authorities', '[]'), 'terms', o.payload ->> 'reason' = $3,
 					'referee', (select f.payload ->> 'to' from event f where f.type = 'case.referred' and f.payload ->> 'case' = cc.id order by f.seq desc limit 1))
 					from event e join compliance_case cc on cc.id = e.payload ->> 'case' and cc.state = 'referred' join event o on o.type = 'case.opened' and o.payload ->> 'case' = cc.id
@@ -151,7 +155,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			left join task t on t.id = r.task
 			left join task_type tt on tt.id = t.task_type
 			left join lateral (select e.payload -> 'owner_capital' as capital from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id and e.payload ? 'owner_capital' limit 1) ask on true
-			left join lateral (select e.payload ->> 'page' as page, e.payload ? 'stop_step' as stops, e.seq from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id limit 1) step on true
+			left join lateral (select e.payload ->> 'page' as page, e.payload ? 'stop_step' as stops, e.payload ? 'by_hand' as by_hand, e.seq from event e where e.type = 'owner.exception_opened' and e.payload ->> 'owner_exception' = x.id limit 1) step on true
 			left join consult k on k.owner_exception = x.id
 			left join role kr on kr.id = k.asked_by
 			left join task ktk on ktk.id = k.task
@@ -177,6 +181,7 @@ export function reads(pool: pg.Pool, entity: LegalEntityId) {
 			compliance: x.compliance,
 			standing: x.standing,
 			capital: x.capital,
+			by_hand: x.by_hand,
 		}));
 	}
 

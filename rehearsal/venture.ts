@@ -912,6 +912,39 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		return out;
 	});
 
+	// A purchase no connector can make (L163): the owner records the vendor and its price, the pilot's GM asks for it and the
+	// role above approves it. control reserves the money and asks the owner on the Weekly batch, who buys it at the vendor
+	// and says so there. The next bank.feed cycle reads the card's charge and settles the reservation, so nothing goes to
+	// suspense.
+	const SUPPLY = { vendor: "example-fonts", merchant: "Example Fonts", cents: 500, line: "rehearsal-card-charge" } as const;
+	const BUY = { asked: 6.2, bought: 6.2 + 2 / 24, settled: 6.2 + 5 / 24 } as const;
+	let bought: string | null = null;
+	step(BUY.asked, "purchase: the owner records a vendor and its price, the pilot's GM asks for a purchase there, and the role above approves it", async () => {
+		const b = need(pilot, "pilot venture");
+		const { vendor, merchant, cents } = SUPPLY;
+		await w.owner.vendor({ vendor, merchant, checkout_domain: "buy.fonts.example.com", payment_ref: "Rehearsal card" }, { amount: (cents / 100).toFixed(2), source: "fonts.example.com/pricing" });
+		const ceilings = (await w.q("select id from ceiling where business = $1 and kind = 'tranche'", [b])).map((r) => String(r.id));
+		const terms = { period: "once", unit_cents: cents, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+		const draft = { kind: "purchase", vendor, account: "5400", category: "pilot", ceilings, experiment: null, terms, instructions: "Buy one web license of the Quiet Sans family.", expires_at: approved().expires_at };
+		const asked = await as("gm", b, async (s) => ({ task: s.task, request: String((await s.request(draft)).request) }));
+		bought = asked.request;
+		await decidePending(asked.task, b);
+		return [...(await log("vendor.recorded", [`"vendor": "${vendor}"`, `"unit_cents": ${cents}`], BUY.asked * DAY, "the owner's price recorded nothing")), ...(await log("approval.decided", bought, BUY.asked * DAY, "nobody approved the purchase"))];
+	});
+	step(BUY.bought, "purchase: control asks the owner on the Weekly batch, and the owner buys it at the vendor and says so there", async () => {
+		const request = need(bought, "approved purchase");
+		const [item] = await w.q("select payload ->> 'owner_exception' as id from event where type = 'owner.exception_opened' and payload ->> 'by_hand' = $1", [request]);
+		if (!item) throw new Error(`control never asked the owner to make purchase ${request}`);
+		await w.executor("bankLine", { id: SUPPLY.line, cents: -SUPPLY.cents, counterparty: SUPPLY.merchant });
+		await w.owner.clear(String(item.id), { hand_outcome: "done", hand_reason: "" });
+		return log("action.transitioned", [request, '"trigger": "owner_did"'], BUY.asked * DAY, "the owner's answer moved the request nowhere");
+	});
+	step(BUY.settled, "purchase: the bank feed reads the card's charge, which settles the purchase's reservation", async () => {
+		const [held] = await w.q("select id from reservation where action_request = $1", [need(bought, "approved purchase")]);
+		if (!held) throw new Error("treasury reserved nothing for the purchase");
+		return log("reservation.settled", [String(held.id), referenceKey(MERCURY, SUPPLY.line)], BUY.bought * DAY, "the card's charge settled no purchase");
+	});
+
 	// The operational miss the turnaround starts from. A 21-day night closes no 30-day window, so G-42's contribution and
 	// refund-rate triggers cannot fire, and spec 10 counts "an S1 ticket filed in the window" as a material operational
 	// miss: the GM files cus-b's day-5 mail, a paid order with no download link, as an S1 that breaks checkout. It comes

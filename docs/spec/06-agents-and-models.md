@@ -40,6 +40,7 @@ A run reads records only through `query`, which answers one view of `control`'s:
 
 - A view answers from the run's own task and its role's scope. A venture's role reads its own venture, a director the ventures its staffing pool holds, a department's worker its task's venture, and the CEO, the Controller, Compliance, the Platform lead and the independent reviewer every venture of the entity. No view crosses an entity.
 - A run of `reviewer.acceptance` reads each view as the role whose result it judges, so it checks the result against the records its author read. Its `reviewed` view adds the author's playbook, reports and requests, each message's text included. It asks the brain, and for a transcript, as itself.
+- A role reads what became of its own requests in the `requests` view: the decision and its reason, why treasury reserved nothing for one that was approved (`treasury_refused`), and the owner's answer to one [done by hand](03-domain-model.md#what-the-owner-carries-out-by-hand).
 - Whoever decides a message reads what it says. The `requests` view answers the text of each `mail.send` that waits on the role, beside the hash the approval covers, and the owner's Approvals page shows it with every field the request names.
 - No view answers a customer's contact or a secret, and text an outsider wrote comes labeled `untrusted`.
 - A search in the `library` view is logged under the run, and the record of what the search found cites the log's id (gate G-81).

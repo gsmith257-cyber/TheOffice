@@ -5,7 +5,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { Authority, OwnerCapitalAnswer, OwnerSession } from "../control/authority/authority.ts";
+import type { Authority, OwnerCapitalAnswer, OwnerSession, HandAnswer } from "../control/authority/authority.ts";
 import { canonical } from "../core/authority/digest.ts";
 import type { StopScope } from "../core/authority/hold.ts";
 import { ACTION_KINDS, type ActionKind } from "../core/authority/kinds.ts";
@@ -405,8 +405,10 @@ export function consoleServer(cfg: ConsoleConfig): Server {
 					: undefined;
 				// The answer to the CEO's proposal of more owner cash (L149). control refuses a decline with no reason.
 				const owner_capital = f.has("capital_outcome") ? { outcome: f.get("capital_outcome") as OwnerCapitalAnswer["outcome"], reason: (f.get("capital_reason") ?? "").trim() } : undefined;
-				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
-				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
+				// Whether the owner carried out an approved request (L163). control refuses one not done with no reason.
+				const by_hand = f.has("hand_outcome") ? { outcome: f.get("hand_outcome") as HandAnswer["outcome"], reason: (f.get("hand_reason") ?? "").trim() } : undefined;
+				const r = await cfg.control.clearException({ exception: f.get("exception") as OwnerExceptionId, owner: cfg.owner, minutes, at, session: by, ...(by_hand ? { by_hand } : {}), ...(postal ? { postal_address: postal } : {}), ...(answer === undefined ? {} : { answer }), ...(limit === undefined ? {} : { card_limit_cents: limit }), ...(case_decision ? { case_decision } : {}), ...(owner_capital ? { owner_capital } : {}) });
+				return back("/batch", r, `Done. ${minutes} owner ${minutes === 1 ? "minute" : "minutes"} recorded${postal ? ", with the postal address" : answer ? ", with your answer" : case_decision ? ", with the decision on the case" : owner_capital ? (owner_capital.outcome === "approved" ? ", and the venture's tranche is raised" : ", and the CEO reads why you declined") : by_hand ? (by_hand.outcome === "done" ? ", and the request is recorded as done" : ", and the role that asked reads why") : limit === undefined ? "" : `, with the card's ${money(limit)} limit`}.`);
 			}
 			case "/batch/objective": {
 				if (!cfg.objectives) break;

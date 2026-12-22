@@ -202,6 +202,12 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["venture: Compliance runs a gate its inbox never named", "venture.ts", "if (!waiting.some((x) => x.item === launch)) throw", "if (false) throw", "venture.test.ts"],
 	["venture: the CEO funds on another memo than the one filed", "venture.ts", 'memo: need(memoEvent, "capital memo"),', 'memo: "evt_other",', "venture.test.ts"],
 	["venture: the owner never clears the company plan's exception", "venture.ts", 'step = \'azure_account\'", [plan]))[0]?.owner_exception ?? "");\n\t\tawait w.owner.clear(exception);', 'step = \'azure_account\'", [plan]))[0]?.owner_exception ?? "");', "venture.test.ts"],
+	// L163: a purchase the owner makes by hand.
+	["L163: the owner's purchase is not answered on the Weekly batch", "venture.ts", "\t\tawait w.owner.clear(String(item.id), { hand_outcome: \"done\", hand_reason: \"\" });\n", "", "venture.test.ts"],
+	["L163: a purchase control never asked for passes", "venture.ts", "if (!item) throw new Error(`control never asked", "if (false) throw new Error(`control never asked", "venture.test.ts"],
+	["L163: the card is never charged", "venture.ts", "\t\tawait w.executor(\"bankLine\", { id: SUPPLY.line, cents: -SUPPLY.cents, counterparty: SUPPLY.merchant });\n", "", "venture.test.ts"],
+	["L163: the purchase is not approved", "venture.ts", "\t\tawait decidePending(asked.task, b);\n\t\treturn [...(await log(\"vendor.recorded\"", "\t\treturn [...(await log(\"vendor.recorded\"", "venture.test.ts"],
+	["L163: the vendor's price is not recorded", "owner.ts", "return press(\"/accounts\", \"/accounts/price\", `price of ${v.vendor} to record`, (page) =>", "return press(\"/accounts\", \"/accounts/vendor\", `price of ${v.vendor} to record`, (page) =>", "owner.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.

@@ -231,6 +231,34 @@ test("L151: whoever decides a message reads its text, labeled untrusted, and so 
 	assert.deepEqual(messages((await read(await running(t.reviewer.role, "reviewer.acceptance", { run: made.run }), "reviewed")).requests), want);
 });
 
+test("L163: a role reads the owner's answer on the purchase it asked for, with why it was not made", async () => {
+	const made = await running(role.gm, "gm.daily_review", {}, biz.a);
+	const request = async (trigger: string | null, reason?: string) => {
+		const id = newId("action_request");
+		await put("action_request", { id, task: made.task, requester: role.gm, digest: "c".repeat(64), action: { kind: "purchase", entity: w.entity, business: biz.a, expires_at: now() }, state: trigger ? "failed" : "ready" });
+		await put("approval_hop", { action_request: id, hop: 1, approvers: ["director"], reason: "routed" });
+		if (trigger) await s.control.query("select append_event($1, 'action.transitioned', $2, $3, $4, $5)", [newId("event"), w.entity, biz.a, w.policyId, { action_request: id, from: "ready", to: "failed", trigger, ...(reason ? { reason } : {}) }]);
+		return id;
+	};
+	const ids = [await request("owner_did_not", "It costs more now"), await request("owner_did"), await request("window_passed"), await request(null)];
+	const yours = (await read(made, "requests")).yours as { request: string; owner_answer: { outcome: string; reason: string | null } | null }[];
+	assert.deepEqual(ids.map((id) => { const p = yours.find((q) => q.request === id)!.owner_answer; return p && [p.outcome, p.reason]; }), [["not_done", "It costs more now"], ["done", null], null, null]);
+});
+
+test("L163: a role reads why treasury reserved nothing for a request that was approved", async () => {
+	const made = await running(role.gm, "gm.daily_review", {}, biz.a);
+	const request = async (state: string, reason?: string) => {
+		const id = newId("action_request");
+		await put("action_request", { id, task: made.task, requester: role.gm, digest: "d".repeat(64), action: { kind: "purchase", entity: w.entity, business: biz.a, expires_at: now() }, state });
+		await put("approval_hop", { action_request: id, hop: 1, approvers: ["director"], reason: "routed" });
+		if (reason) await s.control.query("select append_event($1, 'treasury.rejected', $2, $3, $4, $5)", [newId("event"), w.entity, biz.a, w.policyId, { input: "reservation.requested", reason, fields: { action_request: id } }]);
+		return id;
+	};
+	const ids = [await request("rejected", "category_exhausted"), await request("rejected"), await request("ready", "stale_feed")];
+	const yours = (await read(made, "requests")).yours as { request: string; treasury_refused: string | null }[];
+	assert.deepEqual(ids.map((id) => yours.find((q) => q.request === id)!.treasury_refused), ["category_exhausted", null, null]);
+});
+
 test("L125: the research team reads an idea with its records and every idea by stage", async () => {
 	const r = await running(t.market.role, "research.evidence_pack", { idea });
 	const v = await read(r, "idea");

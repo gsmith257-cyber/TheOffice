@@ -105,13 +105,15 @@ test("04: an approval that needs an independent challenge finds the recorded one
 });
 
 test("04: a role sends its returned request again once through request_action, and the second return for the field goes up a level", async () => {
-	const draft = { entity, business, expires_at: inDays(5), kind: "purchase", vendor: VENDOR, account: "5400", category: "tools", ceilings: [], experiment: null, terms: { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } };
+	const draft = { entity, business, expires_at: inDays(5), kind: "purchase", instructions: "Buy one seat of the Starter plan.", vendor: VENDOR, account: "5400", category: "tools", ceilings: [], experiment: null, terms: { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 } };
 	const send = (by: Title, resubmits?: unknown, d: object = draft) => server.call({ ...runs[by], tool: "request_action", input: { draft: d, ...(resubmits === undefined ? {} : { resubmits }) } }) as Promise<any>;
 	const back = (request: string) => decide("gm", { request, decision: { outcome: "returned", fields: ["category"], reason: "name the tool" } });
 	const first = await purchase();
 	assert.equal(refusal(await send("worker", first)), "not_returned", "it still waits on its approver");
 	assert.equal((await back(first)).ok, true);
 	assert.equal(refusal(await send("worker", "first")), "bad_input");
+	const { instructions: _, ...unsaid } = draft;
+	assert.match(((await send("worker", undefined, unsaid)) as any).message, /instructions must say what the owner buys/, "L163: the owner makes it by hand");
 	assert.equal(refusal(await send("gm", first)), "not_returned", "only its requester sends it again");
 	assert.equal(refusal(await send("worker", first, { kind: "venture.wind_down", entity, business, expires_at: inDays(5), reason: "x" })), "not_returned", "as the same kind");
 	const again = await send("worker", first);

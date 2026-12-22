@@ -7,7 +7,7 @@ import { ACTION_KINDS, type ActionKind } from "../../core/authority/kinds.ts";
 import { parseManifest } from "../../core/connector/manifest.ts";
 import { parsePlan as parseChangePlan } from "../../core/infra/plan.ts";
 import { parsePlan as parseProvisioning } from "../../core/provisioning/plan.ts";
-import { CHANGE_PLAN, DRAFTS, draftsOf, MADE_ELSEWHERE, MANIFEST, PACKETS, PROVISIONING_PLAN } from "./drafts.ts";
+import { CHANGE_PLAN, DRAFTS, draftsOf, MADE_ELSEWHERE, MANIFEST, PACKETS, PROVISIONING_PLAN, UNBUILT } from "./drafts.ts";
 import { recordsOf } from "./records.ts";
 
 const errors = (raw: unknown): string[] => {
@@ -17,13 +17,15 @@ const errors = (raw: unknown): string[] => {
 // The fields a kind's parser misses in an empty draft, less those control fills in.
 const missing = (kind: string) => new Set(errors({ kind }).map((e) => /^action\.([a-z0-9_]+)/.exec(e)![1]!).filter((f) => f !== "entity" && f !== "business"));
 
-test("L152: every action kind is one a session drafts or one another path makes, and each draft lists exactly its parser's fields", () => {
-	assert.deepEqual([...Object.keys(DRAFTS), ...MADE_ELSEWHERE].sort(), Object.keys(ACTION_KINDS).sort());
+test("L152: every action kind is one a session drafts, one another path makes or one authority always refuses, and each draft lists exactly its parser's fields", () => {
+	assert.deepEqual([...Object.keys(DRAFTS), ...MADE_ELSEWHERE, ...UNBUILT].sort(), Object.keys(ACTION_KINDS).sort());
 	for (const { kind, fields } of draftsOf("compliance")) {
 		const required = Object.keys(fields).filter((f) => !f.endsWith("?"));
 		// The text of a message goes beside the draft, and control writes its hash into it.
 		const parser = missing(kind);
 		if (kind === "mail.send") parser.delete("body_sha256");
+		// The parser takes a purchase that says nothing to the owner, and server.ts asks every session to (L163).
+		if (kind === "purchase") parser.add("instructions");
 		assert.deepEqual(new Set(required), parser, kind);
 		for (const f of Object.keys(fields).filter((x) => x.endsWith("?")).map((x) => x.slice(0, -1)))
 			assert.ok(!errors({ kind, [f]: 0 }).includes(`action.${f} is not a field`), `${kind} takes ${f}`);

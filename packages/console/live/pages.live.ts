@@ -86,6 +86,18 @@ async function rich(): Promise<void> {
 			await w.a.decide({ request: r.request, approver: who, outcome: { outcome: "approved", expires_at: w.purchase().expires_at as never }, at });
 			await w.a.reserve({ request: r.request, at });
 		}
+		// An approved purchase the owner makes by hand, with what to buy.
+		const buy = async () => {
+			const at = new Date().toISOString() as never;
+			const terms = { period: "once", unit_cents: 2000, min_term_months: 0, fees_cents: 0, tax_cents: 0, usage_cap_cents: 0 };
+			const instructions = "1. Sign in to the vendor and open Domains, then Register.\n2. Register the name for one year, with privacy protection on and auto-renew off.\n3. Leave every add-on off, such as mailboxes or a site builder, and pay the price shown here.";
+			const r = await w.a.submit({ requester: w.role.worker, task: w.task, draft: w.purchase({ vendor: "example-domains", terms, instructions }), at });
+			assert.ok(r.ok, JSON.stringify(r));
+			assert.ok((await w.a.decide({ request: r.value.request, approver: w.role[r.value.approvers[0] as "gm"], outcome: { outcome: "approved", expires_at: w.purchase().expires_at as never }, at })).ok);
+			assert.ok((await w.a.reserve({ request: r.value.request, at })).ok);
+			assert.ok((await w.a.askOwner({ request: r.value.request, at })).ok);
+		};
+		await buy();
 		// The weekly batch: exceptions of each kind, one older than 7 days, one with a long question.
 		for (const [i, act, days] of [[1, "Confirm the search renewal the CEO escalated", 0], [3, "Open the backup vendor account: packet attached", 9], [4, "Confirm the storage plan change made in the provider portal", 1]] as const)
 			await w.s.admin.query("insert into owner_exception (id, business, deadline, act, action_request, opened_at) values ($1, $2, now() + interval '7 days', $3, $4, now() - make_interval(days => $5))", [newId("owner_exception"), biz, act, requests[i]?.request, days]);
@@ -221,7 +233,7 @@ async function rich(): Promise<void> {
 		});
 		await see("batch-open", "/batch", () => run(page, "for (const d of document.querySelectorAll('.batch details')) d.open = true"));
 		// One item opens at a time, so each kind of form is a state of its own.
-		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(select[name=case_outcome]):not(:has(.checks))"], ["terms", ":has(.checks)"], ["proposal", ":has(form.propose)"], ["capital", ":has(select[name=capital_outcome])"]] as const)
+		for (const [name, has] of [["question", ":has(textarea[name=answer])"], ["card", ":has(input[name=card_limit])"], ["case", ":has(select[name=case_outcome]):not(:has(.checks))"], ["terms", ":has(.checks)"], ["proposal", ":has(form.propose)"], ["capital", ":has(select[name=capital_outcome])"], ["purchase", ":has(select[name=hand_outcome])"]] as const)
 			await see(`batch-${name}`, "/batch", () => run(page, `document.querySelector(${JSON.stringify(`.batch details${has}`)}).open = true`));
 		await see("batch-proposal-sign", "/batch", async () => {
 			await run(page, "document.querySelector('.batch details:has(form.propose)').open = true");

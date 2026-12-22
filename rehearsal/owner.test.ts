@@ -24,6 +24,7 @@ async function console_(waiting: { task: string; run: string }[], refuse?: strin
 	const exception = { exception: "oex_a", act: "Put the secrets in the vault", businessName: null, request: null, blockedCents: 0, openedAt: at, deadline: at, overdue: false, link: null, resumes: null, question: null, card: false, compliance: null, standing: null, capital: null };
 	const request = { request: "req_a", kind: "refund", business: null, businessName: null, requester: "gm", counterparty: null, amountCents: null, hop: 1, expiresAt: at, digest: "a".repeat(64), action: { kind: "refund" }, message: null };
 	const login = { provider: "stripe", vendor: "Stripe", owner_login: "the owner's login", recovery_email: "the owner's recovery address", businesses: [], state: "waiting", said_at: null, renews_on: null };
+	const vendor = { vendor: "example-fonts", merchant: "Example Fonts", checkout_domain: "buy.fonts.example.com", payment_ref: "Rehearsal card", unit_cents: null, period: null, min_term_months: null, quoted_at: null, source: null };
 	const cash = { at, policy: { id: "pol_a", version: 1 }, derived: { cleared: 0, reserveTarget: 0, obligations: 0, freeCash: 0, shortfall: 0, envelopes: {}, limits: {} }, feedAsOf: null, openSuspense: 0, businesses: [] };
 	const server = consoleServer({
 		entity: "ent_a",
@@ -39,6 +40,7 @@ async function console_(waiting: { task: string; run: string }[], refuse?: strin
 		},
 		control: { clearException: act("clear"), decide: act("decide"), stop: act("stop"), releaseHold: act("release") },
 		accounts: { list: async () => [login], confirm: act("confirm") },
+		vendors: { list: async () => (acts.some(([name]) => name === "vendor") ? [vendor] : []), record: act("vendor"), price: act("price") },
 		entra: entra({ authority: f.authority, tenantId: f.tenantId, clientId: f.clientId, clientSecret: f.clientSecret, redirectUri: `https://${HOST}/auth/callback`, ownerObjectId: OID }),
 		rpId: HOST,
 		secureCookies: true,
@@ -82,7 +84,7 @@ test("I4: the owner signs in through the console's Entra sign-in and accepts wit
 	}
 });
 
-test("W6: the owner clears an exception on the Weekly batch, confirms a login on the Accounts page, decides a request on the Approvals page, stops and resumes the entity on the Cash page and releases an audit hold on the Audit page, each with the page's own form in the owner's session", async () => {
+test("W6: the owner clears an exception on the Weekly batch, confirms a login and records a vendor on the Accounts page, decides a request on the Approvals page, stops and resumes the entity on the Cash page and releases an audit hold on the Audit page, each with the page's own form in the owner's session", async () => {
 	const c = await console_([]);
 	try {
 		const owner = consoleOwner({ url: () => c.url, host: HOST });
@@ -101,6 +103,20 @@ test("W6: the owner clears an exception on the Weekly batch, confirms a login on
 		assert.equal(c.acts.length, 3, "nothing is posted that no page offers");
 	} finally {
 		await c.close();
+	}
+	const buying = await console_([]);
+	try {
+		const owner = consoleOwner({ url: () => buying.url, host: HOST });
+		const v = { vendor: "example-fonts", merchant: "Example Fonts", checkout_domain: "buy.fonts.example.com", payment_ref: "Rehearsal card" };
+		assert.match(await owner.vendor(v, { amount: "5.00", source: "fonts.example.com/pricing" }), /^Recorded: example-fonts charges \$5\.00 once\./);
+		assert.match(await owner.clear("oex_a", { hand_outcome: "done", hand_reason: "" }), /recorded as done\.$/);
+		const [added, priced, clear] = buying.acts.map(([, x]) => x);
+		assert.deepEqual(buying.acts.map(([name]) => name), ["vendor", "price", "clear"]);
+		assert.deepEqual([added!.vendor, added!.merchant, added!.checkout_domain, added!.payment_ref], Object.values(v));
+		assert.deepEqual([priced!.vendor, priced!.period, priced!.unit_cents, priced!.min_term_months, priced!.source], ["example-fonts", "once", 500, 0, "fonts.example.com/pricing"]);
+		assert.deepEqual(clear!.by_hand, { outcome: "done", reason: "" });
+	} finally {
+		await buying.close();
 	}
 	const stopping = await console_([]);
 	try {

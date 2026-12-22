@@ -116,7 +116,9 @@ An owner exception's provisioning step is done only once `control` has verified,
 | `approved` | the reservation is rejected | `rejected` |
 | `ready` | `control` issues a capability and the executor claims it. `control`'s minute dispatch moves every approved request of an external kind on: treasury reserves the money, then `control` issues the capability and sends it to the executor's `/execute` ([dispatch](#dispatch-of-approved-actions)). The executor's claim sets the capability's `claimed_at`, and `control`'s next minute moves the request ([past ready](#the-lifecycle-past-ready)). Until then the request reads `ready` with a claimed capability, and nothing dispatches it again | `executing` |
 | `ready` | the capability's expiry passes before the executor claims it | `expired`. The reservation is released. |
-| `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). |
+| `ready` | a `billing.resume`'s window or approval passes before it runs | `expired`. `control` opens a fresh one for the same pause ([the owner stop](07-security.md#the-owner-stop)). A request [the owner carries out by hand](#what-the-owner-carries-out-by-hand) also expires this way when the owner gives no answer in time, and its reservation is released. |
+| `ready` | the owner carried it out by hand and says so on the weekly batch | `succeeded` |
+| `ready` | the owner did not carry it out and says why | `failed`. Its reservation is released in the same minute. |
 | `executing` | the provider confirms the effect. This row and the four below follow the executor's outcome events, which `control`'s minute applies ([past ready](#the-lifecycle-past-ready)) | `succeeded` |
 | `executing` | the provider confirms no effect | `failed`. `control` releases a one-off purchase's reservation in the same minute. |
 | `executing` | the result is unknown: a timeout, a crash or a lost response | `ambiguous` |
@@ -133,11 +135,24 @@ Treasury reserves money only for a kind that draws on free cash: a `purchase`, a
 
 | Kind | Effect | Dispatched by |
 |---|---|---|
-| `purchase`, `refund`, `mail.send`, `connector.grant_scope`, `connector.set_data_classes`, `card.create`, `card.raise_limit`, `card.unfreeze`, `billing.pause`, `ads.pause`, `mail.cancel_scheduled`, `billing.resume` | external | `control`'s minute dispatch, to the executor's core |
+| `refund`, `mail.send`, `billing.pause`, `billing.resume` | external | `control`'s minute dispatch, to the executor's core |
+| `purchase`, `card.create`, `card.raise_limit`, `card.unfreeze` | external | `control`'s minute dispatch, to the owner's weekly batch ([by hand](#what-the-owner-carries-out-by-hand)) |
+| `connector.grant_scope`, `connector.set_data_classes`, `ads.pause`, `mail.cancel_scheduled` | external | none yet. Authority refuses a request of these kinds as `registry_unavailable`, because no connector exists that it could act on. |
 | `deploy.release`, `gitlab.create_project` | external | `control`'s minute dispatch, to the executor's deployer and project maker |
 | `infra.change` | external | none. It runs under its plan's infra grant, and its plan frees its cost ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)). |
 | `library.publish` | external | the executor's `/library/publish`. Only a library version's approval files it ([company library](19-company-library.md#design-and-code)). |
 | `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `venture.release_tranche`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
+
+### What the owner carries out by hand
+
+No connector buys from a vendor or changes the company's card (lead decision L163). So `control` gives such an approved request no capability. Once its money is reserved, the minute dispatch opens one item on the owner's [weekly batch](14-operating-loop.md#the-weekly-batch). The item says what to do and links the page it is done on: for a purchase, the vendor's own site from the registry, with the price, the payment method's name and the requester's instructions.
+
+- **The answer.** The item clears only with one: done, which ends the request `succeeded`, or not done with a reason, which ends it `failed`. The role that asked reads the answer and the reason in its `requests` view. A new card limit the owner set is recorded as one they entered.
+- **The time.** The approval must be current when the item opens. The owner then has 7 days. After them the item is withdrawn, the request expires and its money is free. If the owner did buy and never said so, the bank line matches no reservation and goes to suspense.
+- **A hold or a stop.** While one covers the request, its item is withdrawn, and a new one opens once nothing blocks it. An answer for what the owner already did still counts.
+- **Nobody wants it any more.** A purchase expires at once when its subscription was cancelled, or when its launch plan is no longer running.
+
+A purchase takes this path until a connector for its vendor exists. The executor already runs one through the business's live connector for that vendor, so the change is which path the dispatch picks.
 
 ### The lifecycle past ready
 

@@ -273,6 +273,14 @@ const all: Mutation[] = [
 	{ name: "L147: a project whose step failed stays open", file: CONTROL, from: " && !(repository && (await projectMade(pool, business)));", to: ";" },
 	{ name: "L147: a run cut off after it made the project made none", file: "packages/control/delivery/gitlab-work.ts", from: "coalesce(r.result ->> 'project', r.result -> 'left' ->> 'project') is not null", to: "r.result ->> 'project' is not null" },
 	{ name: "L147: control never asks for the archive", file: "packages/control/delivery/gitlab-work.ts", from: "and repository_due(id) order by id", to: "and false order by id" },
+	// L163: the owner makes a plan's purchases, and cancels at the vendor.
+	{ name: "L163: a purchase step is done once its money is held", file: CONTROL, from: "if (q === \"succeeded\") await finish(c, p, s, \"done\", null);", to: "if (sub) await finish(c, p, s, \"done\", null);" },
+	{ name: "L163: nobody is asked to cancel at the vendor", file: CONTROL, from: "await askCancel(c, {", to: "if (false as boolean) await askCancel(c, {" },
+	{ name: "L163: the owner is asked to cancel what nobody bought", file: "packages/control/authority/by-hand.ts", from: " and q.state = 'succeeded'`", to: "`" },
+	{ name: "L163: the owner is asked to cancel what a change plan made", file: "packages/control/authority/by-hand.ts", from: "and q.action ->> 'kind' = 'purchase' and q.state", to: "and q.state" },
+	{ name: "L163: a cancelled purchase nobody made keeps its months", file: CONTROL, from: "s.state in ('active', 'renewal_due', 'cancelled') and ${UNBOUGHT}", to: "s.state in ('active', 'renewal_due') and ${UNBOUGHT}" },
+	{ name: "L163: the owner is asked to buy for a plan coming down", file: "packages/control/authority/authority.ts", from: " union all select from provisioning_plan where id = $2 and state <> 'running' limit 1", to: " union all select from provisioning_plan where id = $2 and false limit 1" },
+	{ name: "L163: the owner is asked to buy what a role cancelled", file: "packages/control/authority/authority.ts", from: "and s.state in ('cancelled', 'ended') union all", to: "and false union all" },
 ];
 
 const copy = (): string => wholeCopy(repo, "control-provisioning-mutant-");

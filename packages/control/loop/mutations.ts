@@ -36,6 +36,7 @@ const SUITES = {
 	// L162: the stop command and the steps a stop leaves to the owner.
 	stop: ["packages/control/loop/stop.db.test.ts"],
 	delegate: ["packages/control/authority/authority.db.test.ts", "packages/core/authority/delegations.unit.test.ts"],
+	authority: ["packages/control/authority/authority.db.test.ts"],
 	permissions: ["packages/console/control.db.test.ts"],
 	owner: ["packages/console/owner.db.test.ts"],
 	tasktypes: ["packages/console/tasktypes.db.test.ts"],
@@ -62,6 +63,8 @@ const AUTH = "packages/control/authority/authority.ts";
 const MAIL = "packages/control/loop/mail.ts";
 const EFFECTS = "packages/control/loop/effects.ts";
 const ACCOUNTS = "packages/control/authority/accounts.ts";
+const HAND = "packages/control/authority/by-hand.ts";
+const RELEASE = "packages/control/delivery/release.ts";
 const DIRECTORY_RULE = "packages/core/connector/directory.ts";
 const LAUNCHES = "packages/control/compliance/launch.ts";
 const GATE = "packages/control/compliance/gate.ts";
@@ -189,6 +192,7 @@ const all: Mutation[] = [
 	m("L131: control opens no inbox task", MAIN, "handing ??= track(openInboxTasks(pool, tasks, waits, clock.now()).then(", "handing ??= track(Promise.resolve({ refused: [] as string[] }).then(", "control's minute opens the inbox task", "main"),
 	m("L131: control carries on no teardown", MAIN, ".then(() => prov.carryTeardowns({ at: clock.now() }))", ".then(() => [])", "control's minute reserves each plan", "main"),
 	m("L131: a refusal is logged every minute", MAIN, "if (said.get(subject) !== line) log(", "log(", "control's minute reserves each plan", "main"),
+	m("L163: a request that waits on the owner is logged every minute", MAIN, "once(d.request, `${d.kind}", "log(`control: ${d.kind}", "control's minute reserves each plan", "main"),
 	m("L131: control reserves no approved plan", MAIN, "\t\t\t\tinf\n\t\t\t\t\t.reserveApproved({ at: clock.now() })\n", "\t\t\t\tPromise.resolve({ refused: [] as { plan: string; reason: string }[] })\n", "control's minute reserves each plan", "main"),
 	m("L131: the inbox view reads another role's inbox", "packages/control/tools/views.ts", "inboxOf(v.db, v.cfg.inbox, { role: v.as.role,", "inboxOf(v.db, v.cfg.inbox, { role: \"\",", "control's minute opens the inbox task", "main"),
 	m("L131: an inbox report's word is taken for the record", MAIN, "settled: Object.fromEntries(INBOX_TYPES.map((t) => [t, ({ task, output }) => unsettled(pool, waits, task, output as { done?: string[] }, clock.now())])),", "settled: {},", "control's minute opens the inbox task", "main"),
@@ -339,9 +343,9 @@ const all: Mutation[] = [
 	m("L46: control's tick never drives the request lifecycle", MAIN, "void track(a.advance(clock.now()).catch(failed));", "", "^L46: ", "lifecycle"),
 	m("L46: a claimed request never moves to executing", AUTH, "for (const { id } of claimedNow.rows) note(id, await claimed({ request: id }));", "", "^L46: ", "lifecycle"),
 	m("L46: finish reads no action.executed", AUTH, "where type in ('action.executed', 'action.ambiguous') and payload ->> 'action_request' = $1", "where type = 'action.ambiguous' and payload ->> 'action_request' = $1", "^L46: ", "lifecycle"),
-	m("L46: a failed purchase keeps its reservation", AUTH, 'const reservation = state === "failed" ?', "const reservation = false ?", "^L46: ", "lifecycle"),
+	m("L46: a failed purchase keeps its reservation", AUTH, 'const reservation = state === "failed" ||', "const reservation =", "^L46: ", "lifecycle"),
 	m("L46: an ambiguous request is never finished", AUTH, "and (q.state in ('executing', 'ambiguous') and exists", "and (q.state = 'executing' and exists", "^L46: ", "lifecycle"),
-	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor q.state = 'failed' and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
+	m("L46: a release a crash cut off is never retried", AUTH, "\n\t\t\t\t\t\tor (q.state = 'failed' or q.state = 'expired' and q.action ->> 'kind' = 'purchase') and exists (select from reservation r where r.action_request = q.id and r.state = 'open' and r.subscription is null))", ")", "^L46: ", "lifecycle"),
 	m("L46: finish applies a trigger from any state", AUTH, "x.event === trigger && x.from === state", "x.event === trigger", "^L46: ", "lifecycle"),
 	// G-54: a ticket at its due time alerts its GM, and an S1 the CEO too, once per due time.
 	m("G-54: a ticket past its due time raises nothing", WATCH, ".filter((t) => t.due <= s.now)", ".filter((t) => t.due > s.now)", "^G-54: ", "unit"),
@@ -421,6 +425,26 @@ const all: Mutation[] = [
 	m("L156: the start log names no setting a template lacks", MAIN, "if (deps.stack) findings.push(...stackFindings(env));", "", "L156: control's entry files the stack's shipped templates", "main"),
 	m("L156: a template the library refuses goes unsaid", "packages/control/infra/stack.ts", "else refused.push(`${t.slug}@${t.version}: ${r.reason}`);", "", "L156: control's entry files the stack's shipped templates", "main"),
 	m("L144: an approved objective is told until its owner settles it", "packages/control/tasks/inbox.ts", "\"objective.active\": {\n\t\tonce: true,", "\"objective.active\": {", "L144: an empty company gets from no objective to its first idea", "main"),
+	// L163: what the owner carries out by hand.
+	m("L163: an approved purchase still goes to the executor", RELEASE, "if (byHand(q.kind)) {", "if (false) {", "L163: an approved purchase goes", "authority"),
+	m("L163: the owner is asked again every minute", AUTH, "if (step) return { owner_exception: step.id };", "", "L163: an approved purchase goes", "authority"),
+	m("L163: an item clears with no answer", AUTH, "if (!request !== (r.by_hand === undefined)) return refuse(request ? \"outcome_required\" : \"not_by_hand\");", "if (!request && r.by_hand) return refuse(\"not_by_hand\");", "L163: an approved purchase goes", "authority"),
+	m("L163: any item takes the answer of a request", AUTH, "return refuse(request ? \"outcome_required\" : \"not_by_hand\");", "{ if (request) return refuse(\"outcome_required\"); }", "L163: an approved purchase goes", "authority"),
+	m("L163: an answer that is neither is taken", AUTH, "if (a.outcome !== \"done\" && a.outcome !== \"not_done\") return \"outcome_required\";", "", "L163: an approved purchase goes", "authority"),
+	m("L163: a purchase not made needs no reason", AUTH, "if ((a.outcome === \"not_done\" && !reason) || reason.length > 500)", "if (reason.length > 500)", "L163: an approved purchase goes", "authority"),
+	m("L163: the reason a purchase was not made is lost", AUTH, "\"owner_did_not\", ...(reason ? { reason } : {}) });", "\"owner_did_not\" });", "L163: a purchase the owner", "authority"),
+	m("L163: the item names no vendor site", HAND, "page: siteOf(a.checkout_domain) }", "page: CARDS }", "L163: an approved purchase goes", "authority"),
+	m("L163: an item outlives the hold on its request", AUTH, "if (held.length) {\n\t\t\t\tif (step) await withdrawStep(c, { ...x, step });", "if (held.length) {", "L163: a hold or a stop", "authority"),
+	m("L163: a held purchase is asked for", AUTH, "const held = blockers.filter((b) => !timed(b));", "const held: Blocker[] = [];", "L163: a hold or a stop", "authority"),
+	m("L163: an approval that passes takes the item back", AUTH, "(step ? step.deadline.getTime() <= Date.parse(r.at) : blockers.some(timed))", "blockers.some(timed)", "L163: a purchase nobody makes", "authority"),
+	m("L163: an item never expires", AUTH, "step.deadline.getTime() <= Date.parse(r.at)", "false", "L163: a purchase nobody makes", "authority"),
+	m("L163: a held purchase waits for ever", AUTH, "(step ? step.deadline.getTime() <= Date.parse(r.at) : blockers.some(timed))", "(step ? step.deadline.getTime() <= Date.parse(r.at) : false)", "L163: a purchase nobody makes", "authority"),
+	m("L163: an expired request's item stays open", AUTH, "if (step) await withdrawStep(c, { ...x, step });\n\t\t\t\tawait setState(c, q.id, \"ready\", \"expired\");", "await setState(c, q.id, \"ready\", \"expired\");", "L163: a purchase nobody makes", "authority"),
+	m("L163: an expired purchase keeps its money", AUTH, " || state === \"expired\" ?", " ?", "L163: a purchase nobody makes", "authority"),
+	m("L163: the minute passes over an expired purchase", AUTH, "(q.state = 'failed' or q.state = 'expired' and q.action ->> 'kind' = 'purchase')", "q.state = 'failed'", "L163: a purchase nobody makes", "authority"),
+	m("L163: a card change goes to the executor", HAND, "Object.hasOwn(BY_HAND, kind)", "kind === \"purchase\"", "L163: an approved card action", "authority"),
+	m("L163: a new card limit is not on record", AUTH, "(q.action.kind === \"card.create\" || q.action.kind === \"card.raise_limit\")", "(q.action.kind === \"card.create\" as string && false)", "L163: an approved card action", "authority"),
+	m("L163: a card the owner did not change gets the new limit", AUTH, "if (a.outcome === \"done\" && (q.action.kind", "if ((q.action.kind", "L163: an approved card action", "authority"),
 	// L148: the CEO's proposed standing authorizations.
 	m("L148: a request the CEO could decide counts as the owner's", STANDING, "h.hop = 1 and h.approvers = '{owner}'", "h.hop = 1", PROPOSED, "standing"),
 	m("L148: an act no authorization answers counts as covered", STANDING, " like '%' || $4)", " like $4)", PROPOSED, "standing"),

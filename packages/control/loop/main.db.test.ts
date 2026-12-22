@@ -975,8 +975,12 @@ test("L131: control's minute reserves each plan the board approved and runs on e
 		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'approved')", [request, task, run.role, "b".repeat(64), { kind: "infra.change", entity, business, plan, plan_digest: "a".repeat(64), amount_cents: 0, expires_at: "2026-12-20T00:00:00.000Z" }]);
 		await s.admin.query("insert into provisioning_plan (id, business, entity, label, body, state, accepted_at, teardown_task) values ($1, $2, $3, 'launch', $4, 'tearing_down', now(), $5)", [prov, business, entity, { steps: [{ id: "repo", kind: "configure", needs: [] }] }, task]);
 		await s.admin.query("insert into provisioning_step (plan, step, kind, owner_role, state) values ($1, 'repo', 'configure', $2, 'pending')", [prov, gm]);
+		// A card change both titles approved, which the owner makes by hand: the same item each minute (L163).
+		const card = newId("action_request");
+		await s.admin.query("insert into action_request (id, task, requester, digest, action, state) values ($1, $2, $3, $4, $5, 'ready')", [card, task, run.role, "c".repeat(64), { kind: "card.unfreeze", entity, card: "company card", expires_at: "2026-12-20T00:00:00.000Z" }]);
 		await x.tick(60_000);
 		await x.tick(60_000);
+		assert.equal(x.log.filter((l) => l.includes(card) && l.includes("owner_exception")).length, 1, x.log.join("\n"));
 		assert.equal((await s.admin.query("select state from change_plan where id = $1", [plan])).rows[0].state, "reserved", x.log.join("\n"));
 		assert.deepEqual(x.log.filter((l) => l.includes(prov)), [`control: teardown ${prov} was refused not_winding_down`]);
 	} finally {

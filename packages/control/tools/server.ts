@@ -282,6 +282,7 @@ export function toolServer(cfg: {
 				const [resubmits, sent] = [again as ActionRequestId | undefined, draft.kind];
 				const parsed = parseDraft(draft);
 				if (!parsed.ok) return refuse("invalid_draft", `${parsed.errors.join("; ")}. The query view records lists each kind you may ask for, with its fields`);
+				if (parsed.value.kind === "purchase" && !parsed.value.instructions) return refuse("invalid_draft", "action.instructions must say what the owner buys, step by step, since the owner makes the purchase by hand");
 				const ready = await authority.prepare({ requester: run.role, task: run.task, draft, at, ...(resubmits ? { resubmits } : {}) });
 				return async (db) => {
 					// A resubmission carries its returned request's count of returns, so it names one of the role's own, once.

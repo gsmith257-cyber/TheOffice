@@ -763,7 +763,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let moving: Promise<unknown> | null = null;
 		let applying: Promise<unknown> | null = null;
 		let reserving: Promise<unknown> | null = null;
-		// A refusal the next minute meets again is logged once.
+		// An outcome the next minute meets again, such as a refusal or a request that waits on the owner, is logged once.
 		const said = new Map<string, string>();
 		const once = (subject: string, line: string) => {
 			if (said.get(subject) !== line) log(`control: ${line}`);
@@ -776,7 +776,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c), publish: (c) => deps.ports.libraryPublish(c) });
 		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
 		const checkout = checkoutEndpoint(pool, { entity, environment: env.OFFICE_ENV, open: deps.ports.checkout ?? null, now: () => clock.now() });
-		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: ${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));
+		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => once(d.request, `${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));
 		let releasing: Promise<unknown> | null = null;
 		let pass: Promise<unknown> | null = null;
 		// A pass that finds the last one still running waits on it rather than start a second.

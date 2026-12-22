@@ -18,7 +18,7 @@ import { checkPlan } from "../../../spec/provisioning/plan.ts";
 import { reads } from "../../console/read.ts";
 import { accountability } from "../accountability/accountability.ts";
 import { type Ctx as CaseCtx, tx as caseTx, decideCase, openCase, referCase, reopenCase } from "../compliance/cases.ts";
-import { authority } from "../authority/authority.ts";
+import { authority, type HandAnswer } from "../authority/authority.ts";
 import { gitlabWork } from "../delivery/gitlab-work.ts";
 import { type InfraPort, infra } from "../infra/infra.ts";
 import { clearSuspense, importStatement, openSuspense } from "../ledger/ledger.ts";
@@ -264,7 +264,11 @@ async function projectMade(w: { entity: LegalEntityId; business: BusinessId; tas
 // configure steps report, the change plans go to the board (the DNS zone all the way to applied, so the domain can start), and
 // the data plan is bought once its account is verified. `mut` changes the plan first, and `minTerm` is the data plan's
 // minimum term.
-async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void = () => {}, minTerm = 1) {
+// The owner makes a purchase treasury holds the money for, and says so on the Weekly batch (L163).
+const askedToBuy = async (w: W, request: string, at: Instant) => ok(await w.a.askOwner({ request: request as ActionRequestId, at })).owner_exception;
+const ownerBuys = async (w: W, request: string, at: Instant, by_hand: HandAnswer = { outcome: "done" }) => ok(await w.a.clearException({ exception: await askedToBuy(w, request, at), owner: w.role.owner, minutes: 5, at, by_hand }));
+
+async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void = () => {}, minTerm = 1, bought = true) {
 	const w = await world(minTerm);
 	mut(w.plan);
 	const { plan } = ok(await w.p.accept({ by: w.role.gm, plan: w.plan, at: T1 }));
@@ -288,6 +292,7 @@ async function launched(mut: (p: { steps: Record<string, unknown>[] }) => void =
 	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at: T1 }));
 	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: T1 }));
 	ok(await w.a.reserve({ request: req.request, at: T1 }));
+	if (bought) await ownerBuys(w, req.request, T1);
 	ok(await w.p.advance({ plan, at: T1 }));
 	return { ...w, id: plan, changes, request: req.request as ActionRequestId };
 }
@@ -426,9 +431,15 @@ test("Unit: a step starts only on its own path once its needs are done, and a fa
 // The data plan's receipt on the day the vendor charged, as the executor records it, and the import of one $29 card
 // line for it on `postedOn`, exported at `exportedAt`.
 async function cardLines(l: L) {
-	const cap = newId("capability");
-	await s.admin.query("insert into capability (id, action_request, nonce, expires_at, payload, signature) values ($1, $2, $1, now() + interval '10 minutes', '{}', 'fixture')", [cap, l.request]);
-	await s.admin.query("insert into receipt (id, action_request, capability, result, recorded_at) values ($1, $2, $3, '{}', $4)", [newId("receipt"), l.request, cap, "2026-08-03T12:00:00Z"]);
+	// The owner bought it on 3 August, as launched has it. The events carry the server's clock, so they are dated here.
+	const c = await s.admin.connect();
+	try {
+		await c.query("set session_replication_role = replica");
+		await c.query("update event set at = '2026-08-03T12:00:00Z' where payload ->> 'by_hand' = $1 or (payload ->> 'trigger' = 'owner_did' and payload ->> 'action_request' = $1)", [l.request]);
+		await c.query("reset session_replication_role");
+	} finally {
+		c.release();
+	}
 	const ctx = { entity: l.entity, policyVersion: (await s.admin.query("select id from policy_version where entity = $1", [l.entity])).rows[0].id, role: l.role.controller };
 	const assignee = { owner: l.role.controller, deadline: "2026-11-20" };
 	return async (key: string, postedOn: string, exportedAt: string) => {
@@ -1071,6 +1082,11 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 	// data plan and then the data account come down.
 	ok(await w.a.decide({ request: req.request, approver: w.role[req.approvers[0] as RoleTitle], outcome: approve(), at: hoursAfter(T1, 3) }));
 	ok(await w.a.reserve({ request: req.request, at: hoursAfter(T1, 3) }));
+	// Before control's minute looks at the purchase, it may still be made, so its step waits.
+	assert.equal(ok(await run(hoursAfter(T1, 3))).data_plan, "none");
+	// L163: the plan is coming down, so the owner is not asked to buy it.
+	assert.equal(reason(await w.a.askOwner({ request: req.request as ActionRequestId, at: hoursAfter(T1, 3) })), "approval_expired");
+	assert.deepEqual(await batch(), []);
 	const second = ok(await run(hoursAfter(T1, 4)));
 	assert.deepEqual([second.data_plan, second.data_account], ["done", "started"]);
 	const sub = (await s.admin.query("select subscription from provisioning_step where plan = $1 and step = 'data_plan'", [plan])).rows[0].subscription as SubscriptionId;
@@ -1078,6 +1094,10 @@ test("Teardown: an open owner exception is withdrawn, and a purchase whose reque
 	// No owner exception opens again while the plan tears down.
 	ok(await w.p.advance({ plan, at: hoursAfter(T1, 5) }));
 	assert.equal(await countOf(EXCEPTIONS, w.entity), 2);
+	// Nobody bought it, so the owner is not asked to cancel it either, and the review frees its month.
+	assert.deepEqual(await batch(), []);
+	assert.deepEqual((await w.p.review({ at: hoursAfter(T1, 6) })).ended, [sub]);
+	assert.deepEqual(await openMonths(sub), []);
 });
 
 test("L50: a one-off purchase step whose request the executor ends with no effect fails once control's tick moves the request to failed", async () => {
@@ -1120,28 +1140,17 @@ test("L50: a one-off purchase step whose request the executor ends with no effec
 	assert.deepEqual(failed, [`purchase request ${req.request} is failed`]);
 });
 
-test("R4a gap 4: a recurring purchase whose request ends failed after its reservation was never bought, so the review ends its subscription and releases its months", async () => {
-	const l = await launched();
+test("L163, R4a gap 4: a recurring purchase the owner does not make fails its step, and the review ends its subscription and releases its months", async () => {
+	const l = await launched(undefined, 1, false);
 	const sub = await subOf(l, "data_plan");
-	assert.equal((await l.stateOf(l.id)).data_plan, "done");
+	assert.equal((await l.stateOf(l.id)).data_plan, "started");
 	assert.equal((await subRow(sub)).state, "active");
-	// While the request may still run, the review leaves the subscription alone.
+	// While the owner may still buy it, the review leaves the subscription alone.
 	assert.deepEqual((await l.p.review({ at: hoursAfter(T1, 1) })).ended, []);
-	const cap = ok(await l.a.issue({ request: l.request, at: hoursAfter(T1, 2) }));
-	// The executor's claim, then its outcome, as office_executor writes them: the vendor refused, so nothing was bought.
-	const u = new URL(s.url);
-	u.username = "office_executor";
-	const executor = new pg.Pool({ connectionString: u.toString(), max: 1 });
-	try {
-		const policy = "(select id from policy_version where entity = $2 order by version desc limit 1)";
-		await executor.query(`select append_event($1, 'provider.called', $2, $3, ${policy}, $4)`, [newId("event"), l.entity, l.business, { action_request: l.request, capability: cap.capability }]);
-		await executor.query("update capability set claimed_at = now() where id = $1", [cap.capability]);
-		await executor.query(`select append_event($1, 'action.executed', $2, $3, ${policy}, $4)`, [newId("event"), l.entity, l.business, { action_request: l.request, capability: cap.capability, receipt: newId("receipt"), trigger: "no_effect_confirmed" }]);
-	} finally {
-		await close(executor);
-	}
-	await l.a.advance(hoursAfter(T1, 3));
+	await ownerBuys(l, l.request, hoursAfter(T1, 2), { outcome: "not_done", reason: "The plan costs $39 now" });
 	assert.equal((await s.admin.query("select state from action_request where id = $1", [l.request])).rows[0].state, "failed");
+	ok(await l.p.advance({ plan: l.id, at: hoursAfter(T1, 3) }));
+	assert.equal((await l.stateOf(l.id)).data_plan, "failed");
 	assert.deepEqual((await l.p.review({ at: hoursAfter(T1, 4) })).ended, [sub]);
 	assert.equal((await subRow(sub)).state, "ended");
 	assert.equal((await s.admin.query("select count(*)::int as n from reservation where subscription = $1 and state = 'open'", [sub])).rows[0].n, 0);
@@ -1149,6 +1158,27 @@ test("R4a gap 4: a recurring purchase whose request ends failed after its reserv
 	assert.deepEqual(ended, [{ request: l.request, reason: `purchase request ${l.request} is failed` }]);
 	// A second review ends nothing more.
 	assert.deepEqual((await l.p.review({ at: hoursAfter(T1, 5) })).ended, []);
+});
+
+const CANCELS = "select x.act, x.deadline, x.cleared_at, e.payload ->> 'page' as page from event e join owner_exception x on x.id = e.payload ->> 'owner_exception' where e.type = 'owner.exception_opened' and e.payload ->> 'cancels' = $1";
+test("L163: a role's cancellation asks the owner, once, to cancel at the vendor a subscription the owner bought, and never one a change plan made or nobody bought", async () => {
+	const l = await launched();
+	const [data, app] = [await subOf(l, "data_plan"), await subOf(l, "app")];
+	ok(await l.p.cancel({ subscription: data, by: l.role.gm, at: T1 }));
+	ok(await l.p.cancel({ subscription: app, by: await ownerRole(app), at: T1 }));
+	const asked = (await s.admin.query(CANCELS, [data])).rows;
+	assert.deepEqual(asked, [{ act: "Cancel the subscription at Example Data, $29.00 a month, on its billing page before 2026-09-03, when its next term would start", deadline: new Date("2026-09-02T00:00:00.000Z"), cleared_at: null, page: "https://billing.example-data.com/" }]);
+	assert.deepEqual((await s.admin.query(CANCELS, [app])).rows, [], "the change plan's removal takes it away");
+	assert.equal(reason(await l.p.cancel({ subscription: data, by: l.role.gm, at: T1 })), "wrong_state");
+	assert.equal((await s.admin.query(CANCELS, [data])).rowCount, 1);
+	const never = await launched(undefined, 1, false);
+	const unbought = await subOf(never, "data_plan");
+	const step = await askedToBuy(never, never.request, T1);
+	ok(await never.p.cancel({ subscription: unbought, by: never.role.gm, at: T1 }));
+	assert.deepEqual((await s.admin.query(CANCELS, [unbought])).rows, []);
+	// Its open purchase is withdrawn, so the owner does not buy what a role no longer wants.
+	assert.equal(reason(await never.a.askOwner({ request: never.request, at: T1 })), "approval_expired");
+	assert.ok((await s.admin.query("select cleared_at from owner_exception where id = $1", [step])).rows[0].cleared_at);
 });
 
 test("Teardown: owner exceptions that were not ready when the venture wound down never open", async () => {
@@ -1245,6 +1275,9 @@ test("Unit: a purchase reserved before its plan step starts, with a daily review
 	for (const other of [undefined, { plan, step: "checks" }, { plan: newId("provisioning_plan") as ProvisioningPlanId, step: "data_plan" }])
 		assert.equal(reason(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: (await buy(other)).request, at })), "step_mismatch");
 	ok(await w.p.startPurchase({ plan, step: "data_plan", by: w.role.gm, request: req.request, at }));
+	ok(await w.p.advance({ plan, at }));
+	assert.equal((await w.stateOf(plan)).data_plan, "started", "its money is held, and nobody bought it yet");
+	await ownerBuys(w, req.request, at);
 	ok(await w.p.advance({ plan, at }));
 	const row = (await s.admin.query("select notice_days, cancellation, plan_name, provisioning_plan, step, item_kind, terms_case, owner_role from subscription where id = $1", [sub])).rows[0];
 	assert.deepEqual(row, { notice_days: 10, cancellation: "owner", plan_name: step(w.plan, "data_plan").title, provisioning_plan: plan, step: "data_plan", item_kind: "license", terms_case: "case_data_terms", owner_role: w.role.gm });
