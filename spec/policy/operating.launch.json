@@ -44,6 +44,10 @@
 			"l2_sample_bps": 1000,
 			"l3_replay_runs": 50
 		},
+		"shadow": {
+			"runs": 3,
+			"max_runs": 5
+		},
 		"canary": {
 			"runs": 10,
 			"min_accepted_bps": 8000

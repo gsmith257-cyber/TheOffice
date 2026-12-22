@@ -38,7 +38,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `delegation` | `control`, on the owner's console command or at the company's setup, with [the owner's signature](04-authority.md#what-the-owner-delegates) | nobody. A change is a new version. |
 | `task_type` | `control`, when it loads the task-type registry, and the mail connector's `openTasks` for its two mail task types when the registry has not loaded them (`mail.draft_left` is outside it), per [task types](14-operating-loop.md#task-types) | `control`, only `reusable_kind` and `result_kind`, as it loads the registry. A task type's level is per business, in `task_type_state`. |
 | `task` | `control` | `control`, only `state`, through the task lifecycle. When triage changes a ticket's owner, a trigger moves that ticket's own live P0 task to the new owner, and no other task. A follow-up's `assign` or `extend` action moves its own task's owner or deadline through a trigger on `followup_action`. |
-| `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `evaluation_key`, `sandbox` and `tools`, when a session starts | `runner`, only `finished_at`, `transcript_sha256` and `outcome`, once, when the session ends. A trigger refuses any later change. |
+| `agent_run` | `runner`, only `id`, `task`, `role`, `entity`, `tool_key_sha256`, `evaluation_key`, `sandbox`, `trial` and `tools`, when a session starts | `runner`, only `finished_at`, `transcript_sha256` and `outcome`, once, when the session ends. A trigger refuses any later change. |
 | `plan_account` | `runner`, for each plan account the owner signed in | `runner`, only `used_bps`, `week_resets_at`, `paused_until`, `removed` and `reported_at`, from what each tool reports. A trigger refuses any change to `removed` once it is set, for every role but the migration owner, `office_owner`, which owns the table and can disable the trigger. |
 | `plan_usage` | `runner`, when it places a run on an account | `runner`, only `used_bps`, once, when the run finishes. A trigger refuses any later change. |
 | `task_report` | `control`, when the `report` tool attaches an artifact or a result to a task. Migration 0039's `task_report_now` trigger sets its time to the database's clock, whatever a write names. | nobody |
@@ -79,6 +79,7 @@ Each process role writes only what this table says. `packages/db/grants.json` gr
 | `connector` | `control` | `control`, only `state`, through the connector lifecycle |
 | `experiment` | `control`, when the test is registered | `control`, only `graded_by`, `observed`, `passed` and `graded_at`, once, when the independent reviewer grades its raw results. Its hypothesis and thresholds are fixed. |
 | `evaluation` | `control` | nobody |
+| `trial_result` | `control`, for what a [trial](06-agents-and-models.md#trials-on-live-tasks)'s result comes to after each of its writes, once it has rolled that work back | nobody |
 | `owner_exception` | `control` | `control`, only `cleared_at` |
 | `cycle_run` | `control` | nobody |
 | `improvement_item` | `control` | nobody |

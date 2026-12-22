@@ -12,10 +12,14 @@
 //
 // A run that reported `task.blocked` put its task in `waiting` (wait.ts). Once the task is open again it is due its next
 // run, and the blocked one counts as no attempt.
+//
+// Nor does a trial of a changed task type (L157), whose work control rolled back, unless its session failed: then it is a
+// failed run like any other. A task a trial has runs no other session meanwhile.
 const BLOCKED = "exists (select from task_report p where p.run = r.id and p.kind = 'task.blocked')";
-export const RUNS_SQL = `(select count(*) from agent_run r where r.task = t.id and not ${BLOCKED})`;
+const TRIED = "(r.trial and r.outcome is distinct from 'failed')";
+export const RUNS_SQL = `(select count(*) from agent_run r where r.task = t.id and not ${BLOCKED} and not ${TRIED})`;
 const IDLE = "t.state = 'open' and not exists (select from agent_run r where r.task = t.id and r.finished_at is null) and not exists (select from task_acceptance x where x.task = t.id and x.accepted)";
-const REDO = `exists (select from (select r.id, r.finished_at, r.outcome from agent_run r where r.task = t.id order by r.started_at desc, r.id desc limit 1) n
+const REDO = `exists (select from (select r.id, r.finished_at, r.outcome from agent_run r where r.task = t.id and not ${TRIED} order by r.started_at desc, r.id desc limit 1) n
 	where n.outcome = 'failed'
 	or not exists (select from task_report p where p.run = n.id and p.kind not in ('library.search', 'task.blocked') and p.kind = coalesce((select y.result_kind from task_type y where y.id = t.task_type), p.kind))
 	or exists (select from task_acceptance x where x.run = n.id and not x.accepted)

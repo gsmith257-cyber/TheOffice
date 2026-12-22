@@ -66,12 +66,26 @@ Gate G-36 in the [gate register](15-gates.md) lets a run start only under an eva
 | Stage | What runs | Who records it |
 |---|---|---|
 | `replay` | Each case of the task type's evaluation set that has a `replay`, as one real session. The case is the session's whole world: a tool server answers each call from it, so nothing reads or writes production. A result a reviewer or a person accepts also goes to a real review session. The operator runs it with [the replay command](../../evals/README.md#replay-a-task-type), and commits each passing result under `evaluations/`. | `control`, when it starts, for each key a committed result of the content it serves names |
-| `shadow` | The new version on live inputs, with its results discarded. A task type no key of which ever passed a canary has no live version to run beside, so its shadow passes on no cases. | `control`, with the replay |
+| `shadow` | [Trials](#trials-on-live-tasks): real sessions of the changed version on the type's live tasks, with everything they do taken back. It passes once `loop.shadow.runs` trials, 3 at launch, had an accepted result. It fails once so many were rejected that `loop.shadow.max_runs`, 5, could no longer hold that many. A type no key of which ever passed a canary is not live yet, so its shadow passes on no cases. | `control`, once the trials decide it, or with the replay where no trial runs |
 | `canary` | The key's first `loop.canary.runs` runs, 10 at launch, each on a real task and each reviewed whatever the type's rung. It passes when at least `loop.canary.min_accepted_bps` of them, 80% at launch, are accepted. | `control`, once the verdicts decide it |
 
-- With no passing replay and shadow, the runner refuses a run as `no_evaluation`. While the canary waits for verdicts, its next run waits as `canary_full`. A failed canary stops the key as `canary_failed`, until a file or the binding changes.
+- With no passing replay, the runner refuses a run as `no_evaluation`. While a stage waits for what its runs come to, the next run waits as `shadow_full` or `canary_full`. A failed stage stops the key as `shadow_failed` or `canary_failed`, until a file or the binding changes.
+- A failed shadow or canary also alerts the Platform lead and the owner, since the type's work then waits ([watchdog](14-operating-loop.md#watchdog)).
+- A session that ended by asking a question counts for nothing in a canary: its task runs again once the answer is in.
 - `control` logs at start each task type with no passing replay, since the runner refuses them all.
-- The shadow stage on live inputs is not built. Until it is, a changed task type that already passed a canary gets no shadow record, so the runner refuses it. This fails closed. It must be built before the first change to a role, a playbook or a model after go-live.
+
+### Trials on live tasks
+
+A trial shows a changed version on the company's real work before anything it does counts.
+
+- **What it is.** A trial takes a task that is due, and gets the same prompt, tools and records as any session. It is not told that it is a trial.
+- **What `control` does.** `control` checks and answers each call as it would a real one, and then rolls it back. A later call finds what the trial's earlier calls did, under the same ids. No request, task, message, record or memory claim is left.
+- **What stays.** The two audit rows of each call, marked `trial`, the record of any transcript it read, the public pages it had fetched, its own transcript, and what its result came to (`trial_result`).
+- **How it is judged.** By the result's schema, the records as the trial would have left them, and the type's own check. What a reviewer or a person would decide waits for the canary. A session that asks a question and stops did its part. One that ends with no accepted result is rejected.
+- **What it does to the task.** The task stays due, and a trial uses none of its runs. One task can serve every trial. A trial whose session failed says nothing of the version, and counts as a failed run of its task. While the trials run, the type's real work waits.
+- **What it costs.** Each trial uses plan usage and its worker's allowance, like any session.
+- **Which types run none.** Developer and designer types push to the venture's repository, which `control` cannot take back. Nothing uses a push before QA approves the commit and CI passes. `research.simulation_report` waits for simulation runs that a trial never leaves behind. Both get the shadow with the replay and go to their canary, where every run is reviewed.
+- **Its limits.** A trial previews no release: `release.preview` is refused as `trial`. If `control` restarts during a trial, it forgets what the trial did so far, and that trial may be rejected.
 
 ## Runtime runs on plan usage
 

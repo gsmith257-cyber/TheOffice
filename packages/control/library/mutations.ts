@@ -54,7 +54,7 @@ const all: Mutation[] = [
 	{ name: "core-unsafe-runner-job", file: CORE, from: "for (const problem of runnerJobProblems(item.template)) out", to: "for (const problem of [] as string[]) out", suite: "core" },
 	{ name: "core-any-version", file: CORE, from: "export const SEMVER = /^(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})\\.(0|[1-9]\\d{0,8})$/;", to: "export const SEMVER = /^.+$/;", suite: "core" },
 	// G-81: a reusable result is accepted only with its search record, in control and in the database.
-	{ name: "control-no-search-record", file: TASKS, from: "const reuse = t.reusable_kind && output", to: "const reuse = false && output" },
+	{ name: "control-no-search-record", file: TASKS, from: "const held = (t.reusable_kind ? await reuseProblem", to: "const held = (false ? await reuseProblem" },
 	{ name: "control-person-no-search-record", file: TASKS, from: "const reuse = x.accepted && t?.reusable_kind ?", to: "const reuse = false && t?.reusable_kind ?" },
 	{ name: "db-no-search-record", file: DB, from: "\tif k is null then return new; end if;\n\tp := library_search_problem", to: "\treturn new;\n\tp := library_search_problem" },
 	// G-83: a new version opens an update task for every older instance.
@@ -140,7 +140,7 @@ const all: Mutation[] = [
 	{ name: "join d: the database's person path judges the run of any report", file: DB42, from: "where task = p_task and kind <> 'library.search' and kind = coalesce(k, kind) order by", to: "where task = p_task and kind <> 'library.search' order by" },
 	{ name: "join d: the registry's load writes no result kind", file: TASKS, from: "const results = names.map((n) => registry.types.get(n)?.output.kind ?? null);", to: "const results = names.map(() => null);" },
 	// Join e: judgeRun asks the database's update check before the task type's.
-	{ name: "join e: judgeRun skips the update check", file: TASKS, from: "const held = reuse ?? update;", to: "const held = reuse;" },
+	{ name: "join e: judgeRun skips the update check", file: TASKS, from: " ?? (await updateProblem(pool, r.name, r.task));", to: ";" },
 	{ name: "join e: the update check answers for no task type", file: CONTROL, from: "return type === UPDATE_TASK ?", to: "return false ?" },
 	// PR-13a: an infra template's Container Apps app carries the office-business tag set to its business parameter, in
 	// core's item check and in control's submit, which hands the check the template.

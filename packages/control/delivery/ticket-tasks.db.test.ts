@@ -510,6 +510,18 @@ test("L122: a move by someone else ends the stage's open task that no run took, 
 	const [free, taken] = [await file(v), await file(v)];
 	await pass(v);
 	const run = await start((await only("qa.triage_ticket", taken)).id);
+	// A trial that ended took no task (L157), and one that goes still works on its own.
+	const [tried, trying] = [await file(v), await file(v)];
+	await pass(v);
+	const trial = async (ticket: string) => {
+		const { run: id } = await start((await only("qa.triage_ticket", ticket)).id);
+		await s.admin.query("update agent_run set trial = true, evaluation_key = $2 where id = $1", [id, "9".repeat(64)]);
+		return id;
+	};
+	await s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [await trial(tried)]);
+	await trial(trying);
+	for (const ticket of [tried, trying]) assert.equal((await d.triage({ entity, ticket, by: v.gm, severity: "S3", breaks: [], owner: v.developer, at: at() })).ok, true);
+	assert.deepEqual([(await only("qa.triage_ticket", tried)).state, (await only("qa.triage_ticket", trying)).state], ["cancelled", "open"]);
 	for (const ticket of [free, taken]) assert.equal((await d.triage({ entity, ticket, by: v.gm, severity: "S3", breaks: [], owner: v.developer, at: at() })).ok, true);
 	const ended = await only("qa.triage_ticket", free);
 	assert.equal(ended.state, "cancelled");

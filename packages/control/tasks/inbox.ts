@@ -543,7 +543,7 @@ export async function openInboxTasks(pool: pg.Pool, tasks: Pick<ReturnType<typeo
 						for (const n of named) await c.query("update inbox_item set task = $4, named_at = $5 where role = $1 and item = $2 and kind = $3 and settled_at is null", [n.role, n.item, n.kind, r.task, at]);
 						await c.query(
 							`update task t set state = 'cancelled' from task_type y where y.id = t.task_type and y.name = $1 and t.owner_role = $2 and t.business is not distinct from $3::text and t.id <> $4
-							and t.state = 'open' and t.deadline <= $5 and not exists (select from agent_run r where r.task = t.id)`,
+							and t.state = 'open' and t.deadline <= $5 and not exists (select from agent_run r where r.task = t.id and not (r.trial and r.finished_at is not null))`,
 							[task_type, role, business, r.task, at],
 						);
 						out.opened.push(r.task);

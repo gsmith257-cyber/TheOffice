@@ -130,6 +130,9 @@ const graphHost: Transport = {
 	},
 };
 const azure = new FakeAzure(clock, "arm-token-rehearsal");
+// A deployment still runs at its first poll and has ended at its second. The driver waits real seconds for each poll, so
+// the three minutes a unit test gives one would cost the night a minute and a half each.
+azure.deployMs = 10_000;
 const apps = new FakeContainerApps("arm-token-rehearsal", c.nowMs);
 // One Resource Manager: a template deployment that succeeds on the fake Azure makes its container apps, as control's
 // apply of a launch plan's app step through the executor's /infra/apply deploys it (L32, L48).

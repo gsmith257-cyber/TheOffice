@@ -332,7 +332,7 @@ export function delivery(cfg: { pool: pg.Pool; tasks: Tasks; policy: DeliveryPol
 			const over = Object.keys(STAGE_TASKS).filter((k) => !STAGE_TASKS[k]!.includes(now.state));
 			const left = await c.query(
 				`update task k set state = 'cancelled' from task_type y where y.id = k.task_type and y.name = any ($3) and k.business = $2 and k.input ->> 'ticket' = $1 and k.state = 'open'
-				and not exists (select from agent_run r where r.task = k.id) returning k.id, y.name`,
+				and not exists (select from agent_run r where r.task = k.id and not (r.trial and r.finished_at is not null)) returning k.id, y.name`,
 				[t.id, t.business, over],
 			);
 			for (const k of left.rows) await event(c, "task.cancelled", { entity: x.entity, business: t.business, role: x.by, task: k.id }, { task: k.id, task_type: k.name, ticket: t.id });

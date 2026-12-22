@@ -9,8 +9,8 @@
 | `tasks.ts` | `taskControl`: opens tasks and adhoc tasks, builds the runner's request from a task's type, judges each finished run, and moves task types on the ladder; and `supervisorOf`, the role a role answers to, which accountability's chain reads too |
 | `consult.ts` | a question from one role's task to another role: asking it, answering it once, passing it up a level by hand or past its due time, and the owner's answer to one no role could answer ([escalating a question](../../../docs/spec/04-authority.md#escalating-a-question)) |
 | `inbox.ts` | what waits on each role (`waitingNow`), how a role answers each kind (`KINDS`), the minute that opens each role's inbox task, and the check that an item called done waits no longer ([the inbox](../../../docs/spec/14-operating-loop.md#the-inbox)) |
-| `evaluations.ts` | G-36's records in production: the replay of each committed result, the shadow of a type with no live version, and each key's canary from its first runs' verdicts ([evaluation stages](../../../docs/spec/06-agents-and-models.md#evaluation-stages)) |
-| `canary.ts` | what a run counts for in its key's canary, as SQL that `evaluations.ts` and the runner both read |
+| `evaluations.ts` | G-36's records in production: the replay of each committed result, each key's shadow, with the replay for a type with no live version and from its trials for a changed one (L157), and its canary from its first runs' verdicts ([evaluation stages](../../../docs/spec/06-agents-and-models.md#evaluation-stages)) |
+| `canary.ts` | what a run counts for in its key's canary, and a trial in its shadow, as SQL that `evaluations.ts` and the runner both read |
 | `replay.ts` | a committed replay result: its path, how it is written, and why one no longer counts |
 | `close.ts` | the monthly close's acceptance closes the month the task names, in the same transaction |
 | `waiting.ts` | the results that wait on the owner's acceptance, for the console's Results page, with each withheld field null |

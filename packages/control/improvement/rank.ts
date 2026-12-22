@@ -39,6 +39,8 @@ const ALERTS: Readonly<Record<CheckName, { segments: number; change: string }>> 
 	// tickets/<business>/<ticket>/<due>: one venture's tickets that pass their due times.
 	// brain/rebuild, and brain/scope/<scope>, whose names hold slashes: one item for the brain's size.
 	brain: { segments: 1, change: "Move the scope from its flat index to an IVF one, or shorten the rebuild, as ADR 0002 and spec 09's search rules say." },
+	// evaluations/<type>/<stage>/<key>: one task type whose changed versions fail on live work.
+	evaluations: { segments: 2, change: "Read the failed runs' records, and fix the changed skill, playbook, tools or model binding, or put the last version that passed back." },
 	tickets: { segments: 2, change: "Find why the venture's tickets pass their due times, and change triage, staffing or the fix path so they close in time." },
 };
 

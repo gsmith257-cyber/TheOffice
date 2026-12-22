@@ -266,6 +266,7 @@ const CHECK: Record<CheckName, string> = {
 	subscriptions: "Skipped mail subscription",
 	tickets: "Ticket past its due time",
 	brain: "Brain limits",
+	evaluations: "Changed task type stopped",
 };
 
 // The operating loop (build plan PR-09a, Result): each cycle's last run, missed ones first, and the open alerts,

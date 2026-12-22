@@ -440,3 +440,20 @@ test("G-47: a rebuild over an hour, or a scope past its flat index's size or sea
 	assert.deepEqual([a?.subject, to([a!])], ["the brain's nightly rebuild took 61 minutes (ADR 0002)", ["platform_lead"]]);
 	assert.ok(pass({ ...empty, brain: [scope({ seconds: 3_660 })] }, L).some((x) => x.check === "brain"), "the pass runs the check");
 });
+
+test("G-36: a task type whose newest version failed its trials or its canary alerts the Platform lead and the owner", () => {
+	const key = "ab".repeat(32);
+	const stopped = [
+		{ type: "gm.daily_review", key, stage: "shadow", at: NOW },
+		{ type: "mail.inbound", key, stage: "canary", at: NOW },
+	];
+	assert.deepEqual(fire("evaluations", {}), []);
+	const raised = fire("evaluations", { stopped });
+	assert.deepEqual(raised.map((a) => [a.key, to([a])]), [
+		["evaluations/gm.daily_review/shadow/abababababab", ["owner", "platform_lead"]],
+		["evaluations/mail.inbound/canary/abababababab", ["owner", "platform_lead"]],
+	]);
+	assert.match(raised[0]!.subject, /^the changed gm\.daily_review failed its trials at .* UTC, so its tasks wait until its files or its model binding change$/);
+	assert.match(raised[1]!.subject, /failed its first live runs/);
+	assert.ok(pass({ ...empty, stopped }, L).some((a) => a.check === "evaluations"), "the pass runs the check");
+});

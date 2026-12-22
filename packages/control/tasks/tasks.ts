@@ -535,6 +535,35 @@ export function taskControl(cfg: {
 		});
 	}
 
+	const resultOf = async (run: string, t: TaskType) => (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
+
+	// Why the records a result answers for do not bear it out, though it passed its schema, or null. It comes before the
+	// task type's own check and before any reviewer is asked.
+	async function unmetOf(entity: string, r: { name: string; task: string }, run: string, t: TaskType, output: unknown): Promise<Verdict | null> {
+		// G-81: a result of a kind the library holds needs its search record. G-83: an update task's result is met only once
+		// the venture records the new version, as the database's own check decides.
+		const held = (t.reusable_kind ? await reuseProblem(pool, entity, { run, task: r.task, result: t.output.kind }) : null) ?? (await updateProblem(pool, r.name, r.task));
+		if (held) return { via: "library", accepted: false, reason: held };
+		// G-54: a ticket task's result is met only once its ticket moved, as migration 0066's trigger holds the acceptance.
+		const unmoved = (await pool.query("select ticket_task_problem($1) as p", [r.task])).rows[0]?.p ?? null;
+		if (unmoved) return { via: "check", accepted: false, reason: UNMOVED[unmoved] ?? unmoved };
+		const open = (await cfg.settled?.[r.name]?.({ task: r.task as TaskId, output })) ?? null;
+		return open ? { via: "check", accepted: false, reason: open } : null;
+	}
+
+	// What a trial's result comes to (G-36's shadow stage, L157): its schema, the records it answers for as the trial's own
+	// calls left them, and its type's check. A reviewer's or a person's judgment waits for the canary. Null for a run that
+	// attached no result of its type's kind. control/tools/trial.ts asks it before it rolls the trial's work back.
+	async function judgeTrial(run: string): Promise<{ accepted: boolean; reason: string | null } | null> {
+		const r = await runRow(pool, run);
+		const t = r && registry.types.get(r.name);
+		const output = t && (await resultOf(run, t));
+		if (!t || output === undefined) return null;
+		const unmet = validate(t.output.schema, output).length ? null : await unmetOf(r.entity, r, run, t, output);
+		const v = unmet ?? (await judge({ type: t, level: "L1", input: r.input, output, claimant: r.claimant, policy, registry, draw, review: null }));
+		return v.via === "awaiting_review" || v.via === "person" || v.accepted ? { accepted: true, reason: null } : { accepted: false, reason: v.reason };
+	}
+
 	async function judgeRun(run: string): Promise<{ ok: true; verdict: Verdict; level: Level; effects: Effect[]; review?: string } | Refusal> {
 		const judged = async () => {
 			const x = (await pool.query("select row_to_json(x) as v from task_acceptance x where x.run = $1", [run])).rows[0]?.v;
@@ -551,17 +580,8 @@ export function taskControl(cfg: {
 		if (!r.run_entity) return refuse("run_without_entity", `run ${run} names no entity`);
 		if (r.run_entity !== r.entity) return refuse("entity_mismatch", `run ${run} was recorded under ${r.run_entity}, and its task belongs to ${r.entity ?? "no entity"}`);
 		const s: Scope = { task_type: r.name, entity: r.entity, business: r.business };
-		const output = (await pool.query("select body from task_report where run = $1 and kind = $2 order by n desc limit 1", [run, t.output.kind])).rows[0]?.body;
-		// G-81: a result that passes its schema and is of a kind the library holds needs its search record, before any
-		// reviewer is asked.
-		const reuse = t.reusable_kind && output !== undefined && !validate(t.output.schema, output).length ? await reuseProblem(pool, s.entity, { run, task: r.task, result: t.output.kind }) : null;
-		// G-83: an update task's result is met only once the venture records the new version, as the database's own check
-		// decides, before the task type's check.
-		const update = output !== undefined && !validate(t.output.schema, output).length ? await updateProblem(pool, r.name, r.task) : null;
-		// G-54: a ticket task's result is met only once its ticket moved, as migration 0066's trigger holds the acceptance.
-		const unmoved = output !== undefined && !validate(t.output.schema, output).length ? ((await pool.query("select ticket_task_problem($1) as p", [r.task])).rows[0]?.p ?? null) : null;
-		const held = reuse ?? update;
-		const open = output !== undefined && !validate(t.output.schema, output).length ? ((await cfg.settled?.[r.name]?.({ task: r.task as TaskId, output })) ?? null) : null;
+		const output = await resultOf(run, t);
+		const unmet = output === undefined || validate(t.output.schema, output).length ? null : await unmetOf(s.entity, r, run, t, output);
 		// G-36: a run of a key still in its canary is reviewed as at L1, whatever rung its type holds.
 		const canary = await inCanary(pool, run);
 		for (let round = 0; round < 2; round++) {
@@ -571,13 +591,7 @@ export function taskControl(cfg: {
 				verdict =
 					output === undefined
 						? { via: "schema", accepted: false, reason: `the run attached no ${t.output.kind}` }
-						: held
-							? { via: "library", accepted: false, reason: held }
-							: unmoved
-								? { via: "check", accepted: false, reason: UNMOVED[unmoved] ?? unmoved }
-								: open
-									? { via: "check", accepted: false, reason: open }
-									: await judge({ type: t, level: canary ? "L1" : level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null });
+						: (unmet ?? (await judge({ type: t, level: canary ? "L1" : level, input: r.input, output, claimant: r.claimant, policy, registry, draw, review: cfg.review ?? null })));
 			} catch (e) {
 				if (e instanceof SelfReview) return refuse("self_review", e.message);
 				throw e;
@@ -772,5 +786,5 @@ export function taskControl(cfg: {
 		});
 	}
 
-	return { sync, open, openAdhoc, request, judgeRun, judgeFinished, acceptByPerson, ladder };
+	return { sync, open, openAdhoc, request, judgeRun, judgeTrial, judgeFinished, acceptByPerson, ladder };
 }

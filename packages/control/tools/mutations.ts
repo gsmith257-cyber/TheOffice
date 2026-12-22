@@ -30,12 +30,32 @@ const Q = ["views.db.test.ts"];
 const J = ["joined.db.test.ts"];
 const M = ["mail.db.test.ts"];
 const DL = ["delivery.db.test.ts"];
+const TR = ["trial.db.test.ts"];
+const PV = ["preview.db.test.ts"];
+const TRIAL = "control/tools/trial.ts";
 const DELIVERY = "control/delivery/delivery.ts";
 const D = ["decide.db.test.ts"];
 const CONSULT = "control/tasks/consult.ts";
 const WAIT = "control/tasks/wait.ts";
 const C = ["consult.db.test.ts"];
 const all: Mutation[] = [
+	// L157: a trial's calls, answered and rolled back. The whole path's plants are in packages/control/loop/mutations.ts.
+	{ name: "L157: a trial previews a release", file: SERVER, from: "if (run.trial) return refuse(\"trial\"", to: "if (run.trial && !run.sandbox) return refuse(\"trial\"", tests: PV },
+	{ name: "L157: a trial's call leaves what it wrote", file: TRIAL, from: "await db.query(\"rollback to savepoint trial\");", to: "await db.query(\"release savepoint trial\");", tests: TR },
+	{ name: "L157: a trial's later call finds nothing its earlier ones wrote", file: TRIAL, from: "const earlier = made.get(run) ?? [];", to: "const earlier: Made[] = [];", tests: TR },
+	{ name: "L157: a write done again happens now", file: TRIAL, from: "at: Date.parse(m.at), n: 0", to: "at: Date.now(), n: 0", tests: TR },
+	{ name: "L157: a write done again draws other ids", file: TRIAL, from: "{ seed: m.seed, at:", to: "{ seed: newId(\"event\"), at:", tests: TR },
+	{ name: "L157: each id a trial's call draws is its first", file: TRIAL, from: "`${d.seed}/${d.n++}`", to: "`${d.seed}/${d.n}`", tests: TR },
+	{ name: "L157: a refused write is done again", file: TRIAL, from: "const wrote = answer.ok && writes(now);", to: "const wrote = writes(now);", tests: TR },
+	{ name: "L157: a read is done again", file: TRIAL, from: "const writes = (m: Made) => m.tool !== \"query\" ||", to: "const writes = (m: Made) => true ||", tests: TR },
+	{ name: "L157: a trial's library search is forgotten", file: TRIAL, from: "\"search\" in (m.input as object)", to: "\"never\" in (m.input as object)", tests: TR },
+	{ name: "L157: any search is done again", file: TRIAL, from: "?.view === \"library\" && \"search\"", to: "?.view !== \"\" && \"search\"", tests: TR },
+	{ name: "L157: an earlier write the records refuse now stops the trial", file: TRIAL, from: "() => db.query(\"rollback to savepoint again\"),", to: "(e) => Promise.reject(e),", tests: TR },
+	{ name: "L157: a trial never hears of what its commit would refuse", file: TRIAL, from: "await db.query(\"set constraints all immediate\");", to: "", tests: TR },
+	{ name: "L157: what a trial wrote elsewhere is put back oldest first", file: TRIAL, from: "undo.reverse()", to: "undo", tests: TR },
+	{ name: "L157: what a trial wrote elsewhere stays", file: TRIAL, from: "for (const f of undo.reverse()) await f(false).catch(() => {});", to: "", tests: TR },
+	{ name: "L157: control never forgets a trial's writes", file: TRIAL, from: ".slice(0, -KEPT)", to: ".slice(0, 0)", tests: TR },
+	{ name: "L157: a trial that goes on writing is forgotten as the oldest", file: TRIAL, from: "made.delete(run);\n", to: "", tests: TR },
 	// L130: questions between roles, and tasks that wait.
 	{ name: "a session must name the company, whose id nothing tells it", file: SERVER, from: "draft = { entity: run.entity, ...draft };", to: "draft = { ...draft };", tests: M },
 	{ name: "a session must name its task's business", file: SERVER, from: "if (draft.business === undefined) draft.business =", to: "if (draft.business === 0) draft.business =", tests: M },
@@ -71,7 +91,7 @@ const all: Mutation[] = [
 	{ name: "w4: a task opens again on its first settled record", file: WAIT, from: 'if (t.state === "waiting" && !(await c.query("select from task_wait where task = $1 and ended_at is null", [task])).rowCount)', to: 'if (t.state === "waiting")', tests: C },
 	{ name: "w5: a wait outlives its limit", file: WAIT, from: "if (done || w.since.getTime() <= old)", to: "if (done)", tests: C },
 	{ name: "w6: a run waits after its result", file: WAIT, from: "if (filed.rowCount) return", to: "if (filed.rowCount && x.max < 0) return", tests: C },
-	{ name: "w7: a blocked run counts as an attempt", file: "control/tasks/due.ts", from: "where r.task = t.id and not ${BLOCKED})", to: "where r.task = t.id and (true or ${BLOCKED}))", tests: C },
+	{ name: "w7: a blocked run counts as an attempt", file: "control/tasks/due.ts", from: "where r.task = t.id and not ${BLOCKED} and", to: "where r.task = t.id and (true or ${BLOCKED}) and", tests: C },
 	{ name: "w8: a run goes on after it blocked its task", file: SERVER, from: 'if ((await db.query("select from task_wait where run = $1", [run.id])).rowCount) return refuse(', to: 'if ((await db.query("select from task_wait where run = $1 and false", [run.id])).rowCount) return refuse(', tests: C },
 	// L130: a returned request sent again (decide.db.test.ts).
 	{ name: "s1: a role sends another role's returned request again", file: SERVER, from: "where q.id = $1 and q.requester = $2 and q.state", to: "where q.id = $1 and $2::text is not null and q.state", tests: D },

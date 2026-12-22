@@ -10,6 +10,7 @@
 | `hosting.ts` | the `hosting` view: where a new Azure resource goes, from `control`'s settings, the resources the applied change plans left standing, and the dated prices of `spec/provisioning/prices.json` (L153) |
 | `drafts.ts` | each action kind a session may ask for with `request_action`, with its fields, and the shapes of a change plan, a provisioning plan and a packet's manifest, as the `records` view lists them (L152) |
 | `joined.ts` | a pool whose clients are the call's own connection, so an operation built on a pool joins the call's transaction in a savepoint |
+| `trial.ts` | a trial's calls: each does the trial's earlier writes again, then its own work, and is rolled back ([trials](../../../docs/spec/06-agents-and-models.md#trials-on-live-tasks), L157) |
 | `views.ts` | the reads behind the views of `tools.ts`, by the run's own task and its role's scope (L125) |
 | `mcp.ts` | the stdio MCP bridge a session starts, with its run's id and key |
 | `hook.ts` | the managed `PreToolUse` and `SubagentStart` hook of a sandbox |
@@ -23,6 +24,7 @@
 | `plan.db.test.ts` | a role's `task.plan` and its ticket moves, with the real task registry and delivery, on Postgres (L117) |
 | `records.db.test.ts`, `joined.db.test.ts` | each record kind and decision through the tools, and the joined pool, on Postgres (L126) |
 | `decide.db.test.ts` | a routed request passed up a level, a cited claim, and the recorded challenge, on Postgres (L129) |
+| `trial.db.test.ts` | what each call of a trial finds and what it leaves, over one plain table (L157). The whole path through `control` is in `packages/control/loop/main.db.test.ts` |
 | `mutations.ts` | plants one defect at a time in a copy of the repository, in the tools, their records and views, and the operations they reach in authority, delivery, tasks, compliance, library and provisioning. It fails unless the database test file each plant names catches it, after the unmutated copy passes. `--check` counts them |
 
 `control`'s main gives the tool server its delivery route, for QA's release check, and its provisioning route, for the GM's plan. It gives it the task and ticket modules too, for a role's `task.plan` and its ticket moves, and the Controller's suspense: `query`'s `suspense` view, and `decide` on a bank line ([bank feed](../../../docs/spec/05-treasury.md#bank-feed)).

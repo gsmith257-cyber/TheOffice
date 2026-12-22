@@ -33,7 +33,7 @@ export async function evaluate(x: {
 	if (!binding) throw new Error(`no ${first.tier} binding on ${x.tool}`);
 	const key = evaluationKey(x.deps.rolesDir, first, binding);
 	// The candidate has no passing record yet, by definition: its runs here are the evaluation.
-	const deps: Deps = { ...x.deps, evaluated: async (k) => (k === key ? { ok: true, canaryRuns: null } : { ok: false, reason: "no_evaluation" }) };
+	const deps: Deps = { ...x.deps, evaluated: async (k) => (k === key ? { ok: true, stage: null } : { ok: false, reason: "no_evaluation" }) };
 	const cases: Judged[] = [];
 	for (const c of x.cases) {
 		const outcome = await runAgent(c.request, { ...deps, ...c.deps });

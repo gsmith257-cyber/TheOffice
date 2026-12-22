@@ -196,9 +196,9 @@ async function runnerDeps(o: Partial<Deps> = {}): Promise<Deps> {
 		policy: { ...operating.plan_usage, p0_reserved_bps: operating.p0_reserved_bps },
 		bins: { "claude-code": join(tmp, "bin", "claude"), codex: join(tmp, "bin", "codex") },
 		host: { PATH: process.env.PATH, LANG: "C.UTF-8" },
-		ledger: await dbLedger(runnerPool, accounts),
+		ledger: await dbLedger(runnerPool, accounts, operating.loop),
 		store: localStore(join(tmp, "transcripts")),
-		evaluated: async () => ({ ok: true, canaryRuns: null }),
+		evaluated: async () => ({ ok: true, stage: null }),
 		mcp: (run, key) => ({ command: process.execPath, args: [join(REPO, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 		now: () => Date.now(),
 		timeoutMs: 20_000,
@@ -737,7 +737,7 @@ test("G-36: an edited schema, playbook or evaluation set changes the evaluation 
 	const keyOf = async () => evaluationKey(join(REPO, "roles"), await requestOf(), strong);
 	const was = await keyOf();
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), was, stage]);
-	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) });
+	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop) });
 	const first = await runAgent(await requestOf(), evaluated);
 	assert.equal(first.kind, "finished", JSON.stringify(first));
 	// The output schema: a report may list one exception fewer.
@@ -828,7 +828,7 @@ test("adhoc has no evaluation set, so the runner refuses every adhoc run with no
 	assert.ok(!("ok" in req), JSON.stringify(req));
 	assert.deepEqual(registry.adhoc.type({ role: "worker", skill: "support" }).eval_set.cases, []);
 	const before = await counts();
-	const r = await runAgent(req, await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) }));
+	const r = await runAgent(req, await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop) }));
 	assert.deepEqual([r.kind, (r as { reason: string }).reason], ["refused", "no_evaluation"]);
 	assert.deepEqual(await counts(), before);
 });
@@ -1583,7 +1583,7 @@ test("an adhoc run borrows the passing evaluation of a registered task type of i
 	const none = await runnerDeps({ evaluated: async (k: string) => (keys.push(k), { ok: false, reason: "no_evaluation" }) });
 	assert.deepEqual(((await runAgent(req, none)) as { reason?: string }).reason, "no_evaluation");
 	assert.deepEqual(keys, [key, other]);
-	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop.canary.runs) });
+	const evaluated = await runnerDeps({ evaluated: byRecords(runnerPool, operating.loop) });
 	for (const stage of ["replay", "shadow", "canary"]) await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'gm.daily_review', $2, $3, true, now())", [newId("evaluation"), key, stage]);
 	const o = await runAgent(req, evaluated);
 	assert.equal(o.kind, "finished", JSON.stringify(o));
@@ -2183,6 +2183,37 @@ test("L70: request is due again after a failed run or a rejected result, under l
 	const again = await tc.judgeFinished(w.entity);
 	assert.ok(!again.failed.includes(rejected));
 	assert.equal((await events("task.failed")).filter((e) => e.task === rejected).length, 1, "a rerun of the pass changes nothing");
+});
+
+// L157: a trial is no attempt at its task, unless its session failed.
+test("L157: a task stays due through its trials and waits while one goes, and a trial whose session failed counts as a failed run of it", async () => {
+	const ask = async (task: string) => {
+		const r = await tc.request(task, { entity: w.entity, policy: "Fixture policy." });
+		return "ok" in r ? r.reason : "due";
+	};
+	const trial = async (task: string, outcome: "succeeded" | "failed") => {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, evaluation_key, trial) values ($1, $2, $3, $4, $5, true)", [run, task, w.worker, w.entity, "8".repeat(64)]);
+		assert.equal(await ask(task), "not_due", "a trial is going");
+		await s.admin.query("update agent_run set finished_at = now(), outcome = $2 where id = $1", [run, outcome]);
+	};
+	const task = await noteTask(w.a);
+	for (let n = 0; n <= MAX_RUNS; n++) {
+		await trial(task, "succeeded");
+		assert.equal(await ask(task), "due");
+	}
+	// A result that waits for its verdict is no less the task's newest attempt for a trial after it.
+	const waits = await noteTask(w.a);
+	await ran(waits, w.worker, "note.result", { summary: "ok" });
+	await s.admin.query("insert into agent_run (id, task, role, entity, evaluation_key, trial, finished_at, outcome) values ($1, $2, $3, $4, $5, true, now(), 'succeeded')", [newId("agent_run"), waits, w.worker, w.entity, "8".repeat(64)]);
+	assert.equal(await ask(waits), "not_due");
+	for (let n = 1; n < MAX_RUNS; n++) {
+		await trial(task, "failed");
+		assert.equal(await ask(task), "due", `${n} failed sessions`);
+	}
+	await trial(task, "failed");
+	assert.equal(await ask(task), "not_due", "the cap holds");
+	assert.ok((await tc.judgeFinished(w.entity)).failed.includes(task));
 });
 
 // L72: a run that finished `succeeded` with no result of its type's result kind is redone as a failed run is, under the cap.

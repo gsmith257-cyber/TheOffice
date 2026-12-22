@@ -82,7 +82,7 @@ const setup = (steps: unknown[], o: Partial<RunnerSetup> = {}): RunnerSetup => {
 		store: localStore(join(tmp, "transcripts")),
 		mcp: (run, key) => ({ command: process.execPath, args: [join(repo, "packages/control/tools/mcp.ts")], env: { OFFICE_CONTROL_URL: `http://127.0.0.1:${(control.address() as { port: number }).port}`, OFFICE_RUN: run, OFFICE_RUN_KEY: key } }),
 		timeoutMs: 20_000,
-		evaluated: async () => ({ ok: true, canaryRuns: null }),
+		evaluated: async () => ({ ok: true, stage: null }),
 		pollMs: 3_600_000,
 		request: async (task): Promise<RunRequest> => ({
 			task,
@@ -220,7 +220,7 @@ test("L139: a task whose type has no passing evaluation is asked for again ten m
 	let at = Date.now();
 	let passed = false;
 	let asked = 0;
-	const base = asControl(setup([{ print: "reviewed" }], { evaluated: async () => (passed ? { ok: true, canaryRuns: null } : { ok: false, reason: "no_evaluation" }) }));
+	const base = asControl(setup([{ print: "reviewed" }], { evaluated: async () => (passed ? { ok: true, stage: null } : { ok: false, reason: "no_evaluation" }) }));
 	const clock = { now: () => new Date(at).toISOString() as Instant, every: () => () => {} };
 	const runner = await startRunner({ OFFICE_ENV: "development", DATABASE_URL: url, ENTITY: w.entity }, { clock, cli, setup: { ...base, request: async (t) => (asked += Number(t === task), base.request(t)) }, log: () => {} });
 	const outcome = async () => (await runner.round()).find((r) => r.task === task)?.outcome;

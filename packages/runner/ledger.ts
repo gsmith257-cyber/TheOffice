@@ -3,8 +3,9 @@
 // reported about the account, and agent_run.finished. The rule that picks an account is usage.ts.
 import type pg from "pg";
 import { newId } from "../core/ids.ts";
-import { CANARY_SQL } from "../control/tasks/canary.ts";
-import type { Deps } from "./run.ts";
+import { CANARY_SQL, TRIAL_SQL } from "../control/tasks/canary.ts";
+import type { CanaryPolicy, ShadowPolicy } from "../control/tasks/evaluations.ts";
+import type { Deps, LiveStage } from "./run.ts";
 import { type Account, type AccountId, applySignal, type Priority, type Signal, type Tool } from "./usage.ts";
 
 export type AccountConfig = { id: string; tool: Tool; order: number; home: string };
@@ -16,9 +17,9 @@ export type Started = {
 	entity: string;
 	business: string | null;
 	keySha256: string;
-	// The evaluation key the run starts under, and while that key is in its canary, the most runs the canary takes.
+	// The evaluation key the run starts under, and the stage of it the run is part of, if any (run.ts Evaluated).
 	evaluationKey: string;
-	canaryRuns: number | null;
+	stage: LiveStage | null;
 	sandbox: boolean;
 	tools: readonly string[];
 	account: AccountId;
@@ -47,8 +48,8 @@ export interface Ledger {
 	// The run's role's hire, or null for a role that is no hired worker.
 	hire(role: string, now: number): Promise<Hire | null>;
 	// Starts the run only if its placement still holds on the accounts as they stand under a lock, a worker's run still
-	// fits its allowance, and a canary run its key's canary, so two runs placed at once never take an account past its cap,
-	// a worker past its allowance or a canary past its runs. False means nothing was written, and the run can be placed again.
+	// fits its allowance, and a stage's run its key's stage, so two runs placed at once never take an account past its cap,
+	// a worker past its allowance or a stage past its runs. False means nothing was written, and the run can be placed again.
 	start(s: Started, now: number, holds: (accounts: Account[]) => boolean): Promise<boolean>;
 	finish(f: Finished): Promise<void>;
 }
@@ -122,7 +123,7 @@ async function tx<T>(pool: pg.Pool, body: (c: pg.PoolClient) => Promise<T>): Pro
 	}
 }
 
-export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig[]): Promise<Ledger> {
+export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig[], stages: Stages): Promise<Ledger> {
 	for (const a of configured) await pool.query("insert into plan_account (id, tool, route_order) values ($1, $2, $3) on conflict (id) do nothing", [a.id, a.tool, a.order]);
 	const ids = configured.map((a) => a.id);
 	return {
@@ -136,8 +137,8 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 				await c.query("select from plan_account where id = any($1) order by id for update", [ids]);
 				if (!holds(await readAccounts(c, now, ids))) return false;
 				if (!mayStart(await readHire(c, s.role, now), s.estimate_bps)) return false;
-				if (s.canaryRuns !== null && (await canaryRuns(c, s.evaluationKey)) >= s.canaryRuns) return false;
-				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, tools) values ($1, $2, $3, $4, $5, $6, $7, $8)", [s.run, s.task, s.role, s.entity, s.keySha256, s.evaluationKey, s.sandbox, s.tools]);
+				if (s.stage && !(await room(c, s.evaluationKey, s.stage, stages))) return false;
+				await c.query("insert into agent_run (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, trial, tools) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)", [s.run, s.task, s.role, s.entity, s.keySha256, s.evaluationKey, s.sandbox, s.stage === "shadow", s.tools]);
 				await c.query("insert into plan_usage (run, account, priority, estimate_bps) values ($1, $2, $3, $4)", [s.run, s.account, s.priority, s.estimate_bps]);
 				await event(c, "agent_run.started", s, s.payload);
 				return true;
@@ -164,17 +165,36 @@ export async function dbLedger(pool: pg.Pool, configured: readonly AccountConfig
 	};
 }
 
-// The runs an evaluation key's canary holds: those with a verdict and those that wait for one.
-const canaryRuns = async (db: pg.Pool | pg.ClientBase, key: string): Promise<number> => (await db.query(`select count(*)::int as n from agent_run a where a.evaluation_key = $1 and ${CANARY_SQL} <> 'void'`, [key])).rows[0].n;
+// The operating policy's `loop`, whose settings say how many runs each stage takes.
+export type Stages = { shadow: ShadowPolicy; canary: CanaryPolicy };
+// Whether an evaluation key's stage takes one more run. A canary holds its runs with a verdict and those that wait for
+// one. A shadow holds the trials that were accepted and the one that goes, and stops once it has failed (evaluations.ts).
+async function room(db: pg.Pool | pg.ClientBase, key: string, stage: LiveStage, p: Stages): Promise<boolean> {
+	const trial = stage === "shadow";
+	const r = (
+		await db.query(
+			`select count(*) filter (where v.of in ('accepted', 'pending'))::int as held, count(*) filter (where v.of = 'rejected')::int as rejected
+			from agent_run a cross join lateral (select ${trial ? TRIAL_SQL : CANARY_SQL} as of) v where a.evaluation_key = $1 and a.trial = $2`,
+			[key, trial],
+		)
+	).rows[0];
+	return trial ? r.held < p.shadow.runs && r.rejected <= p.shadow.max_runs - p.shadow.runs : r.held + r.rejected < p.canary.runs;
+}
 
 // G-36, from control's evaluation records (packages/control/tasks/evaluations.ts). A run starts only under a key that
-// passed replay and shadow. Until the key's canary has a record, at most `runs` runs do, each reviewed, and the next
-// waits for their verdicts. A canary that failed stops the key.
+// passed replay. Until the key's shadow has a record its runs are trials, and until its canary has one they are the
+// canary's, each reviewed. A stage takes only so many, and the next waits for what they come to. A stage that failed
+// stops the key.
 export const evaluated =
-	(pool: pg.Pool, runs: number): Deps["evaluated"] =>
+	(pool: pg.Pool, stages: Stages): Deps["evaluated"] =>
 	async (key) => {
-		const r = (await pool.query("select count(distinct stage) filter (where passed and stage <> 'canary')::int as before, bool_or(passed) filter (where stage = 'canary') as canary from evaluation where key_sha256 = $1", [key])).rows[0];
-		if (r.before < 2 || r.canary === false) return { ok: false, reason: r.canary === false ? "canary_failed" : "no_evaluation" };
-		if (r.canary) return { ok: true, canaryRuns: null };
-		return (await canaryRuns(pool, key)) < runs ? { ok: true, canaryRuns: runs } : { ok: false, reason: "canary_full" };
+		const r = (
+			await pool.query("select bool_or(passed) filter (where stage = 'replay') as replay, bool_or(passed) filter (where stage = 'shadow') as shadow, bool_or(passed) filter (where stage = 'canary') as canary from evaluation where key_sha256 = $1", [key])
+		).rows[0] as Record<"replay" | LiveStage, boolean | null>;
+		if (!r.replay) return { ok: false, reason: "no_evaluation" };
+		for (const stage of ["shadow", "canary"] as const) {
+			if (r[stage] === false) return { ok: false, reason: `${stage}_failed` };
+			if (r[stage] === null) return (await room(pool, key, stage, stages)) ? { ok: true, stage } : { ok: false, reason: `${stage}_full` };
+		}
+		return { ok: true, stage: null };
 	};

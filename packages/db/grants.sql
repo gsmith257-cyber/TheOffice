@@ -52,7 +52,7 @@ grant select, insert on table adhoc_work to office_control;
 grant select on table agent_run to office_audit;
 grant select on table agent_run to office_console;
 grant select on table agent_run to office_control;
-grant select, insert (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, tools), update (finished_at, transcript_sha256, outcome) on table agent_run to office_runner;
+grant select, insert (id, task, role, entity, tool_key_sha256, evaluation_key, sandbox, trial, tools), update (finished_at, transcript_sha256, outcome) on table agent_run to office_runner;
 grant select on table approval_hop to office_audit;
 grant select on table approval_hop to office_console;
 grant select, insert on table approval_hop to office_control;
@@ -379,6 +379,9 @@ grant select, insert, update (cleared_cents, reserve_share_cents, limit_basis_ce
 grant select on table treasury to office_executor;
 grant select on table treasury_key to office_console;
 grant select, insert on table treasury_key to office_control;
+grant select on table trial_result to office_console;
+grant select, insert on table trial_result to office_control;
+grant select on table trial_result to office_runner;
 grant select on table vendor to office_console;
 grant select, insert on table vendor to office_control;
 grant select on table vendor to office_runner;

@@ -26,13 +26,16 @@ import type { Priority } from "../../core/tasks/registry.ts";
 import { ask, questionsOf } from "../tasks/consult.ts";
 import type { taskControl } from "../tasks/tasks.ts";
 import { block, BLOCKED, waitsOf } from "../tasks/wait.ts";
+import type { Joinable } from "./joined.ts";
 import { launchTestsView, parseLaunchTests, recordLaunchTests } from "./launch.ts";
 import { isDecidable, isRecord, type Records, recordsOf } from "./records.ts";
 import { ticketView } from "./ticket.ts";
+import { trials } from "./trial.ts";
 import { type Answer, isReadView, isSubmitKind, isTool, TICKET_MOVES, type TicketMove, type ToolName, VIEWS } from "./tools.ts";
 import type { Views } from "./views.ts";
 
-export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; tools: readonly ToolName[] };
+// trial: whether the run is a trial, whose calls control answers and rolls back (trial.ts).
+export type Run = { id: string; role: RoleId; task: TaskId; entity: LegalEntityId; sandbox: boolean; trial: boolean; tools: readonly ToolName[] };
 export type HookCall = { run: string; key: string; event: "PreToolUse" | "SubagentStart"; tool: string; input: unknown };
 export class Unrecorded extends Error {}
 
@@ -41,12 +44,13 @@ type Db = pg.PoolClient;
 // database, such as the brain's git commit, registers its undo with `onRollback`, which runs if the transaction does
 // not commit. The undo is told whether the call sent its COMMIT, which may then have landed though it failed, and runs
 // after the call's connection is back in the pool, so it may take a connection of its own.
-type OnRollback = (undo: (inDoubt: boolean) => Promise<unknown>) => void;
+export type OnRollback = (undo: (inDoubt: boolean) => Promise<unknown>) => void;
 type Effect = (db: Db, onRollback: OnRollback) => Promise<Answer>;
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const digest = (v: unknown) => sha256(JSON.stringify(v ?? null));
 const refuse = (refused: string, message: string): Answer => ({ ok: false, refused, message });
+const settle = async (p: Answer | Effect, db: Db, onRollback: OnRollback): Promise<Answer> => (typeof p === "function" ? p(db, onRollback) : p);
 const MAX_BODY = 100_000;
 
 // accountability: the entity's follow-ups (packages/control/accountability), whose typed actions roles record with
@@ -90,6 +94,9 @@ const REVISION = /^[a-z0-9-]+--[0-9a-f]{12}$/;
 // asks: the time zone a question's due day is counted in, and the operating policy's loop.inbox caps on one task's open
 // questions (packages/control/tasks/consult.ts) and on its waits (packages/control/tasks/wait.ts).
 export type Asks = { tz: string; questions_per_task: number; waits_per_task: number };
+// trials: the pool's lending of a call's connection (joined.ts), so all a trial's call does can be rolled back, and what a
+// trial's result comes to by the records it would have left (packages/control/tasks judgeTrial).
+export type Trials = { within: Joinable["within"]; judge: ReturnType<typeof taskControl>["judgeTrial"] };
 export function toolServer(cfg: {
 	pool: pg.Pool;
 	authority: Authority | null;
@@ -105,7 +112,9 @@ export function toolServer(cfg: {
 	records?: Records | null;
 	views?: Views | null;
 	asks?: Asks | null;
+	trials?: Trials | null;
 }) {
+	const tried = trials();
 	// The business of the run's role, for a venture worker's call: null for an entity-wide role.
 	const businessOf = async (role: RoleId): Promise<string | null> => (await cfg.pool.query("select business from role where id = $1", [role])).rows[0]?.business ?? null;
 	// The venture whose GM the run's role is, or null: only a venture's GM reads and records its launch tests.
@@ -115,11 +124,11 @@ export function toolServer(cfg: {
 	// so there is no run to record the call against.
 	async function runOf(id: string, key: string): Promise<{ run: Run; refused: "bad_key" | "run_finished" | null } | null> {
 		if (!/^run_[0-9A-HJKMNP-TV-Z]{26}$/.test(id)) return null;
-		const r = (await cfg.pool.query("select id, role, task, entity, sandbox, tools, finished_at, tool_key_sha256 from agent_run where id = $1", [id])).rows[0];
+		const r = (await cfg.pool.query("select id, role, task, entity, sandbox, trial, tools, finished_at, tool_key_sha256 from agent_run where id = $1", [id])).rows[0];
 		if (!r?.tool_key_sha256 || !r.entity || !r.task) return null;
 		const want = Buffer.from(r.tool_key_sha256, "hex");
 		const refused = typeof key !== "string" || !timingSafeEqual(Buffer.from(sha256(key), "hex"), want) ? "bad_key" : r.finished_at ? "run_finished" : null;
-		return { run: { id: r.id, role: r.role, task: r.task, entity: r.entity, sandbox: r.sandbox, tools: r.tools }, refused };
+		return { run: { id: r.id, role: r.role, task: r.task, entity: r.entity, sandbox: r.sandbox, trial: r.trial, tools: r.tools }, refused };
 	}
 
 	// One event of the run. When it cannot be written, the call is not recorded.
@@ -170,12 +179,11 @@ export function toolServer(cfg: {
 
 	// What a call of a live run does, or the refusal its input alone earns. Nothing here writes: a request's reads and
 	// routing run now, before any lock is held, and its record waits for the call's transaction.
-	async function plan(run: Run, tool: unknown, input: unknown): Promise<Answer | Effect> {
+	async function plan(run: Run, tool: unknown, input: unknown, at: Instant): Promise<Answer | Effect> {
 		if (!isTool(tool)) return refuse("unknown_tool", `${String(tool).slice(0, 64)} is not an agent tool`);
 		if (!run.tools.includes(tool)) return refuse("not_granted", `this run's task type does not grant ${tool}`);
 		if (typeof input !== "object" || input === null || Array.isArray(input)) return refuse("bad_input", "the input is an object");
 		const i = input as Record<string, unknown>;
-		const at = cfg.now();
 		const authority = cfg.authority;
 		switch (tool) {
 			case "query": {
@@ -434,6 +442,7 @@ export function toolServer(cfg: {
 				if (rec.kind === "release.preview") {
 					const preview = cfg.delivery?.preview;
 					if (!preview) return refuse("unavailable", "control serves no previews here");
+					if (run.trial) return refuse("trial", "a trial previews nothing: control could not take the preview back");
 					const business = await businessOf(run.role);
 					const developer = business !== null && (await cfg.pool.query("select from worker where role = $1 and business = $2 and skill = 'developer' and state = 'active'", [run.role, business])).rowCount;
 					if (!developer) return refuse("not_developer", "a developer of the venture asks for its preview");
@@ -530,13 +539,57 @@ export function toolServer(cfg: {
 		if (!named) return refuse("unknown_run", "no such run");
 		// A wrong key or a finished run is refused, and the refusal is recorded against the run it named.
 		const { run: row, refused } = named;
-		const planned = refused ? refuse(refused, "this key opens no live run") : await plan(row, c.tool, c.input);
+		if (row.trial && !refused) return trialCall(row, c);
+		const planned = refused ? refuse(refused, "this key opens no live run") : await plan(row, c.tool, c.input, cfg.now());
 		return inTransaction(async (db, onRollback) => {
 			const todo = typeof planned === "function" && !(await stillOpen(db, row.id)) ? refuse("run_finished", "this key opens no live run") : planned;
 			const allowed = typeof todo === "function";
 			const called = await append(db, row, "agent.tool_called", { run: row.id, tool: String(c.tool).slice(0, 64), via: "mcp", input_sha256: digest(c.input), allowed, ...(allowed ? {} : { reason: (todo as { refused: string }).refused }) });
 			const answer = allowed ? await todo(db, onRollback) : todo;
 			await append(db, row, "agent.tool_answered", { run: row.id, call: called, result_sha256: digest(answer) });
+			return answer;
+		});
+	}
+
+	// A trial's call: the answer a real run's would get, with all it did rolled back before its two rows are written. A
+	// read's own calls outside the database run before the transaction, as they do for a real run.
+	async function trialCall(run: Run, c: { tool: string; input: unknown }): Promise<Answer> {
+		const at = cfg.now();
+		const t = cfg.trials;
+		const read = c.tool === "query" ? await plan(run, c.tool, c.input, at) : null;
+		return inTransaction(async (db) => {
+			const record = async (answer: Answer, reason: string | null) => {
+				const called = await append(db, run, "agent.tool_called", { run: run.id, tool: String(c.tool).slice(0, 64), via: "mcp", input_sha256: digest(c.input), allowed: !reason, trial: true, ...(reason ? { reason } : {}) });
+				await append(db, run, "agent.tool_answered", { run: run.id, call: called, result_sha256: digest(answer) });
+				return answer;
+			};
+			if (!(await stillOpen(db, run.id))) return record(refuse("run_finished", "this key opens no live run"), "run_finished");
+			if (!t) return record(refuse("unavailable", "control serves no trial here"), "unavailable");
+			let reason: string | null = null;
+			const { answer, kept } = await tried.discard<Answer, { result: { accepted: boolean; reason: string | null } | null; viewed: unknown }>({
+				db,
+				run: run.id,
+				call: { tool: c.tool, input: c.input, at },
+				again: (m, onRollback) => t.within(db, async () => settle(await plan(run, m.tool, m.input, m.at), db, onRollback)),
+				does: (onRollback) =>
+					t.within(db, async () => {
+						const p = read ?? (await plan(run, c.tool, c.input, at));
+						if (typeof p !== "function") reason = p.ok ? null : p.refused;
+						return settle(p, db, onRollback);
+					}),
+				keep: (answer, wrote) =>
+					t.within(db, async () => ({
+						// A task that waits on an answer has had its part, as a result has. Both are judged on what the trial has done
+						// so far, again after each write that follows.
+						result: !wrote ? null : (await db.query("select from task_wait where run = $1", [run.id])).rowCount ? { accepted: true, reason: null } : await t.judge(run.id),
+						// A transcript the trial read was read, so its record stays.
+						viewed: answer.ok && (c.input as { view?: unknown }).view === "transcript" ? (await db.query("select payload from event where entity = $1 and type = 'transcript.viewed' order by seq desc limit 1", [run.entity])).rows[0].payload : null,
+					})),
+			});
+			if (kept.result)
+				await db.query("insert into trial_result (run, n, accepted, reason, recorded_at) select $1, coalesce(max(n), 0) + 1, $2, $3, $4 from trial_result where run = $1", [run.id, kept.result.accepted, kept.result.reason, at]);
+			await record(answer, reason);
+			if (kept.viewed) await db.query("select append_event($1, 'transcript.viewed', $2, null, (select id from policy_version where entity = $2 order by version desc limit 1), $3, $4)", [newId("event"), run.entity, kept.viewed, run.role]);
 			return answer;
 		});
 	}

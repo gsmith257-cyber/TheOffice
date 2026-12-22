@@ -2,9 +2,9 @@
 // rehearsal's offset clock with fake executor ports, and control's port for the executor host's forwards.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node --test packages/control/loop/main.db.test.ts
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -814,6 +814,148 @@ test("L144: an empty company gets from no objective to its first idea: the CEO p
 		assert.deepEqual((await s.admin.query("select r.name, i.kind, i.item from inbox_item i join role r on r.id = i.role where i.entity = $1 and i.settled_at is null and i.kind <> 'objective.missing'", [entity])).rows, [{ name: "research_lead", kind: "idea.next", item: `${idea.id}/source` }]);
 	} finally {
 		await x.c.stop();
+	}
+});
+
+// Every table's rows, by count and content, but the event log, whose rows a trial does add.
+async function everything(): Promise<Record<string, string>> {
+	const tables = (await s.admin.query("select tablename as t from pg_tables where schemaname = 'public' and tablename not in ('event', 'chain_head', 'trial_result', 'agent_run') order by 1")).rows.map((r) => r.t as string);
+	const out: Record<string, string> = {};
+	for (const t of tables) out[t] = Object.values((await s.admin.query(`select count(*)::int as n, md5(coalesce(string_agg(x::text, '|' order by x::text), '')) as h from ${t} x`)).rows[0]).join(" ");
+	return out;
+}
+
+test("L157: a trial works through control's port as a real session does, each call on what its earlier ones wrote, and leaves the records and the brain as they were, and control records what its result came to", async () => {
+	const entity = await world();
+	const start = Date.parse("2026-12-09T15:00:00.000Z");
+	const dir = mkdtempSync(join(tmpdir(), "control-trial-"));
+	const worker = { sync: async () => undefined, search: async () => ({ commit: null, hits: [] }), rebuild: async () => ({ commit: null, scopes: {} }) };
+	const brain = brainCycles({ entity, dir: join(dir, "brain.git"), worker, bundles: bundleDir(join(dir, "bundles"), () => new Date()), at: () => at(Date.now()) });
+	const blobs = new Map<string, Buffer>();
+	const store = { get: async (c: string, name: string) => blobs.get(`${c}/${name}`) ?? null } as unknown as NonNullable<ControlDeps["transcripts"]>;
+	const x = await stepped(entity, start, { brain, transcripts: store });
+	try {
+		await s.admin.query("update task set state = 'cancelled' where state = 'open' and business is null");
+		await x.tick(60_000);
+		await x.tick(15 * 60_000);
+		const [task] = (await s.admin.query("select t.id, t.owner_role as role from task t join task_type y on y.id = t.task_type where y.name = 'ceo.inbox' and t.state = 'open'")).rows;
+		assert.ok(task, x.log.join("\n"));
+		const head = () => execFileSync("git", ["-C", join(dir, "brain.git"), "rev-parse", "main"], { encoding: "utf8" });
+		// A session on the task, as the runner starts it.
+		const session = async (trial: boolean, of = task as { id: string; role: string }, version = "7") => {
+			const run = { run: newId("agent_run"), key: randomBytes(16).toString("hex") };
+			await s.admin.query("insert into agent_run (id, task, role, entity, tool_key_sha256, sandbox, tools, evaluation_key, trial) values ($1, $2, $3, $4, $5, false, $6, $7, $8)", [run.run, of.id, of.role, entity, createHash("sha256").update(run.key).digest("hex"), ["query", "submit", "decide", "report", "consult", "propose_claim"], version.repeat(64), trial]);
+			const tool = toolOf(x.c.url, run);
+			return {
+				run: run.run,
+				tool,
+				does: async (name: string, input: object): Promise<any> => {
+					const r = await tool(name, input);
+					assert.equal(r.ok, true, `${name}: ${JSON.stringify(r)}`);
+					return r.result;
+				},
+				results: async () => (await s.admin.query("select accepted, reason from trial_result where run = $1 order by n", [run.run])).rows,
+				end: () => s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [run.run]),
+			};
+		};
+		const calls = async (run: string) => (await s.admin.query("select type, payload from event where payload ->> 'run' = $1 and type like 'agent.tool%' order by seq", [run])).rows;
+		const goal = { kind: "objective.propose", statement: "Find a venture strangers pay", deadline: "2027-03-31T00:00:00.000Z", key_results: [{ metric: "research.hypotheses_settled", baseline: 0, target: 6, deadline: "2027-03-31T00:00:00.000Z" }] };
+		const claim = { path: "portfolio/trial.md", scope: "portfolio", title: "A trial leaves nothing", description: "A trial leaves nothing.", kind: "other", data_class: "business_internal", source: `evt_${"0".repeat(26)}`, observed_at: new Date().toISOString().slice(0, 10), confidence: "high", review_by: new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10), body: "# A trial leaves nothing\n\nIts calls are rolled back.\n" };
+		const worked = { kind: "inbox.worked", body: { done: [`${entity}/company`], left: [] } };
+
+		const [before, tip] = [await everything(), head()];
+		const trial = await session(true);
+		// It says its item is done before it did it, as the records show.
+		await trial.does("report", worked);
+		const { objective } = await trial.does("submit", { record: goal });
+		// Each later call sees it, under the id the session was told.
+		const seen = async () => (await trial.does("query", { view: "objectives" })).objectives.map((o: { objective: string; statement: string }) => [o.objective, o.statement]);
+		assert.deepEqual([await seen(), await seen()], [[[objective, goal.statement]], [[objective, goal.statement]]]);
+		const proposed = await trial.does("propose_claim", claim);
+		assert.equal((await trial.does("query", { view: "claims", claim: proposed.claim, historical: true })).claim.title, claim.title);
+		assert.equal((await trial.tool("propose_claim", claim)).ok, false, "its own claim holds the path");
+		const second = await trial.does("propose_claim", { ...claim, path: "portfolio/trial-b.md", title: "A second claim" });
+		assert.equal((await trial.does("query", { view: "claims", claim: second.claim, historical: true })).claim.title, "A second claim");
+		await trial.does("report", worked);
+		await trial.end();
+		assert.deepEqual(await everything(), before, "no table holds what it did");
+		assert.equal(head(), tip, "nor does the brain");
+		assert.deepEqual(await trial.results(), [
+			{ accepted: false, reason: `the report calls ${entity}/company done, and it still waits on this role` },
+			...Array(3).fill({ accepted: true, reason: null }),
+			{ accepted: true, reason: null },
+		], "its result is judged on what it did by then, again after each write");
+		const trail = await calls(trial.run);
+		assert.deepEqual([trail.filter((e) => e.type === "agent.tool_called").length, trail.filter((e) => e.type === "agent.tool_answered").length], [10, 10]);
+		assert.ok(trail.filter((e) => e.type === "agent.tool_called").every((e) => e.payload.trial === true && e.payload.allowed === true));
+
+		// The task is still due, and the real session after it does the same for good.
+		assert.equal((await s.admin.query("select state from task where id = $1", [task.id])).rows[0].state, "open");
+		const real = await session(false);
+		const kept = await real.does("submit", { record: goal });
+		await real.does("report", worked);
+		await real.end();
+		assert.deepEqual((await s.admin.query("select id from objective where entity = $1", [entity])).rows, [{ id: kept.objective }]);
+		assert.deepEqual(await real.results(), []);
+		assert.ok((await calls(real.run)).every((e) => e.payload.trial === undefined));
+
+		// A question ends a trial as it ends a real session, and nobody is asked.
+		const [asker, asked] = [await session(true), await everything()];
+		const { consult } = await asker.does("consult", { to: "controller", question: "Is there cash for it?" });
+		await asker.does("report", { kind: "task.blocked", body: { waits_on: [consult], reason: "the plan decides it" } });
+		assert.equal((await asker.tool("report", { kind: "inbox.worked", body: { done: 1 } })).ok, false, "a report its schema refuses is refused");
+		// Its run's name alone opens nothing.
+		assert.equal((await toolOf(x.c.url, { run: asker.run, key: "0".repeat(32) })("query", { view: "task" })).refused, "bad_key");
+		await asker.end();
+		assert.deepEqual([await everything(), await asker.results()], [asked, [{ accepted: true, reason: null }]]);
+		// Its key opens nothing once it ended.
+		assert.equal((await asker.tool("query", { view: "task" })).refused, "run_finished");
+
+		// A session record it read stays on record as read.
+		const read = await officeRun(entity, "compliance", "fixture.reads");
+		await s.admin.query("update agent_run set finished_at = now(), outcome = 'succeeded' where id = $1", [read.run]);
+		const cited = await officeRun(entity, "platform_lead", "fixture.cited");
+		await s.admin.query("update agent_run set finished_at = now(), transcript_sha256 = $2 where id = $1", [cited.run, "f".repeat(64)]);
+		blobs.set(`runs/transcripts/${cited.run}.jsonl`, Buffer.from('{"type":"result"}\n'));
+		const business = newId("business");
+		await s.admin.query("insert into business (id, entity, name) values ($1, $2, 'Cited')", [business, entity]);
+		const [reads] = (await s.admin.query("select task as id, role from agent_run where id = $1", [read.run])).rows;
+		const [reader, unread] = [await session(true, reads, "8"), await everything()];
+		const opened = await reader.does("submit", { record: { kind: "case.open", business, reason: "a claim in an advert", activity: "advertising", authorities: ["ftc_act_5"], review_on: "2027-02-01" } });
+		await reader.does("submit", { record: { kind: "transcript.hold", run: cited.run, reason: "the advert's draft", case: opened.case } });
+		assert.equal((await reader.does("query", { view: "transcript", run: cited.run, reason: "the advert's draft" })).text.value, '{"type":"result"}\n');
+		await reader.end();
+		assert.deepEqual(await everything(), unread);
+		const views = (await s.admin.query("select actor, payload from event where entity = $1 and type = 'transcript.viewed'", [entity])).rows;
+		assert.deepEqual(views.map((v) => [v.payload.run, v.payload.reader]), [[cited.run, read.role]]);
+
+		// Three accepted trials pass the version's shadow at control's next pass, and three rejected fail another's. The
+		// watchdog then tells the Platform lead and the owner that the type's work waits, until a newer version has a record.
+		const stage = async (key: string) => (await s.admin.query("select stage, passed, cases from evaluation where key_sha256 = $1 and stage <> 'replay'", [key.repeat(64)])).rows;
+		const replayed = (key: string) => s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'ceo.inbox', $2, 'replay', true, now())", [newId("evaluation"), key.repeat(64)]);
+		const stopped = async () => (await s.admin.query("select payload ->> 'key' as key, payload ->> 'state' as state from event where entity = $1 and type = 'watchdog.alert' and payload ->> 'key' like 'evaluations/%' order by seq", [entity])).rows.map((r) => [r.key, r.state]);
+		await s.admin.query("update task set state = 'open' where id = $1", [task.id]);
+		for (const version of ["7", "9"]) await replayed(version);
+		for (let n = 0; n < 3; n++) {
+			const worse = await session(true, task, "9");
+			await worse.does("report", { kind: "inbox.worked", body: { done: [], left: [] } });
+			await worse.end();
+		}
+		await x.tick(60_000);
+		assert.deepEqual([await stage("7"), await stage("9")], [[], [{ stage: "shadow", passed: false, cases: 3 }]], x.log.join("\n"));
+		await x.watch();
+		assert.deepEqual(await stopped(), [["evaluations/ceo.inbox/shadow/999999999999", "open"]]);
+		const third = await session(true);
+		await third.does("report", worked);
+		await third.end();
+		await x.tick(60_000);
+		assert.deepEqual(await stage("7"), [{ stage: "shadow", passed: true, cases: 3 }], x.log.join("\n"));
+		assert.ok(x.log.some((l) => l.includes("ceo.inbox's shadow failed on 3 trials")) && x.log.some((l) => l.includes("ceo.inbox's shadow passed on 3 trials")), x.log.join("\n"));
+		await x.watch();
+		assert.deepEqual(await stopped(), ["open", "cleared"].map((state) => ["evaluations/ceo.inbox/shadow/999999999999", state]));
+	} finally {
+		await x.c.stop();
+		rmSync(dir, { recursive: true, force: true });
 	}
 });
 

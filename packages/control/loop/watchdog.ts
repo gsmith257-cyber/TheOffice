@@ -17,7 +17,7 @@ export type Act =
 	| { act: "controller_task"; effect: { ref: string; connector: string; kind: string } }
 	| { act: "retire"; role: string }
 	| { act: "leave_routing"; account: string };
-export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions" | "tickets" | "brain";
+export type CheckName = "cycles" | "p0" | "tasks" | "routes" | "feed" | "owner_queue" | "caps" | "staffing" | "money" | "backups" | "audit" | "actions" | "sandbox" | "subscriptions" | "tickets" | "brain" | "evaluations";
 export type Alert = { check: CheckName; key: string; to: readonly Recipient[]; subject: string; acts: readonly Act[] };
 
 // A planned run whose deadline may have passed, with what was recorded for it: null while nothing was. A coalescing
@@ -70,6 +70,9 @@ export type Snapshot = {
 	tickets?: readonly { id: string; business: string; severity: string; due: number }[];
 	// The brain's latest nightly rebuild, one entry per scope (store.ts brainRebuild, G-47).
 	brain?: readonly { scope: string; chunks: number; seconds: number; p95_ms: number | null }[];
+	// Each task type whose latest evaluation record says a changed version of it failed on live work (store.ts
+	// stoppedTypes, G-36).
+	stopped?: readonly { type: string; key: string; stage: string; at: number }[];
 };
 export type AuditOpen = { broken: readonly { chain: string; seq: number; reason: string; at: number }[]; unexplained: readonly { ref: string; connector: string; kind: string; at: number }[] };
 
@@ -352,6 +355,20 @@ function brain(s: Snapshot): Alert[] {
 	];
 }
 
-export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions, tickets, brain };
+// G-36: a changed version of a task type failed its trials or its canary, so the runner refuses it, and the type's work
+// waits. The owner hears too, since only a builder's change, or putting the old version back, starts it again. The
+// alert clears once a newer version of the type has a record.
+const STAGE: Record<string, string> = { shadow: "trials", canary: "first live runs" };
+function evaluations(s: Snapshot): Alert[] {
+	return (s.stopped ?? []).map((e) => ({
+		check: "evaluations",
+		key: `evaluations/${e.type}/${e.stage}/${e.key.slice(0, 12)}`,
+		to: [at("platform_lead"), at("owner")],
+		subject: `the changed ${e.type} failed its ${STAGE[e.stage] ?? e.stage} at ${when(e.at)}, so its tasks wait until its files or its model binding change`,
+		acts: [],
+	}));
+}
+
+export const CHECKS: Readonly<Record<CheckName, (s: Snapshot, l: Limits) => Alert[]>> = { cycles, p0, tasks, routes, feed, owner_queue: ownerQueue, caps, staffing, money, backups, audit, actions, sandbox, subscriptions, tickets, brain, evaluations };
 
 export const pass = (s: Snapshot, l: Limits): Alert[] => Object.values(CHECKS).flatMap((check) => check(s, l));

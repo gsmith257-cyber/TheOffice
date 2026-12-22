@@ -11,7 +11,7 @@ import { newId } from "../../core/ids.ts";
 import type { Registry } from "../../core/tasks/registry.ts";
 import { after, before, test } from "../../db/db-test.ts";
 import { type Scratch, scratch } from "../treasury/fixture.ts";
-import { recordCanaries, recordReplays } from "./evaluations.ts";
+import { recordCanaries, recordReplays, recordShadows } from "./evaluations.ts";
 import { loadTaskTypes, REPO } from "./load.ts";
 import { writeReplayResult } from "./replay.ts";
 import { taskControl } from "./tasks.ts";
@@ -119,12 +119,54 @@ test("control records a committed passing replay and its first launch's shadow, 
 	assert.deepEqual(await records("b".repeat(64)), []);
 });
 
-test("a task type with a live version gets no shadow for its changed key, so the runner refuses it until a shadow run passes", async () => {
-	const [live, changed] = ["c".repeat(64), "d".repeat(64)];
+test("a changed key of a task type with a live version gets its replay alone, and its shadow from its trials: enough accepted passes it, too many rejected fails it (G-36, L157)", async () => {
+	const [live, good, bad] = ["c".repeat(64), "d".repeat(64), "e".repeat(64)];
 	await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'support.edited', $2, 'canary', true, now())", [newId("evaluation"), live]);
-	commit("support.edited", changed);
+	commit("support.edited", good);
 	await replays();
-	assert.deepEqual(await records(changed), [["support.edited", "replay", true, 1]]);
+	assert.deepEqual(await records(good), [["support.edited", "replay", true, 1]]);
+	await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, 'support.edited', $2, 'replay', true, now())", [newId("evaluation"), bad]);
+	const shadows = async () => (await recordShadows(s.control, { entity: w.entity, policy: { runs: 2, max_runs: 3 } })).map((r) => [r.key, r.stage, r.passed, r.cases]);
+	const canaries = async () => (await recordCanaries(s.control, { entity: w.entity, policy: { runs: 1, min_accepted_bps: 10_000 } })).map((r) => r.key);
+	const t = await task("support.edited");
+	// A trial leaves no report, only what each result it attached came to, of which the last counts.
+	const trial = async (key: string, results: boolean[], outcome: "succeeded" | "failed" = "succeeded") => {
+		const run = newId("agent_run");
+		await s.admin.query("insert into agent_run (id, task, role, entity, evaluation_key, trial) values ($1, $2, $3, $4, $5, true)", [run, t, w.worker, w.entity, key]);
+		for (const [n, ok] of results.entries()) await s.control.query("insert into trial_result (run, n, accepted, reason, recorded_at) values ($1, $2, $3, $4, now())", [run, n + 1, ok, ok ? null : "not yet"]);
+		await s.admin.query("update agent_run set finished_at = now(), outcome = $2 where id = $1", [run, outcome]);
+	};
+	await trial(good, [false, true]);
+	await trial(good, [false]);
+	await trial(good, [], "failed");
+	assert.deepEqual(await shadows(), [], "one accepted, one rejected, and a session that failed says nothing");
+	await trial(good, [false, true]);
+	assert.deepEqual(await shadows(), [[good, "shadow", true, 3]]);
+	assert.deepEqual([(await records(good)).at(-1), (await told(good)).at(-1)], [["support.edited", "shadow", true, 3], ["support.edited", "shadow", true, 3]]);
+	assert.deepEqual(await shadows(), [], "a decided shadow is recorded once");
+	assert.deepEqual(await canaries(), [], "a trial is no run of the canary");
+	// A trial that ended with no result, and one whose result was turned down, leave no room for two accepted of three.
+	await trial(bad, []);
+	assert.deepEqual(await shadows(), []);
+	await trial(bad, [true, false]);
+	assert.deepEqual(await shadows(), [[bad, "shadow", false, 2]]);
+});
+
+test("a changed developer's type, or the simulation report's, gets its shadow with its replay, and a QA session's runs trials (L157)", async () => {
+	const types = loadTaskTypes(join(REPO, "task-types"), join(REPO, "roles"));
+	const names = ["developer.fix_ticket", "qa.verify_ticket", "research.simulation_report"];
+	const folder = mkdtempSync(join(tmpdir(), "evaluations-"));
+	cpSync(join(REPO, "roles"), join(folder, "roles"), { recursive: true });
+	try {
+		for (const [i, n] of names.entries()) {
+			await s.control.query("insert into evaluation (id, subject, key_sha256, stage, passed, recorded_at) values ($1, $2, $3, 'canary', true, now())", [newId("evaluation"), n, `${"abd"[i]}0`.repeat(32)]);
+			await writeReplayResult(folder, types.types.get(n)!, { key: `${"abd"[i]}1`.repeat(32), stage: "replay", passed: true, cases: [{}] }, new Date());
+		}
+		const r = await recordReplays(s.control, { entity: w.entity, repo: folder, registry: types });
+		assert.deepEqual(r.recorded.map((x) => [x.subject, x.stage]), [["developer.fix_ticket", "replay"], ["developer.fix_ticket", "shadow"], ["qa.verify_ticket", "replay"], ["research.simulation_report", "replay"], ["research.simulation_report", "shadow"]]);
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
 });
 
 test("a key's canary passes once its runs have their verdicts and enough were accepted, and fails as soon as it cannot", async () => {
@@ -144,6 +186,10 @@ test("a key's canary passes once its runs have their verdicts and enough were ac
 	// Two of three rejected can never reach 60%, so the third run is not waited for. One is a run that succeeded with no
 	// result, which nobody will judge.
 	await verdict(await ran(bad), false);
+	assert.deepEqual(await pass(), []);
+	// A run that asked a question and reported its task waits is no rejection.
+	const asked = await ran(bad, { result: false });
+	await s.admin.query("insert into task_report (run, n, task, kind, body, body_sha256) select id, 1, task, 'task.blocked', '{}', $2 from agent_run where id = $1", [asked, sha256("{}")]);
 	assert.deepEqual(await pass(), []);
 	await ran(bad, { result: false });
 	assert.deepEqual((await pass()).map((r) => [r.key, r.passed, r.cases]), [[bad, false, 2]]);

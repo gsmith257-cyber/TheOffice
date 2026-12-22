@@ -86,8 +86,8 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 				policy,
 				bins: { "claude-code": executable(deps.cli, scratch), codex: executable(deps.cli, scratch) },
 				host: process.env,
-				ledger: await dbLedger(pool, setup.accounts),
-				evaluated: setup.evaluated ?? evaluated(pool, OPERATING.loop.canary.runs),
+				ledger: await dbLedger(pool, setup.accounts, OPERATING.loop),
+				evaluated: setup.evaluated ?? evaluated(pool, OPERATING.loop),
 				now,
 			}
 		: null;
@@ -149,7 +149,7 @@ export async function startRunner(env: RunnerEnv, deps: { clock: LoopClock; cli:
 			if (waits && waiting.has(r.task)) continue;
 			if (waits) waiting.add(r.task);
 			else waiting.delete(r.task);
-			if ("kind" in r.outcome && r.outcome.kind === "refused" && ["no_evaluation", "canary_failed"].includes(r.outcome.reason)) unevaluated.set(r.task, now() + EVALUATION_MS);
+			if ("kind" in r.outcome && r.outcome.kind === "refused" && ["no_evaluation", "shadow_failed", "canary_failed"].includes(r.outcome.reason)) unevaluated.set(r.task, now() + EVALUATION_MS);
 			else unevaluated.delete(r.task);
 			log(`runner: ${r.task} ${"kind" in r.outcome ? r.outcome.kind : "refused"} ${"reason" in r.outcome ? (r.outcome.reason ?? "") : ""}`);
 		}

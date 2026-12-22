@@ -282,7 +282,7 @@ export async function replayType(t: TaskType, tool: Tool, x: ReplayDeps): Promis
 			const input: ReviewInput = { run, task_type: t.name, tier: review!.tier, input: JSON.stringify(c.input), output: JSON.stringify(output) };
 			const w = reviewWorld(t, c, { run, reports: tools.reports(run), made: tools.made(run), at: x.now() });
 			const r = requestFor(review!, input, w.briefing, "review");
-			const o = await runAgent(r, { ...base, ...world(mcp(review!, w, r.task, r.business)), evaluated: async () => ({ ok: true, canaryRuns: null }) });
+			const o = await runAgent(r, { ...base, ...world(mcp(review!, w, r.task, r.business)), evaluated: async () => ({ ok: true, stage: null }) });
 			if (o.kind !== "finished") throw new Unfinished(`${t.name}: ${c.name}: the review ${o.kind}: ${o.reason}`);
 			const v = lastReport(o.run, review!) as ReviewVerdict | undefined;
 			if (o.outcome !== "succeeded" || v === undefined || validate(review!.output.schema, v).length || v.run !== run) return "the reviewer attached no verdict on the run";

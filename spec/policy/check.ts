@@ -44,6 +44,8 @@ positive("loop.ladder.l2_min_runs", p.loop?.ladder?.l2_min_runs);
 positive("loop.ladder.l3_replay_runs", p.loop?.ladder?.l3_replay_runs);
 bps("loop.ladder.l2_min_accepted_bps", p.loop?.ladder?.l2_min_accepted_bps);
 bps("loop.ladder.l2_sample_bps", p.loop?.ladder?.l2_sample_bps);
+positive("loop.shadow.runs", p.loop?.shadow?.runs);
+if (!(Number.isSafeInteger(p.loop?.shadow?.max_runs) && p.loop.shadow.max_runs >= p.loop.shadow.runs)) errors.push("loop.shadow.max_runs must be a whole number, at least loop.shadow.runs");
 positive("loop.canary.runs", p.loop?.canary?.runs);
 bps("loop.canary.min_accepted_bps", p.loop?.canary?.min_accepted_bps);
 for (const k of ["batch_minutes", "repeat_hours", "max_items", "wait_days", "questions_per_task", "waits_per_task"]) positive(`loop.inbox.${k}`, p.loop?.inbox?.[k]);

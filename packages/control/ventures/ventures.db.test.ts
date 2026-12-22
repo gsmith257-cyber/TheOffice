@@ -13,7 +13,8 @@ import { dbLedger } from "../../runner/ledger.ts";
 import { type Scratch, scratch, world } from "../treasury/fixture.ts";
 import { ventures, type VentureSources } from "./ventures.ts";
 
-const policy: VenturePolicy = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8")).ventures;
+const OPERATING = JSON.parse(readFileSync(new URL("../../../spec/policy/operating.launch.json", import.meta.url), "utf8"));
+const policy: VenturePolicy = OPERATING.ventures;
 const DAY_MS = 86_400_000;
 const NOW = Date.now();
 const ago = (days: number) => new Date(NOW - days * DAY_MS).toISOString();
@@ -454,7 +455,7 @@ test("R3i: a venture's move and a run start that names the venture both commit, 
 	const u = new URL(s.url);
 	u.username = "office_runner";
 	const runner = new pg.Pool({ connectionString: u.toString(), max: 2, options: "-c lock_timeout=10s" });
-	const ledger = await dbLedger(runner, [{ id: "claude-r3i", tool: "claude-code", order: 9900, home: "/nonexistent" }]);
+	const ledger = await dbLedger(runner, [{ id: "claude-r3i", tool: "claude-code", order: 9900, home: "/nonexistent" }], OPERATING.loop);
 	const waiting = async (query: string) => (await s.admin.query("select from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like $1", [query])).rowCount! > 0;
 	const until = async (done: () => Promise<boolean>, what: string) => {
 		for (const end = Date.now() + 10_000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) if (await done()) return;
@@ -468,7 +469,7 @@ test("R3i: a venture's move and a run start that names the venture both commit, 
 		const move = v.move({ entity: w.entity, business: biz, event: "launched", by: manager, verifiedBy: dir, at: ago(1) });
 		await until(() => waiting("insert into venture_transition%"), "the move to wait on the director's row");
 		let settled = false;
-		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), evaluationKey: "1".repeat(64), canaryRuns: null, sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
+		const start = ledger.start({ run: newId("agent_run"), task, role: manager, entity: w.entity, business: biz, keySha256: "0".repeat(64), evaluationKey: "1".repeat(64), stage: null, sandbox: false, tools: ["report"], account: "claude-r3i" as never, priority: "P1", estimate_bps: 1, payload: {} }, Date.now(), () => true);
 		start.then(() => (settled = true), () => (settled = true));
 		await until(async () => settled || (await waiting("select append_event%")), "the run start to finish or wait");
 		await gate.query("commit");

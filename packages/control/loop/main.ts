@@ -55,7 +55,7 @@ import { connectorPort } from "../provisioning/connectors.ts";
 import { provisioning } from "../provisioning/provisioning.ts";
 import { staffing } from "../staffing/staffing.ts";
 import { closeMonth } from "../tasks/close.ts";
-import { recordCanaries, recordReplays } from "../tasks/evaluations.ts";
+import { recordCanaries, recordReplays, recordShadows } from "../tasks/evaluations.ts";
 import { importMemos } from "../research/memos.ts";
 import { loadTaskTypes, REPO } from "../tasks/load.ts";
 import { type OnAccept, taskControl } from "../tasks/tasks.ts";
@@ -456,7 +456,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		});
 		const site = (app: string) => `https://${app}.${env.SITES_DOMAIN}`;
 		const seen = views({ joined, entity, tz, registry, wip: OPERATING.loop.wip, workersShare: staffingPolicy.value.workers_share_bps, board: OPERATING.review_board.members, hosting: env, ...(env.SITES_DOMAIN ? { site } : {}), inbox: waits, environment: env.OFFICE_ENV, library: lib, libraryFiles: deps.ports.libraryFiles ?? null, web: deps.ports.web ?? null, brain: mind?.reads ?? null, transcript: deps.transcripts ? storedTranscript(deps.transcripts) : null });
-		const agentTools = toolServer({ records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
+		const agentTools = toolServer({ trials: { within: joined.within, judge: tasks.judgeTrial }, records: filed, views: seen, pool, authority: a, now, accountability: acc, brain: proposeClaim ? { propose: proposeClaim } : null, delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov, tasks, tickets, limits: capital, suspense: true, asks: { tz, ...OPERATING.loop.inbox } });
 		const policyVersion = async () => String((await pool.query("select id from policy_version where entity = $1 order by version desc limit 1", [entity])).rows[0].id);
 		const get: Get = async (url) => {
 			const res = await fetchFn(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) });
@@ -735,7 +735,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 			void track(a.advance(clock.now()).catch(failed));
 			// Each finished run's result is judged (G-34): by its check, by the sample, or parked on a reviewer's task whose
 			// accepted verdict accepts it, onAccept included.
-			judging ??= track(tasks.judgeFinished(entity).then(logRefused).then(canaries).catch(failed)).finally(() => (judging = null));
+			judging ??= track(tasks.judgeFinished(entity).then(logRefused).then(stages).catch(failed)).finally(() => (judging = null));
 			// A question nobody answered in time goes up a level (04's escalation), and a task whose records are settled goes on
 			// (14's waiting tasks).
 			asking ??= track(passOverdue(pool, { entity, tz, at: clock.now() }).then(() => reopen(pool, { entity, at: clock.now(), days: OPERATING.loop.inbox.wait_days })).catch(failed)).finally(() => (asking = null));
@@ -749,8 +749,12 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		let returning: Promise<unknown> | null = null;
 		let filing: Promise<unknown> | null = null;
 		let explaining: Promise<unknown> | null = null;
-		// G-36: the pass's verdicts decide each evaluation key that is in its canary.
-		const canaries = async () => (await recordCanaries(pool, { entity, policy: OPERATING.loop.canary })).forEach((e) => log(`control: ${e.subject}'s canary ${e.passed ? "passed" : "failed"} on ${e.cases} runs`));
+		// G-36: the finished trials decide each evaluation key that is in its shadow stage, and the pass's verdicts each one in
+		// its canary.
+		const stages = async () =>
+			[...(await recordShadows(pool, { entity, policy: OPERATING.loop.shadow })), ...(await recordCanaries(pool, { entity, policy: OPERATING.loop.canary }))].forEach((e) =>
+				log(`control: ${e.subject}'s ${e.stage} ${e.passed ? "passed" : "failed"} on ${e.cases} ${e.stage === "shadow" ? "trials" : "runs"}`),
+			);
 		const logRefused = (j: { refused: readonly { run: string; reason: string }[] }) => j.refused.forEach((r) => log(`control: judging ${r.run} was refused ${r.reason}`));
 		let collecting: Promise<unknown> | null = null;
 		let inbox: Promise<unknown> | null = null;

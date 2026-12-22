@@ -47,9 +47,11 @@ export type RunRequest = {
 	borrowed?: readonly { task_type: string; task_type_sha256: string; tools: readonly string[] }[];
 };
 
-// Whether a run may start under an evaluation key (G-36). While the key is in its canary, canaryRuns is the most runs the
-// canary takes. canary_full waits for the verdicts of those, and the other two refuse the run.
-export type Evaluated = { ok: true; canaryRuns: number | null } | { ok: false; reason: "no_evaluation" | "canary_failed" | "canary_full" };
+// Whether a run may start under an evaluation key (G-36), and as what. `stage` is null once the key passed its canary.
+// Before that the run is one of the stage's: a trial in its shadow, whose work control discards, or a canary's run. The
+// two `_full` reasons wait for what the stage's runs come to, and the others refuse the run.
+export type LiveStage = "shadow" | "canary";
+export type Evaluated = { ok: true; stage: LiveStage | null } | { ok: false; reason: "no_evaluation" | `${LiveStage}_failed` | `${LiveStage}_full` };
 
 export type Deps = LocalPlace & {
 	registry: Registry;
@@ -146,21 +148,21 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 	if (beyond.length) return { kind: "refused", reason: "data_terms", message: `the ${req.tier} binding's data terms do not allow ${beyond.join(", ")}` };
 	const keys = (req.borrowed ?? [req]).filter((b) => !noTaskTypeHash(b)).map((b) => evaluationKey(d.rolesDir, { ...req, ...b }, binding));
 	let key: string | null = null;
-	let canaryRuns: number | null = null;
+	let stage: LiveStage | null = null;
 	let why: Extract<Evaluated, { ok: false }>["reason"] = "no_evaluation";
 	for (const k of keys) {
 		const e = await d.evaluated(k);
-		// adhoc borrows only an evaluation that is finished: its runs are no part of another type's canary.
+		// adhoc borrows only an evaluation that is finished: its runs are no part of another type's stages.
 		if (!e.ok) why = req.borrowed ? why : e.reason;
-		else if (!req.borrowed || e.canaryRuns === null) {
+		else if (!req.borrowed || e.stage === null) {
 			key = k;
-			canaryRuns = e.canaryRuns;
+			stage = e.stage;
 			break;
 		}
 	}
-	if (!key && why === "canary_full") return { kind: "queued", reason: why };
-	if (!key && why === "canary_failed") return { kind: "refused", reason: why, message: `evaluation key ${keys[0]} failed its canary, so ${req.task_type} runs again only once its files change and pass` };
-	if (!key) return { kind: "refused", reason: why, message: `no passing replay and shadow records for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
+	if (!key && why.endsWith("_full")) return { kind: "queued", reason: why };
+	if (!key && why.endsWith("_failed")) return { kind: "refused", reason: why, message: `evaluation key ${keys[0]} failed its ${why.slice(0, -"_failed".length)}, so ${req.task_type} runs again only once its files change and pass` };
+	if (!key) return { kind: "refused", reason: why, message: `no passing replay record for evaluation key ${keys.join(" or ") || `of a task type ${req.task_type} may borrow`}` };
 
 	const where = req.sandbox ? d.sandbox?.place : localPlace(d);
 	if (!where) return { kind: "refused", reason: "no_sandbox", message: `${req.task_type} runs in a sandbox, and this runner has none` };
@@ -192,13 +194,13 @@ async function attempt(req: RunRequest, d: Deps): Promise<RunOutcome | null> {
 				...started,
 				keySha256: sha256(runKey),
 				evaluationKey: key,
-				canaryRuns,
+				stage,
 				sandbox: req.sandbox,
 				tools: req.tools,
 				account: placed.account,
 				priority: req.priority,
 				estimate_bps: req.estimate_bps,
-				payload: { run, role: req.identity, skill: skill.name, skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, route: placed.account, tool: placed.tool, briefing_sha256: sha256(req.prompt), evaluation_key: key },
+				payload: { run, role: req.identity, skill: skill.name, skill_sha256: skill.sha256, task_type: req.task_type, tier: req.tier, route: placed.account, tool: placed.tool, briefing_sha256: sha256(req.prompt), evaluation_key: key, ...(stage === "shadow" ? { trial: true } : {}) },
 			},
 			d.now(),
 			holds,

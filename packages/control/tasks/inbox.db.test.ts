@@ -506,6 +506,8 @@ test("the inbox: control names an item once it has waited fifteen minutes, in on
 	// A deadline that passed frees the role for the next task.
 	const fourth = await w.request({ kind: "purchase", amount_cents: 100, expires_at: later(240 * HOUR) });
 	const [late] = (await opened(w)).slice(-1);
+	// A trial took it, and left it as it was (L157).
+	await put("agent_run", { id: newId("agent_run"), task: late.id, role: w.role.gm, entity: w.entity, evaluation_key: "9".repeat(64), trial: true, finished_at: later(30 * HOUR), outcome: "succeeded" });
 	const [after] = (await go(72 * HOUR)).opened;
 	assert.deepEqual((await opened(w)).at(-1).items, [buy, fourth]);
 	// The task nobody ran goes with it. One that a run took stays, for that run's verdict or its redo.

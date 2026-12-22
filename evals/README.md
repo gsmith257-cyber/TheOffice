@@ -34,7 +34,7 @@ node packages/runner/replay.ts --all --setup setup.json --cli /usr/local/bin/cla
 1. Each case with a `replay` runs as one real session. A tool server on the machine's own loopback answers its calls from the case. The command holds no database, `control` or executor address, so it touches nothing in production. It uses plan usage like any other session.
 2. A deterministic check, the case's `expect`, and for a reviewer's or a person's type a real review session judge the result.
 3. A type that passes gets its result file, `evaluations/<task type>/<content sha256>.json`. A second tool's replay adds its key to the same file. A type that fails writes nothing, and the command prints each case with the reason.
-4. Commit the files in the pull request that changed the task type or the role. `control` records them when it starts from that commit.
+4. Commit the files in the pull request that changed the task type or the role. `control` records them when it starts from that commit. A type that is already live then runs its [trials](../docs/spec/06-agents-and-models.md#trials-on-live-tasks).
 
 It exits 0 when every type passed, 1 when one failed, and 2 when a replay could not run to its end, such as with no room on an account. Exit 2 says nothing about a task type: run it again.
 

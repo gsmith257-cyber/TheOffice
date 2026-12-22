@@ -72,6 +72,9 @@ const VENDOR_ROWS = "packages/control/authority/vendors.ts";
 const STANDING = "packages/control/authority/standing.ts";
 const PROPOSED = "L148: the CEO proposes";
 const CARD = "packages/control/loop/card.ts";
+const TOOLS = "packages/control/tools/server.ts";
+const TASKS = "packages/control/tasks/tasks.ts";
+const TRIALS = "^L157: a trial works through";
 const m = (name: string, file: string, from: string, to: string, only: string, ...suites: Suite[]): Mutation => ({ name, file, from, to, suites, only });
 
 const all: Mutation[] = [
@@ -315,6 +318,21 @@ const all: Mutation[] = [
 	m("G-54: a ticket past its due time raises nothing", WATCH, ".filter((t) => t.due <= s.now)", ".filter((t) => t.due > s.now)", "^G-54: ", "unit"),
 	m("G-54: dueTickets returns a closed ticket", STORE, "t.state in ('new', 'triaged', 'in_progress', 'in_review') and t.due_at <= $2", "t.due_at <= $2", "^G-54: dueTickets", "store"),
 	m("G-54: one ticket raises two alerts for one due time", WATCH, "key: `tickets/${t.business}/${t.id}/${iso(t.due)}`,", "key: `tickets/${t.business}/${t.id}/${iso(s.now)}`,", "^G-54: ", "unit"),
+	// L157: trials through control's port, their stage's record, and the alert when a stage failed.
+	m("L157: a trial's call is a real one", TOOLS, "if (row.trial && !refused) return trialCall(row, c);", "", TRIALS, "main"),
+	m("L157: a trial's result is judged once what it did is gone", TOOLS, "await t.judge(run.id)", "null", TRIALS, "main"),
+	m("L157: a trial that asked and waits has no result", TOOLS, "(await db.query(\"select from task_wait where run = $1\", [run.id])).rowCount ? { accepted: true, reason: null } : ", "", TRIALS, "main"),
+	m("L157: a trial's transcript read leaves no record", TOOLS, "if (kept.viewed) await", "if (false as boolean) await", TRIALS, "main"),
+	m("L157: the trail does not say a call was a trial's", TOOLS, "allowed: !reason, trial: true,", "allowed: !reason,", TRIALS, "main"),
+	m("L157: a trial answers a call with a wrong key", TOOLS, "if (row.trial && !refused)", "if (row.trial)", TRIALS, "main"),
+	m("L157: a trial's calls run on connections of their own", MAIN, "trials: { within: joined.within,", "trials: { within: (_db, body) => body(),", TRIALS, "main"),
+	m("L157: a trial's result is taken on its word", TASKS, "const unmet = validate(t.output.schema, output).length ? null : await unmetOf(r.entity, r, run, t, output);", "const unmet = null as Verdict | null;", TRIALS, "main"),
+	m("L157: a failing check does not turn a trial down", TASKS, "v.via === \"person\" || v.accepted ?", "v.via === \"person\" || v.via ?", TRIALS, "main"),
+	m("L157: control records no shadow", MAIN, "...(await recordShadows(pool, { entity, policy: OPERATING.loop.shadow })), ", "", TRIALS, "main"),
+	m("L157: a failed stage alerts nobody", STORE, "stopped: await stoppedTypes(db, entity),", "", TRIALS, "main"),
+	m("L157: a newer version's record ends no alert", STORE, "where not x.passed and x.stage in", "where x.stage in", TRIALS, "main"),
+	m("L157: a failed stage tells only the Platform lead", WATCH, "to: [at(\"platform_lead\"), at(\"owner\")],\n\t\tsubject: `the changed", "to: [at(\"platform_lead\")],\n\t\tsubject: `the changed", "^G-36: a task type whose newest", "unit"),
+	m("L157: the console's list does not mark a trial", CONSOLE_AUDIT, "${r.trial ? h` <span class=\"sub\">trial</span>` : \"\"}", "", "^a transcript read from the console", "console"),
 	// G-47: the brain near its limits alerts the Platform lead.
 	m("G-47: the rebuild's scopes are timed one by one", WATCH, "scopes.reduce((n, x) => n + x.seconds, 0)", "Math.max(0, ...scopes.map((x) => x.seconds))", "^G-47: ", "unit"),
 	m("G-47: a slow scope raises nothing", WATCH, " || (x.p95_ms ?? 0) > BRAIN_LIMITS.scope_p95_ms)", ")", "^G-47: ", "unit"),

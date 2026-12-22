@@ -199,6 +199,17 @@ async function brainRebuild(db: pg.Pool | pg.ClientBase, entity: string): Promis
 	return (await db.query("select scope, chunks, seconds, p95_ms from brain_rebuild where entity = $1 and at = (select max(at) from brain_rebuild where entity = $1) order by scope", [entity])).rows;
 }
 
+// G-36: each task type whose newest evaluation record is a failed shadow or canary (evaluations.ts). A record of another
+// version, or of the type on another tool, is newer than the failure and ends it.
+async function stoppedTypes(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ type: string; key: string; stage: string; at: number }[]> {
+	const r = await db.query(
+		`select * from (select distinct on (e.payload ->> 'task_type') e.payload ->> 'task_type' as type, e.payload ->> 'evaluation_key' as key, e.payload ->> 'stage' as stage, (e.payload ->> 'passed')::boolean as passed, e.at
+			from event e where e.entity = $1 and e.type = 'evaluation.recorded' order by e.payload ->> 'task_type', e.seq desc) x where not x.passed and x.stage in ('shadow', 'canary') order by x.type`,
+		[entity],
+	);
+	return r.rows.map((x) => ({ type: String(x.type), key: String(x.key), stage: String(x.stage), at: ms(x.at) }));
+}
+
 // L75: the connectors the latest completed mail.subscriptions run skipped (mail.ts keepSubscriptions), less those a
 // revoke explains, by the connector's state, or an open hold on the connector or its business.
 async function skippedSubscriptions(db: pg.Pool | pg.ClientBase, entity: string): Promise<{ connector: string; business: string | null }[]> {
@@ -535,6 +546,7 @@ export function loop(cfg: LoopConfig) {
 			skipped: await skippedSubscriptions(db, entity),
 			tickets: await dueTickets(db, entity, now),
 			brain: await brainRebuild(db, entity),
+			stopped: await stoppedTypes(db, entity),
 		};
 	}
 
