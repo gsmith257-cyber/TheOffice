@@ -2,6 +2,7 @@
 // reference model spec/library/library.ts: every case in spec/library/check.ts runs against this file
 // (library.test.ts) and against control on Postgres, so a rule changes in all three or in none. This file adds what
 // control needs around the model: who reviews each kind, the search record parsed at the boundary, and the item card.
+import { createHash } from "node:crypto";
 import type { RoleTitle } from "../authority/kinds.ts";
 import { allowedLicense } from "../provisioning/license.ts";
 
@@ -118,6 +119,12 @@ export function updatesFor(items: readonly Item[], instances: readonly Instance[
 	}
 	return out;
 }
+
+// The kinds whose version is a tag of a project in the internal GitLab's `library` group (19, design and code). Its one
+// file is that tag, `gitlab:library/<slug>@v<version>`, pinned by the SHA-256 of the tag's commit id.
+export const TAGGED: readonly Kind[] = ["design", "code"];
+export const COMMIT = /^[0-9a-f]{40}$/;
+export const tagFile = (slug: string, version: string, commit: string) => ({ path: `gitlab:library/${slug}@v${version}`, sha256: createHash("sha256").update(commit).digest("hex") });
 
 // The search record a result carries, parsed at the boundary: a `library.search` report's body. Anything else is no
 // record, which acceptResult refuses as missing_search.

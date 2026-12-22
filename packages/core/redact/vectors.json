@@ -275,6 +275,24 @@
 			"input": "input_tokens: 128000",
 			"store": "input_tokens: 128000",
 			"transcript": "input_tokens: 128000"
+		},
+		{
+			"name": "near miss: a SHA-256 and a commit id whose digits pass Luhn",
+			"input": "sha256 5d8f6cce532a7aeb57196be62344095936793400b3aeb3580d248b17d5518a86 at 91afc4c2917059721285db729422445840ce77e8",
+			"store": "sha256 5d8f6cce532a7aeb57196be62344095936793400b3aeb3580d248b17d5518a86 at 91afc4c2917059721285db729422445840ce77e8",
+			"transcript": "sha256 5d8f6cce532a7aeb57196be62344095936793400b3aeb3580d248b17d5518a86 at 91afc4c2917059721285db729422445840ce77e8"
+		},
+		{
+			"name": "card number beside a commit id",
+			"input": "paid 4111111111111111 at 91afc4c2917059721285db729422445840ce77e8",
+			"store": "paid [redacted:card] at 91afc4c2917059721285db729422445840ce77e8",
+			"transcript": "paid [redacted:card] at 91afc4c2917059721285db729422445840ce77e8"
+		},
+		{
+			"name": "card number inside a longer word that is no hash",
+			"input": "ref x91afc4c2917059721285db729422445840ce77e8, id4111111111111111",
+			"store": "ref x91afc4c[redacted:card]db729422445840ce77e8, id[redacted:card]",
+			"transcript": "ref x91afc4c[redacted:card]db729422445840ce77e8, id[redacted:card]"
 		}
 	]
 }

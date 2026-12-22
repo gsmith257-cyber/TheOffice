@@ -81,6 +81,7 @@ async function world() {
 		mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 		mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
 		execute: async (c) => (sent.push(c.payload.request), { ok: false, reason: "unknown_capability" }),
+		libraryPublish: async () => ({ ok: false, reason: "unknown_capability" }),
 	};
 	let t = T0 + MIN / 2;
 	const ticks: (() => void)[] = [];

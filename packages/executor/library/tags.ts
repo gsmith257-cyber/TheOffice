@@ -13,9 +13,9 @@
 // when nobody may create the tag: a weaker one is `weak_protection`, which the operator fixes, since the executor never
 // changes a protection. GitLab refuses a move again, as the second wall: it refuses a push that moves or deletes a
 // protected tag.
-import { createHash } from "node:crypto";
 import { LIBRARY_SECRET, libraryCalls, libraryPath, tagOf } from "../../connectors/gitlab/gitlab.ts";
 import type { Manifest } from "../../core/connector/manifest.ts";
+import { tagFile } from "../../core/library/library.ts";
 import { type Adapter, errorStatus, type Transport } from "../connector.ts";
 import { type Direct, direct, type Send } from "../infra/send.ts";
 
@@ -29,7 +29,7 @@ export const librarySend = (gitlab: Adapter & { readonly parsed: Manifest }, tra
 export type Published = { project: string; tag: string; commit: string; file: { path: string; sha256: string } };
 export type PublishOutcome = { ok: true; value: Published } | { ok: false; reason: "tag_exists" | "weak_protection"; commit: string };
 
-export const tagFile = (slug: string, version: string, commit: string) => ({ path: `gitlab:${libraryPath(slug)}@${tagOf(version)}`, sha256: createHash("sha256").update(commit).digest("hex") });
+export { tagFile };
 
 // GitLab's answer for a name it does not hold is 404.
 const orAbsent = <T>(p: Promise<T>): Promise<T | null> => p.catch((e: unknown) => (errorStatus(e) === 404 ? null : Promise.reject(e)));

@@ -128,6 +128,8 @@ const all: Mutation[] = [
 	m("L33: an accepted monthly close closes no month", MAIN, 'return { "controller.monthly_close": closeMonth, ', "return { ", "^L33: ", "main"),
 	// L42: an approved action of a kind the executor's core runs is dispatched, and the executor runs it.
 	m("L42: control's dispatch sends no kind the executor's core runs", "packages/control/delivery/release.ts", "[cfg.entity, CORE_KINDS],", "[cfg.entity, []],", "^L42: ", "dispatch"),
+	// L106: control's minute hands an approved library version's publish to the executor's own port.
+	m("L106: control's minute sends no publish to the executor", MAIN, "publish: (c) => deps.ports.libraryPublish(c)", 'publish: async () => ({ ok: false, reason: "executor_unavailable" })', "^L106: ", "main"),
 	m("L42: the executor's /execute has no handler for a kind its core runs", "packages/executor/main.ts", 'kind !== "gitlab.create_project") return ex.execute(signed);', 'kind !== "gitlab.create_project") throw new Error(`no handler runs a ${String(kind)} capability here`);', "^L42: ", "dispatch"),
 	// L41: a campaign asks the launch gate about the business's latest registered offer, which control's authority wires.
 	m("L41: control's authority has no launch source", MAIN, ", launch: launchOf(pool, env.OFFICE_ENV), ...(deps.ports.vaultAbsent", ", ...(deps.ports.vaultAbsent", "^L41: ", "main"),

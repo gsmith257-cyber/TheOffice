@@ -177,7 +177,7 @@ const all: Mutation[] = [
 	m("lt4 gm.launch_tests opens for evidence of an area on file", REL, " where not exists (select from launch_test l where l.business = b.id and l.area = '${area}')", "", "release"),
 	m("lt5 gm.launch_tests names the oldest evidence", REL, 'x order by x.at desc, x.id collate "C" desc limit 1', 'x order by x.at, x.id collate "C" limit 1', "release"),
 	// A14, from the night: control's minute dispatch sends an approved gitlab.create_project to the executor too.
-	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project')", "q.action ->> 'kind' = 'deploy.release'", "authority"),
+	m("gp1 an approved gitlab.create_project is never dispatched", "packages/control/delivery/release.ts", "q.action ->> 'kind' in ('deploy.release', 'gitlab.create_project', 'library.publish')", "q.action ->> 'kind' in ('deploy.release', 'library.publish')", "authority"),
 	// I17 (L67, L82): the clear of a vault exception asks the executor's vault and refuses while any named secret is absent.
 	m("i17a the clear skips the vault check", "packages/control/authority/authority.ts", "const { absent } = await cfg.vaultAbsent({ connector: v.connector as ConnectorId, names: v.secrets as string[] });", "const absent: string[] = [];", "authority"),
 	m("i17c an unset vault port clears unchecked", "packages/control/authority/authority.ts", 'if (!cfg.vaultAbsent) return { ok: false, reason: "vault_unchecked" };', "if (!cfg.vaultAbsent) cfg.vaultAbsent = async () => ({ absent: [] });", "authority"),

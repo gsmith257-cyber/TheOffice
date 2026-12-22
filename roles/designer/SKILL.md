@@ -45,6 +45,7 @@ You give a venture a brand and an interface that look deliberate, work for every
 
 - Search the library first, and reuse or adapt an approved item before you create one. A result without a search record is refused. See [reuse before you create](../../docs/spec/19-company-library.md#reuse-before-you-create).
 - A venture records the library version it uses, and a new version opens an update task. See [versions and instances](../../docs/spec/19-company-library.md#versions-and-instances).
+- You review design items that another designer wrote. Your approval publishes the item's tag at the commit it names, and you need a live owner-signed `infra` delegation to give it. See [design and code](../../docs/spec/19-company-library.md#design-and-code).
 - Brand kits are company property, kept when a venture closes. A trademark case comes before a kit is approved. See [brands](../../docs/spec/19-company-library.md#brands).
 - impeccable runs at its pinned version, with live mode off, telemetry off and the design hook from the pinned copy. See [design work](../../docs/spec/16-objectives-and-delivery.md#design-work-uses-impeccable).
 - Copy how a successful business works, never its expression: no names, trademarks, logos, text, images or site designs. See [the research team](../../docs/spec/10-research-and-ventures.md#the-research-team).

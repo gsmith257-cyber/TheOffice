@@ -361,6 +361,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				// The internal GitLab's automation token, which the executor's GitLab path reads (packages/executor/main.ts
 				// GITLAB_AUTOMATION); the fake GitLab in mains/executor.ts answers this one.
 				entry("executor", "platform/gitlab-automation-token", "gitlab-token-rehearsal"),
+				// The library group's own token (packages/connectors/gitlab/gitlab.ts LIBRARY_SECRET).
+				entry("executor", "platform/gitlab-library-token", "gitlab-library-token-rehearsal"),
 				// The entity's key for a sale's payer hash (packages/executor/main.ts PAYER_KEY), so G-18 counts payers.
 				entry("executor", "executor/payer-key", secret()),
 			]),

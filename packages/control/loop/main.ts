@@ -333,7 +333,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 				return v.ok ? { verified: true, account: v.account } : { verified: false, reason: v.reason };
 			},
 		});
-		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open });
+		const lib = library({ pool, entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, open: tasks.open, publish: a.filePublish });
 		const improvement = improvementControl({ pool, policy: { ...OPERATING.loop.improvement } });
 		const acc = accountability({ pool, entity, roles: company, tz, policy: OPERATING.accountability, open_tasks_per_role: OPERATING.loop.wip.open_tasks_per_role, tasks });
 		// The executor's deployer rolls a release back (its /rollback route), unless a test gives its own.
@@ -643,7 +643,7 @@ export async function startControl(env: ControlEnv, deps: ControlDeps): Promise<
 		// Every minute: each approved action the executor runs, a deploy.release, a mail.send or a refund among them, is
 		// reserved and issued, and the executor runs its capability (docs/spec/03-domain-model.md, the ready row, and L42).
 		// A pass that finds the last one running waits.
-		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c) });
+		const releaseDue = releaseDispatch({ pool, entity, authority: a, execute: (c) => deps.ports.execute(c), publish: (c) => deps.ports.libraryPublish(c) });
 		const mintFor = sandboxTokens({ pool, entity, mint: deps.ports.sandboxToken ? (x) => deps.ports.sandboxToken!(x) : undefined });
 		const checkout = checkoutEndpoint(pool, { entity, environment: env.OFFICE_ENV, open: deps.ports.checkout ?? null, now: () => clock.now() });
 		const logDispatched = (sent: readonly Dispatched[]) => sent.forEach((d) => log(`control: ${d.kind} ${d.request}: ${JSON.stringify(d.outcome)}`));

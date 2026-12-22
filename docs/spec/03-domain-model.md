@@ -126,7 +126,7 @@ A `returned` request is resubmitted as a new request with a new digest. A change
 
 ### Dispatch of approved actions
 
-Every minute, `control` takes each request of an external kind that is `approved`, or `ready` with no claimed capability, in id order. It reserves an approved one, then issues its capability and sends it to the executor's `/execute`. A resend of an unclaimed capability is harmless, because the executor's claim takes it once. The executor runs a `deploy.release` through its deployer and a `gitlab.create_project` through its project maker. It runs every other kind through its core, which claims the capability, checks the digest against the stored request, picks the connector and records `provider.called` before each call.
+Every minute, `control` takes each request of an external kind that is `approved`, or `ready` with no claimed capability, in id order. It reserves an approved one, then issues its capability and sends it to the executor's `/execute`, or to its `/library/publish` for a `library.publish`. A resend of an unclaimed capability is harmless, because the executor's claim takes it once. The executor runs a `deploy.release` through its deployer and a `gitlab.create_project` through its project maker. It runs every other kind through its core, which claims the capability, checks the digest against the stored request, picks the connector and records `provider.called` before each call.
 
 Treasury reserves money only for a kind that draws on free cash: a `purchase`, and an `infra.change` with a cost. A `refund` reserves nothing. The sale's refund holdback already earmarks its money ([treasury](05-treasury.md#receipts-and-holdbacks)), and the refund shrinks that holdback. A kind with no spend is ready at once.
 
@@ -135,7 +135,7 @@ Treasury reserves money only for a kind that draws on free cash: a `purchase`, a
 | `purchase`, `refund`, `mail.send`, `connector.grant_scope`, `connector.set_data_classes`, `card.create`, `card.raise_limit`, `card.unfreeze`, `billing.pause`, `ads.pause`, `mail.cancel_scheduled`, `billing.resume` | external | `control`'s minute dispatch, to the executor's core |
 | `deploy.release`, `gitlab.create_project` | external | `control`'s minute dispatch, to the executor's deployer and project maker |
 | `infra.change` | external | none. It runs under its plan's infra grant, and its plan frees its cost ([infrastructure changes](16-objectives-and-delivery.md#infrastructure-changes)). |
-| `library.publish` | external | the executor's `/library/publish`. `control`'s side is a follow-up ([company library](19-company-library.md)). |
+| `library.publish` | external | the executor's `/library/publish`. Only a library version's approval files it ([company library](19-company-library.md#design-and-code)). |
 | `vendor.update_payment_details`, `ledger.correction`, `venture.wind_down`, `staffing.request`, `customer.change_contact` | internal | none. An internal kind gets no capability: its decision is its effect. |
 
 ### The lifecycle past ready

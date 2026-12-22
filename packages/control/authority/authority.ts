@@ -26,7 +26,7 @@ import { passkeysOf, verifyDocument } from "../../core/authority/signed.ts";
 import { coverMiss, isCoverable, parseStanding, STANDING_KEYS, type StandingAuthorization, type StandingRefusal } from "../../core/authority/standing.ts";
 import type { Cents } from "../../core/cents.ts";
 import type { ApplyRefusal, StaffingTerms } from "../../core/staffing/staffing.ts";
-import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
+import { type ActionRequestId, type BusinessId, type CapabilityId, type ChangePlanId, type ConnectorId, type DecisionId, type HoldId, type LegalEntityId, type LibraryItemId, type MemoryClaimId, newId, type OwnerExceptionId, type ReservationId, type RoleId, type StandingAuthorizationId, type TaskId } from "../../core/ids.ts";
 import type { Instant, VendorKey } from "../../core/treasury/keys.ts";
 import { APPROVERS, type Approver } from "../../core/treasury/policy.ts";
 import { SIGNED_POLICY_REFUSALS, verifySignedPolicy } from "../../core/treasury/signed-policy.ts";
@@ -107,6 +107,7 @@ export type Refusal =
 	| "digest_mismatch"
 	| "plan_exists"
 	| "not_filed"
+	| "not_approved"
 	| "controller_input_missing"
 	| ReleaseRefusal
 	| "apply_missing"
@@ -179,6 +180,9 @@ export type NewPlan = { id: ChangePlanId; digest: string; body: ChangePlanBody }
 type Request = { id: ActionRequestId; task: TaskId; requester: RoleId; digest: string; action: Action; state: string; business: BusinessId | null; resubmits: ActionRequestId | null };
 
 const iso = (d: Date | string) => new Date(d).toISOString() as Instant;
+// How long a library version's publish may run after its approval. One an owner stop or a hold outlasts expires, and the
+// version is approved again.
+const PUBLISH_HOURS = 7 * 24;
 const plusHours = (at: Instant, h: number) => new Date(Date.parse(at) + h * 3_600_000).toISOString() as Instant;
 const LADDER: readonly Approver[] = ["gm", "director", "ceo", "owner"];
 // How long the owner has to approve the billing.resume that owner.resume opens. One that runs out before it runs is
@@ -348,6 +352,9 @@ export function authority(cfg: Config) {
 			}
 			case "gitlab.create_project":
 				return resolveProject(d);
+			case "library.publish":
+				// Only the approval of the version files one (filePublish), decided by the version's reviewer.
+				return refuse("not_filed");
 			default:
 				// connector.grant_scope, connector.set_data_classes, ads.pause and mail.cancel_scheduled resolve against
 				// registries no merged pull request builds yet.
@@ -849,59 +856,82 @@ export function authority(cfg: Config) {
 	// `applied`: what the kind's registered apply did, when one ran.
 	type Decided = { decision: DecisionId | null; state: string; escalated: readonly RoleTitle[] | null; owner_exception: OwnerExceptionId | null; applied?: Readonly<Record<string, unknown>> };
 
+	// The publish of an approved design or code version, filed and decided in the transaction that approves it (db): the
+	// version's review is the approval, so its reviewer decides, under a live `infra` delegation of its own, and the
+	// request is approved or the version is not (docs/spec/19-company-library.md#design-and-code). control resolves the
+	// slug and the commit from the version's own row. The request belongs to the task that made the version, so its
+	// business is that task's.
+	async function filePublish(r: { item: LibraryItemId; version: string; reviewer: RoleId; at: Instant }, db: Db): Promise<Result<ActionRequestId>> {
+		return run(async (c) => {
+			const v = await one(
+				c,
+				`select i.name as slug, v.commit_sha, v.author, t.id as task, t.business from library_version v join library_item i on i.id = v.item join task t on t.id = v.provenance ->> 'task'
+				where v.item = $1 and v.version = $2 and i.entity = $3 and v.status = 'approved' and v.commit_sha is not null`,
+				[r.item, r.version, entity],
+			);
+			if (!v) return refuse("not_approved");
+			const expires_at = plusHours(r.at, PUBLISH_HOURS);
+			const action: ActionOf<"library.publish"> = { kind: "library.publish", entity, business: (v.business as BusinessId | null) ?? null, item: r.item, version: r.version, slug: String(v.slug), commit: String(v.commit_sha), expires_at };
+			const { title } = await titleOf(c, r.reviewer);
+			const { request, state } = await record(c, { requester: v.author as RoleId, task: v.task as TaskId, action, routed: { route: "approvers", titles: [title] }, at: r.at });
+			if (state === "pending_approval") await decideIn(c, { request, approver: r.reviewer, outcome: { outcome: "approved", expires_at }, at: r.at });
+			return request;
+		}, db);
+	}
+
 	// A routed approver decides. A material decision needs its challenge, every cited claim must be current, and a
 	// second return for the same field escalates instead, or, for a kind with fixed approvers, rejects the request.
 	// Given the caller's transaction (db), the decision commits with the caller's work or not at all.
-	async function decide(r: { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant; session?: OwnerSession }, db?: Db): Promise<Result<Decided>> {
-		return run(async (c) => {
-			const q = await load(c, r.request);
-			if (q.state !== "pending_approval") return refuse("wrong_state");
-			const apply = applies.get(q.action.kind);
-			if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");
-			const title = await routedTitle(c, q, r.approver);
-			if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
-			// A CEO staffing decision cites the Controller's input, and so does the owner's policy change (06, G-38). A
-			// trigger on decision refuses the same row.
-			if (q.action.kind === "staffing.request" && (title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input where staffing_request = $1", [q.action.staffing])))
-				return refuse("controller_input_missing");
-			// G-60: the GM approves a release only while its checks hold. A trigger on decision refuses the same row.
-			if (q.action.kind === "deploy.release" && r.outcome.outcome === "approved") {
-				const why = releaseGate(await releaseFacts(c, q.action, q.id));
+	type Deciding = { request: ActionRequestId; approver: RoleId; outcome: DecisionOutcome; challenger?: RoleId; citations?: readonly MemoryClaimId[]; at: Instant; session?: OwnerSession };
+	const decide = (r: Deciding, db?: Db): Promise<Result<Decided>> => run((c) => decideIn(c, r), db);
+	async function decideIn(c: Db, r: Deciding): Promise<Decided> {
+		const q = await load(c, r.request);
+		if (q.state !== "pending_approval") return refuse("wrong_state");
+		const apply = applies.get(q.action.kind);
+		if (!apply && APPLIED_KINDS.includes(q.action.kind)) return refuse("apply_missing");
+		const title = await routedTitle(c, q, r.approver);
+		if (!(await delegationActive(c, r.approver, title, q.action.kind))) return refuse("no_delegation");
+		// A CEO staffing decision cites the Controller's input, and so does the owner's policy change (06, G-38). A
+		// trigger on decision refuses the same row.
+		if (q.action.kind === "staffing.request" && (title === "ceo" || title === "owner") && !(await one(c, "select from staffing_input where staffing_request = $1", [q.action.staffing])))
+			return refuse("controller_input_missing");
+		// G-60: the GM approves a release only while its checks hold. A trigger on decision refuses the same row.
+		if (q.action.kind === "deploy.release" && r.outcome.outcome === "approved") {
+			const why = releaseGate(await releaseFacts(c, q.action, q.id));
+			if (why) return refuse(why);
+		}
+		let o = r.outcome;
+		if (o.outcome === "returned") {
+			const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
+			if (!o.fields.every((f) => allowed.includes(f))) return refuse("free_text_return");
+			const next = returnOrEscalate(q.action.kind, await earlierReturns(c, q), o.fields);
+			if (next.kind === "escalate") return { decision: null, state: q.state, ...(await escalateIn(c, q, title, "returned_again", r.at)) };
+			if (next.kind === "reject") o = { outcome: "rejected", reason: next.reason };
+		}
+		if (o.outcome === "approved") {
+			const { state } = await stateOn(c, entity, r.at);
+			if (requiresChallenge({ kind: q.action.kind, amount_cents: spendOf(q.action), limit_basis_cents: state.limitBasis }, cfg.operating.challenge)) {
+				const ch = r.challenger ? await one(c, "select * from challenge where action_request = $1 and challenger = $2", [q.id, r.challenger]) : undefined;
+				const challenge: Challenge | null = ch ? { ...(ch as Challenge), evidence_at: iso(ch.evidence_at as Date), conclusion_at: iso(ch.conclusion_at as Date) } : null;
+				const why = challengeRefusal(challenge, q.requester, r.approver);
 				if (why) return refuse(why);
 			}
-			let o = r.outcome;
-			if (o.outcome === "returned") {
-				const allowed: readonly string[] = RETURNABLE_FIELDS[q.action.kind];
-				if (!o.fields.every((f) => allowed.includes(f))) return refuse("free_text_return");
-				const next = returnOrEscalate(q.action.kind, await earlierReturns(c, q), o.fields);
-				if (next.kind === "escalate") return { decision: null, state: q.state, ...(await escalateIn(c, q, title, "returned_again", r.at)) };
-				if (next.kind === "reject") o = { outcome: "rejected", reason: next.reason };
-			}
-			if (o.outcome === "approved") {
-				const { state } = await stateOn(c, entity, r.at);
-				if (requiresChallenge({ kind: q.action.kind, amount_cents: spendOf(q.action), limit_basis_cents: state.limitBasis }, cfg.operating.challenge)) {
-					const ch = r.challenger ? await one(c, "select * from challenge where action_request = $1 and challenger = $2", [q.id, r.challenger]) : undefined;
-					const challenge: Challenge | null = ch ? { ...(ch as Challenge), evidence_at: iso(ch.evidence_at as Date), conclusion_at: iso(ch.conclusion_at as Date) } : null;
-					const why = challengeRefusal(challenge, q.requester, r.approver);
-					if (why) return refuse(why);
-				}
-				await checkCitations(r.citations ?? [], r.at);
-			}
-			const id = newId("decision");
-			await c.query(
-				`insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, fields, reason, policy_version, challenger)
-				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-				[id, q.id, q.requester, q.digest, r.approver, o.outcome, r.at, o.outcome === "approved" ? o.expires_at : null, o.outcome === "returned" ? o.fields : null, o.outcome === "rejected" ? o.reason : null, await policyVersion(c), r.challenger ?? null],
-			);
-			for (const claim of r.citations ?? []) await c.query("insert into decision_citation (decision, claim) values ($1, $2)", [id, claim]);
-			await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}), ...withSession(r.session) }, r.approver);
-			const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
-			const to = s.state === "pending" ? "pending_approval" : s.state;
-			if (to !== q.state) await setState(c, q.id, q.state, to);
-			const applied = apply ? await apply(c, { request: q.id, action: q.action, business: q.business, decision: id, state: to, approver: r.approver, title, at: r.at, ...withSession(r.session) }) : null;
-			if (applied && !applied.ok) return refuse(applied.reason);
-			return { decision: id, state: to, escalated: null, owner_exception: null, ...(applied ? { applied: applied.value } : {}) };
-		}, db);
+			await checkCitations(r.citations ?? [], r.at);
+		}
+		const id = newId("decision");
+		await c.query(
+			`insert into decision (id, action_request, requester, digest, approver, outcome, decided_at, expires_at, fields, reason, policy_version, challenger)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			[id, q.id, q.requester, q.digest, r.approver, o.outcome, r.at, o.outcome === "approved" ? o.expires_at : null, o.outcome === "returned" ? o.fields : null, o.outcome === "rejected" ? o.reason : null, await policyVersion(c), r.challenger ?? null],
+		);
+		for (const claim of r.citations ?? []) await c.query("insert into decision_citation (decision, claim) values ($1, $2)", [id, claim]);
+		await append(c, "approval.decided", q.business, { action_request: q.id, decision: id, outcome: o.outcome, digest: q.digest, ...(o.outcome === "returned" ? { fields: o.fields } : {}), ...withSession(r.session) }, r.approver);
+		const s = approvalState((await latestHop(c, q)).approvers, q.digest as never, await decisionsOf(c, q));
+		const to = s.state === "pending" ? "pending_approval" : s.state;
+		if (to !== q.state) await setState(c, q.id, q.state, to);
+		const applied = apply ? await apply(c, { request: q.id, action: q.action, business: q.business, decision: id, state: to, approver: r.approver, title, at: r.at, ...withSession(r.session) }) : null;
+		if (applied && !applied.ok) return refuse(applied.reason);
+		return { decision: id, state: to, escalated: null, owner_exception: null, ...(applied ? { applied: applied.value } : {}) };
 	}
 
 	// The module that owns a kind registers what its decision does in the decision's transaction (DecisionMade), once: a
@@ -1515,6 +1545,7 @@ export function authority(cfg: Config) {
 		submit,
 		prepare,
 		decide,
+		filePublish,
 		escalate: escalateRequest,
 		onDecision,
 		recordChallenge,

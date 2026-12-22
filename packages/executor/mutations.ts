@@ -256,7 +256,7 @@ const all: Mutation[] = [
 	m("control's tick sends no approved release", "packages/control/loop/main.ts", "releasing ??= track(releaseDue(clock.now()).then(logDispatched).catch(failed)).finally(() => (releasing = null));", "", "pilotdb", PILOT_PATH),
 	m("an approved release is issued without its reservation", "packages/control/delivery/release.ts", 'if (q.state === "approved") {', 'if (q.state === "none") {', "pilotdb", PILOT_PATH),
 	m("the dispatch looks for another entity's releases", "packages/control/delivery/release.ts", "where q.action ->> 'entity' = $1 and", "where q.action ->> 'entity' <> $1 and", "pilotdb", PILOT_PATH),
-	m("the executor's capability never reaches it", "packages/control/delivery/release.ts", "outcome: issued.ok ? await cfg.execute({ payload: issued.value.payload, signature: issued.value.signature }) :", "outcome: issued.ok ? { ok: true } :", "pilotdb", PILOT_PATH),
+	m("the executor's capability never reaches it", "packages/control/delivery/release.ts", 'outcome: issued.ok ? await (q.kind === "library.publish" ? cfg.publish : cfg.execute)({ payload: issued.value.payload, signature: issued.value.signature }) :', "outcome: issued.ok ? { ok: true } :", "pilotdb", PILOT_PATH),
 	m("QA's decide on a preview reaches no check", "packages/control/tools/server.ts", "const r = await delivery.checkPreview(check, db);", "const r = { ok: true as const, preview_check: \"0\", tickets: [] as string[] };", "pilotdb", PILOT_PATH),
 	// PR-17 (B6): control's own entry serves QA's release check and the GM's launch plan on its /tool route.
 	m("control's /tool serves no release check", "packages/control/loop/main.ts", "delivery: { checkPreview: rel.checkPreview, preview }, provisioning: prov", "provisioning: prov", "pilotdb", PILOT_PATH),

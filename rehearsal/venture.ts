@@ -38,6 +38,7 @@ import { parseBoardPolicy } from "../packages/core/infra/board.ts";
 import { parsePlan, templateSha } from "../packages/core/infra/plan.ts";
 import { infra } from "../packages/control/infra/infra.ts";
 import { library } from "../packages/control/library/library.ts";
+import { tagFile } from "../packages/core/library/library.ts";
 import { provisioning } from "../packages/control/provisioning/provisioning.ts";
 import { accountReaders } from "../packages/core/connector/account.ts";
 import { EVIDENCE, LAUNCH_AREAS } from "../packages/control/tools/launch.ts";
@@ -317,7 +318,7 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		// The roles' calls never verify an account: control's own minute pass reads it through the executor (L82 D1 a).
 		verify: async () => ({ verified: false, reason: "executor_unavailable" }),
 	});
-	const shelf = library({ pool: w.control, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library });
+	const shelf = library({ pool: w.control, entity: w.entity, allowed: OPERATING.provisioning.open_source_allowed, policy: OPERATING.library, publish: w.auth.filePublish });
 	// The research team and the independent reviewer: hired as the staffing tables hold them, as team-fixture.ts does,
 	// since no staffing decision in the night hires them.
 	const hired: Partial<Record<"lead" | "reviewer" | "quant" | "sims", RoleId>> = {};
@@ -477,11 +478,13 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 	// task is P1, due a day after it opens; and the day the release acts are judged: three P1 tasks after it, each due a
 	// day after it opens.
 	const PROJECT_DAY = 1.5 + 2 / 24;
+	// The company's first code item, whose project mains/executor.ts makes in the library group.
+	const STARTER = "site-starter";
 	const APP_DAY = PROJECT_DAY + 2 / 24;
 	const CHANGE_DAY = APP_DAY;
 	const PREVIEW_DAY = CHANGE_DAY + 1 / 24 + P1_FOLLOW_UP_DAYS;
 	const RELEASE_ACTS_DAY = PREVIEW_DAY + 3 * P1_FOLLOW_UP_DAYS;
-	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string; posted?: string } = {};
+	const deploy: { commit?: string; revision?: string; request?: string; since?: string; plan?: TaskId; project?: string; starter?: { commit: string; publish: string }; template?: { item: string; version: string; sha256: string }; change?: ChangePlanId; stripe?: string; sale?: string; posted?: string } = {};
 	// The paid order's day (L32): the GM reports the Stripe step once the app is up, and a test-mode customer pays on the
 	// venture's own connector the same day. reconcile.daily posts the sale at 00:00 in the entity's zone, half an hour
 	// before day 2, and the GM's gm.launch_tests opens on it at the next minute, so the launch tests are on the log from
@@ -579,6 +582,34 @@ export function ventureSteps(w: VentureWorld): StepDef[] {
 		const missing = !p ? [`no project of ${b} at the fake GitLab`] : [...(p.runners.length ? [] : [`project ${p.project} has no runner`]), ...(p.ci ? [] : [`project ${p.project} has no .gitlab-ci.yml on main`])];
 		if (missing.length) throw new Error(missing.join("; "));
 		return [...out, `project ${p!.project}`, `runner ${p!.runners.join(", ")}`, "the CI template on main"];
+	});
+	// The library's tag (L106): the Platform lead submits the company's first code item from the venture's launch plan task,
+	// at the commit its project in the library group holds, and the independent reviewer, who alone reviews the Platform
+	// lead's code, approves it under an owner-signed infra delegation. The approval files the library.publish with that
+	// decision, and control's minute tick sends it to the executor's /library/publish.
+	step(1.5, "pilot: the Platform lead submits the site starter to the company library from the launch plan task, and the independent reviewer's approval files its publish", async () => {
+		const at = w.now();
+		const lead = w.roles.platform_lead!;
+		const held = (await w.executor("library", { slug: STARTER, tag: "v1.0.0" })) as { commit: string; tag: string | null } | null;
+		if (!held || held.tag) throw new Error(held ? `library/${STARTER} already has v1.0.0` : `no project library/${STARTER} at the fake GitLab`);
+		const item = await one(
+			shelf.submit({ role: lead, kind: "code", slug: STARTER, business: null, version: "1.0.0", title: "Site starter", description: "A static site starter with its GitLab CI pipeline.", owner_role: lead, license: "company-owned", commit: held.commit, files: [tagFile(STARTER, "1.0.0", held.commit)], variables: ["business_name"], provenance: { task: need(deploy.plan ?? null, "gm.launch_plan task"), from: [] }, dependencies: [], at }),
+			"the Platform lead's site starter",
+		);
+		await delegated(w.roles.independent_reviewer!, "infra", "the independent reviewer's infra delegation");
+		const approved = await one(shelf.approve({ role: w.roles.independent_reviewer!, item: item.item, version: item.version, at }), "the independent reviewer's approval of the site starter");
+		const publish = "publish" in approved ? String(approved.publish) : "";
+		if (!publish) throw new Error("the approval filed no library.publish");
+		deploy.starter = { commit: held.commit, publish };
+		return [...(await log("library.approved", item.item, 1.5 * DAY, "the library recorded no approval")), ...(await log("action.requested", publish, 1.5 * DAY, "the publish recorded no request")), ...(await log("approval.decided", publish, 1.5 * DAY, "the reviewer's decision recorded nothing"))];
+	});
+	step(PROJECT_DAY, "pilot: control's minute tick sends the library.publish, and the executor makes the site starter's protected tag at the approved commit", async () => {
+		const { commit, publish } = need(deploy.starter ?? null, "site starter's library.publish");
+		const out = await log("action.executed", [`"action_request": "${publish}"`, '"trigger": "effect_confirmed"'], 1.5 * DAY, "the executor recorded no confirmed library.publish");
+		const t = (await w.executor("library", { slug: STARTER, tag: "v1.0.0" })) as { tag: string | null; creators: number | null } | null;
+		if (t?.tag !== commit) throw new Error(`library/${STARTER} v1.0.0 is at ${t?.tag ?? "no commit"}, not the approved ${commit}`);
+		if (t.creators !== 0) throw new Error(`library/${STARTER} v1.0.0 may be made again: its protection lets access level ${t.creators ?? "any"} create it`);
+		return [...out, `library/${STARTER} v1.0.0 at ${commit}, protected`];
 	});
 	// The app step on its own path (L32): the Platform lead reports the repository step once the project exists, and the
 	// GM starts the app step with a change plan that names the approved infra template. Two of the board's three seats

@@ -214,6 +214,7 @@ const FAKE_PORTS: ControlDeps["ports"] = {
 	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
 	execute: async () => ({ ok: false, reason: "unknown_capability" }),
+	libraryPublish: async () => ({ ok: false, reason: "unknown_capability" }),
 };
 
 test("D11 b (L88): control's process answers /console/<name> 404 outside the allowlist and for every name without a console key, 401 with the internal key or no key, and its internal routes 401 to the console key; a console key equal to the internal key refuses the start", async () => {

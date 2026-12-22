@@ -73,7 +73,7 @@ test("L42: control's dispatch takes an approved refund through reserve, which ho
 		);
 		try {
 			const port = executorPorts(x.internal, async () => "internal-key-a");
-			const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: (c) => port.execute(c) });
+			const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: (c) => port.execute(c), publish: async () => assert.fail("no library version is approved here") });
 			const before = (await w.t.snapshot(T1)).state;
 			const sent = await dispatch(T1);
 			assert.deepEqual(

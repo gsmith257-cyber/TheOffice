@@ -1116,7 +1116,7 @@ test("A12, A14: a gitlab.create_project names the venture's project and carries 
 	assert.equal(ok(await w.a.decide({ request: sub.request, approver: w.role.gm, outcome: approve(), at: T1 })).state, "approved");
 	// control's minute dispatch sends the approved request's capability to the executor's /execute, once.
 	const sent: { kind: string; request: string }[] = [];
-	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (sent.push({ kind: c.payload.kind, request: c.payload.request }), { ok: true }) });
+	const dispatch = releaseDispatch({ pool: s.control, entity: w.entity, authority: w.a, execute: async (c) => (sent.push({ kind: c.payload.kind, request: c.payload.request }), { ok: true }), publish: async () => assert.fail("no library version is approved here") });
 	assert.deepEqual((await dispatch(T1)).map((d) => d.request), [sub.request]);
 	assert.deepEqual(sent, [{ kind: "gitlab.create_project", request: sub.request }], "the executor gets the project's capability");
 	await s.admin.query("update capability set claimed_at = $2 where action_request = $1", [sub.request, T1]);

@@ -16,6 +16,7 @@ import { append as auditAppend } from "../../audit/trail.ts";
 import { OWNER_DECISION_IDS } from "../../core/authority/owner-decisions.ts";
 import { signDocument } from "../../core/authority/signed.ts";
 import { type BusinessId, type LegalEntityId, newId, type RoleId, type TaskId } from "../../core/ids.ts";
+import { tagFile } from "../../core/library/library.ts";
 import type { Receiver } from "../../connectors/processor/receive.ts";
 import { recordContact } from "../../connectors/sendgrid/contact.ts";
 import { runLaunchGate } from "../compliance/gate.ts";
@@ -25,6 +26,7 @@ import type { Instant } from "../../core/treasury/keys.ts";
 import { loopClock, offsetClock } from "../../../rehearsal/clock.ts";
 import { delivery } from "../delivery/delivery.ts";
 import { authority } from "../authority/authority.ts";
+import { library } from "../library/library.ts";
 import { type Scratch, scratch, vectors, world as treasuryWorld } from "../treasury/fixture.ts";
 import { addDays, CYCLES, dayOf, plan, zoned } from "./cycles.ts";
 import type { Heartbeat } from "./heartbeat.ts";
@@ -91,6 +93,7 @@ const fakePorts: ControlDeps["ports"] = {
 	mailSubscriptions: async () => ({ renewed: 0, created: 0 }),
 	mailIsolation: async () => ({ ok: true, mailbox: "support@a.example.com", code: 0, checks: [] }),
 	execute: async () => ({ ok: false, reason: "unknown_capability" }),
+	libraryPublish: async () => ({ ok: false, reason: "unknown_capability" }),
 };
 
 test("G-31: starting control's process in production with O-7 unset exits 1 with owner_decision_missing:O-7, before it serves", async () => {
@@ -979,6 +982,34 @@ test("L65: the GM's approval of a customer.change_contact through control's port
 		assert.deepEqual(await x.contacts(), [`${x.OLD} confirmed`, `${x.NEW} pending`]);
 	} finally {
 		await c.stop();
+	}
+});
+
+test("L106: control's minute hands an approved library version's publish to the executor's /library/publish, never to /execute", async () => {
+	const x = await contactWorld();
+	const t0 = Date.now();
+	const [lead, reviewer] = [newId("role") as RoleId, newId("role") as RoleId];
+	await s.admin.query("insert into role values ($1, null, 'platform_lead'), ($2, null, 'independent_reviewer')", [lead, reviewer]);
+	const a = authority({ pool: s.control, entity: x.entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
+	assert.equal((await a.delegate(signDocument({ role: reviewer, kind: "infra", scope: { entity: x.entity }, limits: {}, version: 1, revoked: false }, owner.privateKey))).ok, true);
+	const shelf = library({ pool: s.control, entity: x.entity, allowed: ["MIT"], policy: OPERATING.library, publish: a.filePublish });
+	const made = (await s.admin.query("select task from agent_run where id = $1", [x.runs.gm.run])).rows[0].task as string;
+	const commit = "1".repeat(40);
+	const item = await shelf.submit({
+		role: lead, kind: "code", slug: "site-starter", business: null, version: "1.0.0", title: "Site starter", description: "A starter.", owner_role: lead, license: "company-owned", commit,
+		files: [tagFile("site-starter", "1.0.0", commit)], provenance: { task: made, from: [] }, dependencies: [], at: at(t0),
+	});
+	assert.ok(item.ok, JSON.stringify(item));
+	const published: { request: string; kind: string }[] = [];
+	const st = await stepped(x.entity, t0, { ports: { ...fakePorts, execute: async (cap) => assert.fail(`/execute got ${cap.payload.kind}`), libraryPublish: async (cap) => (published.push({ request: cap.payload.request, kind: cap.payload.kind }), { ok: true }) } });
+	try {
+		const approved = await shelf.approve({ role: reviewer, item: item.value.item, version: "1.0.0", at: at(t0) });
+		assert.ok(approved.ok && "publish" in approved.value, JSON.stringify(approved));
+		await st.tick(60_000);
+		await st.c.settled();
+		assert.deepEqual(published[0], { request: approved.value.publish, kind: "library.publish" });
+	} finally {
+		await st.c.stop();
 	}
 });
 

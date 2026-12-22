@@ -1,8 +1,9 @@
 // Plant one library defect at a time (build plan PR-13a, gates G-81 to G-83) in a copy of the packages, and check that a
 // suite fails: this package's database tests, core's library unit tests, which run every case of
-// spec/library/check.ts against the port, or the executor's tests of the library group's tags in GitLab. Each gate
-// rule and Unit item has at least one plant, in core, in control, in the GitLab connector and the executor's tags, or
-// in migration 0039's constraints and triggers that a direct write meets.
+// spec/library/check.ts against the port, the executor's tests of the library group's tags in GitLab, or, for the
+// approval's publish, publish.db.test.ts alone. Each gate rule and Unit item has at least one plant, in core, in
+// control, in the GitLab connector and the executor's tags, or in migration 0039's and 0067's constraints and triggers
+// that a direct write meets.
 // Arguments, if any, run only the mutations whose names contain one of them.
 //   DATABASE_URL=postgresql://postgres@localhost:5432/office node packages/control/library/mutations.ts [name ...]
 import { execFile } from "node:child_process";
@@ -16,7 +17,7 @@ import { answerCheck, caught, type Failure, failsSuite, failure, judged } from "
 const run = promisify(execFile);
 const repo = fileURLToPath(new URL("../../..", import.meta.url));
 // The suites a plant can run instead of this package's database tests: a package folder and its test files.
-const SUITES = { core: ["packages/core", ["library/library.test.ts"]], tags: ["packages/executor", ["library/tags.unit.test.ts"]], compliance: ["packages/control/compliance", ["playbook.unit.test.ts"]] } as const;
+const SUITES = { core: ["packages/core", ["library/library.test.ts"]], tags: ["packages/executor", ["library/tags.unit.test.ts"]], compliance: ["packages/control/compliance", ["playbook.unit.test.ts"]], publish: ["packages/control/library", ["publish.db.test.ts"]] } as const;
 type Mutation = { name: string; file: string; from: string; to: string; suite?: keyof typeof SUITES };
 
 const CORE = "core/library/library.ts";
@@ -25,6 +26,9 @@ const TASKS = "control/tasks/tasks.ts";
 const DB = "db/migrations/0039_library.sql";
 // 0042 replaces 0039's library_search_problem, so a plant on that function changes 0042's copy.
 const DB42 = "db/migrations/0042_task_result_kind.sql";
+const DB67 = "db/migrations/0067_library_tag.sql";
+const AUTHORITY = "control/authority/authority.ts";
+const RELEASE = "control/delivery/release.ts";
 const GITLAB = "connectors/gitlab/gitlab.ts";
 const TAGS = "executor/library/tags.ts";
 const MANIFEST = "connectors/gitlab/manifest.json";
@@ -46,7 +50,7 @@ const all: Mutation[] = [
 	{ name: "control-person-no-search-record", file: TASKS, from: "const reuse = x.accepted && t?.reusable_kind ?", to: "const reuse = false && t?.reusable_kind ?" },
 	{ name: "db-no-search-record", file: DB, from: "\tif k is null then return new; end if;\n\tp := library_search_problem", to: "\treturn new;\n\tp := library_search_problem" },
 	// G-83: a new version opens an update task for every older instance.
-	{ name: "control-no-update-task", file: CONTROL, from: "for (const u of updatesFor(s.items, s.instances, cfg.policy)) {", to: "for (const u of updatesFor(s.items, s.instances, cfg.policy).filter(() => false)) {" },
+	{ name: "control-no-update-task", file: CONTROL, from: "for (const u of await due()) {", to: "for (const u of (await due()).filter(() => false)) {" },
 	// Reuse before create: the search returns every approved item that matches.
 	{ name: "control-search-skips-approved", file: CONTROL, from: `x.adapt ? ["approved", "deprecated"] : ["approved"]`, to: `x.adapt ? ["approved", "deprecated"] : ["deprecated"]` },
 	// Result: a venture's roles find the company's items.
@@ -137,7 +141,34 @@ const all: Mutation[] = [
 	// L48: an infra item holds its JSON template, pinned by its one file.
 	{ name: "L48: an infra item's file is not pinned to its template", file: CONTROL, from: "s.files.length !== 1 || s.files[0]!.sha256 !== sha", to: "s.files.length !== 1" },
 	{ name: "L48: an infra item takes other variables than its template's parameters", file: CONTROL, from: 'if ((s.variables ?? []).slice().sort().join() !== names!.join()) refuse("wrong_variables"', to: 'if (false) refuse("wrong_variables"' },
-	{ name: "L48: an infra item's template is not stored", file: CONTROL, from: "nearest, s.template ? JSON.stringify(s.template) : null]", to: "nearest, null]" },
+	{ name: "L48: an infra item's template is not stored", file: CONTROL, from: "nearest, s.template ? JSON.stringify(s.template) : null, s.commit ?? null]", to: "nearest, null, s.commit ?? null]" },
+	// L106: a design or code version's approval files the publish of its tag, decided by its reviewer, in one transaction.
+	{ name: "L106: an approval files no publish", file: CONTROL, from: "deprecated: older.map((o) => o.version as string), ...(await publish()) };", to: "deprecated: older.map((o) => o.version as string) };", suite: "publish" },
+	{ name: "L106: a refused publish leaves the version approved", file: CONTROL, from: "return r.ok ? { publish: r.value } : refuse(r.reason);", to: "return r.ok ? { publish: r.value } : {};", suite: "publish" },
+	{ name: "L106: a brand item's approval files a publish", file: CONTROL, from: "if (!TAGGED.includes(v.kind)) return {};", to: "", suite: "publish" },
+	{ name: "L106: a draft's publish is filed", file: AUTHORITY, from: "and v.status = 'approved' and v.commit_sha is not null", to: "and v.commit_sha is not null", suite: "publish" },
+	{ name: "L106: another entity's version is published", file: AUTHORITY, from: "where v.item = $1 and v.version = $2 and i.entity = $3 and v.status", to: "where v.item = $1 and v.version = $2 and $3::text is not null and v.status", suite: "publish" },
+	{ name: "L106: an agent requests a publish itself", file: AUTHORITY, from: "// Only the approval of the version files one (filePublish), decided by the version's reviewer.\n\t\t\t\treturn refuse(\"not_filed\");", to: 'return { ...d, slug: "any", commit: "0".repeat(40) };', suite: "publish" },
+	{ name: "L106: a publish outlives a week", file: AUTHORITY, from: "const PUBLISH_HOURS = 7 * 24;", to: "const PUBLISH_HOURS = 70 * 24;", suite: "publish" },
+	{ name: "L106: control's dispatch sends a publish to /execute", file: RELEASE, from: '(q.kind === "library.publish" ? cfg.publish : cfg.execute)', to: "cfg.execute", suite: "publish" },
+	{ name: "L106: control's dispatch sends no publish", file: RELEASE, from: "'gitlab.create_project', 'library.publish')", to: "'gitlab.create_project')", suite: "publish" },
+	{ name: "L106: a venture is sent to a version with no tag", file: CONTROL, from: "await state(pool, PUBLISHED)", to: "await state(pool)", suite: "publish" },
+	{ name: "L106: a tagged version's file pins another commit", file: CONTROL, from: "s.files[0]!.path !== tag.path || s.files[0]!.sha256 !== tag.sha256", to: "s.files[0]!.path !== tag.path", suite: "publish" },
+	{ name: "L106: a tagged version names another tag", file: CONTROL, from: "s.files[0]!.path !== tag.path || s.files[0]!.sha256 !== tag.sha256", to: "s.files[0]!.sha256 !== tag.sha256", suite: "publish" },
+	{ name: "L106: a tagged version names no task", file: CONTROL, from: "if (!made.rowCount) refuse(", to: "if (false) refuse(", suite: "publish" },
+	{ name: "L106: a tagged version names another entity's task", file: CONTROL, from: "(b.id is null or b.entity = $2) and", to: "$2::text is not null and", suite: "publish" },
+	{ name: "L106: two items share one project", file: CONTROL, from: '.rowCount) refuse("slug_taken");', to: '.rowCount === -1) refuse("slug_taken");', suite: "publish" },
+	{ name: "L106: a brand item names a commit", file: CONTROL, from: "else if (s.commit !== undefined) refuse(", to: "else if (false) refuse(", suite: "publish" },
+	{ name: "L106: the database takes a version that is not its tag", file: DB67, from: "\t\t\tor new.files is distinct from jsonb_build_array(", to: "\t\t\tor false and new.files is distinct from jsonb_build_array(", suite: "publish" },
+	{ name: "L106: the database takes a branch as the commit", file: DB67, from: "if coalesce(new.commit_sha, '') !~ '^[0-9a-f]{40}$'", to: "if new.commit_sha is null", suite: "publish" },
+	{ name: "L106: the database lets a version's commit change", file: DB67, from: "if new.commit_sha is distinct from old.commit_sha then", to: "if false then", suite: "publish" },
+	{ name: "L106: the database takes another kind's commit", file: DB67, from: "elsif new.commit_sha is not null then", to: "elsif false then", suite: "publish" },
+	{ name: "L106: the database takes two items on one project", file: DB67, from: "create unique index library_item_project", to: "create index library_item_project", suite: "publish" },
+	// L49: a version whose publish ended with no tag is approved again, and only that one.
+	{ name: "L49: a version whose publish failed is never approved again", file: CONTROL, from: 'const again = v.status === "approved" && TAGGED.includes(v.kind);', to: "const again = false;", suite: "publish" },
+	{ name: "L49: a version is approved again while its publish is live", file: CONTROL, from: "and q.state not in ('failed', 'expired')", to: "and false", suite: "publish" },
+	{ name: "L49: an expired publish blocks a new approval", file: CONTROL, from: "and q.state not in ('failed', 'expired')", to: "and q.state <> 'failed'", suite: "publish" },
+	{ name: "L49: a new approval rewrites the version", file: CONTROL, from: "if (again) return {", to: "if (again && false) return {", suite: "publish" },
 ];
 
 // Every package with each package's node_modules linked to the original, and the files the tests read.
