@@ -147,8 +147,8 @@ jobs:
           esac
 
   # Each suite plants defects one at a time in a copy of the tree and fails unless the tests catch every one. They take
-  # from minutes to hours, so they run here and not on every pull request. The first four caps were set from each
-  # suite's time on the 4-core builder container on 18 December 2026, and the rest are estimates with room to spare.
+  # from minutes to hours, so they run here and not on every pull request. Each cap leaves room over the suite's time in
+  # the run of 20 December 2026 and the plants added since.
   suites:
     name: Mutations ${{ matrix.suite }}
     if: github.event.schedule == '41 4 * * 0' || github.event_name == 'workflow_dispatch'
@@ -194,6 +194,14 @@ jobs:
             minutes: 30
           - suite: packages/core/tasks/mutations.ts
             minutes: 30
+          - suite: packages/control/tasks/mutations.ts
+            minutes: 90
+          - suite: packages/runner/mutations.ts
+            minutes: 60
+          - suite: packages/console/mutations.ts
+            minutes: 60
+          - suite: rehearsal/plants.ts
+            minutes: 60
     services:
       postgres:
         image: postgres:16.15@sha256:f9a7b9ebf6f56201f949db745e47bc423c0f0f8294bafe991cc10bf74b029657

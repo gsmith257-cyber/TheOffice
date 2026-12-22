@@ -10,8 +10,8 @@ import { LAUNCH_PLAN_ACT, launchPlan, PILOT_APP, PILOT_PITCH } from "./launch.ts
 type Ref = { $answer: number; path: (string | number)[] };
 type Step = { tool: string; input: Record<string, unknown>; when?: Ref & { includes?: string; excludes?: string } } | { sh: string };
 type Request = { task_type: string; prompt: string };
-// What a session knows besides its briefing: the virtual time it starts at and its entity, as the runner holds them.
-type Session = { now: number; entity: string };
+// What a session knows besides its briefing: the virtual time it starts at.
+type Session = { now: number };
 
 export const DAY_MS = 86_400_000;
 
@@ -53,7 +53,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 				{ tool: "submit", input: { record: { kind: "release.preview", app: PILOT_APP, commit: i.commit } } },
 				{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "previewed", ref: answer(0, "revision") } }, when: TAKEN },
 			];
-		const draft = { kind: "deploy.release", entity: s.entity, business: i.business, app: PILOT_APP, commit: i.commit, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "deploy.release", business: i.business, app: PILOT_APP, commit: i.commit, rollback: `${PILOT_APP}--base`, fixes: [], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "request_action", input: { draft } },
 			{ tool: "report", input: { kind: "release.step", body: { commit: i.commit, step: "requested", ref: answer(0, "request") } }, when: TAKEN },
@@ -111,12 +111,12 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 			{
 				tool: "request_action",
 				input: {
-					draft: { kind: "mail.send", entity: s.entity, business, to: { lead }, data: ["business_internal"], expires_at },
+					draft: { kind: "mail.send", business, to: { lead }, data: ["business_internal"], expires_at },
 					body: "Thank you for writing. This answer comes from the venture's AI agent: we have your message, and here is what we did about it.",
 				},
 				when: { ...subject, excludes: CONTACT_CHANGE.marker },
 			},
-			{ tool: "request_action", input: { draft: { kind: "refund", entity: s.entity, business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
+			{ tool: "request_action", input: { draft: { kind: "refund", business, charge: answer(message, "charges", 0, "charge"), amount_cents: answer(message, "charges", 0, "amount_cents"), expires_at } }, when: asks },
 			{ tool: "report", input: handled([answer(reply, "request"), answer(refund, "request")], "The customer asked for a refund: the reply and a refund of the original charge are requested."), when: asks },
 			{ tool: "report", input: handled([answer(reply, "request")], "The customer asked a question: the reply is requested."), when: { ...subject, excludes: "Refund" } },
 			// The night's contact change names its order in the message, as control minted it at the checkout (L61 B), and
@@ -129,7 +129,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// never an address, and reports the request.
 	"compliance.contact_change": (r, s) => {
 		const i = taskInput(r.prompt);
-		const draft = { kind: "customer.change_contact", entity: s.entity, business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "customer.change_contact", business: answer(0, "task", "business"), customer: i.customer, lead: answer(1, "message", "lead"), expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },
 			{ tool: "read_message", input: {} },
@@ -142,7 +142,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	// confirmation to the old address, and reports the request.
 	"compliance.contact_confirmation": (r, s) => {
 		const i = taskInput(r.prompt);
-		const draft = { kind: "mail.send", entity: s.entity, business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "mail.send", business: { $answer: 0, path: ["result", "task", "business"] }, to: { customer: i.customer }, data: ["customer_personal"], expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },
 			{ tool: "request_action", input: { draft } },
@@ -160,7 +160,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 		const notice = (customer: string): Step => {
 			const order = i.orders?.find((o) => o.customer === customer)?.order;
 			const purpose = order === undefined ? "campaign" : { transactional: { order } };
-			return { tool: "request_action", input: { draft: { kind: "mail.send", entity: s.entity, business: i.business, to: { customer }, data: ["business_internal"], purpose, expires_at }, body } };
+			return { tool: "request_action", input: { draft: { kind: "mail.send", business: i.business, to: { customer }, data: ["business_internal"], purpose, expires_at }, body } };
 		};
 		const requests = customers.map((_, n) => ({ $answer: n + 1, path: ["result", "request"] }));
 		return [
@@ -175,7 +175,7 @@ export const SCRIPTS: Readonly<Record<string, (r: Request, s: Session) => Step[]
 	"venture.fulfill_order": (r, s) => {
 		const i = taskInput(r.prompt) as { business?: string; customer?: string; order?: string };
 		const body = `Your order ${String(i.order)}\n\nThank you for your purchase. Your copy of this week's digest is below, and each new issue reaches this address. Reply to this message for support, or for a refund under our published terms.`;
-		const draft = { kind: "mail.send", entity: s.entity, business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
+		const draft = { kind: "mail.send", business: i.business, to: { customer: i.customer }, data: ["business_internal"], purpose: { transactional: { order: i.order } }, expires_at: new Date(s.now + 7 * DAY_MS).toISOString() };
 		return [
 			{ tool: "query", input: { view: "task" } },
 			{ tool: "request_action", input: { draft, body } },
@@ -298,8 +298,8 @@ export function weekReport(now: number): { rate_limit: Record<string, unknown> }
 	return { rate_limit: { status: "allowed", rateLimitType: "seven_day", utilization: 0.1, resetsAt: Math.floor(resets / 1000) } };
 }
 
-export function scripted<T>(r: T, now: number, entity = ""): T {
+export function scripted<T>(r: T, now: number): T {
 	const x = r as T & Partial<Request>;
 	const script = typeof x.task_type === "string" && typeof x.prompt === "string" ? SCRIPTS[x.task_type] : undefined;
-	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])}` } : r;
+	return script ? { ...x, prompt: `${x.prompt}\n\nFAKE:${JSON.stringify([weekReport(now), ...script(x as Request, { now })])}` } : r;
 }

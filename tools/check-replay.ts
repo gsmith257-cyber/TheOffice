@@ -1,8 +1,8 @@
 // G-36's CI check (docs/spec/15-gates.md, lead decision L88 D13). A pull request that changes a task type's hashed
-// files, its own file with both schemas, its playbook, its evaluation set, its skill's SKILL.md or roles/COMMON.md, needs
-// a committed passing replay result for the task type's new content hash (packages/control/tasks/replay.ts). It reads
-// the repository variable REPLAY_GATE: only `on` fails the PR. Until the operator sets it, the check prints what would
-// fail and exits 0. It runs git on the local checkout only.
+// files, its own file with both schemas, its playbook, its evaluation set, its skill's SKILL.md, roles/COMMON.md or, for a
+// sandboxed type, roles/SANDBOX.md, needs a committed passing replay result for the task type's new content hash
+// (packages/control/tasks/replay.ts). It reads the repository variable REPLAY_GATE: only `on` fails the PR. Until the
+// operator sets it, the check prints what would fail and exits 0. It runs git on the local checkout only.
 //   node tools/check-replay.ts --pr         the diff from BASE_SHA to HEAD_SHA, or to the working tree without HEAD_SHA
 //   node tools/check-replay.ts --self-test  plant defects in a temporary repository and fail unless each is caught, with
 //                                           REPLAY_GATE on and off

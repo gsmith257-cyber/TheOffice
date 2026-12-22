@@ -671,6 +671,9 @@ test("L153: hosting names where a resource goes, what stands now with the plan b
 	const all = await read(await running(role.controller, "views.smoke"), "hosting");
 	assert.deepEqual(all.resources.map((r: { resource: string }) => r.resource).sort(), [app, other, vm].map((x) => x.toLowerCase()).sort());
 	assert.match(all.places.gitlab.ids.runner_job, /job-<the business id/);
+	// L159: a company role's task about a venture names that venture's runner job, since the Platform lead owns its step.
+	const lead = await read(await running(role.controller, "views.smoke", {}, biz.a), "hosting");
+	assert.deepEqual([lead.places.gitlab.ids.runner_job, lead.templates.at(-1).id.split("/").at(-1)], [mine.places.gitlab.ids.runner_job, `job-${biz.a.slice(4).toLowerCase()}`]);
 	// L156: the shipped template that makes each part of the stack, what it still lacks, and the domains the owner accepts.
 	const of = (v: { templates: { makes: string; id: string; template: { item: string | null; version: string; sha256: string }; status: string; missing: string[] }[] }) => v.templates.map((t) => [t.id.split("/providers/")[1], t.status, t.missing]);
 	const job = `Microsoft.App/jobs/job-${biz.a.slice(4).toLowerCase()}`;

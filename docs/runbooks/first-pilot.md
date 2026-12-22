@@ -232,8 +232,12 @@ Only the owner runs these steps. They need the subscription, the bank and the pr
     | node tools/pilot-gate.ts --decisions record.json --owner-key owner.pem --passkeys passkeys.json --entity <entity>
   ```
 
-  It must print `pass`. Then let the GM launch one low-fixed-cost offer, with the 14-day refund (O-10) and a capped tranche. The GM files the offer and Compliance runs its [launch gate](../spec/11-legal-compliance.md#a-ventures-own-offer) without you. Counsel must have confirmed every source and template first, as the [operator steps](../../packages/control/compliance/README.md#operator-steps) say: until then the gate names each one and no checkout opens.
-- [ ] **Record.** The gate's `pass` line, the offer, the tranche's cap, and counsel's confirmations.
+  It must print `pass`.
+
+  **Approve the company's objective.** Once `control` runs, the CEO proposes the company's first objective, and it waits at the top of the Weekly batch page. Approve it, or turn it down with a reason and the CEO writes another. Until one is in force no department and no venture plans any work, and the CEO asks for the next one 14 days before it ends ([spec 16](../spec/16-objectives-and-delivery.md)).
+
+  Then let the GM launch one low-fixed-cost offer, with the 14-day refund (O-10) and a capped tranche. The GM files the offer and Compliance runs its [launch gate](../spec/11-legal-compliance.md#a-ventures-own-offer) without you. Counsel must have confirmed every source and template first, as the [operator steps](../../packages/control/compliance/README.md#operator-steps) say: until then the gate names each one and no checkout opens.
+- [ ] **Record.** The gate's `pass` line, the objective's id and deadline, the offer, the tranche's cap, and counsel's confirmations.
 - [ ] **Stop and roll back.** Stop the business from the Cash page. The stop pauses its billing or keeps delivering what customers paid for, as you choose, and refunds follow the offer's policy.
 
 ## 9. Exit test

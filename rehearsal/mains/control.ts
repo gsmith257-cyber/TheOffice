@@ -1,8 +1,8 @@
-// The night's control (lead decision L23). It reads packages/control/loop/main.ts's environment, plus OFFICE_CLOCK_FILE,
-// and starts control on the offset clock with the executor's internal port as its ExecutorPorts. control's own log goes
-// to stderr, so its one ready line on stdout is {type: "control.started", url, findings}: the findings name each
-// cycle and port it lacks. Over the IPC channel the driver asks `settled`, answered once no cycle control started is
-// still in flight.
+// The night's control (lead decision L23). It reads packages/control/loop/main.ts's environment, plus OFFICE_CLOCK_FILE
+// and MEMOS, the folder of research memos it imports in place of research/, and starts control on the offset clock with
+// the executor's internal port as its ExecutorPorts. control's own log goes to stderr, so its one ready line on stdout is
+// {type: "control.started", url, findings}: the findings name each cycle and port it lacks. Over the IPC channel the
+// driver asks `settled`, answered once no cycle control started is still in flight.
 import { spawn } from "node:child_process";
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -85,6 +85,7 @@ try {
 		...(b ? { brain: brainCycles({ entity: env.ENTITY, dir: b.BRAIN_DIR, worker: httpWorker(b.BRAIN_WORKER_URL), bundles: bundleDir(b.BRAIN_BUNDLES, () => new Date(clock.now())), at: () => clock.now() }) } : {}),
 		keys,
 		stack: true,
+		...(process.env.MEMOS ? { memos: process.env.MEMOS } : {}),
 		fetchFn: controlFetch,
 		cadence: CADENCE,
 		// The fake processor's disputes.window_days, which the rehearsal policy's dispute_days matches: reconcile.daily holds

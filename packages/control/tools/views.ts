@@ -685,7 +685,7 @@ const READS: Readonly<Record<ReadView, (v: V) => Promise<unknown>>> = {
 	requests,
 	staffing,
 	change_plan: changePlan,
-	hosting: async (v) => hostingView(v.db, v.cfg.hosting ?? {}, { entity: v.cfg.entity, business: v.business, may: await scope(v) }),
+	hosting: async (v) => hostingView(v.db, v.cfg.hosting ?? {}, { entity: v.cfg.entity, business: v.business ?? v.task.business, may: await scope(v) }),
 	case: caseView,
 	transcript: transcriptView,
 	web: webView,

@@ -67,6 +67,7 @@ const all: Mutation[] = [
 	{ name: "L153: a change that failed counts", file: "control/tools/hosting.ts", from: " and c.outcome = 'succeeded'", to: "", tests: Q },
 	{ name: "L153: a venture's role reads another venture's hosting", file: "control/tools/hosting.ts", from: " and ($2::text[] is null or p.business = any ($2))", to: " and ($2::text[] is null or true)", tests: Q },
 	{ name: "L153: the first change of a resource wins", file: "control/tools/hosting.ts", from: "c.applied_at desc, p.id desc", to: "c.applied_at, p.id", tests: Q },
+	{ name: "L159: a company role's task about a venture names no runner job", file: VIEW, from: "business: v.business ?? v.task.business, may: await scope(v) }", to: "business: v.business, may: await scope(v) }", tests: Q },
 	{ name: "L153: every venture is given one runner job", file: "control/tools/hosting.ts", from: "(business ? runnerJob(business) : ", to: "(business ? \"job-a\" : ", tests: Q },
 	{ name: "L156: the hosting view shows no shipped template", file: "control/tools/hosting.ts", from: "templates: await stackView(db, h, r),", to: "templates: [],", tests: Q },
 	{ name: "L156: the hosting view hides the domains the owner accepted", file: "control/tools/hosting.ts", from: "Object.keys(registrant(h.DOMAIN_REGISTRANT)?.agreements ?? {})", to: "[]", tests: Q },

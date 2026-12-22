@@ -33,7 +33,7 @@ const fromControl = controlRequest(control, readFileSync(need("INTERNAL_KEY"), "
 const request = async (task: string) => {
 	const r = await fromControl(task);
 	console.error("ok" in r ? `runner: request ${task} refused ${r.reason}: ${r.message}` : `runner: request ${task} ${r.task_type}`);
-	return scripted(r, clock.nowMs(), need("ENTITY"));
+	return scripted(r, clock.nowMs());
 };
 const clock = offsetClock(need("OFFICE_CLOCK_FILE"));
 // The runner polls on its own tick, on the offset clock, as in production.

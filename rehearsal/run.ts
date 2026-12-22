@@ -9,20 +9,20 @@
 // runner's files are made at run time beside OFFICE_CLOCK_FILE, in work/, and never go into REHEARSAL_OUT.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { storeFor } from "../packages/audit/job.ts";
 import { newId } from "../packages/core/ids.ts";
 import type { LegalEntityId, RoleId } from "../packages/core/ids.ts";
+import type { IsoDay } from "../packages/core/authority/owner-decisions.ts";
 import type { Instant } from "../packages/core/treasury/keys.ts";
 import { authority } from "../packages/control/authority/authority.ts";
 import { CONTACT_CHANGE, customer, SCRIPT } from "./customers.ts";
 import { signDocument } from "../packages/core/authority/signed.ts";
-import { executorPorts } from "../packages/executor/main.ts";
 import { addDays, CYCLES, cycleNamed, dayOf, plan, zoned } from "../packages/control/loop/cycles.ts";
-import { openTreasury } from "../packages/control/treasury/treasury.ts";
+import { draftRecords, openCompany, recordSigned, signRecords } from "../packages/control/loop/setup.ts";
 import { runLaunchGate } from "../packages/control/compliance/gate.ts";
 import { loadPlaybooks, mergePatch } from "../packages/control/compliance/playbook.ts";
 import type { Venture } from "../packages/control/compliance/venture.ts";
@@ -44,7 +44,8 @@ import { CONTACT_SQL, CYCLES_SQL, cyclesOnTime, DAY, HOUR, idleOf, type Question
 import { cluster } from "./postgres.ts";
 import { type Step, writeReport } from "./report.ts";
 import { consoleOwner } from "./owner.ts";
-import { onLog, ventureSteps } from "./venture.ts";
+import { nightSeats } from "./seat.ts";
+import { MEMO, onLog, ventureSteps } from "./venture.ts";
 
 export const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -258,7 +259,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 	const commit = e.COMMIT ?? "unknown";
 	const logs = join(out, "logs");
 	const work = join(dirname(clockFile), "work");
-	for (const d of [logs, join(work, "keys"), join(work, "store"), join(work, "transcripts"), join(work, "runner", "home"), join(work, "runner", "third")]) mkdirSync(d, { recursive: true });
+	for (const d of [logs, join(work, "keys"), join(work, "store"), join(work, "transcripts"), join(work, "memos"), join(work, "runner", "home"), join(work, "runner", "third")]) mkdirSync(d, { recursive: true });
 	const wallStart = Date.now();
 	const clock = offsetClock(clockFile);
 	await clock.advanceTo(iso(nightStart(clock.nowMs())));
@@ -293,19 +294,19 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const admin = pool("postgres");
 		const asControl = pool("office_control");
 
-		// The entity, its policy from rehearsal/policy.json, the company roles, and one operating venture with Stripe and
-		// Microsoft 365 connectors. Every key is made now and kept in work/.
-		const entity = newId("legal_entity") as LegalEntityId;
-		await admin.query("insert into entity values ($1, 'Rehearsal LLC')", [entity]);
-		const policyVersion = newId("policy_version");
-		await admin.query("insert into policy_version values ($1, $2, 1, $3, 'rehearsal')", [policyVersion, entity, POLICY]);
-		const role: Record<string, RoleId> = {};
-		// Every role an entity cycle's task goes to (control/loop/main.ts agents): the research lead's weekly review and the
-		// independent reviewer's monthly scoring open nothing without theirs, and the watchdog records them missed.
-		for (const t of ["owner", "ceo", "controller", "compliance", "platform_lead", "research_lead", "independent_reviewer"]) {
-			role[t] = newId("role") as RoleId;
-			await admin.query("insert into role values ($1, null, $2)", [role[t], t]);
-		}
+		// The company opens as an operator opens a real one (packages/control/loop/setup.ts, L132): its entity, its roles and
+		// its treasury, then the policy, the charter's decisions and the company roles' delegations, each signed with the
+		// owner's key and recorded by authority. The policy is rehearsal/policy.json. Every key is made now and kept in work/.
+		const owner = generateKeyPairSync("ed25519");
+		const entity = await openCompany(asControl, { name: "Rehearsal LLC" });
+		const records = signRecords(await draftRecords(asControl, entity, clock.now(), { policy: POLICY, charter: readFileSync(join(ROOT, "docs", "spec", "01-charter.md"), "utf8") }), owner.privateKey);
+		const recorded = await recordSigned(asControl, records, owner.publicKey, clock.now().slice(0, 10) as IsoDay);
+		if (recorded.refused.length) throw new Error(`the company's setup was refused: ${recorded.refused.join("; ")}`);
+		const policyVersion = (await admin.query("select id from policy_version where entity = $1", [entity])).rows[0].id;
+		// The roles of the company, by title: each cycle's task goes to one of them.
+		const role = Object.fromEntries((await admin.query("select id, name from role where business is null")).rows.map((r) => [r.name, r.id])) as Record<string, RoleId>;
+		// One operating venture, which no process here opened: the customers' script needs one that sells from day 3, before
+		// the pilot can. Its connectors, sender and postal address are written as its launch would have left them.
 		const business = newId("business");
 		await admin.query("insert into business (id, entity, name, state) values ($1, $2, 'Rehearsal venture', 'operating')", [business, entity]);
 		await admin.query("insert into role values ($1, $2, 'gm')", [newId("role"), business]);
@@ -316,7 +317,6 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		await admin.query("insert into connector (id, business, provider, state) values ($1, $2, 'sendgrid', 'live')", [connector.sendgrid, business]);
 		await admin.query("insert into mail_identity (business, sender_email, sender_name, disclosure, set_at, set_by) values ($1, 'hello@venture.rehearsal.example.com', 'Rehearsal venture', 'This message was written and sent by an AI agent for Rehearsal venture.', now(), $2)", [business, role.platform_lead]);
 		await admin.query("insert into entity_postal_address (entity, postal_address, recorded_at, recorded_by) values ($1, '100 Rehearsal Way, Suite 1, Salt Lake City, UT 84101', now(), $2)", [entity, role.owner]);
-		await openTreasury(asControl, entity);
 		// The operating venture's offer, which its site sells at /checkout/<business> through control's gated checkout
 		// (spec 08, L61 B): the standard digital offer sold once at the script's price, with O-10's 14-day refund window,
 		// which its sales posted with before any offer was registered. The launch gate registers it on its pass.
@@ -328,7 +328,6 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		if (!gate.passed) throw new Error(`the launch gate blocked the operating venture's offer: ${gate.failures.map((f) => `${f.check} ${f.reason}`).join("; ")}`);
 
 		const key = (name: string, text: string) => (writeFileSync(join(work, "keys", name), text, { mode: 0o600 }), join(work, "keys", name));
-		const owner = generateKeyPairSync("ed25519");
 		const signing = generateKeyPairSync("ed25519");
 		const secret = () => randomBytes(24).toString("hex");
 		const internal = secret();
@@ -375,6 +374,8 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		await recordEvaluations(asControl, nightEvaluations(join(ROOT, "roles"), runnerRegistry, "claude-code"));
 		const setup = join(work, "runner", "setup.json");
 		writeFileSync(setup, JSON.stringify({ thirdPartyRoot: join(work, "runner", "third"), registry: join(work, "runner", "registry.json"), accounts: [{ id: "claude-a", tool: "claude-code", order: 1, home: join(work, "runner", "home") }], transcripts: join(work, "transcripts"), timeoutMs: 20_000 }));
+		// The research team's memo, which control imports when it starts, as it does the committed ones of research/ (L126).
+		copyFileSync(MEMO.from, join(work, "memos", MEMO.file));
 		pgc.basebackup();
 
 		// The mains, in order: the executor, control, the sandbox host, the runner, then the console.
@@ -383,7 +384,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 		const requests = join(logs, "requests.jsonl");
 		const mains = {
 			executor: { ...base, DATABASE_URL: pgc.url("office", "office_executor"), VAULT: vault, HOST_PORT: "0", INTERNAL_PORT: String(ports.internal), PUBLIC_BASE: "https://hooks.rehearsal.example.com", OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, M365_TENANT: "tenant-rehearsal", REHEARSAL_REQUESTS: requests, ...ISOLATION(clock.nowMs()), GITLAB_VM, GITLAB_LOCATION, VENTURE_APPS, VENTURE_REGISTRY, VENTURE_PULL_IDENTITY },
-			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, ...keys },
+			control: { ...base, DATABASE_URL: pgc.url("office", "office_control"), ENTITY_TZ: TZ, PORT: String(ports.control), EXECUTOR_INTERNAL: `http://127.0.0.1:${ports.internal}`, MEMOS: join(work, "memos"), ...keys },
 			sandbox: { THIRD_PARTY_ROOT: join(work, "runner", "third") },
 			runner: { ...base, DATABASE_URL: pgc.url("office", "office_runner"), RUNNER_SETUP: setup, OFFICE_CONTROL_URL: `http://127.0.0.1:${ports.control}`, INTERNAL_KEY: keys.INTERNAL_KEY },
 			// The console listens on a port the system picks: the night's slot holds three ports, which Postgres, the
@@ -490,9 +491,12 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 						.filter(Boolean)
 						.map((l, i) => ({ line: i + 1, ...(JSON.parse(l) as Omit<LoggedRequest, "line">) }))
 				: [];
-		// The night's executor main answers the clear's vault ask, as control's main passes the executor's port (L104).
-		const internalPorts = executorPorts(`http://127.0.0.1:${ports.internal}`, async () => internal);
-		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map(), vaultAbsent: internalPorts.vaultAbsent });
+		// The owner at the console's own process, whose address is read at each act, since the restore drill restarts the
+		// console on a new port.
+		const atConsole = consoleOwner({ url: () => consoleUrl(live.console), host: CONSOLE_HOST });
+		// The owner's authority, for the one act the night takes without the console, whose page signs it with the owner's
+		// passkey: a delegation the night signs with the owner's key.
+		const auth = authority({ pool: asControl, entity, ownerKey: owner.publicKey, signingKey: signing.privateKey, operating: OPERATING, claims: async () => new Map() });
 
 		const schedule: StepDef[] = [
 			drill("write_once", 12 * HOUR, async () => writeOnceJudge(await writeOnce(auditStore, `night-${commit.slice(0, 12)}`))),
@@ -520,13 +524,11 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 			},
 			...scriptSteps(ctx, { pay: async (amount, email) => String(await ask("pay", { business, amount_cents: amount, email })), dispute: (charge, amount) => ask("dispute", { charge, amount_cents: amount }), mail: async (from, subject, body) => String(await ask("mail", { to: MAILBOX, from, subject, body })), signup: async (email) => String(await ask("signup", { business, email })) }, isoAt),
 			...ventureSteps({
-				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, linkKey: Buffer.from(unsubscribe, "utf8"), now: () => clock.now(), said, clockFile, job, iso: isoAt,
+				q, admin, control: asControl, url: (u) => pgc.url("office", u), entity, roles: role, operating: business, auth, now: () => clock.now(), said, clockFile, job, iso: isoAt,
 				executor: ask,
-				ports: internalPorts,
+				sit: await nightSeats({ q, control: asControl, runner: pool("office_runner"), entity, now: () => clock.now(), url: `http://127.0.0.1:${ports.control}` }),
 				ownerSign: (doc) => signDocument(doc, owner.privateKey),
-				// The owner at the console's own process, whose address is read at each acceptance, since the restore drill
-				// restarts the console on a new port.
-				owner: consoleOwner({ url: () => consoleUrl(live.console), host: CONSOLE_HOST }),
+				owner: atConsole,
 			}),
 			// Mid-afternoon, inside one daily effects read's window.
 			{
@@ -603,10 +605,7 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 						hold: id,
 						restoredAt: rec.at,
 						recorded: (since) => tamperRecovered(admin, since),
-						release: async () => {
-							const r = await auth.releaseHold({ hold: id as never, by: role.owner!, at: clock.now() });
-							if (!r.ok) throw new Error(`the owner's release of ${id} was refused: ${JSON.stringify(r)}`);
-						},
+						release: async () => void (await atConsole.release(id)),
 					});
 					return [`restored ${t.chain}:${t.seq} from ${rec.segment} at ${rec.at}`, ...evidence];
 				},
@@ -615,20 +614,22 @@ export async function rehearse(e: NodeJS.ProcessEnv): Promise<number> {
 				name: "day 18: the owner stops the entity",
 				at: 18 * DAY,
 				act: async () => {
-					// The bound is taken before the call: its event's `at` is floored to the second, and a second can end during it.
+					// The bound is taken before the act: its event's `at` is floored to the second, and a second can end during it.
 					const since = clock.now();
-					const r = await auth.stop({ scope: { scope: "entity", entity }, owner: role.owner!, at: since });
-					if (!r.ok) throw new Error(`the stop was refused: ${JSON.stringify(r)}`);
-					stopped = { hold: String(r.value), at: clock.now() };
-					return [`hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since }, "the stop recorded no owner.stop"))];
+					const notice = await atConsole.stop();
+					const hold = (await q("select id from hold where scope = 'entity' and scope_ref = $1 and class = 'stop' and released_at is null", [entity]))[0]?.id;
+					if (!hold) throw new Error(`the console said "${notice}", and no stop of the entity is in force`);
+					stopped = { hold: String(hold), at: clock.now() };
+					return [`${notice} Hold ${stopped.hold} at ${stopped.at}`, ...(await onLog(q, said, { entity, type: "owner.stop", ref: stopped.hold, since }, "the stop recorded no owner.stop"))];
 				},
 			},
 			drill("stop", 19 * DAY + 10 * HOUR, async () => {
 				if (!stopped) throw new Error("the owner stop was not placed");
 				const s = stopped;
 				const r = stopJudge({ stopAt: s.at, called: await called(admin, s.at), requests: requestLog().filter((x) => Date.parse(x.at) > Date.parse(s.at)) });
-				const resumed = await auth.releaseHold({ hold: s.hold as never, by: role.owner!, at: clock.now() });
-				return { ...r, evidence: [...r.evidence, resumed.ok ? `owner.resume of ${s.hold}` : `the resume was refused: ${JSON.stringify(resumed)}`] };
+				const since = clock.now();
+				await atConsole.resume(s.hold);
+				return { ...r, evidence: [...r.evidence, ...(await onLog(q, said, { entity, type: "owner.resume", ref: s.hold, since }, "the resume recorded no owner.resume"))] };
 			}),
 			{
 				name: `day ${NIGHT_DAYS}: every cycle control ran completed by its deadline`,

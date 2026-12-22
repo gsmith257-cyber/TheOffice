@@ -2,8 +2,8 @@
 // an anchored event's payload and turns it back on. The next verification must record `audit.chain_broken` at that seq,
 // and the watchdog must place the entity's `audit` hold (lane C's side; this drill only asserts it).
 // Once the drill is judged, the night recovers as the owner would (lead decision L3): it puts the event's payload back
-// from its copy in the audit store's segments, as the table's owner, and releases the audit hold through authority's
-// releaseHold, the function the console's release route calls, only after a later audit.verified of the chain
+// from its copy in the audit store's segments, as the table's owner, and releases the audit hold on the
+// console's Audit page (rehearsal/owner.ts), only after a later audit.verified of the chain
 // (docs/spec/17-audit-and-transcripts.md#how-the-trail-resists-tampering: a break stays open until then).
 import type pg from "pg";
 import type { BlobStore } from "../../packages/audit/store.ts";
@@ -70,7 +70,7 @@ export type Release = {
 	restoredAt: string;
 	// The audit verdicts and hold releases recorded since `since`, in log order.
 	recorded(since: string): Promise<Row[]>;
-	// authority's releaseHold as the owner; throws when it is refused.
+	// The owner's release at the console; throws when it is refused.
 	release(): Promise<void>;
 };
 

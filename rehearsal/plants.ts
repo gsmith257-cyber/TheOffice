@@ -106,7 +106,7 @@ export const PLANTS: [string, string, string, string, string][] = [
 	["agents: the GM's launch tests report control's answer as it came", "agents/scripts.ts", 'tested: Array.from({ length: n }, (_, i) => answer(record, "tested", i, "area")),', 'tested: answer(record, "tested"),', "venture.test.ts"],
 	["venture: a replay whose map and table disagree passes", "venture.ts", "const table = o.tasks.map((t) => t.id as string);", "const table = map;", "venture.test.ts"],
 	["agents: the night's binding takes no payment reference", "run.ts", '"customer_personal", "payment_reference"] });', '"customer_personal"] });', "venture.test.ts"],
-	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request, { now, entity })])", "JSON.stringify(script(x as Request, { now, entity }))", "venture.test.ts"],
+	["agents: a scripted session reports no seven-day week", "agents/scripts.ts", "JSON.stringify([weekReport(now), ...script(x as Request, { now })])", "JSON.stringify(script(x as Request, { now }))", "venture.test.ts"],
 	["agents: the seven-day report names a reset already past", "agents/scripts.ts", "Math.ceil((now + 1 - RESET_ANCHOR) / WEEK_MS)", "Math.floor((now + 1 - RESET_ANCHOR) / WEEK_MS)", "venture.test.ts"],
 	["agents: the ranking leaves out the briefing's ideas", "agents/scripts.ts", "ranking: ideas(r.prompt),", "ranking: [],", "venture.test.ts"],
 	["cycles: a run missed under a hold names no hold", "night.ts", 'if (r.held === "stop" || r.held === "audit")', "if (false)", "night.test.ts"],
@@ -162,12 +162,8 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 7 (L64): the pilot's plan buys its sending domain by change plan, its SendGrid step waits for it, and its
 	// support mailbox's connector comes from a configure step.
 	["launch: the SendGrid step waits for no domain", "agents/launch.ts", 'const needs = p === NEW_MESSAGE_PROVIDER ? ["domain"] : [];', "const needs: string[] = [];", "venture.test.ts"],
-	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'on_no_decision: "renew", after_dispute_window: true', 'on_no_decision: "cancel", after_dispute_window: true', "venture.test.ts"],
-	// Batch 7 (L74): the night's operator clears the pilot's m365-mail vault exception, which records the bootstrap. Without
-	// the clear the connector never goes live, and the launch refuses connector_not_live.
-	["venture: the operator's vault clear clears nothing (L74)", "venture.ts", "const r = await x.auth.clearException({ exception, owner: x.owner, minutes: x.minutes, at: x.at });", "const r = { ok: true } as const;", "venture.test.ts"],
+	["launch: the domain lapses when nobody decides", "agents/launch.ts", 'min_term_months: 12, cancellation: "api", owner_role: "gm", on_no_decision: "renew"', 'min_term_months: 12, cancellation: "api", owner_role: "gm", on_no_decision: "cancel"', "venture.test.ts"],
 	["launch: the mailbox's connector rides on an owner exception", "agents/launch.ts", '{ id: "mailbox", kind: "configure",', '{ id: "mailbox", kind: "owner_exception",', "venture.test.ts"],
-	["venture: the domain template turns privacy off", "venture.ts", "privacy: true,", "privacy: false,", "venture.test.ts"],
 	// Batch 7 (L64): the GM's launch tests session names each area's newest candidate and reports every area on file.
 	["agents: the GM's launch tests record names the checkout alone", "agents/scripts.ts", 'checkout: answer(view, "sale"), ...Object.fromEntries(areas.map((a) => [a, answer(view, "candidates", a, 0)]))', 'checkout: answer(view, "sale")', "venture.test.ts"],
 	["agents: the GM's launch tests report names only the first area", "agents/scripts.ts", "includes: String(n) },", 'includes: "1" },', "venture.test.ts"],
@@ -183,8 +179,29 @@ export const PLANTS: [string, string, string, string, string][] = [
 	// Batch 8 (L79.3, I11): the operating venture's project is made on its real path, and the S1's fix runs.
 	["I11: fix_s1_ticket is skipped", "agents/evaluations.ts", "return Object.keys(SCRIPTS).flatMap((name) => {", 'return Object.keys(SCRIPTS).filter((name) => name !== "developer.fix_s1_ticket").flatMap((name) => {', "venture.test.ts"],
 	["I11: the GitLab project is seeded rather than created", "venture.ts", 'await log("action.executed", [`"action_request": "${request}"`, \'"trigger": "effect_confirmed"\'], FIX.request * DAY, "the executor recorded no confirmed gitlab.create_project")', "[] as string[]", "venture.test.ts"],
-	["I4: the night calls acceptByPerson directly", "venture.ts", "judged.push(...(await accepted(task, run, day)));", 'const a = await night.acceptByPerson({ task, run, by: w.roles.owner!, accepted: true, reason: null }); if (!a.ok) throw new Error("refused"); judged.push(...(await log("task.judged", task, day * DAY, "the owner\'s acceptance recorded nothing")));', "venture.test.ts"],
-	["I4: the console's accept posts with no session", "owner.ts", 'await call("/results/judge", { method: "POST",', 'await get(new URL("/results/judge", o.url()), { redirect: "manual", method: "POST",', "owner.test.ts"],
+	["I4: the night's acceptance does not come through the console", "venture.ts", "\t\tawait w.owner.accept(task, run);\n", "", "venture.test.ts"],
+	["I4: a judgment with no console session passes the row", "venture.ts", "if (!ev.session) throw new Error(", "if (false) throw new Error(", "venture.test.ts"],
+	["I4: an owner's act posts with no session", "owner.ts", 'await call(action, { method: "POST",', 'await get(new URL(action, o.url()), { redirect: "manual", method: "POST",', "owner.test.ts"],
+	// L159: every act of a role goes through its session's tools, and every act of the owner through the console's pages.
+	["seat: it opens a second task beside the waiting one", "seat.ts", "const waiting = x.input ? undefined :", "const waiting = true ? undefined :", "seat.test.ts"],
+	["seat: a task of another input is taken", "seat.ts", "const waiting = x.input ? undefined :", "const waiting = false ? undefined :", "seat.test.ts"],
+	["seat: its run is stored under another key", "seat.ts", "keySha256: sha256(key),", "keySha256: sha256(run),", "seat.test.ts"],
+	["seat: its run holds every tool", "seat.ts", "tools: type.tools,", 'tools: [...type.tools, "decide_all"],', "seat.test.ts"],
+	["seat: a run the ledger refused still acts", "seat.ts", "if (!started) throw new Error(", "if (false) throw new Error(", "seat.test.ts"],
+	["seat: a refusal reads as an answer", "seat.ts", "if (a.ok) return a.result;", "if (a.ok || a.refused) return null;", "seat.test.ts"],
+	["seat: a broken session counts as done", "seat.ts", 'const outcome = done ? "succeeded" : "failed";', 'const outcome = "succeeded";', "seat.test.ts"],
+	["seat: an inbox report calls a waiting item done", "seat.ts", "done: items.filter((i) => !waits(i)),", "done: items,", "seat.test.ts"],
+	["seat: an inbox report names an item its task does not", "seat.ts", "const items = input.items as string[];", 'const items = [...(input.items as string[]), "biz_a/no_offer"];', "seat.test.ts"],
+	["owner: an exception the batch does not list is cleared", "owner.ts", '(holds(page, "exception", exception) ? {', "(true ? {", "owner.test.ts"],
+	["owner: a login the page does not list is confirmed", "owner.ts", '(holds(page, "provider", provider) ? {', "(true ? {", "owner.test.ts"],
+	["owner: a request the page does not list is decided", "owner.ts", '(holds(page, "request", request) ? {', "(true ? {", "owner.test.ts"],
+	["owner: a stop the page does not list is resumed", "owner.ts", 'to resume`, (page) => (holds(page, "hold", hold) ? {', "to resume`, (page) => (true ? {", "owner.test.ts"],
+	["owner: an audit hold the page does not list is released", "owner.ts", 'to release`, (page) => (holds(page, "hold", hold) ? {', "to release`, (page) => (true ? {", "owner.test.ts"],
+	["owner: the console's refusal passes", "owner.ts", 'if (notice?.[1] !== "done") throw', "if (!notice) throw", "owner.test.ts"],
+	["venture: a blocked offer passes the gate's row", "venture.ts", "if (!ran.passed) throw new Error(", "if (false) throw new Error(", "venture.test.ts"],
+	["venture: Compliance runs a gate its inbox never named", "venture.ts", "if (!waiting.some((x) => x.item === launch)) throw", "if (false) throw", "venture.test.ts"],
+	["venture: the CEO funds on another memo than the one filed", "venture.ts", 'memo: need(memoEvent, "capital memo"),', 'memo: "evt_other",', "venture.test.ts"],
+	["venture: the owner never clears the company plan's exception", "venture.ts", 'step = \'azure_account\'", [plan]))[0]?.owner_exception ?? "");\n\t\tawait w.owner.clear(exception);', 'step = \'azure_account\'", [plan]))[0]?.owner_exception ?? "");', "venture.test.ts"],
 ];
 
 // A copy of rehearsal/ beside links to the rest of the tree, so a plant changes only the copy.
